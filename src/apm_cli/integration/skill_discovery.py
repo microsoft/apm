@@ -34,7 +34,7 @@ import json
 import os
 import stat
 import threading
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -301,11 +301,11 @@ class SkillDiscovery:
         for group in self.conflicts:
             if tokens is not None and any(skill.subpath in tokens for skill in group):
                 continue  # resolved by the selection, or refused as ambiguous
-            paths = ", ".join(skill.subpath for skill in group)
+            paths = _shown(skill.subpath for skill in group)
             hint = self.add_hint(install_spec, tokens, group[0])
             messages.append(
-                f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
-                f"{paths}. None of them is installed. {hint}"
+                f"Skill '{_shown([group[0].name])}' appears more than once in "
+                f"{_shown([group[0].container])}: {paths}. None of them is installed. {hint}"
             )
         return messages
 
@@ -319,12 +319,11 @@ class SkillDiscovery:
         for skills in grouped.values():
             if len(skills) < 2:
                 continue
-            hint = SKILL_NAME_CONFLICT.bind(
-                package=install_spec or "<package>", path=skills[0].subpath
-            ).sentence()
+            hint = _one_skill_hint(install_spec, skills[0].subpath)
             messages.append(
-                f"Skills at {', '.join(skill.subpath for skill in skills)} share the frontmatter "
-                f"name '{skills[0].frontmatter_name}'; each installs under its folder name. {hint}"
+                f"Skills at {_shown(skill.subpath for skill in skills)} share the frontmatter "
+                f"name '{_shown([skills[0].frontmatter_name or ''])}'; each installs under its "
+                f"folder name. {hint}"
             )
         return messages
 
@@ -346,9 +345,10 @@ class SkillDiscovery:
             if selected & {kept, *copies}:
                 continue
             hint = self.add_hint(install_spec, tokens, shadows[0].copy)
+            shown = _shown([kept])
             messages.append(
-                f"Skill '{shadows[0].kept.name}' at {', '.join(copies)} differs from the one "
-                f"at {kept}; {kept} is installed. {hint}"
+                f"Skill '{_shown([shadows[0].kept.name])}' at {_shown(copies)} differs from "
+                f"the one at {shown}; {shown} is installed. {hint}"
             )
         return messages
 
@@ -369,7 +369,7 @@ class SkillDiscovery:
         left = self.left_out()
         if not left:
             return []
-        paths = ", ".join(skill.subpath for skill in left)
+        paths = _shown(skill.subpath for skill in left)
         return [
             f"Found outside the default skill set, installed only with --skill: {paths}. "
             + self.add_hint(install_spec, None, left[0])
@@ -382,20 +382,39 @@ class SkillDiscovery:
 
         ``--skill`` replaces a package's selection, so the command names each
         kept skill by its folder path, then *skill*; with nothing else
-        installed it names *skill* alone.
+        installed it names *skill* alone. Every path is quoted by one rule.
         """
-        import shlex
-
         key = skill.name.lower()
         kept = [other.subpath for other in self.resolve(tokens) if other.name.lower() != key]
         if not kept:
-            return SKILL_NAME_CONFLICT.bind(
-                package=install_spec or "<package>", path=skill.subpath
-            ).sentence()
-        selection = " ".join(f"--skill {shlex.quote(path)}" for path in (*kept, skill.subpath))
+            return _one_skill_hint(install_spec, skill.subpath)
+        selection = " ".join(f"--skill {_skill_arg(path)}" for path in (*kept, skill.subpath))
         return SKILL_ADD_TO_INSTALLED.bind(
             package=install_spec or "<package>", selection=selection
         ).sentence()
+
+
+def _shown(values: Iterable[str]) -> str:
+    """Package-controlled names and folder paths as one printable ASCII list."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return ", ".join(printable_ascii_text(value) for value in values)
+
+
+def _skill_arg(path: str) -> str:
+    """One ``--skill`` argument for a printed command: shell-quoted, then printable ASCII."""
+    import shlex
+
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(shlex.quote(path))
+
+
+def _one_skill_hint(install_spec: str | None, path: str) -> str:
+    """The command that installs the one skill at *path*."""
+    return SKILL_NAME_CONFLICT.bind(
+        package=install_spec or "<package>", path=_skill_arg(path)
+    ).sentence()
 
 
 @dataclass
@@ -870,8 +889,8 @@ def _selection_refusal(
     """Why the selection must not install, before any write; ``None`` when it may."""
     spec = install_spec or "<package>"
     for paths in found.selection_ambiguities(tokens):
-        hint = SKILL_NAME_CONFLICT.bind(package=spec, path=paths[0]).sentence()
-        return f"--skill selects more than one skill that installs under one name: {', '.join(paths)}. {hint}"
+        hint = _one_skill_hint(spec, paths[0])
+        return f"--skill selects more than one skill that installs under one name: {_shown(paths)}. {hint}"
     if found.resolve(tokens):
         return None
     if tokens is None and found.default == () and found.left_out():
@@ -882,7 +901,7 @@ def _selection_refusal(
             "another one. " + found.conflict_messages(install_spec)[0]
         )
     if found.internal:
-        hint = SKILL_NAME_CONFLICT.bind(package=spec, path=found.internal[0].subpath).sentence()
+        hint = _one_skill_hint(spec, found.internal[0].subpath)
         return f"No skill installed: every skill this package provides is internal. {hint}"
     return None
 
