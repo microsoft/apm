@@ -107,6 +107,14 @@ def run(ctx: InstallContext) -> None:
 
 
 def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
+    """Run #3188's sweep, then name the retired hook entries' folders it kept (#6260)."""
+    from apm_cli.install import unlocked_hook_entries
+
+    _remove_unclaimed_receipted_files(ctx)
+    unlocked_hook_entries.name_kept_folders(ctx)
+
+
+def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
     """Delete receipted files no current lock entry claims after a full install (#3188).
 
     Runs last, once the install deployed every package without an error.

@@ -31,8 +31,31 @@ def _host_blind(marker: str) -> str:
     return rest if rest and "." in head and not head.startswith("_") else marker
 
 
+def _identity(marker: str) -> str:
+    """*marker* as package identity compares it: folded where its host folds case.
+
+    A marker cannot tell a virtual subpath from the repository path, so the whole
+    path folds on such a host: a wider match only keeps more entries (KEEP).
+    """
+    from apm_cli.models.dependency.identity import is_case_insensitive_package_identity
+
+    head, _, rest = marker.partition("/")
+    if not rest or head.startswith("_"):
+        return marker  # a local package keeps its exact name
+    host = head if "." in head else None
+    return marker.casefold() if is_case_insensitive_package_identity(host=host) else marker
+
+
 def _accounted(marker: str, known: frozenset[str]) -> bool:
-    return marker in known or _host_blind(marker) in known
+    """Whether a locked, declared or local owner accounts for *marker* (#6260).
+
+    *known* holds identity forms too (:func:`_known_markers`): a pre-#3698
+    ``Owner/Repo`` record still matches its live ``owner/repo`` row.
+    """
+    return (
+        any(form in known for form in {marker, _host_blind(marker), _identity(marker)})
+        or _identity(_host_blind(marker)) in known
+    )
 
 
 def _known_markers(project_root: Path, lockfile: Any, declared: Iterable[str]) -> frozenset[str]:
@@ -48,7 +71,8 @@ def _known_markers(project_root: Path, lockfile: Any, declared: Iterable[str]) -
     names = {*declared, *(live_hook_owners() or ())}
     names |= lock_hook_markers(lockfile, list(lockfile.dependencies))
     names |= _root_local_markers(get_lockfile_path(project_root))
-    return frozenset(names | {_host_blind(name) for name in names})
+    names |= {_host_blind(name) for name in names}
+    return frozenset(names | {_identity(name) for name in names})
 
 
 def _merged_targets(targets: Iterable[Any], project_root: Path) -> list[tuple[Any, Any, Path]]:
@@ -295,14 +319,29 @@ def remove(ctx: InstallContext) -> None:
         for marker in sorted(retirable):
             folder = f"{parent}{marker.rsplit('/', 1)[-1]}"
             if (root / folder).is_dir() and not _runs_from(commands, folder):
-                diagnostics.warn(
-                    kept_note(
-                        f"{folder}/",
-                        "no package in apm.lock.yaml runs its hook scripts any more",
-                        "Delete it if you no longer need it.",
-                    ),
-                    package=marker,
-                )
+                ctx.kept_hook_folders.append((folder, marker))  # named after #3188's sweep
+
+
+def name_kept_folders(ctx: InstallContext) -> None:
+    """Name each retired entry's script folder still on disk once #3188's sweep has run.
+
+    The sweep removes receipt-proven scripts, so a folder it removed is never named.
+    """
+    from apm_cli.core.remediation import kept_note
+
+    folders, ctx.kept_hook_folders = list(getattr(ctx, "kept_hook_folders", ())), []
+    if not folders or ctx.diagnostics is None:
+        return
+    for folder, marker in folders:
+        if (ctx.project_root / folder).is_dir():
+            ctx.diagnostics.warn(
+                kept_note(
+                    f"{folder}/",
+                    "no package in apm.lock.yaml runs its hook scripts any more",
+                    "Delete it if you no longer need it.",
+                ),
+                package=marker,
+            )
 
 
 def manual_remedies(deploy_root: Path, path: str) -> list[str]:

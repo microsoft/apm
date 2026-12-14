@@ -27,6 +27,7 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+from tests.integration.test_hook_command_display_owner_e2e import _FORMS as _SENTINEL_FORMS
 from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [
@@ -1287,6 +1288,12 @@ def _pull_without(lock_dir: Path, manifest: dict, name: str) -> None:
     dump_yaml(lock, lock_dir / "apm.lock.yaml")
 
 
+def _forget_receipts(world: ReplayWorld) -> None:
+    """A teammate's fresh checkout: no deployment receipt proves the deployed bytes."""
+    for receipts in (world.isolated.home / ".apm").glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+
 def _config_texts(root: Path) -> str:
     return "".join(
         (root / rel).read_text(encoding="utf-8") for rel in _CLAUDE_FILES if (root / rel).exists()
@@ -1447,7 +1454,10 @@ def _drop_p_by_pull(world: ReplayWorld, keep: list[str]) -> None:
 def test_a_pull_that_drops_the_last_hook_package_retires_its_entry(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#6260: no dependency remains; --frozen leaves the entry, a full install retires it."""
+    """#6260 x #3188: no dependency remains. --frozen leaves everything; ONE full install
+    retires the merged entry (#6260) and removes its receipted scripts (#3188), naming
+    each once and never a folder it just removed; audit --ci converges and the next
+    install changes no byte."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     _hook_package(world.project / "vendor" / "p", "p")
     _manifest(world, ["./vendor/p"], ["./vendor/p"])
@@ -1458,15 +1468,20 @@ def test_a_pull_that_drops_the_last_hook_package_retires_its_entry(
 
     world.apm("install", "--frozen", expect=None)
     assert _settled(world) == before  # frozen never retires
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    reported = audit.stdout + audit.stderr
+    assert audit.returncode == 1, reported
+    assert reported.count("Run 'apm install'") == 1, reported  # one remedy, then followed
 
     result = world.apm("install", "--no-frozen")
 
     texts = _config_texts(world.project)
     assert "p.sh" not in texts and '_local/p"' not in texts, texts
     output = result.stdout + result.stderr
-    assert "Retired 1 hook entry" in output and "PreToolUse (matcher p-PreToolUse)" in output
-    assert "Kept .claude/hooks/p/" in output, output  # no lock row proves its bytes
-    assert (world.project / ".claude/hooks/p/scripts/p.sh").is_file()
+    assert output.count("Retired 1 hook entry") == 1, output
+    assert "PreToolUse (matcher p-PreToolUse)" in output, output
+    assert not (world.project / ".claude/hooks/p").exists(), output  # receipted: removed
+    assert "Kept .claude/hooks/p/" not in output, output
     world.audit_clean()
     _assert_converged(world)
 
@@ -1500,6 +1515,7 @@ def test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it(
         mine.pop("_apm_source", None)
         events[event] = [*entries, mine]
         config.write_text(json.dumps(data), encoding="utf-8")
+    _forget_receipts(world)  # no receipt proves p's scripts, so #3188 keeps them
     manifest = load_yaml(world.project / "apm.yml")
     manifest["dependencies"]["apm"] = ["./vendor/p2"]
     manifest["executables"]["allow"] = {"./vendor/p2": {"hooks": True}}
@@ -1569,6 +1585,7 @@ def test_a_user_entry_reading_from_the_folder_keeps_it_unnamed(
     mine = {"matcher": "Mine", "hooks": [{"type": "command", "command": command}]}
     data["hooks"].setdefault("Stop", []).append(mine)
     settings.write_text(json.dumps(data), encoding="utf-8")
+    _forget_receipts(world)  # no receipt proves p's scripts, so #3188 keeps them
     manifest = load_yaml(world.project / "apm.yml")
     manifest["dependencies"]["apm"] = ["./vendor/p2"]
     manifest["executables"]["allow"] = {"./vendor/p2": {"hooks": True}}
@@ -1576,6 +1593,7 @@ def test_a_user_entry_reading_from_the_folder_keeps_it_unnamed(
 
     result = world.apm("install")
 
+    assert (world.project / ".claude/hooks/p/scripts/p.sh").is_file()
     assert "Kept .claude/hooks/p/" not in result.stdout + result.stderr, result.stdout
     assert command in settings.read_text(encoding="utf-8")
 
@@ -1608,8 +1626,127 @@ def test_the_fast_path_declines_an_unaccounted_entry_once_and_then_hits_again(
     assert "full run (unaccounted hook entry)" in decide()
     retired = world.apm("install")
     assert "p.sh" not in _config_texts(world.project)
-    assert "Kept .claude/hooks/p/" in retired.stdout + retired.stderr
-    shutil.rmtree(world.project / ".claude" / "hooks" / "p")  # the printed hint
-    # (b) the decline is not permanent: the retired entry never declines again (p's
-    # leftover receipts are the receipt sweep's to clear, not this gate's).
-    assert "unaccounted hook entry" not in decide()
+    assert not (world.project / ".claude/hooks/p").exists()  # #3188 removed its scripts
+    assert "Kept .claude/hooks/p/" not in retired.stdout + retired.stderr
+    assert "install fast path: no-op" in decide()  # (b) the decline is not permanent
+
+
+def _recase_sidecar(world: ReplayWorld, old: str, new: str) -> None:
+    """An older APM's sidecar spelled the package's marker in another case (pre-#3698)."""
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    text = sidecar.read_text(encoding="utf-8")
+    assert f'"{old}"' in text, text
+    sidecar.write_text(text.replace(f'"{old}"', f'"{new}"'), encoding="utf-8")
+
+
+def test_a_case_only_marker_of_a_live_package_is_kept_when_its_hooks_are_not_redeployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260 x AUD: a github.com marker folds case like the lock's identity, so a live
+    package whose old record says Test/P keeps its entry on a run that skips claude."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, name: _hook_package(root, name))
+    (world.project / ".github").mkdir()
+    _manifest(world, [spec], [spec], ("claude", "copilot"))
+    world.apm("install")
+    _recase_sidecar(world, "test/p", "Test/P")
+    settings = world.project / ".claude" / "settings.json"
+    entry = settings.read_bytes()
+
+    result = world.apm("install", "--target", "copilot")
+
+    assert settings.read_bytes() == entry, result.stdout
+    assert "Retired" not in result.stdout + result.stderr, result.stdout
+    assert "Test/P" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+
+
+def test_a_case_only_marker_of_a_dropped_package_is_still_retired(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260 x AUD: folding never keeps a package the lock no longer names."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    specs = [world.publish(name, lambda root, name: _hook_package(root, name)) for name in "pk"]
+    _manifest(world, specs, specs)
+    world.apm("install")
+    _recase_sidecar(world, "test/p", "Test/P")
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [specs[1]]
+    manifest["executables"]["allow"] = {specs[1]: {"hooks": True}}
+    _pull_without(world.project, manifest, "test/p")
+
+    result = world.apm("install")
+
+    assert "p.sh" not in _config_texts(world.project), result.stdout
+    assert "k.sh" in _config_texts(world.project)
+    assert "Retired 1 hook entry that Test/P no longer ships" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("form", sorted(_SENTINEL_FORMS))
+def test_a_kept_entrys_credential_shaped_command_is_masked_in_install_and_audit(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    """#6260 x #6100 S-1: the kept-entry warning and audit's manual remedy show a hook
+    command only through the shared display owner, by default and under --verbose."""
+    command, hidden, _shown = _SENTINEL_FORMS[form]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30  # the user's own tweak
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    _drop_p_by_pull(world, [])
+
+    quiet = world.apm("install")
+    loud = world.apm("install", "--verbose")
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+
+    assert "Kept a hook entry in .claude/settings.json" in quiet.stdout + quiet.stderr
+    assert "Remove that hook entry from .claude/settings.json by hand" in " ".join(
+        (audit.stdout + audit.stderr).split()
+    )
+    for result in (quiet, loud, audit):
+        assert hidden not in result.stdout + result.stderr, result.stdout + result.stderr
+    assert hidden in settings.read_text(encoding="utf-8")  # kept, only never printed
+
+
+def test_hand_added_and_other_tools_entries_never_decline_or_retire(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260 PERF/QL: entries APM never recorded (the user's own, another tool's) beside
+    APM's recorded ones neither decline the fast path nor get retired."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, name: _hook_package(root, name))
+    _manifest(world, [spec], [spec])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["Stop"] = [
+        {"matcher": "Mine", "hooks": [{"type": "command", "command": "echo mine"}]},
+        {
+            "matcher": "Tool",
+            "hooks": [{"type": "command", "command": "other-tool run"}],
+            "_source": "other-tool",
+        },
+    ]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    theirs = data["hooks"]["Stop"]
+
+    with expect_output_violation("I8", reason="the decide seam exits DECIDE_EXIT by design"):
+        decided = world.runner.run(
+            ("install",), cwd=world.project, env=dict(world.env, APM_INSTALL_FAST_PATH="decide")
+        )
+    full = world.apm("install", "--no-frozen")
+
+    assert decided.returncode == DECIDE_EXIT
+    assert "unaccounted hook entry" not in decided.stderr, decided.stderr
+    after = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+    assert after["Stop"] == theirs, full.stdout  # untouched by the retirement
+    assert "p.sh" in json.dumps(after["PreToolUse"])  # APM's own entry stays live
+    assert "Retired" not in full.stdout + full.stderr, full.stdout

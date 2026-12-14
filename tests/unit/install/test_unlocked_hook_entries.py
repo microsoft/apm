@@ -1,4 +1,6 @@
-"""#6260 cost: the unlocked-hook gate's fs work on a project with no hook sidecar.
+"""#6260: the unlocked-hook gate's cost and the identity it judges markers by.
+
+Cost: the gate's fs work on a project with no hook sidecar.
 
 Every project-scope no-op install asks the gate, so a project where APM never
 merged a hook entry must pay only one ``stat`` of each active merged hook
@@ -9,16 +11,21 @@ target's ``apm-hooks.json`` and read nothing; once per command. Counted at the
 from __future__ import annotations
 
 import io
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from apm_cli.core.invocation_memo import invocation_scope
-from apm_cli.deps.lockfile import LockFile
+from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install import unlocked_hook_entries
+from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-install-run-memos")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-PERF-install-run-memos", "P-OWN-neutral-hook-contract"),
+]
 
 
 @pytest.fixture
@@ -75,3 +82,40 @@ def test_a_project_without_a_merged_hook_target_costs_nothing(
 
     assert unlocked_hook_entries.pending(root, LockFile(), ["copilot"]) is False
     assert fs_calls == []
+
+
+def _sidecar(root: Path, markers: list[str]) -> Path:
+    entries = [
+        {"matcher": f"m{i}", "hooks": [{"type": "command", "command": "true"}], "_apm_source": m}
+        for i, m in enumerate(markers)
+    ]
+    (root / ".claude").mkdir(parents=True, exist_ok=True)
+    (root / ".claude" / "apm-hooks.json").write_text(
+        json.dumps({"PreToolUse": entries}), encoding="utf-8"
+    )
+    return root / ".claude" / "settings.json"
+
+
+def test_every_spelling_of_a_locked_package_is_accounted_and_a_dropped_one_is_not(
+    tmp_path: Path,
+) -> None:
+    """Virtual-subpath, host-prefixed and pre-#3698 case-only markers of a locked
+    github.com row are its own; an unlocked package stays retirable (#6260)."""
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="owner/repo", host="github.com", virtual_path="sub/path", is_virtual=True
+        )
+    )
+    lock.add_dependency(LockedDependency(repo_url="owner/other", host="github.com"))
+    virtual = dependency_hook_source_marker(
+        lock.dependencies["owner/repo/sub/path"].to_dependency_ref()
+    )
+    assert virtual == "owner/repo/sub/path"  # the row round-trips to its marker
+    live = [virtual, "github.com/owner/other", "Owner/Other", "GitHub.com/Owner/Repo/sub/path"]
+    config = _sidecar(tmp_path, [*live, "owner/gone", "Owner/Gone"])
+
+    known = unlocked_hook_entries._known_markers(tmp_path, lock, ())
+    retirable, _legacy = unlocked_hook_entries._unaccounted(config, known)
+
+    assert retirable == {"owner/gone", "Owner/Gone"}

@@ -602,7 +602,10 @@ def test_a_target_flag_cleans_that_harness_after_the_last_dependency(
 
 
 def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Done-when 10: a receipted hook config several packages share is never deleted whole."""
+    """Done-when 10: a receipted hook config several owners share is never deleted whole.
+
+    Composed with #6260: the pull drops beta, so its merged entry is retired and the
+    script only it ran is cleaned in the same install, each named once."""
     world = _World(tmp_path, apm_binary_path, "alpha", "beta")
     hooks = world.root / "pkgs" / "beta" / ".apm" / "hooks"
     _write(hooks / "scripts" / "guard.sh", "#!/bin/bash\necho guard\n")
@@ -615,17 +618,22 @@ def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_pa
     world.run("approve", "./pkgs/beta")
     world.run("install")
     settings = world.root / ".claude/settings.json"
-    assert "guard.sh" in settings.read_text(encoding="utf-8")
-    settings_bytes = settings.read_bytes()
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert "guard.sh" in json.dumps(data)
+    mine = {"matcher": "Mine", "hooks": [{"type": "command", "command": "echo mine"}]}
+    data["hooks"]["Stop"] = [mine]
+    settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
     world.pull()
 
     result = world.run("install")
 
-    # Kept whole, and the hook script it still runs stays (keep and report, #3188).
-    assert settings.read_bytes() == settings_bytes, _evidence(result)
-    assert (world.root / ".claude/hooks/beta/scripts/guard.sh").is_file(), _evidence(result)
+    output = result.stdout + result.stderr
+    assert json.loads(settings.read_text(encoding="utf-8"))["hooks"] == {"Stop": [mine]}, output
+    assert not (world.root / ".claude/hooks/beta").exists(), output
+    assert output.count("guard.sh") == 1 and "Kept .claude/hooks/beta/" not in output, output
     assert not (world.root / _BETA).exists(), _evidence(result)
     assert (world.root / _ALPHA).is_file()
+    assert world.run("audit", "--ci").returncode == 0
 
 
 @pytest.mark.parametrize("layout", ["kept-legacy", "back-to-default"])

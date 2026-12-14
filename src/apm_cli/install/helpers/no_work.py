@@ -82,7 +82,7 @@ def local_rows_need_reconciling(
         # A receipted file no lock entry claims after the last dependency left (#3188);
         # with any dependency row the pipeline runs anyway and cleans up last.
         return True
-    named = None if target_decision is None else target_decision.canonical_targets
+    named = getattr(target_decision, "canonical_targets", None)
     if not is_user_scope(scope) and unlocked_hook_work(project_root, lockfile, named):
         return True
     if not _has_authored_rows(lockfile):
@@ -145,7 +145,7 @@ def retained_local_work(
             getattr(ctx, "project_root", None) is not None
             and not is_user_scope(getattr(ctx, "scope", None))
             and unlocked_hook_work(
-                ctx.project_root, lockfile, decision.canonical_targets if decision else None
+                ctx.project_root, lockfile, getattr(decision, "canonical_targets", None)
             )
         )
     )
