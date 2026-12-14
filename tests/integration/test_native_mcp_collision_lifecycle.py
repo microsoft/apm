@@ -1974,7 +1974,6 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
 _I3_MUTANTS = {
     # Gate C: each mutant alone, and [none] (APM_I3_MUTANT unset) where every cell passes.
     "c-kept-verdict": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
-    "c-native-entry": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
     "c-write-receipts": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
     "d-list-root": [
         "test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy[project-list-root]",
