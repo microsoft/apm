@@ -12,6 +12,7 @@ DEPTH=declared-vs-transitive|equal-depth|equal-depth+deeper ORDER=declared-first
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -126,7 +127,8 @@ def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
 
     Install integrates equal-depth packages in dependency-id order, so beta is
     written last and its copy is deployed; the documented summary line names the
-    replacement (reference/cli/install.md, shared skill assets).
+    replacement (reference/cli/install.md, shared skill assets), and one warning
+    says the rule changes in 0.43.0 (#6300).
     """
     world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=False, order=order)
 
@@ -136,6 +138,11 @@ def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
     assert installed.returncode == 0, text
     assert "1 skill replaced by a different package (last installed wins)" in installed.stdout, text
     assert "not deployed" not in installed.stdout + installed.stderr, text
+    # Record v4 (#5832): one warning names both packages, today's winner and the coming rule.
+    tie = [line for line in installed.stdout.splitlines() if "0.43.0 (#6300)" in line]
+    assert len(tie) == 1, text
+    assert "acme/alpha" in tie[0] and "acme/beta" in tie[0], tie
+    assert re.search(r"'[^']*acme/beta' wins today", tie[0]), tie
     copies = _review_copies(consumer)
     assert copies, text
     assert all("from beta" in body for body in copies.values()), (copies, text)

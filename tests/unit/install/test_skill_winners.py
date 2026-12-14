@@ -69,9 +69,9 @@ def test_an_ineligible_name_does_not_compete() -> None:
 
 def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> None:
     """The write reuses the listing the decision read, even if a source appears in between."""
-    from types import SimpleNamespace
-
     from apm_cli.install.skill_winners import decided_skill_sources, effective_skill_names
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
     from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
 
     root = tmp_path / "tools"
@@ -84,7 +84,7 @@ def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> N
         dependency_ref=DependencyReference.parse("acme/tools"),
         package_type=PackageType.APM_PACKAGE,
     )
-    integrator = SimpleNamespace(skill_source_memo={})
+    integrator = SkillIntegrator()
 
     decided = decided_skill_sources(integrator, info)
     (root / ".apm" / "skills" / "late").mkdir()
@@ -92,6 +92,12 @@ def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> N
 
     assert decided_skill_sources(integrator, info) is decided
     assert effective_skill_names(info, source_selection=decided) == frozenset({"review"})
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    integrator.integrate_package_skill(info, project, targets=[KNOWN_TARGETS["claude"]])
+    skills = project / ".claude" / "skills"
+    assert sorted(path.name for path in skills.iterdir()) == ["review"]
+    assert (skills / "review" / "SKILL.md").read_text() == "---\nname: review\n---\n"
 
 
 def test_each_decision_lists_skill_sources_afresh(tmp_path) -> None:

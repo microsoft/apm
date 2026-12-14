@@ -91,14 +91,14 @@ def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
         shallowest = entries[0][0]
         top = tuple(key for depth, key in entries if depth == shallowest)
         deeper = tuple(key for depth, key in entries if depth != shallowest)
+        if len(top) > 1:
+            tied[name] = top
         if not deeper:
             continue
         shadowed[name] = deeper
         if len(top) == 1:
             winners[name] = top[0]
-        else:
-            tied[name] = top
-    if not shadowed:
+    if not shadowed and not tied:
         return NO_COLLISIONS
     return SkillWinners(
         winners=MappingProxyType(winners),
@@ -235,14 +235,14 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
     skill_integrator = ctx.integrators["skill"]
     skill_integrator.skill_source_memo = {}
     claims: list[SkillClaim] = []
-    integrated: set[str] = set()
+    integrated: dict[str, None] = {}  # in integration (write) order
     for source, materialization in materialized:
         info = getattr(materialization, "package_info", None)
         dep_ref = getattr(source, "dep_ref", None)
         if info is None or dep_ref is None:
             continue
         key = dep_ref.get_unique_key()
-        integrated.add(key)
+        integrated[key] = None
         depth, nid = ranks.get(key, (1, node_id(dep_ref)))
         plan = deployment_plans.get(key)
         selected = getattr(getattr(plan, "source_plan", None), "selected_skill_names", None)
@@ -253,10 +253,29 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
             source_selection=decided_skill_sources(skill_integrator, info),
         )
         claims.append(SkillClaim(key, depth, nid, names))
-    claims += _retained_claims(getattr(ctx, "existing_lockfile", None), integrated, ranks)
+    claims += _retained_claims(getattr(ctx, "existing_lockfile", None), set(integrated), ranks)
     winners = select_skill_winners(claims)
     skill_integrator.skill_winners = winners
+    _warn_equal_depth_ties(winners, list(integrated), getattr(ctx, "diagnostics", None))
     return winners
+
+
+def _warn_equal_depth_ties(winners: SkillWinners, write_order: list[str], diagnostics) -> None:
+    """Name each equal-depth collision, today's last-installed winner and the coming rule.
+
+    Output only: the last package this run integrates writes the skill, as before.
+    """
+    if diagnostics is None:
+        return
+    for name, tied in sorted(winners.tied.items()):
+        writing = [key for key in write_order if key in tied]
+        if not writing:
+            continue  # no tied package writes this run
+        packages = "', '".join(tied)
+        diagnostics.warn(
+            f"Skill '{name}' is shipped by '{packages}' at the same depth; '{writing[-1]}' "
+            "wins today because it is installed last. The rule changes in 0.43.0 (#6300)."
+        )
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):

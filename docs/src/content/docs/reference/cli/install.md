@@ -394,7 +394,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   `apm.yml` is deployed in every skill folder over a transitive one, and the
   deeper copy is not written (one warning names both). When dependencies at the
   same depth deploy the same skill directory,
-  matching managed files still use last-writer behavior, but reinstalling one
+  matching managed files still use last-writer behavior (one warning names both
+  packages and notes that this rule changes in 0.43.0), but reinstalling one
   package preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
