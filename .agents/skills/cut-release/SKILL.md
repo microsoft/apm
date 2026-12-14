@@ -150,6 +150,19 @@ migration. `scripts/changelog_fragments.py` assembles both:
    empty `## [Unreleased]` and deletes the fragments (it keeps
    `changelog.d/README.md`).
 
+`render --version` and `assemble` enforce the
+[release policy](../../../docs/src/content/docs/reference/compatibility.md#versions-and-deprecations)
+and write nothing when it fails: a patch release
+refuses `Breaking changes` and, from 0.41.0, `Added`, `Removed` and
+`Upgrade notes` entries. A `src/apm_cli/core/deprecations.py` entry
+must warn in two distinct tagged minors before removal. A patch is
+not another minor, and `since` alone is not evidence. Only a matching
+removal announced in a tag before 0.41.0 is exempt. Fetch tags and history
+(`--base-ref` names the previous release; default:
+the latest `v*` tag). A `--base-ref` that does not resolve fails the
+release. Do not work around a refusal: cut a minor release, or move
+the change out of the release.
+
 Then load `assets/entry-sanitizer.md` and the format contract it
 points at (`.github/instructions/changelog.instructions.md`).
 Re-sanitize the WHOLE new version block, not just new PRs --

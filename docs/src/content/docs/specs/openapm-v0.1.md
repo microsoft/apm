@@ -1841,7 +1841,9 @@ registered **discovery provider** invoked in the configured order
 (see [Section 6.1.1](#611-discovery-providers) and
 [req-pl-011](#req-pl-011)). No other discovery mechanism MAY be
 substituted for this order. When no provider yields a policy, no
-policy is applied. An install or update operation that also accepts
+discovered policy is applied. The proposed audit extension in
+[req-pl-022](#req-pl-022) applies additions after this selection.
+An install or update operation that also accepts
 an explicit policy source composes it with the discovered policy under
 [req-pl-022](#req-pl-022).
 
@@ -1882,6 +1884,22 @@ the documented stale-cache rules counts as resolved. The manifest
 `policy.hash` pin (Section 4.6.1) continues to cover only the
 discovered policy. An operator-level switch that disables policy
 enforcement for the whole invocation is outside this requirement.
+
+**Proposed extension to [req-pl-022](#req-pl-022) (not adopted).**
+A governance implementation that accepts `--policy-add <ref>` on
+`audit --ci` MUST apply (a)-(d) above to each added source, in argument
+order. The initial parent is the effective policy selected under
+[req-pl-001](#req-pl-001), including any `--policy` replacement. Each
+merge becomes the parent for the next addition. With no discovered
+policy, the first addition supplies the initial policy unless discovery
+itself blocks. A failed replacement or required addition remains fatal
+even if another source loads. Each source resolves its own inheritance
+chain; the base pin and stale-cache rules are unchanged. Report the
+effective sources in composition order.
+
+`org` adds no layer. `--no-policy` conflicts with `--policy-add`.
+An operator-level disable takes precedence and the implementation
+discloses that the explicit policies were not enforced.
 
 #### 6.1.1 Discovery providers
 
