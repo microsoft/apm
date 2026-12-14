@@ -36,7 +36,9 @@ pytestmark = [
 ]
 
 # 1057546234: a survivor left reachable only through dev keeps its dev flag (#5776).
-_FIXED_SEEDS = (*range(200), 1057546234)
+# 628739199: a promoted survivor whose parent prune keeps becomes, once install
+# re-records it, the nearest parent of a row recorded elsewhere (#6327).
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -163,6 +165,12 @@ def _rows(project: Path) -> list[dict]:
     return list(lock.get("dependencies") or [])
 
 
+def _deployed_bytes(project: Path, names) -> dict[str, bytes | None]:
+    """Each package's deployed skill bytes, None when it is not deployed."""
+    files = {name: project / ".claude" / "skills" / f"{name}-skill" / "SKILL.md" for name in names}
+    return {name: path.read_bytes() if path.is_file() else None for name, path in files.items()}
+
+
 _GRAPH_FIELDS = (
     "depth",
     "is_dev",
@@ -175,9 +183,13 @@ _GRAPH_FIELDS = (
 
 def _graph_rows(project: Path) -> dict[str, dict]:
     """Each package's lock graph metadata by name, the part prune repairs (#5126)."""
+    return _graph_rows_of(load_yaml(project / "apm.lock.yaml"))
+
+
+def _graph_rows_of(lock: dict | None) -> dict[str, dict]:
     return {
         row.get("name"): {"repo_url": row["repo_url"], **{f: row.get(f) for f in _GRAPH_FIELDS}}
-        for row in _rows(project)
+        for row in (lock or {}).get("dependencies") or []
     }
 
 
@@ -249,11 +261,16 @@ class _Exempt:
     # Of those, the survivors whose recorded parent prune kept: install
     # re-records their identity (and that of rows recorded under them) on the
     # next resolve, outside the #5435 trigger (record v4). Only their identity
-    # and parent fields are skipped.
+    # and parent fields are skipped. A promoted one also draws under it the rows
+    # it is now the nearest parent of; only their parent fields move (#6327).
     parent_kept: frozenset[str] = frozenset()
     # Rows whose own recorded parent prune removed: inside the trigger, never masked.
     parent_lost: frozenset[str] = frozenset()
     unchanged: bool = False  # prune left the lockfile bytes as they were
+    # Survivors the edited apm.yml declares directly, and what each surviving
+    # manifest declares: the generator's record, for the #6327 drawn rows.
+    promoted: frozenset[str] = frozenset()
+    declares: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _identity(rows: dict, name: str) -> tuple:
@@ -304,6 +321,101 @@ def _rekey_verdict(seed: int, settled: dict, after: dict, names: set[str]) -> st
     return f"seed {seed}: install re-keyed {moved}" if moved else "converged"
 
 
+# The fields install moves on a row it draws under a promoted survivor (#6327).
+_DRAWN_FIELDS = ("depth", "resolved_by", "declaring_parent")
+
+
+def _drawn_under_promoted(
+    lock_before: dict, lock_after: dict, exempt: _Exempt, *, deployed=({}, {}), edited=None
+) -> tuple[frozenset[str], str | None]:
+    """``(rows drawn, broken promise or None)`` for promoted parent-kept survivors (#6327).
+
+    Prune keeps the row of a survivor whose recorded parent it keeps, and the
+    next resolve re-records it (#5435 record v4). When apm.yml promoted it,
+    that resolve also records under it the rows it is now the nearest parent
+    of. Such a row sits one level below a parent that declares it and names
+    that parent; it may only get shallower and change no other lock field or
+    deployed byte, and no row may come or go.
+    """
+    settled, after = _graph_rows_of(lock_before), _graph_rows_of(lock_after)
+    promoted = frozenset(
+        name
+        for name in exempt.parent_kept & exempt.promoted
+        if (settled.get(name) or {}).get("resolved_by") is not None
+        and name in after
+        and after[name].get("resolved_by") is None
+    )
+    already = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
+    drawn = frozenset(
+        _recorded_under(after, _Exempt(promoted, frozenset(), frozenset()))
+        - already
+        - exempt.parent_lost
+    )
+    if not drawn:
+        return drawn, None
+    if set(settled) != set(after):
+        return drawn, f"install added or removed {sorted(set(settled) ^ set(after))}"
+    full = [
+        {row.get("name"): row for row in lock["dependencies"]} for lock in (lock_before, lock_after)
+    ]
+    for name in sorted(drawn):
+        broken = _drawn_row_broken(name, settled, after, exempt.declares) or _drawn_row_moved(
+            name, full, deployed, edited
+        )
+        if broken:
+            return drawn, broken
+    return drawn, None
+
+
+def _row_key(row: dict) -> str:
+    """A local row's unique key, the one children name in ``declaring_parent``."""
+    anchored = row.get("anchored_local_path")
+    return f"local:{anchored}" if anchored else row.get("local_path")
+
+
+def _drawn_row_broken(name: str, settled: dict, after: dict, declares) -> str | None:
+    """Why *name*'s new parent record is not the edge a resolve records, or None.
+
+    The parent must be the resolver's winner among every surviving declaring
+    parent: the nearest, ties to the lowest key (apm_resolver._select_nearest_parent).
+    """
+    row = after[name]
+    by_url = {other["repo_url"]: key for key, other in after.items()}
+    parent = by_url.get(row.get("resolved_by"))
+    declaring = [key for key in after if name in declares.get(key, ())]
+    if parent not in declaring:
+        return f"install recorded {name} under {row.get('resolved_by')}, which does not declare it"
+    nearest = min(after[key].get("depth") or 1 for key in declaring)
+    winner = min(
+        (key for key in declaring if (after[key].get("depth") or 1) == nearest),
+        key=lambda key: _row_key(after[key]),
+    )
+    if parent != winner:
+        return (
+            f"install recorded {name} under {parent}, but the nearest lowest-key parent is {winner}"
+        )
+    depth = row.get("depth") or 1
+    if depth != (after[parent].get("depth") or 1) + 1:
+        return f"install recorded {name} at depth {depth}, not one below {parent}"
+    if depth > (settled[name].get("depth") or 1):
+        return f"install recorded {name} deeper under {parent}"
+    if row.get("declaring_parent") != _row_key(after[parent]):
+        return (
+            f"install named {row.get('declaring_parent')} as {name}'s parent, "
+            f"not {_row_key(after[parent])}"
+        )
+    return None
+
+
+def _drawn_row_moved(name: str, full: list[dict], deployed, edited) -> str | None:
+    """Which lock field or deployed byte of *name* moved beyond its parent, or None."""
+    skip = (*_DRAWN_FIELDS, "content_hash") if name == edited else _DRAWN_FIELDS
+    before_row, after_row = (_masked(rows[name], skip) for rows in full)
+    if before_row != after_row or deployed[0].get(name) != deployed[1].get(name):
+        return f"install changed {name} beyond its parent: {before_row} -> {after_row}"
+    return None
+
+
 def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tally: dict) -> str:
     """A fresh resolve of the pruned project records the same graph (#5126).
 
@@ -320,6 +432,7 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
         # install's, not prune's to repair (#5126 repairs after a removal).
         return "unchanged"
     tally["rows"] = tally.get("rows", 0) + len(settled)
+    deployed_before = _deployed_bytes(project, settled)
     clear_apm_yml_cache()
     resolved = _run(project, "install", "--no-frozen")
     after = _graph_rows(project)
@@ -342,8 +455,19 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
-    under_kept = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
+    kept_rows = _Exempt(exempt.parent_kept, frozenset(), frozenset())
+    under_kept = _recorded_under(settled, kept_rows)
+    drawn, broken = _drawn_under_promoted(
+        tally["lock_before"],
+        tally["lock_after"],
+        exempt,
+        deployed=(deployed_before, _deployed_bytes(project, after)),
+        edited=tally.get("edited"),
+    )
+    if broken:
+        return f"seed {seed}: {broken}"
     masked = {name: _IDENTITY_FIELDS for name in under_kept - exempt.parent_lost}
+    masked.update({name: _DRAWN_FIELDS for name in drawn & names})
     # A row whose own parent prune removed is re-parented under a survivor install
     # re-records: only that parent's spelling of it moves (declaring_parent).
     masked.update({name: ("declaring_parent",) for name in follows_kept})
@@ -444,6 +568,8 @@ def _check_seed(
         rekeyed=rekeyed_rows,
         parent_kept=parent_kept,
         parent_lost=parent_lost,
+        promoted=frozenset({promoted} if promoted else ()),
+        declares={name: frozenset(child for child, _ in graph.edges[name]) for name in graph.names},
         beneath=frozenset(beneath - rows),
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )

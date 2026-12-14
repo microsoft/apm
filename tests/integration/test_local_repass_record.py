@@ -692,3 +692,26 @@ def test_a_dangling_link_at_the_records_directory_makes_no_record_and_the_instal
     assert second.returncode == 0, second.stderr[-1500:]
     assert any(t.startswith("no record") for t in _trace(second)), _trace(second)
     assert records.is_symlink() and not (tmp_path / "nowhere").exists()
+
+
+def test_a_file_at_the_listing_probe_path_still_records_and_hits(tmp_path) -> None:
+    """N1 (TA-NO-ISDIR): a regular file at records/.listing-probe only costs the device
+    proof: the re-pass still records (on the conservative grain) and the next run hits."""
+    world = _World(tmp_path / "w")
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    records = world.isolated.config_root / "verdicts"
+    records.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (records / ".listing-probe").write_bytes(b"not a directory")
+    import time
+
+    time.sleep(2.5)  # past the 2 s grain an unproven device keeps
+
+    second = world.install()
+
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert any(t.startswith("recorded") for t in _trace(second)), _trace(second)
+    third = world.install()
+    assert third.returncode == 0, third.stderr[-1500:]
+    assert "hit" in _trace(third), _trace(third)
+    assert (records / ".listing-probe").read_bytes() == b"not a directory"
