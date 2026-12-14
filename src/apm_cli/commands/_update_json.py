@@ -31,11 +31,13 @@ def _refuse(code: str, message: str) -> None:
     sys.exit(1)
 
 
-def _resolve_scope(global_: bool, check_only: bool):
-    """``(scope, project_root)``, or a refusal document and exit 1."""
-    from apm_cli.core.scope import InstallScope, get_manifest_path
+def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | None):
+    """``(scope, project_root)``, or a refusal document and exit 1.
 
-    from ._helpers import discover_project_manifest
+    *project_manifest* is what ``apm update`` already discovered (None when
+    there is no project, or when the only manifest is at or above $HOME).
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path
 
     if global_:
         manifest_path = get_manifest_path(InstallScope.USER)
@@ -48,14 +50,13 @@ def _resolve_scope(global_: bool, check_only: bool):
             "--check forwards to 'apm self-update --check', which JSON output does not do. "
             "Use 'apm update --dry-run --format json' to preview dependency changes.",
         )
-    manifest_path, _refused = discover_project_manifest()
-    if manifest_path is None:
+    if project_manifest is None:
         _refuse(
             PROJECT_SCOPE_REQUIRED,
             "No project apm.yml found. JSON output updates dependencies only and never "
             "forwards to 'apm self-update'; run it inside a project or pass --global.",
         )
-    return InstallScope.PROJECT, manifest_path.parent
+    return InstallScope.PROJECT, project_manifest.parent
 
 
 def _read_lock_rows(project_root: Path) -> dict | None:
@@ -70,39 +71,24 @@ def _read_lock_rows(project_root: Path) -> dict | None:
 def run_update_json(
     *,
     run: Callable[..., None],
-    packages: tuple[str, ...],
-    assume_yes: bool,
-    dry_run: bool,
-    verbose: bool,
+    project_manifest: Path | None,
     global_: bool,
-    force: bool,
-    parallel_downloads: int,
     check_only: bool,
-    target,
-    legacy_skill_paths: bool,
-    trust_transitive_mcp: bool,
+    options: dict,
 ) -> None:
-    """Run the update flow once and emit its JSON report; exit as text mode would."""
-    scope, project_root = _resolve_scope(global_, check_only)
+    """Run the update flow once and emit its JSON report; exit as text mode would.
+
+    *options* are the keyword arguments of the text flow (``_run_dep_update``)
+    other than scope and project root, passed through unchanged.
+    """
+    scope, project_root = _resolve_scope(global_, check_only, project_manifest)
     observer = UpdateObserver(lock_before=_read_lock_rows(project_root) or {})
     token = observe(observer)
     exit_code = 0
     try:
         with reserved_stdout():
             try:
-                run(
-                    assume_yes=assume_yes,
-                    dry_run=dry_run,
-                    verbose=verbose,
-                    project_root=project_root,
-                    target=target,
-                    scope=scope,
-                    packages=packages,
-                    force=force,
-                    parallel_downloads=parallel_downloads,
-                    legacy_skill_paths=legacy_skill_paths,
-                    trust_transitive_mcp=trust_transitive_mcp,
-                )
+                run(project_root=project_root, scope=scope, **options)
             except SystemExit as exc:
                 exit_code = exc.code if isinstance(exc.code, int) else 1
     finally:
@@ -110,9 +96,9 @@ def run_update_json(
     doc, exit_code = build_update_report(
         observer,
         scope="user" if global_ else "project",
-        selected=packages,
-        dry_run=dry_run,
-        assume_yes=assume_yes,
+        selected=tuple(options.get("packages", ())),
+        dry_run=bool(options.get("dry_run")),
+        assume_yes=bool(options.get("assume_yes")),
         exit_code=exit_code,
         lock_after=_read_lock_rows(project_root),
     )

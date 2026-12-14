@@ -901,22 +901,26 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    manifest_path, refused = (None, None) if global_ else discover_project_manifest()
     if ctx.meta.get(_FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json
 
         run_update_json(
             run=_run_dep_update,
-            packages=packages,
-            assume_yes=assume_yes,
-            dry_run=dry_run,
-            verbose=verbose,
+            project_manifest=manifest_path,
             global_=global_,
-            force=force,
-            parallel_downloads=parallel_downloads,
             check_only=check_only,
-            target=target,
-            legacy_skill_paths=legacy_skill_paths or should_use_legacy_skill_paths(),
-            trust_transitive_mcp=trust_transitive_mcp,
+            options={
+                "packages": packages,
+                "assume_yes": assume_yes,
+                "dry_run": dry_run,
+                "verbose": verbose,
+                "force": force,
+                "parallel_downloads": parallel_downloads,
+                "target": target,
+                "legacy_skill_paths": legacy_skill_paths or should_use_legacy_skill_paths(),
+                "trust_transitive_mcp": trust_transitive_mcp,
+            },
         )
         return
     if global_:
@@ -937,7 +941,6 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path, refused = discover_project_manifest()
         if manifest_path is None and refused is not None:
             # A stray manifest at or above $HOME is not a project (#5448): no
             # self-update forward either.

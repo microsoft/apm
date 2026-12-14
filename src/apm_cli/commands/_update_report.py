@@ -57,12 +57,11 @@ def release(token) -> None:
 
 
 def lock_rows(lockfile) -> dict | None:
-    """``{lock key: (ref, commit)}`` for every package row, or None when unreadable."""
+    """``{lock key: resolved commit}`` for every package row, or None when unreadable."""
     if lockfile is None:
         return None
     return {
-        dep.get_unique_key(): (dep.resolved_ref, dep.resolved_commit)
-        for dep in lockfile.get_package_dependencies()
+        dep.get_unique_key(): dep.resolved_commit for dep in lockfile.get_package_dependencies()
     }
 
 
@@ -83,10 +82,9 @@ def _observed(action: str, key: str, new_commit: str | None, before: dict, after
         if key not in after:
             return APPLIED
         return NOT_APPLIED if after.get(key) == before.get(key) else UNKNOWN
-    row = after.get(key)
-    if row is not None and new_commit and row[1] == new_commit:
+    if key in after and new_commit and after[key] == new_commit:
         return APPLIED
-    if row == before.get(key):
+    if after.get(key) == before.get(key):
         return NOT_APPLIED
     return UNKNOWN
 

@@ -31,7 +31,7 @@ def _plan() -> UpdatePlan:
 
 
 def _build(after, *, exit_code=0, dry_run=False, proceeded=True):
-    before = {"acme/one": ("main", A), "acme/two": ("main", C), "acme/gone": ("v1", A)}
+    before = {"acme/one": A, "acme/two": C, "acme/gone": A}
     observer = UpdateObserver(state=_State(_plan(), proceeded=proceeded), lock_before=before)
     return build_update_report(
         observer,
@@ -45,7 +45,7 @@ def _build(after, *, exit_code=0, dry_run=False, proceeded=True):
 
 
 def test_partial_failure_reports_each_observed_outcome_and_keeps_exit() -> None:
-    after = {"acme/one": ("main", B), "acme/two": ("main", C), "acme/gone": ("v1", A)}
+    after = {"acme/one": B, "acme/two": C, "acme/gone": A}
     doc, code = _build(after, exit_code=1)
     data = doc["data"]
     assert code == 1 and doc["ok"] is False and data["outcome"] == "failed"
@@ -66,7 +66,7 @@ def test_unreadable_lock_after_apply_is_unknown_not_success() -> None:
 
 
 def test_removal_applies_when_the_row_is_gone() -> None:
-    doc, _ = _build({"acme/one": ("main", B), "acme/two": ("main", D)})
+    doc, _ = _build({"acme/one": B, "acme/two": D})
     assert doc["data"]["outcome"] == "applied"
     assert doc["data"]["observed"]["applied"] == 3
 
