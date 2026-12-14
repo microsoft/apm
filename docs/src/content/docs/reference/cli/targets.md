@@ -60,7 +60,10 @@ default table.
 
 An enabled experimental target declared in `apm.yml` (see
 [`apm experimental`](../experimental/)) is listed as active, with its source,
-in every view. A disabled one is not a valid target.
+in every view. A disabled one is not a valid target. A target that writes to
+native storage shows where it writes: `copilot-app` its `~/.copilot/` store
+(`data.db`) and `copilot-cowork` its Cowork skills folder, or `n/a` when that
+store is not on this machine.
 
 ## Examples
 

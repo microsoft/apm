@@ -11,6 +11,7 @@
   "regression_tests": [
     "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_an_enabled_experimental_target_declared_in_apm_yml_is_listed_active",
     "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_a_disabled_experimental_target_is_never_listed_active",
-    "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_an_explicit_only_target_declared_in_apm_yml_keeps_todays_visibility"
+    "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_an_explicit_only_target_declared_in_apm_yml_keeps_todays_visibility",
+    "tests/integration/test_targets_native_storage.py::TestTargetsNativeStorageDestination::test_the_row_names_the_real_destination"
   ]
 }
