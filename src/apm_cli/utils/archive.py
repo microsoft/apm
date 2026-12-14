@@ -676,6 +676,11 @@ def _archive_get(url: str, **kwargs: object):
     return response
 
 
+def _remove_archive_staging(staging_root: Path) -> None:
+    """Remove a download's '.apm-archive-staging-' directory, a volatile name never held."""
+    shutil.rmtree(staging_root, ignore_errors=True)
+
+
 def download_and_extract_archive(
     url: str, dest_dir: str, *, headers: dict[str, str] | None = None
 ) -> list[str]:
@@ -714,4 +719,4 @@ def download_and_extract_archive(
             close = getattr(response, "close", None)
             if callable(close):
                 close()
-        shutil.rmtree(staging_root, ignore_errors=True)
+        _remove_archive_staging(staging_root)

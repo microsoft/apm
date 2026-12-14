@@ -104,8 +104,8 @@ _ALLOWLIST: dict[tuple[str, str], str] = {
     ("src/apm_cli/install/resolution_staging.py", "_publish_no_clobber"): (
         "publish_replacement releases the destination first; the source is a staging path"
     ),
-    ("src/apm_cli/utils/archive.py", "download_and_extract_archive"): (
-        "removes its '.apm-archive-staging-' download directory, a volatile name never held"
+    ("src/apm_cli/utils/archive.py", "_remove_archive_staging"): (
+        "removes a download's '.apm-archive-staging-' directory, a volatile name never held"
     ),
     ("src/apm_cli/utils/file_ops.py", "_remove_link"): (
         "removes a symlink or junction itself; a hold never covers a reparse point"
