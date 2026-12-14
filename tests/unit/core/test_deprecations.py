@@ -43,6 +43,9 @@ def test_removal_horizon_matches_what_the_warning_announces(entry) -> None:
     announced = {match.group(1) for match in _ANNOUNCED_VERSION.finditer(entry.template)}
 
     assert announced == ({entry.removal} if entry.removal else set())
+    if entry.removal_floor:
+        horizon = f"v{entry.removal} or later (not before {entry.removal_floor})"
+        assert horizon in entry.template
 
 
 @pytest.mark.parametrize("entry", _CATALOG, ids=lambda entry: entry.key)

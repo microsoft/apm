@@ -81,7 +81,8 @@ SCENARIOS: dict[str, Scenario] = {
         ("compile", "--dry-run"),
         "stderr",
         "[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in "
-        "v0.43.0 in favor of 'targets:'. Replace 'target: claude' with "
+        "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. "
+        "Replace 'target: claude' with "
         "'targets: [claude]'.",
     ),
     "manifest-compilation-target": Scenario(

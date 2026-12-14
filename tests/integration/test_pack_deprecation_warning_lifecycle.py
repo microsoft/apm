@@ -18,7 +18,7 @@ pytestmark = pytest.mark.e2e
 
 _TARGET_KEY = (
     "apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 "
-    "in favor of 'targets:'. Replace 'target: claude,codex' with "
+    "or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,codex' with "
     "'targets: [claude, codex]'."
 )
 _VSCODE_ALIAS = (
