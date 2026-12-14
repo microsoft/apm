@@ -1839,7 +1839,7 @@ def test_trust_and_integrity_owners_reject_bypasses(
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
+            "        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
             "",
             id="omitted-first-party-map",
         ),

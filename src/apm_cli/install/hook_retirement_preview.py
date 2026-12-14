@@ -43,7 +43,7 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
     lockfile = getattr(ctx, "existing_lockfile", None)
     if lockfile is None:
         return HookRetirementPreview()
-    candidates: list[tuple[str, Any, Path]] = []
+    candidates: list[tuple[str, Any, Path, Any]] = []
     unseen: list[tuple[str, Any, str]] = []
     not_previewed: list[tuple[str, str]] = []
     for dep in ctx.deps_to_install:
@@ -53,13 +53,13 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
             continue
         source = _on_disk_source(ctx, dep, locked)
         if isinstance(source, Path):
-            candidates.append((key, dep, source))
+            candidates.append((key, dep, source, locked))
         elif _deploys_hooks(locked):
             not_previewed.append((key, source))
         else:
             unseen.append((key, dep, source))
     if getattr(ctx, "root_has_local_primitives", False):
-        candidates.append((LOCAL, None, Path(ctx.source_root or ctx.project_root)))
+        candidates.append((LOCAL, None, Path(ctx.source_root or ctx.project_root), None))
     retired: list[tuple[str, RetiredEntries]] = []
     if candidates or unseen:
         with write_seam.previewing():
@@ -67,7 +67,7 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
             not_previewed.extend(
                 (key, reason) for key, dep, reason in unseen if _owns_merged_entries(ctx, dep)
             )
-            for key, dep, source in candidates:
+            for key, dep, source, locked in candidates:
                 # UnseamedPreviewWriteError is a BaseException: it still aborts the run.
                 try:
                     if not ctx.targets:
@@ -76,7 +76,7 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
                     entries = _preview_package(ctx, key, dep, source)
                 except (Exception, SystemExit):
                     entries = None
-                if entries is None:
+                if entries is None and _had_hooks(ctx, dep, locked):
                     not_previewed.append((key, UNREADABLE))
                 elif entries:
                     retired.append((key, entries))
@@ -119,6 +119,13 @@ def _owns_merged_entries(ctx: Any, dep: Any) -> bool:
     except (Exception, SystemExit):
         return True  # unknown ownership is named, never omitted
     return bool(stats.get("retired_entries"))
+
+
+def _had_hooks(ctx: Any, dep: Any, locked: Any) -> bool:
+    """Whether a package the preview cannot read had hooks: named, else it says nothing."""
+    if dep is None or _deploys_hooks(locked):
+        return True
+    return _owns_merged_entries(ctx, dep)
 
 
 def _deploys_hooks(locked: Any) -> bool:
@@ -183,7 +190,8 @@ def _preview_package(ctx: Any, key: str, dep: Any, source: Path) -> RetiredEntri
         from apm_cli.models.apm_package import PackageInfo
         from apm_cli.models.validation import validate_apm_package
 
-        validation = validate_apm_package(source)
+        # Read-only: a source the install normalizes (a plugin) is refused, never written.
+        validation = validate_apm_package(source, read_only=True)
         if not validation.is_valid or validation.package is None:
             return None
         package_info = PackageInfo(

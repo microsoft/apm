@@ -193,7 +193,7 @@ def _assert_preview_matches_real_run(world: ReplayWorld) -> list[str]:
     assert preview.returncode == 0, output
     assert _snapshot(*_roots(world)) == before
     assert output.isascii(), output
-    assert "not previewed" not in output, output
+    assert "Hook retirements for" not in output, output
     listed = _previewed(preview.stdout)
     real = world.apm("install")
     assert _retired_block(real.stdout) == listed, (preview.stdout, real.stdout)
@@ -286,7 +286,7 @@ def test_dry_run_does_not_preview_a_cached_package_that_fails_its_lock_hash(
     assert "p-PreToolUse" in str(_matchers(world))
 
 
-@pytest.mark.parametrize("fault", ["source-refused", "integration-raises", "source-missing"])
+@pytest.mark.parametrize("fault", ["source-refused", "source-missing"])
 def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
     tmp_path: Path, apm_binary_path: Path, fault: str
 ) -> None:
@@ -299,9 +299,9 @@ def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
     _manifest(world, deps, deps)
     world.apm("install")
     if fault == "source-refused":
-        (p / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
-    elif fault == "integration-raises":
-        (p / ".apm" / "hooks" / "p.json").write_text("{not json", encoding="utf-8")
+        # apm.yml still resolves; the package check refuses a .apm that is a file.
+        shutil.rmtree(p / ".apm")
+        (p / ".apm").write_text("not a directory\n", encoding="utf-8")
     else:
         shutil.rmtree(p)
     before = _snapshot(*_roots(world))
@@ -316,6 +316,20 @@ def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
     assert len(named) == 1, output
     assert "not previewed" in named[0] and "vendor/p" in named[0], named
     assert "apm install" in named[0], named
+
+
+def test_dry_run_lists_what_an_unparseable_hook_file_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A hook file that no longer parses ships no hooks to either run, alike (Gate F)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", ("PreToolUse", "PostToolUse"))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    (p / ".apm" / "hooks" / "p.json").write_text("{not json", encoding="utf-8")
+
+    _assert_preview_matches_real_run(world)
 
 
 def test_dry_run_names_a_changed_remote_package_whose_hooks_deploy_no_file(
