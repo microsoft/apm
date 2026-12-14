@@ -133,6 +133,9 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 | `--format`, `-f text\|json\|sarif\|markdown` | `text` | Output format. `sarif` targets GitHub Code Scanning. `markdown` is for GitHub step summaries and is not allowed with `--ci`. |
 | `--output`, `-o PATH` | stdout | Write the report to a file. Format is auto-detected from extension (`.sarif`, `.sarif.json`, `.json`, `.md`) when `--format` is omitted. |
 
+Every JSON document, in default and `--ci` mode and for an unexpected error,
+carries a top-level `schema_version` (`1`); the scan report keeps its
+`"version": "1"` field.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
