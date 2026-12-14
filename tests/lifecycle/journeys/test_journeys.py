@@ -685,6 +685,8 @@ class JourneyRun:
         for law in sorted(oracles):
             if law in failed or law in cell_laws or facts.last is None:
                 continue  # a command-less (manual) step has no CLI result to credit
+            if law in _UNKILLABLE_IN_JOURNEYS:
+                continue
             if law in ORACLE_LAWS:
                 # check_cross_cutting checked this invariant around every apm command.
                 credits.append((law, Evidence(exit=facts.last.returncode), facts.last, facts))
@@ -1640,13 +1642,17 @@ def _declared(path: str, step: dict) -> bool:
 
 # Index oracles the runner never credits: O10 runs only in the live node.
 _NEVER_CREDITED = frozenset({"O10"})
+# Oracles a journey step checks but cannot turn red, so it earns no credit (#5511):
+# journey observations carry no deployed surfaces, so I4 sees nothing to widen.
+# The seeded #5453 fault survives (tests/lifecycle/journeys/controls.py).
+_UNKILLABLE_IN_JOURNEYS = frozenset({"I4"})
 _ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED or not step.get("run"):
+    if law in _NEVER_CREDITED | _UNKILLABLE_IN_JOURNEYS or not step.get("run"):
         return False
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:

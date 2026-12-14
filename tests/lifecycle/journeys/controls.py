@@ -27,7 +27,7 @@ SEED_CORPUS = ("#5448", "#5451", "#5453", "#5474", "#5482", "#5484", "#5485", "#
 # Seed bugs whose symptom no journey step shows, each with the node that kills it.
 GUARDED_SEEDS = {
     # The fast path not serving a no-op install: the receipt's ``served`` dimension.
-    "#5451": "tests/lifecycle/journeys/test_negative_controls.py"
+    "#5451": "tests/quality/test_promise_obligations.py"
     "::test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary",
     # Leaked git-credential helpers: the session guard and its own control.
     "#5474": "tests/integration/test_credential_helper_isolation.py",
@@ -53,6 +53,7 @@ class Scenario:
 
     step: Mapping[str, object]
     outputs: tuple[Scripted, ...]
+    # Project-relative paths, or HOME-relative under ``~/``.
     writes: Mapping[str, str] = field(default_factory=dict)
     # Project files before the step; None removes one the world starts with.
     seed_files: Mapping[str, str | None] = field(default_factory=dict)
@@ -69,6 +70,9 @@ class Control:
     fault: str
     clean: Scenario
     faulted: Scenario
+    # A known survivor: why the oracle cannot kill this fault yet. It is reported,
+    # never counted as killed, and fails the gate once the oracle starts killing it.
+    survivor: str = ""
 
 
 _HELP = Scripted(0, "Commands:\n  install   Install packages\n  lab   Try things (experimental)\n")
@@ -117,9 +121,16 @@ def _golden(journey: str, n: int, edit: tuple[str, str] | None = None) -> Scenar
     return Scenario(_step(n, tuple(run)), tuple(outputs), journey={"id": journey, "golden": True})
 
 
-def _control(oracle: str, seed: str, fault: str, clean: Scenario, **faulted: object) -> Control:
-    return Control(f"{oracle}:{seed}", oracle, seed, fault, clean, replace(clean, **faulted))
+def _control(
+    oracle: str, seed: str, fault: str, clean: Scenario, survivor: str = "", **faulted: object
+) -> Control:
+    faulted_scenario = replace(clean, **faulted)
+    return Control(f"{oracle}:{seed}", oracle, seed, fault, clean, faulted_scenario, survivor)
 
+
+_AUDIT = "apm audit --ci"
+_AUDIT_RED = "[x] lockfile-exists: apm.lock.yaml is missing. Run 'apm install' to create it.\n"
+_AUDIT_GREEN = "[+] All 6 checks passed.\n"
 
 _UNMANAGED_DENY = (
     "[x] Policy refuses 1 unmanaged file: .kiro/settings/mcp.json\n"
@@ -268,6 +279,40 @@ CONTROLS: tuple[Control, ...] = (
             "apm deps list": (Scripted(0, "No dependencies.\n"),),
             _FROZEN: (Scripted(1, "", _OUT_OF_SYNC),),
         },
+    ),
+    # #5487: a killed install left apm.yml without its lock row; audit --ci sees it,
+    # install --frozen (paired in the same state) must refuse too.
+    _control(
+        "I3",
+        "#5487",
+        "install --frozen succeeds where audit --ci fails",
+        Scenario(
+            _step(run=(_AUDIT,), exit=1),
+            (),
+            replies={
+                _AUDIT: (Scripted(1, _AUDIT_RED),),
+                _FROZEN: (Scripted(1, "", _OUT_OF_SYNC + "Run 'apm install' to repair it.\n"),),
+            },
+        ),
+        replies={_AUDIT: (Scripted(1, _AUDIT_RED),), _FROZEN: (Scripted(0, _INSTALLED),)},
+    ),
+    # #5448: a project-scope install writes into HOME (it adopted ~/apm.yml).
+    _control(
+        "I5",
+        "#5448",
+        "a project-scope install edits ~/apm.yml",
+        Scenario(_step(), (), replies={_INSTALL: (Scripted(0, _INSTALLED),)}),
+        writes={"~/apm.yml": "name: home\n"},
+    ),
+    # #5453: a deny policy admits an install, so a surface the gate forbids stays deployed.
+    _control(
+        "I4",
+        "#5453",
+        "a surface the gate does not allow stays deployed after the install",
+        Scenario(_step(), (), replies={_INSTALL: (Scripted(0, _INSTALLED),)}),
+        writes={".kiro/settings/mcp.json": '{"mcpServers": {"x": {}}}\n'},
+        # QL ruling on #5511: journeys stop crediting I4 until #6372 observes it.
+        survivor="journey observation carries no deployed surfaces (#6372)",
     ),
     # #5448 / #5497: a project install under HOME adopts ~/apm.yml and writes there.
     _control(

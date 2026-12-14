@@ -22,7 +22,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import oracles
 from tests.lifecycle.journeys import controls
+from tests.lifecycle.journeys import test_journeys as runner
 from tests.lifecycle.journeys.test_journeys import (
     REPO,
     JourneyRun,
@@ -47,16 +49,23 @@ _STEP_CHECKS = frozenset({"KEY", "FORBID"})
 
 
 class _ScriptedRun(JourneyRun):
-    """A journey run whose commands answer from the control's script, never from APM."""
+    """A journey run whose commands answer from the control's script, never from APM.
+
+    The first command of the step lands the scenario's writes, as APM would.
+    """
 
     replies: dict[str, list[controls.Scripted]]
+    pending_writes: dict[str, str]
 
     def _execute(self, line: str, world=None, scope: str = "project") -> _Command:
         del scope
         world = world or self.world
         queue = self.replies.get(line)
         assert queue, f"the control ran an unscripted command {line!r}"
-        return _command(line, queue.pop(0), world.project, self._normalize)
+        command = _command(line, queue.pop(0), world.project, self._normalize)
+        _write(world, self.pending_writes)
+        self.pending_writes = {}
+        return command
 
 
 class _Egress:
@@ -74,34 +83,64 @@ def _command(line: str, scripted: controls.Scripted, cwd: Path, normalize) -> _C
     return _Command(line, result, normalize(scripted.stdout), normalize(scripted.stderr))
 
 
-def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
-    """The *oracle* violations of *scenario* replayed as one journey step in *world*."""
-    for relative, text in scenario.seed_files.items():
-        path = world.project / relative
+def _write(world, files: Mapping[str, str | None]) -> None:
+    """Write (or, for None, remove) *files*: project-relative, or HOME-relative under ``~/``."""
+    for relative, text in files.items():
+        path = world.home / relative[2:] if relative.startswith("~/") else world.project / relative
         if text is None:
             path.unlink(missing_ok=True)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+
+
+def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
+    """The *oracle* violations of *scenario* replayed as one journey step in *world*."""
+    _write(world, scenario.seed_files)
+    if oracle in oracles.ORACLE_LAWS:
+        return _invariant_violations(world, scenario, oracle)
     if scenario.egress:
         world = replace(world, services=_Egress(scenario.egress))
     step = json.loads(json.dumps(scenario.step))
     journey = {"id": "NC", "steps": [step], **scenario.journey}
     run = _ScriptedRun(world, journey, {}, None)
     run.replies = {line: list(answers) for line, answers in scenario.replies.items()}
+    run.pending_writes = {}
     before = run._roots()
     commands = [
         _command(line, scripted, world.project, run._normalize)
         for line, scripted in zip(step["run"], scenario.outputs, strict=True)
     ]
-    for relative, text in scenario.writes.items():
-        path = world.project / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+    _write(world, scenario.writes)
     facts = _StepFacts(
         step, commands, list(zip(commands, _exits(step), strict=True)), before, run._roots()
     )
     return [message for law, message in run._step_oracles(facts, {oracle}) if law == oracle]
+
+
+def _invariant_violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
+    """An I-law through the runner's own ``_checked`` (its Operation and Observations).
+
+    The capture stands in for ``check_cross_cutting`` so a control never writes a receipt.
+    """
+    step = json.loads(json.dumps(scenario.step))
+    run = _ScriptedRun(world, {"id": "NC", "steps": [step], **scenario.journey}, {}, None)
+    run.replies = {line: list(answers) for line, answers in scenario.replies.items()}
+    run.pending_writes = dict(scenario.writes)
+    found: list[str] = []
+
+    def capture(before, after, result, model, op) -> None:
+        found.extend(
+            v.message for v in oracles._CHECKS[oracle](before, after, result, model, op) or ()
+        )
+
+    original = runner.check_cross_cutting
+    runner.check_cross_cutting = capture
+    try:
+        run.run_step(step, {oracle})
+    finally:
+        runner.check_cross_cutting = original
+    return found
 
 
 def expected_oracles() -> frozenset[str]:
@@ -111,33 +150,52 @@ def expected_oracles() -> frozenset[str]:
 
 
 def adequacy(outcomes: Mapping[str, str]) -> dict[str, dict[str, object]]:
-    """Per oracle: registered controls, killed controls and the adequacy rate."""
+    """Per oracle: registered controls, killed controls, survivors and the adequacy rate.
+
+    A known survivor (``Control.survivor``) is reported apart and never counted as
+    killed; one the oracle now kills is a survivor of the record (remove it).
+    """
     report: dict[str, dict[str, object]] = {}
     for control in controls.CONTROLS:
-        row = report.setdefault(control.oracle, {"controls": 0, "killed": 0, "survivors": []})
+        row = report.setdefault(
+            control.oracle,
+            {"controls": 0, "killed": 0, "survivors": [], "known_survivors": []},
+        )
         row["controls"] += 1
-        if outcomes.get(control.id) == "killed":
+        outcome = outcomes.get(control.id, "not run")
+        if outcome == "killed" and control.survivor:
+            row["survivors"].append(f"{control.id}: now killed; remove its survivor record")
+        elif outcome == "killed":
             row["killed"] += 1
+        elif control.survivor and outcome.startswith("survived"):
+            row["known_survivors"].append(f"{control.id}: {control.survivor}")
         else:
-            row["survivors"].append(f"{control.id}: {outcomes.get(control.id, 'not run')}")
+            row["survivors"].append(f"{control.id}: {outcome}")
     for row in report.values():
         row["rate"] = round(row["killed"] / row["controls"], 4)
     return dict(sorted(report.items()))
 
 
-def test_every_journey_oracle_and_escaped_bug_has_a_control() -> None:
-    """Fail closed: an expected oracle or a seed bug with no registered control is red."""
-    covered = {control.oracle for control in controls.CONTROLS}
-    seeds = {control.seed for control in controls.CONTROLS}
+def coverage_gaps() -> list[str]:
+    """Fail closed: expected oracles and seed bugs no registered control covers."""
+    covered = {control.oracle for control in controls.CONTROLS if not control.survivor}
+    seeds = {control.seed for control in controls.CONTROLS} | set(controls.GUARDED_SEEDS)
     ids = [control.id for control in controls.CONTROLS]
-    assert sorted(expected_oracles() - covered) == []
-    assert sorted(set(controls.SEED_CORPUS) - seeds - set(controls.GUARDED_SEEDS)) == []
-    assert len(ids) == len(set(ids)), "control ids are unique"
-    for seed, node in controls.GUARDED_SEEDS.items():
-        assert (REPO / node.split("::", 1)[0]).is_file(), f"{seed}: guard {node} is missing"
+    gaps = [f"oracle {law} has no control" for law in sorted(expected_oracles() - covered)]
+    gaps += [f"seed {seed} has no control" for seed in sorted(set(controls.SEED_CORPUS) - seeds)]
+    gaps += [
+        f"control id {i} is registered twice" for i in sorted({i for i in ids if ids.count(i) > 1})
+    ]
+    gaps += [
+        f"seed {seed}: guard {node} is missing"
+        for seed, node in controls.GUARDED_SEEDS.items()
+        if not (REPO / node.split("::", 1)[0]).is_file()
+    ]
+    return gaps
 
 
-def test_every_negative_control_turns_its_oracle_red(lifecycle_world, capsys) -> None:
+def test_every_journey_oracle_kills_its_seeded_faults(lifecycle_world, capsys) -> None:
+    """The adequacy gate: every expected oracle and seed bug is covered, no control survives."""
     outcomes: dict[str, str] = {}
     base = lifecycle_world.root.parent
     for index, control in enumerate(controls.CONTROLS):
@@ -153,11 +211,17 @@ def test_every_negative_control_turns_its_oracle_red(lifecycle_world, capsys) ->
             outcomes[control.id] = "killed"
         else:
             outcomes[control.id] = f"survived: {control.fault}"
-    report = adequacy(outcomes)
+    report = {"oracles": adequacy(outcomes), "gaps": coverage_gaps()}
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="ascii")
     with capsys.disabled():
-        for oracle, row in report.items():
-            print(f"[i] oracle adequacy {oracle}: {row['killed']}/{row['controls']} killed")
-    survivors = [s for row in report.values() for s in row["survivors"]]
-    assert survivors == []
+        for oracle, row in report["oracles"].items():
+            known = (
+                f", {len(row['known_survivors'])} known survivor" if row["known_survivors"] else ""
+            )
+            print(f"[i] oracle adequacy {oracle}: {row['killed']}/{row['controls']} killed{known}")
+
+    with open(REPORT, encoding="ascii") as handle:
+        written = json.load(handle)
+    assert written["gaps"] == []
+    assert [s for row in written["oracles"].values() for s in row["survivors"]] == []
