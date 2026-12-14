@@ -1880,7 +1880,8 @@ accepts an explicit policy source on an install or update operation
 in addition to discovery MUST: (a) evaluate the operation against the
 merge of the discovered effective policy (or, when an
 operator-selected policy source applies, that source's effective
-policy), as parent, and the explicit policy, as child, under the tighten-only rules of Section 6.4
+policy), as parent, and the explicit
+policy, as child, under the tighten-only rules of Section 6.4
 ([req-pl-006](#req-pl-006)), so the explicit source can add
 constraints but never relax, remove, or replace a discovered one;
 (b) when no policy is discovered, evaluate the operation against the
