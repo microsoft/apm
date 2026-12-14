@@ -129,7 +129,7 @@ _COMMAND_POWERSHELL_NAMES = frozenset(
 _COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
 _COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 _COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
-_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/@?#]*@)?([^/?#:]+(?::\d+)?)(.*)$")
+_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@]+(?::\d+)?)(.*)$")
 _COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
 _COMMAND_SCRIPT_RE = re.compile(
     r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
@@ -219,9 +219,15 @@ def _substitution_end(text: str, start: int) -> int:
 
 
 def _quoted_end(text: str, start: int) -> int:
+    """End of the quoted string at *start*; a double-quoted one follows nested ``$(`` and backticks."""
     quote, index, end = text[start], start + 1, len(text)
     while index < end and text[index] != quote:
-        index += 2 if quote == '"' and text[index] == "\\" else 1
+        if quote == '"' and text[index] == "\\":
+            index += 2
+        elif quote == '"' and (text.startswith("$(", index) or text[index] == "`"):
+            index = _substitution_end(text, index)
+        else:
+            index += 1
     return min(index + 1, end)
 
 
@@ -307,15 +313,24 @@ def shape_url(text: str) -> str | None:
     return f"{url.group(1)}://{url.group(2)}{rest}"
 
 
-def shape_argv(words: Iterable[str]) -> str:
+def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool = True) -> str:
     """Return an argument vector as its structure (the S-1 rules), every value masked.
 
     Each element is one word, never split again, so an argument holding spaces
-    is judged whole. Adjacent placeholders print as one.
+    is judged whole. Adjacent placeholders print as one. Only a lexed shell
+    line (*operators*) has operators; in a plain argv (an MCP command, a hook's
+    argument list) ``;`` or ``|`` is a literal argument, masked like any value.
+    *program* is False for an argument list with no program word.
     """
     shown: list[str] = []
-    program, header, after_flag = True, False, False
+    header, after_flag = False, False
     for word in words:
+        if not operators and _command_operator(word):
+            rendered = COMMAND_PLACEHOLDER
+            if not (shown and shown[-1] == rendered):
+                shown.append(rendered)
+            header = after_flag = False
+            continue
         rendered = _command_word(word, program, header, after_flag)
         if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
             shown.append(rendered)
@@ -356,11 +371,11 @@ def shape_command_line(text: str) -> str:
     except ValueError:
         first = text.strip().split(" ", 1)[0]
         words = [first, _COMMAND_SUBSTITUTION] if _command_program(first) else []
-        shown = shape_argv(words) or COMMAND_PLACEHOLDER
+        shown = shape_argv(words, operators=True) or COMMAND_PLACEHOLDER
         return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
     if truncated and words:
         words[-1] = _COMMAND_SUBSTITUTION  # the cut word never shows
-    shown = shape_argv(words)
+    shown = shape_argv(words, operators=True)
     return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
 
 

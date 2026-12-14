@@ -406,7 +406,7 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
         ({"args": ["--api-key", _SECRET]}, {"args": ["--api-key", "[REDACTED]"]}),
         (
             {"args": ["-H", f"Authorization: Bearer {_SECRET}"]},
-            {"args": ["-H 'Authorization: [REDACTED]' [REDACTED]"]},
+            {"args": ["-H 'Authorization: [REDACTED]'"]},
         ),
         ({"environment": {"K": _SECRET}}, {"environment": {"K": "[REDACTED]"}}),
         ({"Env": {"K": _SECRET}}, {"Env": {"K": "[REDACTED]"}}),

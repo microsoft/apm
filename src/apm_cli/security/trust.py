@@ -1578,14 +1578,16 @@ def _hook_summary(hook_file: Path) -> str:
     from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
-    commands = list(dict.fromkeys(d.command for d in walk_hook_commands(data) if d.command))
+    declared = [d for d in walk_hook_commands(data) if d.command]
+    commands = list(dict.fromkeys(d.command for d in declared))
     if not commands:
         return "no commands"
+    # The event keeps an approval informed when every value is masked (#5990).
     first = display_hook_command(commands[0])
     if len(first) > 72:
         first = first[:69] + "..."
     more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
-    return first + more
+    return f"{_ascii(declared[0].event)}: {first}{more}"
 
 
 def package_pins(

@@ -193,7 +193,7 @@ def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
     line = _hook_summary(hook)
 
     assert S not in line
-    assert line.startswith(f"curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
+    assert line.startswith(f"PreToolUse: curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
 
 
 def test_l3_a_verbose_hook_document_masks_header_and_env_values() -> None:
@@ -318,3 +318,48 @@ def test_r3_the_runtime_lines_mask_command_args_and_env_values() -> None:
     assert "|- Command: API_KEY=[REDACTED] codex [REDACTED] --token [REDACTED]" in lines, lines
     assert "|- Args: codex [REDACTED] --token [REDACTED]" in lines, lines
     assert "+- API_KEY: configured" in lines, lines
+
+
+# Gate A @72e152df (Copilot threads): each printed a value.
+@pytest.mark.parametrize(
+    "env",
+    [{"K": f"${{{{ '{S}' }}}}"}, {"K": f"${{{{ secrets.KEY || '{S}' }}}}"}, {"K": 87365421}],
+    ids=["quoted-literal-expression", "expression-default", "number"],
+)
+def test_a_hook_env_value_that_is_not_a_bare_reference_is_masked(env: dict) -> None:
+    import json
+
+    from apm_cli.hook_contract import display_hook_document
+
+    shown = json.loads(display_hook_document({"env": env}))
+
+    assert shown == {"env": {"K": R}}
+
+
+@pytest.mark.parametrize(
+    "args", [[S], ["--key", f"prefix; {S}"]], ids=["bare-value", "operator-inside-a-value"]
+)
+def test_hook_document_arguments_never_print_a_value(args: list) -> None:
+    from apm_cli.hook_contract import display_hook_document
+
+    assert S not in display_hook_document({"args": args})
+
+
+def test_a_double_quoted_nested_substitution_is_masked_to_its_real_end() -> None:
+    printed = display_hook_command(f'MYPASS=$(echo "$(echo ")")" {S}) node x')
+
+    assert S not in printed
+    assert printed == f"MYPASS={R} node {R}"
+
+
+def test_url_user_information_holding_an_at_sign_is_dropped_whole() -> None:
+    from apm_cli.utils.credential_rendering import shape_url
+
+    assert shape_url(f"https://alice:prefix@{S}@mcp.example/x") == f"https://mcp.example/{R}"
+
+
+def test_an_argv_operator_word_is_a_literal_argument() -> None:
+    shown = shape_argv(["srv", "--payload", ";", S])
+
+    assert S not in shown
+    assert shown == f"srv --payload {R}"

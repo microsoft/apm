@@ -404,3 +404,46 @@ def test_a_real_run_prints_parameter_names_and_never_their_values(
     assert "- token" in output, output
     shown = [line for line in output.splitlines() if "Command:" in line or "Args:" in line]
     assert all(_HB not in line for line in shown), shown
+
+
+_GA = "s3cr3tVALUEq"
+
+
+def test_an_approve_listing_names_package_event_and_program_and_masks_every_gate_a_form(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Approve stays informed (package, event, program) while no Gate A value form leaks."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project / "vendor" / "p"
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = [
+        {
+            "type": "command",
+            "command": f'MYPASS=$(echo "$(echo ")")" {_GA}) node x',
+            "args": [_GA, "--key", f"prefix; {_GA}", ";", _GA],
+            "env": {
+                "A": "${{ '" + _GA + "' }}",
+                "B": "${{ secrets.KEY || '" + _GA + "' }}",
+                "C": 87365421,
+                "D": "${{ secrets.KEY }}",
+            },
+        },
+        {"type": "command", "command": f"curl https://alice:prefix@{_GA}@mcp.example/x"},
+    ]
+    write(
+        root / ".apm" / "hooks" / "gate.json",
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": hooks}]}}),
+    )
+    _manifest(world, ["p"])
+    verbose = world.apm("install", "--verbose")
+
+    result = world.apm("approve", "./vendor/p", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    for text in (output, verbose.stdout + verbose.stderr):
+        assert _GA not in text
+        assert "87365421" not in text
+    assert "[i] ./vendor/p declares:" in result.stdout, output
+    assert "PreToolUse: MYPASS=[REDACTED] node [REDACTED] (+1 more)" in result.stdout, output
+    assert "curl https://mcp.example/[REDACTED]" in verbose.stdout, verbose.stdout

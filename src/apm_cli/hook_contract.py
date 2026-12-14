@@ -324,7 +324,8 @@ def display_hook_command(text: str) -> str:
 # reference to one held elsewhere (shown as written).
 _MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})
 _PURE_REFERENCE_RE = re.compile(
-    r"^(?:\$\{\{[^}]*\}\}|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
+    r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
     r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
 )
 
@@ -351,14 +352,18 @@ def display_hook_document(document: object) -> str:
                 return argument_words(value)
             return [shown(item, masked) for item in value]
         if not isinstance(value, str):
-            return value
+            return REDACTED if masked and value is not None else value
         if masked:  # a pure reference names another value; it is shown as written
             return value.strip() if _PURE_REFERENCE_RE.match(value.strip()) else REDACTED
         return display_hook_command(value)
 
     def argument_words(words: list | tuple) -> list[str]:
-        # An argument list is one command line: a value is masked in its flag's context.
-        line = display_hook_command(" ".join(words))
+        # An argument list: each element judged whole in its flag's context, never
+        # re-lexed, and no element is a program word (#5990).
+        from apm_cli.utils.credential_rendering import redact_secrets, shape_argv
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        line = printable_ascii_text(redact_secrets(shape_argv(words, program=False)))
         split = line.split(" ")
         whole = len(split) == len(words) and not any(" " in w or not w for w in words)
         return split if whole else [line]
