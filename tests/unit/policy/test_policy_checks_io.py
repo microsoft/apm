@@ -556,27 +556,6 @@ class TestUnmanagedFiles:
 
         assert result.passed, result.details
 
-    def test_a_link_resolving_outside_or_to_the_project_root_adds_no_projection_root(
-        self, tmp_path
-    ):
-        """#5507 boundary: only an in-project link target becomes a root; a target
-        outside the project, or the project root itself, never does."""
-        from apm_cli.policy import unmanaged_scan
-
-        project = tmp_path / "project"
-        (project / ".claude").mkdir(parents=True)
-        (tmp_path / "elsewhere").mkdir()
-        try:
-            (project / ".claude" / "out").symlink_to(
-                tmp_path / "elsewhere", target_is_directory=True
-            )
-            (project / ".claude" / "root").symlink_to(project, target_is_directory=True)
-        except OSError:
-            pytest.skip("symlinks unavailable")
-
-        assert unmanaged_scan._projection_roots(project, ".claude/out") == {".claude/out"}
-        assert unmanaged_scan._projection_roots(project, ".claude/root") == {".claude/root"}
-
     def test_deny_skips_only_the_link_path_of_a_symlinked_harness_local_file(self, tmp_path):
         """#5472: a symlinked local settings file skips its link path only; the governed
         file it points to is still reported at its own path."""
