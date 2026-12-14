@@ -363,3 +363,15 @@ def test_an_argv_operator_word_is_a_literal_argument() -> None:
 
     assert S not in shown
     assert shown == f"srv --payload {R}"
+
+
+def test_a_hook_file_that_does_not_parse_still_names_the_file(tmp_path) -> None:
+    from apm_cli.security.trust import _hook_lines
+
+    hook = tmp_path / "h.json"
+    hook.write_text("{not json", encoding="utf-8")
+
+    (line,) = _hook_lines(hook)
+
+    assert line.startswith("commands could not be listed; full text in "), line
+    assert line.endswith("h.json"), line

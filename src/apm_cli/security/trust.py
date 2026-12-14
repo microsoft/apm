@@ -1615,7 +1615,10 @@ def _hook_lines(hook_file: Path) -> tuple[str, ...]:
     from apm_cli.integration.hook_source_selection import _parse_hook_json
     from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
-    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
+    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+    if data is None:
+        # It deploys nothing either (same parser), but a review never shows nothing.
+        return (f"commands could not be listed; full text in {_shown_path(hook_file)}",)
     pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
     lines = [
         f"{_ascii(event)}: {display_hook_command(command)}"
