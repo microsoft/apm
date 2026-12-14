@@ -151,4 +151,7 @@ def test_current_marketplace_dependency_is_judged_by_its_verified_source(
     for args in (("install", "--parallel-downloads", "0"), *_UPDATES):
         output = run(args, excluded, 1)
         assert f"{_SOURCE} -- not in allowed sources" in output, output
+    # Previews keep their exit rule and never name the synthetic identity.
+    for args in _PREVIEWS:
+        run(args, excluded, 0)
     assert _state(consumer.root) == installed

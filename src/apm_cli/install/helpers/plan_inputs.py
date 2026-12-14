@@ -96,9 +96,14 @@ def build_resolved_update_plan(ctx: InstallContext, lockfile: LockFile | None) -
             digests = package_digests(ctx, dependency.get_install_path(ctx.apm_modules_dir))
         if digests is not None:
             record_package_digests(ctx, key, digests)
-    return build_update_plan(
+    from dataclasses import replace
+
+    from apm_cli.install.pipeline_entry import verified_marketplace_sources
+
+    plan = build_update_plan(
         lockfile,
         ctx.deps_to_install,
         complete_resolved_dep_keys=ctx.update_plan_complete_dep_keys if ctx.only_packages else None,
         resolved_content_hashes=ctx.package_hashes,
     )
+    return replace(plan, verified_sources=verified_marketplace_sources(ctx))

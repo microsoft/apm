@@ -113,11 +113,45 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
     return preview if isinstance(preview, PipelinePreview) else None
 
 
-def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
+def verified_marketplace_sources(ctx: Any) -> dict[tuple[str, str], DependencyReference]:
+    """The verified source each ``(marketplace, package)`` declaration resolved to (#6321).
+
+    A resolved dependency carries the label the lockfile phase records for it:
+    this resolution's provenance, else its lock row's. A label two resolved
+    sources share proves neither, so it maps to nothing.
+    """
+    graph = getattr(ctx, "dependency_graph", None)
+    resolved = (
+        graph.flattened_dependencies.get_installation_list()
+        if graph is not None
+        else ctx.deps_to_install
+    )
+    by_key = {dep.get_unique_key(): dep for dep in resolved}
+    labels: dict[str, tuple[Any, Any]] = {}
+    lock = getattr(ctx, "existing_lockfile", None)
+    for key, row in getattr(lock, "dependencies", {}).items():
+        labels[key] = (row.discovered_via, row.marketplace_plugin_name)
+    for key, prov in (getattr(ctx, "marketplace_provenance", None) or {}).items():
+        labels[key] = (prov.get("discovered_via"), prov.get("marketplace_plugin_name"))
+    sources: dict[tuple[str, str], DependencyReference | None] = {}
+    for key, (via, plugin) in labels.items():
+        if via and plugin and key in by_key:
+            pair = (via, plugin)
+            sources[pair] = None if pair in sources else by_key[key]
+    return {pair: dep for pair, dep in sources.items() if dep is not None}
+
+
+def declared_policy_subjects(
+    project_root: Any,
+    apm_deps: list,
+    verified_sources: Any = None,
+) -> Any:
     """The declared dependencies, with the graph ``require`` is judged against.
 
     No pipeline ran, so nothing was resolved: the lock the declared roots reach is
     the graph (#5991). It is built only when a policy judges ``require`` (#6018).
+    A marketplace declaration is judged as the verified source it resolved to,
+    as install judges it, when *verified_sources* holds one (#6321).
     """
     from apm_cli.policy.install_preflight import RequiredGraphSubjects
 
@@ -133,7 +167,14 @@ def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
-    return RequiredGraphSubjects(tuple(apm_deps), graph)
+    sources = verified_sources or {}
+    subjects = tuple(
+        sources.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
+        if dep.is_marketplace
+        else dep
+        for dep in apm_deps
+    )
+    return RequiredGraphSubjects(subjects, graph)
 
 
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
@@ -155,14 +196,20 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 
 
 def enforce_declared_policy(
-    project_root: Any, apm_deps: list, mcp_deps: list | None, logger: Any, *, dry_run: bool
+    project_root: Any,
+    apm_deps: list,
+    mcp_deps: list | None,
+    logger: Any,
+    *,
+    dry_run: bool,
+    verified_sources: Any = None,
 ) -> None:
     """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(
         project_root=project_root,
-        apm_deps=declared_policy_subjects(project_root, apm_deps),
+        apm_deps=declared_policy_subjects(project_root, apm_deps, verified_sources),
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,
