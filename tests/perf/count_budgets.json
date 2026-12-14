@@ -1,5 +1,5 @@
 {
-  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget = measured + max(1, 5%, jitter + 1); jitter (optional) is the counter's largest move between two runs of one build, from a cited A/A run. A row changes only in a PR that re-measures it and states reason and pr.",
+  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget <= measured + max(1, 5%, jitter + 1), jitter from AA_JITTER for fs.stat_calls, fs.open_reads, fs.lstat_calls and fs.scandir_calls only (A/A run 49122724995). A row changes only in a PR that re-measures it and states reason and pr.",
   "journeys": {
     "install-cold": {
       "fs.files_written": {
@@ -275,7 +275,6 @@
       "fs.open_reads": {
         "budget": 40,
         "measured": 38,
-        "jitter": 3,
         "reason": "budget 38 -> 40 (#5838 count-jitter, PERF): QL's standard slack over the measured 38; at 0 headroom any run-to-run read jitter would fail CI (open_reads moved by up to 3 within one runner, v0.40.2 Linux A/A run 49122724995). 27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
         "pr": "#5968"
       },
@@ -288,15 +287,13 @@
       "fs.scandir_calls": {
         "budget": 6,
         "measured": 2,
-        "jitter": 3,
         "reason": "budget 3 -> 6 (#5838 count-jitter, PERF): measured + 4, above the within-runner scandir jitter (up to +3 on one runner, v0.40.2 Linux A/A run 49122724995); the 1 of headroom was below it. 2 -> 2 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
         "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 217,
         "measured": 206,
-        "jitter": 5,
-        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by up to 9 within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
+        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by -4..+5 (spread 9) within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {
