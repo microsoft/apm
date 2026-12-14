@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -1446,6 +1447,9 @@ def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
     assert set(failed) == {"kept-mcp-entries"}, failed
     check = failed["kept-mcp-entries"]
     assert check["message"] == _kept_remedy(scenario), check
+    # The machine-readable remedy names the command the message names, -g included.
+    command = "apm install -g" if scenario.user_scope else "apm install"
+    assert [fix["command"] for fix in check["remediations"]] == [command], check
     (detail,) = check["details"]
     assert detail.startswith("Kept MCP server 'notes' in "), detail
     assert detail.endswith(f" ({first}): APM no longer deploys it there."), detail
@@ -1555,18 +1559,35 @@ def test_a_stale_kept_claim_is_config_consistency_and_install_converges(
     assert _audit_json(scenario)[0] == 0
 
 
-@pytest.mark.parametrize("document", ['{"mcpServers": {', "[]"], ids=["truncated", "list-root"])
+@pytest.mark.parametrize(
+    ("runtime", "document"),
+    [
+        ("claude", '{"mcpServers": {'),
+        ("claude", "[]"),
+        ("codex", "mcp_servers = []\n"),
+        ("codex", "mcp_servers = 7\n"),
+        ("claude", None),
+    ],
+    ids=["truncated", "list-root", "codex-list-table", "codex-scalar-table", "directory"],
+)
 def test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
-    document: str,
+    runtime: str,
+    document: str | None,
 ) -> None:
-    """A kept claim whose native config cannot be parsed, or whose root is not an object
-    (it can hold no entry APM wrote), is never kept-mcp-entries nor stale: both commands
-    exit 1 naming the unreadable file, with no entry-removal remedy."""
+    """A kept claim whose native config cannot be parsed, whose root or server table is
+    not an object, or whose path is a directory (none can hold an entry APM wrote) is
+    never kept-mcp-entries nor stale: both commands exit 1 naming the unreadable file,
+    with no entry-removal remedy."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
-    _kept_state(scenario, "edited", "claude")
-    scenario.path("claude").write_text(document, encoding="utf-8")
+    _kept_state(scenario, "edited", runtime)
+    config = scenario.path(runtime)
+    if document is None:
+        config.unlink()
+        config.mkdir()
+    else:
+        config.write_text(document, encoding="utf-8")
 
     frozen = scenario.install("--frozen")
     rc, report = _audit_json(scenario)
@@ -1576,10 +1597,12 @@ def test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy(
     assert frozen.returncode == 1, output
     assert rc == 1, report
     assert "kept-mcp-entries" not in _failed(report), report
-    diagnosis = f"notes (claude): cannot read {scenario.path('claude').name}"
-    assert diagnosis in output, output
-    assert diagnosis in reported, report
+    # The shown path ends with the file name (.mcp.json, .codex/config.toml, ...).
+    diagnosis = rf"notes \({runtime}\): cannot read \S*{re.escape(config.name)}"
+    assert re.search(diagnosis, output), output
+    assert re.search(diagnosis, reported), report
     assert "remove each from its file" not in output + reported
+    assert "no longer in its config" not in output + reported  # never judged stale
 
 
 def test_a_shared_mcp_json_handed_from_claude_to_copilot_is_not_kept(

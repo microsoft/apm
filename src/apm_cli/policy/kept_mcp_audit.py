@@ -59,7 +59,7 @@ def kept_mcp_entries(
 
     Empty when nothing was kept, so audit output is unchanged for every other project.
     """
-    from ..install.mcp.kept_verdict import kept_remedy
+    from ..install.mcp.kept_verdict import kept_fix, kept_remedy
     from ..install.mcp.unowned_writes import unclaimed_mcp_writes
     from ..install.mcp.write_receipts import kept_mcp_writes, unusable_mcp_evidence
 
@@ -99,7 +99,7 @@ def kept_mcp_entries(
                 f"; {len(details)} more MCP finding(s) from this machine's records -- "
                 f"{remediation.KEPT_MCP_ENTRIES.clause()}"
             )
-        fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+        fix = kept_fix(user_scope=user_scope)
     else:
         message = (
             f"{len(details)} MCP finding(s): APM kept entries it wrote and no longer deploys -- "
