@@ -1783,8 +1783,15 @@ def _kept_dependency_clone(tmp_path: Path, apm_binary_path: Path) -> tuple[Repla
     refused = world.apm("install", NO_POLICY, _TRUST, "--update", expect=1)
     refusal = " ".join((refused.stdout + refused.stderr).split())
     assert "Preserved MCP connection(s) echo-srv" in refusal, refusal
-    claims = load_yaml(world.project / "apm.lock.yaml")["mcp_target_servers"]
-    assert claims["claude"] == ["echo-srv"], claims
+    # The refusal kept the claude claim; the lock still pins the old commit. Pin the new
+    # one, as a teammate's lock records it, so the declaration no longer targets claude.
+    lock_path = world.project / "apm.lock.yaml"
+    document = load_yaml(lock_path)
+    assert document["mcp_target_servers"]["claude"] == ["echo-srv"], document
+    head = world.git(repository.worktree, "rev-parse", "HEAD").strip()
+    (row,) = [dep for dep in document["dependencies"] if "mc" in str(dep.get("repo_url", ""))]
+    row["resolved_commit"] = head
+    dump_yaml(document, lock_path)
     return world, world.cold_clone()
 
 
