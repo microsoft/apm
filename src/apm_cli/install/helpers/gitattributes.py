@@ -302,7 +302,13 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
     from ...integration import write_seam
 
     text = target.read()
-    if text is None or target.path is None:
+    if target.path is None:
+        return
+    if text is None:
+        _warn(
+            logger,
+            f"Not marking generated files: {GITATTRIBUTES_FILENAME} is not a regular UTF-8 file",
+        )
         return
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
     outcome = plan(
