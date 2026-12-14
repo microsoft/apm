@@ -34,10 +34,7 @@ values commit. Car D's own src delta is the one
 at #6086@8ed4f182 (own-src patch-id dfde27749f753a4e77f5e45cb7c04af8761acdf7), plus only the merge resolution, shown as
 commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
 the delta, DELTA SIGN from QL before running.
-HARNESS: compose/t5-bench-oracle @ bb366150b70f6f4f1ab8101270c0f52067e47fa5, = perf-bench-s91-pin-6adb07df plus ONLY 65d95622's in-tree
-XDG fix (needed since Train 2: the pin deployed 0 skills on both sides, runs 49153161875 /
-49153262200). Any other harness change voids this text.
-= main's S91 harness (pin 6adb07df + QL Gate A folds 69e6d2cb + XDG fix 0513bc21) plus 65d95622's skills-path oracle fix (fail-closed build probe), commit bb366150
+HARNESS: compose/t5-bench-oracle @ bb366150b70f6f4f1ab8101270c0f52067e47fa5, = main's S91 harness (pin 6adb07df + QL Gate A folds 69e6d2cb + XDG fix 0513bc21) plus 65d95622's skills-path oracle fix (fail-closed build probe). The XDG fix is needed since Train 2 (runs 49153161875 / 49153262200). Any other harness change voids this text.
 
 INSTRUMENT RESOLUTION (S91 as amended: every bar uses a margin measured by a same-SHA A/A;
 a bar finer than the measured resolution is dropped, never loosened). Run ONCE each, BASE vs
@@ -74,7 +71,7 @@ Its expected output is its own copied tree (equal on both sides), not the instal
 install-g-14-plugins is NOT a control on Windows (NEW parses the argv and reads the lockfile
 in _candidate there, BASE does not): it is a product-overhead row, judged below.
 
-ENGAGEMENT FIRST (amends 911d8621, order only): before any timing field is read, every NEW install-g-23-plugins-replay sample is checked for replay=hit, spawns=0 and requests=0 (missing = fail), and every NEW replay sample's recording-run field for 'recorded (...)'. Any failing sample = KILL under lines 77-87 (unchanged; no rerun), and that run's timing fields are neither computed nor reported.
+ENGAGEMENT FIRST (amends 911d8621, order only): before any timing field is read, every NEW install-g-23-plugins-replay sample is checked for replay=hit, spawns=0 and requests=0 (missing = fail), and every NEW replay sample's recording-run field for 'recorded (...)'. Any failing sample = KILL under the PRIMARY block (lines 78-88) (unchanged; no rerun), and that run's timing fields are neither computed nor reported.
 PRIMARY (Windows, default PARALLEL resolve; S88): install-g-23-plugins-replay, windows-2025,
 PAIRS=9 x 3 runners = 27 pairs. KILL if paired x < 2, hit < 27/27, or the deployed/lockfile
 oracle is unequal on any sample. Also KILL if any NEW replay sample shows spawns > 0 or
