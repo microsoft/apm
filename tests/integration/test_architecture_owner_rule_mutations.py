@@ -4355,8 +4355,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
-        old='path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")',
-        new='path = {"codex": ".codex-plugin/plugin.json"}.get(target, "")',
+        old='rel_path = PLUGIN_ECOSYSTEM_PATHS.get(ecosystem, "")',
+        new='rel_path = {"codex": ".codex-plugin/plugin.json"}.get(ecosystem, "")',
         intent="The pack producer re-declares a host manifest path outside the owner.",
     ),
     MutationCase(
