@@ -178,6 +178,10 @@ its own variables. `{NAME}` is that name, uppercased, `-`/`.` -> `_`.
 | `APM_MARKETPLACE_TOKEN_{NAME}` | `Authorization: Bearer <token>` |
 | `APM_MARKETPLACE_USER_{NAME}` + `APM_MARKETPLACE_PASS_{NAME}` | `Authorization: Basic <base64(user:pass)>` |
 
+Command output masks APM credential variable values; `*_USER_{NAME}` holds a
+username and is not masked, so put a token used as a username in the
+`*_TOKEN_{NAME}` or `*_PASS_{NAME}` variable.
+
 ```bash
 export APM_MARKETPLACE_TOKEN_CORP=your_token
 apm marketplace add https://catalog.example.com/team/marketplace.json --name corp

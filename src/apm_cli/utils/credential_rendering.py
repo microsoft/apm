@@ -11,6 +11,9 @@ routes through these helpers instead of growing its own redaction:
   key names a credential, otherwise with URL userinfo and labelled secrets
   removed.
 * :func:`redact_url_userinfo` -- strip ``user:password@`` from a URL.
+* :func:`redact_embedded_urls` -- the same for every URL inside free text.
+* :func:`shape_command_line` / :func:`shape_argv` / :func:`shape_url` -- a shell
+  command, argument vector or URL for display: its structure, values masked.
 * :func:`redact_secrets` -- replace credential-shaped substrings in free text,
   including the value of credential flags such as ``--api-key VALUE``.
 * :func:`mask_known_values` -- replace known secret values in free text.
@@ -87,6 +90,280 @@ def redact_secrets(text: str) -> str:
     return SECRET_RE.sub(REDACTED, flagged)
 
 
+def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
+    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text*."""
+    return _EMBEDDED_URL_RE.sub(
+        lambda match: redact_url_userinfo(match.group(0), drop_query=drop_query), text
+    )
+
+
+# How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
+# structure. Operators, the program word of each segment, leading NAME= names,
+# flag names, no-argument short flags, header names, URL scheme and host,
+# $VAR references and script paths are shown; every other word is the
+# placeholder, so no value can leak whatever its quoting or shape. Accepted
+# residuals (AUD): a bare program word that is itself a secret, a script path,
+# a $NAME-shaped token and a URL host print verbatim.
+COMMAND_PLACEHOLDER = REDACTED
+_COMMAND_OPERATORS = ";&|<>()"
+# Operators that start a new command; a redirection's next word is a file.
+_COMMAND_SEGMENT_STARTS = frozenset({";", "|", "||", "&&", "&", "(", ")"})
+# Short-flag letters that never take a value (curl/common CLIs): only a
+# cluster of these prints whole, so a glued value (-pABC) never does.
+_COMMAND_NOARG_LETTERS = frozenset("fsSLvkiIqxnNtTe")
+_COMMAND_HEADER_FLAGS = frozenset({"-H", "--header", "--proxy-header"})
+# PowerShell parameter NAMES (whole word, any case; AUD closed list): shown,
+# their argument judged by the normal rules.
+_COMMAND_POWERSHELL_NAMES = frozenset(
+    {
+        "-file",
+        "-command",
+        "-noprofile",
+        "-noninteractive",
+        "-nologo",
+        "-executionpolicy",
+        "-windowstyle",
+        "-encodedcommand",
+    }
+)
+_COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
+_COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+_COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
+_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/@?#]*@)?([^/?#:]+(?::\d+)?)(.*)$")
+_COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
+_COMMAND_SCRIPT_RE = re.compile(
+    r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
+    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)$"
+)
+_COMMAND_PROGRAM_MAX = 32
+_COMMAND_CLUSTER_MAX = 5
+# A printed command is one linear pass over at most this many characters; a
+# longer one ends in "(truncated)" and its cut word never shows (#5990 v9).
+COMMAND_DISPLAY_CAP = 4096
+_COMMAND_TRUNCATED = "(truncated)"
+# Stands for one masked $(...), `...` or $'...' span; never printed.
+_COMMAND_SUBSTITUTION = "\x00"
+# A plain `Name:value` argument (an httpie-style header): the name shows.
+_COMMAND_PLAIN_HEADER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]+):(?!//)")
+# A Windows path (C:\\x or a\\b, outside quotes) lexes without
+# POSIX escapes, so the path is read whole instead of losing its separators.
+_COMMAND_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_COMMAND_WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:|\w)\\[A-Za-z0-9]")
+
+
+def _command_program(word: str) -> bool:
+    return bool(_COMMAND_NAME_RE.match(word)) and len(word) <= _COMMAND_PROGRAM_MAX
+
+
+def _command_operator(word: str) -> bool:
+    return bool(word) and set(word) <= set(_COMMAND_OPERATORS)
+
+
+def _command_header(value: str) -> str:
+    """A header argument: its name kept, its value masked."""
+    name = _COMMAND_HEADER_NAME_RE.match(value)
+    return f"'{name.group(1)}: {COMMAND_PLACEHOLDER}'" if name else COMMAND_PLACEHOLDER
+
+
+def _command_header_cluster(word: str) -> bool:
+    """``-sSLH``: no-argument letters ending in ``H``, so the next word is a header."""
+    letters = word[1:]
+    return (
+        len(word) <= _COMMAND_CLUSTER_MAX
+        and letters.endswith("H")
+        and set(letters[:-1]) <= _COMMAND_NOARG_LETTERS
+    )
+
+
+def _command_short_flag(word: str) -> str:
+    if len(word) == 2 or _command_header_cluster(word) or word.lower() in _COMMAND_POWERSHELL_NAMES:
+        return word
+    if word.startswith("-H"):
+        return f"-H{_command_header(word[2:])}"
+    if len(word) <= _COMMAND_CLUSTER_MAX and set(word[1:]) <= _COMMAND_NOARG_LETTERS:
+        return word
+    return f"{word[:2]}{COMMAND_PLACEHOLDER}"
+
+
+def _substitution_end(text: str, start: int) -> int:
+    """End of the ``$(...)``, backtick or ``$'...'`` span at *start*; the text end if open.
+
+    Nesting, quotes and backslash escapes are followed, so the span never ends
+    at an inner or escaped closer.
+    """
+    end = len(text)
+    if text[start] == "`" or text.startswith("$'", start):
+        closer = "`" if text[start] == "`" else "'"
+        index = start + (1 if closer == "`" else 2)
+        while index < end:
+            if text[index] == "\\":
+                index += 2
+            elif text[index] == closer:
+                return index + 1
+            else:
+                index += 1
+        return end
+    depth, index = 0, start + 1
+    while index < end:
+        char = text[index]
+        if char == "\\":
+            index += 2
+        elif char in "'\"":
+            index = _quoted_end(text, index)
+        else:
+            depth += (char == "(") - (char == ")")
+            index += 1
+            if depth == 0:
+                return index
+    return end
+
+
+def _quoted_end(text: str, start: int) -> int:
+    quote, index, end = text[start], start + 1, len(text)
+    while index < end and text[index] != quote:
+        index += 2 if quote == '"' and text[index] == "\\" else 1
+    return min(index + 1, end)
+
+
+def _mask_substitutions(text: str) -> str:
+    """Replace every command substitution and ANSI-C string with one masked mark."""
+    shown: list[str] = []
+    index, end = 0, len(text)
+    while index < end:
+        if text.startswith(("$(", "$'"), index) or text[index] == "`":
+            shown.append(_COMMAND_SUBSTITUTION)
+            index = _substitution_end(text, index)
+        else:
+            shown.append(text[index])
+            index += 1
+    return "".join(shown)
+
+
+def _command_masked(word: str, assignment: re.Match[str] | None, program: bool) -> str:
+    """A word holding a masked substitution, or past the cap: only its name may show."""
+    name, equals, _value = word.partition("=")
+    if assignment and program:
+        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
+    if equals and name.startswith("--") and _COMMAND_NAME_RE.match(name[2:] or "-"):
+        return f"{name}={COMMAND_PLACEHOLDER}"
+    return COMMAND_PLACEHOLDER
+
+
+def _command_long_flag(word: str) -> str:
+    name, equals, value = word.partition("=")
+    if not _COMMAND_NAME_RE.match(name[2:] or "-"):
+        return COMMAND_PLACEHOLDER
+    if not equals:
+        return name
+    shown = _command_header(value) if name in _COMMAND_HEADER_FLAGS else COMMAND_PLACEHOLDER
+    return f"{name}={shown}"
+
+
+def _command_bare(word: str, program: bool, after_flag: bool) -> str:
+    """A word that is not an operator, flag or assignment."""
+    url = shape_url(word)
+    if url is not None:
+        return url
+    if _COMMAND_REFERENCE_RE.match(word) or _COMMAND_SCRIPT_RE.match(word):
+        return word
+    plain_header = _COMMAND_PLAIN_HEADER_RE.match(word)
+    if plain_header and not program and not after_flag:
+        return f"{plain_header.group(1)}:{COMMAND_PLACEHOLDER}"
+    return word if program and _command_program(word) else COMMAND_PLACEHOLDER
+
+
+def _command_word(word: str, program: bool, header: bool, after_flag: bool = False) -> str:
+    if _command_operator(word):
+        return word
+    if header:
+        return _command_header(word)
+    assignment = _COMMAND_ASSIGNMENT_RE.match(word)
+    if _COMMAND_SUBSTITUTION in word or len(word) > COMMAND_DISPLAY_CAP:
+        return _command_masked(word, assignment, program)
+    if assignment and program:
+        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
+    if word.startswith("--"):
+        return _command_long_flag(word)
+    if word.startswith("-") and len(word) > 1:
+        return _command_short_flag(word)
+    return _command_bare(word, program, after_flag)
+
+
+def is_variable_reference(text: str) -> bool:
+    """Whether *text* is only a ``$NAME`` or ``${NAME}`` reference (shown as written)."""
+    return bool(_COMMAND_REFERENCE_RE.match(text.strip()))
+
+
+def shape_url(text: str) -> str | None:
+    """Return a URL as ``scheme://host[:port]``, plus the placeholder for any path or query.
+
+    Userinfo, path, query and fragment are never shown. ``None`` when *text*
+    is not a URL.
+    """
+    url = _COMMAND_URL_RE.match(text)
+    if url is None:
+        return None
+    rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
+    return f"{url.group(1)}://{url.group(2)}{rest}"
+
+
+def shape_argv(words: Iterable[str]) -> str:
+    """Return an argument vector as its structure (the S-1 rules), every value masked.
+
+    Each element is one word, never split again, so an argument holding spaces
+    is judged whole. Adjacent placeholders print as one.
+    """
+    shown: list[str] = []
+    program, header, after_flag = True, False, False
+    for word in words:
+        rendered = _command_word(word, program, header, after_flag)
+        if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
+            shown.append(rendered)
+        header = word in _COMMAND_HEADER_FLAGS or (
+            word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
+        )
+        after_flag = word.startswith("-") and len(word) > 1
+        if word in _COMMAND_SEGMENT_STARTS:
+            program = True
+        elif _command_operator(word):
+            program = False  # a redirection: its next word is a file
+        elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
+            program = False
+    return " ".join(shown)
+
+
+def shape_command_line(text: str) -> str:
+    """Return a single-line shell command as its structure, every value a placeholder.
+
+    Shown: operators, each segment's program word (a plain name of at most 32
+    characters, or a script path), the names of leading ``NAME=`` assignments,
+    ``--flag`` names, short flags of up to four letters, a URL's scheme and
+    host, ``$VAR`` references and script paths. Every ``$(...)``, backtick and
+    ``$'...'`` span is masked whole, to its real closer. At most
+    :data:`COMMAND_DISPLAY_CAP` characters are read; a longer command ends in
+    ``(truncated)`` and its cut word is masked. A command that does not lex
+    shows its program word, if plain, and the placeholder.
+    """
+    import shlex
+
+    truncated = len(text) > COMMAND_DISPLAY_CAP
+    text = _mask_substitutions(text[:COMMAND_DISPLAY_CAP])
+    windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
+    try:
+        lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        first = text.strip().split(" ", 1)[0]
+        words = [first, _COMMAND_SUBSTITUTION] if _command_program(first) else []
+        shown = shape_argv(words) or COMMAND_PLACEHOLDER
+        return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
+    if truncated and words:
+        words[-1] = _COMMAND_SUBSTITUTION  # the cut word never shows
+    shown = shape_argv(words)
+    return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
+
+
 def mask_known_values(text: str, values: Iterable[str]) -> str:
     """Replace every occurrence of each known secret value with ``[REDACTED]``.
 
@@ -102,11 +379,15 @@ def mask_known_values(text: str, values: Iterable[str]) -> str:
 
 
 def _mask_parameters(text: str) -> str:
-    """Mask every value of a ``name=value&...`` string (or the whole string)."""
+    """Mask every value of a ``name=value&...`` string (or the whole string).
+
+    A bare component (no ``=``) is a value too, so it is masked; an empty
+    component stays empty (#6135).
+    """
     if "=" not in text:
         return CREDENTIAL_MASK
     return "&".join(
-        f"{name}={CREDENTIAL_MASK}" if sep else name
+        f"{name}={CREDENTIAL_MASK}" if sep else (CREDENTIAL_MASK if name else "")
         for name, sep, _value in (pair.partition("=") for pair in text.split("&"))
     )
 
@@ -389,17 +670,261 @@ def forget_declared_values() -> None:
     _declared_pairs.clear()
 
 
+# Credential variable denylist -- these must never be expanded into HTTP
+# headers or leaked to script subprocesses. The credential token must end
+# the name, but we also accept a trailing plural ``S`` and an optional
+# ``_ID``/``_IDS`` qualifier so real-world families are caught:
+#   - plurals: ...TOKENS, ...KEYS, ...SECRETS, ...CREDENTIALS, ...PATS
+#   - qualified: AWS_ACCESS_KEY_ID, ..._KEY_IDS
+#   - canonical: GOOGLE_APPLICATION_CREDENTIALS (CREDENTIAL + plural S)
+#   - key passphrases: GPG_PASSPHRASE, SSH_KEY_PASSPHRASE (PASSPHRASE is the
+#     same secret class as PASSWORD/PASSWD/PWD, which are already covered)
+#   - bare PASS shorthand: DB_PASS, MYSQL_PASS, REDIS_PASS, SMTP_PASS,
+#     ROOT_PASS (ubiquitous in docker-compose / 12-factor stacks). The bare
+#     ``PASS`` token is anchored to a ``_``-or-start boundary (``(?:^|_)PASS``)
+#     so the real ``*_PASS`` family is swept WITHOUT catching the common-
+#     English suffix words SURPASS / BYPASS / COMPASS / TRESPASS / PASSAGE.
+#   - one-time passcodes: MFA_PASSCODE, VPN_PASSCODE, *_PASSCODE (a dedicated
+#     ``PASSCODE`` token; the ``(?:^|_)PASS`` arm cannot reach it because the
+#     trailing ``CODE`` blocks the end anchor). Same password secret class.
+#     Benign ``*_CODE`` names (BARCODE, ZIPCODE, QRCODE, STATUS_CODE,
+#     COUNTRY_CODE, ERROR_CODE) never contain ``PASSCODE`` and stay benign.
+#   - bare JWT bearer tokens: JWT, ACCESS_JWT, REFRESH_JWT, *_JWT (a trailing-
+#     anchored ``JWT`` token). The ``eyJ...`` value matches no structural
+#     masker, so a bare *_JWT name is the only signal; benign LEADING-JWT
+#     config names (JWT_ALGORITHM, JWT_ISSUER, JWT_AUDIENCE) keep a non-token
+#     tail and so stay benign. JWT_SECRET is already swept via SECRET.
+#   - wallet seed phrases: MNEMONIC, *_MNEMONIC, *_SEED_PHRASE, *_RECOVERY_PHRASE,
+#     *_BACKUP_PHRASE (the hardhat / foundry / truffle deploy lifecycle secret --
+#     a single token that, if leaked, drains a wallet; same secret class as
+#     PASSWORD). RECOVERY_PHRASE / BACKUP_PHRASE are the MetaMask / hardware-wallet
+#     spellings; the curated *_SEED wallet names (WALLET_SEED, MASTER_SEED,
+#     DERIVATION_SEED) live in _CREDENTIAL_BLOB_NAMES so a bare ``SEED`` token does
+#     NOT sweep the legitimate RNG seeds a build needs (PYTHONHASHSEED, RANDOM_SEED).
+# The trailing ``S?`` does not over-match unrelated names (e.g. PATH keeps
+# a stray ``H`` after PAT and so never matches; TRACE_ID has no credential
+# token before ``_ID`` and is left alone). The trailing rotation tail
+# ``(?:_?(?:OLD|NEW|PREV|CURRENT))?(?:_?V[0-9]+)?[_0-9]*`` lets an ENUMERATED /
+# ROTATED credential keep matching even when a digit, an underscore, a rotation
+# word (DB_PASS_OLD, PASSWORD_NEW), or a version tag (DB_PASSV2, API_KEYV2) now
+# follows the token -- without it a single trailing word/digit defeats the whole
+# sweep. The rotation words and ``V<n>`` tag only ever apply AFTER a credential
+# token, so RENEW / PREVIEW / CURRENT alone (no token) stay benign, and
+# SURPASS / PASSAGE (letters after PASS) stay benign via the ``(?:^|_)PASS``
+# boundary anchor.
+# The looser tokens (KEY, PAT, ...) keep their suffix-match behaviour as a
+# deliberate fail-safe: over-redacting a non-secret env var is harmless,
+# under-redacting a secret is not.
+# The trailing ENCODING tail closes a real, widely-deployed CI convention: a
+# whole secret (a GCP service-account JSON, a TLS private key, a JWT signing
+# secret, an RFC-6238 TOTP/MFA base32 seed, a Solana/web3 base58 key) is
+# serialized or base-encoded into ONE single-line env var named ``<x>_BASE64`` /
+# ``<x>_B64`` / ``<x>_BASE32`` / ``<x>_JSON`` / ``<x>_BASE58`` so it survives a
+# flat secret store -- e.g. ``GCP_SA_KEY_BASE64``, ``TLS_PRIVATE_KEY_BASE64``,
+# ``JWT_SECRET_B64``, ``GOOGLE_CREDENTIALS_JSON``, ``GCP_CREDENTIALS_YAML``,
+# ``SOLANA_PRIVATE_KEY_BASE58``, ``TOTP_SECRET_BASE32``. The tail therefore spans
+# three families: binary base encodings (BASE64/BASE32/BASE58/BASE62/B64/B32/HEX/
+# ASCII85/A85/Z85/URLSAFE), key armor (PEM/DER/ASC), and raw structured-text
+# serialization (JSON/YAML/YML/TOML -- how GCP/terraform inline a credentials
+# blob). The credential token (KEY/TOKEN/SECRET/CREDENTIAL/AUTHORIZATION) is an
+# INFIX and the name ENDS in the benign tail, which the bare suffix anchor could
+# not express. The tail only ever applies AFTER a credential token, so a
+# TOKEN-LESS asset (IMAGE_BASE64, LOGO_B64, CONFIG_JSON, PACKAGE_JSON, COLOR_HEX)
+# never matches and still reaches the child env.
+# ``(?:^|_)COOKIE`` is start-anchored like ``PASS``: a session/auth COOKIE is a
+# bearer credential (SESSION_COOKIE / AUTH_COOKIE / COOKIE / COOKIES) but the
+# benign cookie *config* a script reads (COOKIE_DOMAIN / COOKIE_NAME /
+# COOKIE_PATH / COOKIE_SECURE -- COOKIE is a PREFIX there) must survive, so the
+# token only matches when COOKIE is the trailing segment.
+_CREDENTIAL_DENYLIST = re.compile(
+    r"(?:(?:^|_)PASS|PASSCODE|TOKEN|SECRET|PAT|KEY|PASSWORD|PASSWD|PASSPHRASE|PWD"
+    r"|CREDENTIAL|AUTHTOKEN|AUTHORIZATION|JWT|MNEMONIC|SEED_PHRASE|RECOVERY_PHRASE|BACKUP_PHRASE"
+    r"|(?:^|_)COOKIE)"
+    r"S?(?:_IDS?)?(?:_?(?:OLD|NEW|PREV|CURRENT))?(?:_?V[0-9]+)?"
+    r"(?:_?(?:BASE64|BASE32|BASE58|BASE62|B64|B32|HEX|PEM|DER|ASCII85|A85|Z85|URL_?SAFE|JSON|YAML|YML|TOML|ASC))?"
+    # A descriptive trailing word (AUTHORIZATION_HEADER, SECRET_VALUE,
+    # TOKEN_VALUE, PRIVATE_KEY_DATA) must not break the end-anchor and let an
+    # already-tokenised credential NAME escape redaction. Only appends after a
+    # credential token already matched, so benign names that merely END in one
+    # of these words (CONTENT_TYPE_HEADER, MAX_VALUE, USER_DATA) carry no token
+    # to anchor on and stay unmatched.
+    r"(?:_(?:HEADERS?|VALUES?|DATA))?[_0-9]*$",
+    re.IGNORECASE,
+)
+
+# Bare shell variables that end in a denylist token (``PWD``) yet hold no
+# secret -- they are the current/previous working directory. Without this
+# exemption the ``PWD`` token would sweep the ubiquitous ``$PWD``/``$OLDPWD``
+# out of every command env and corrupt logs that echo a path.
+_DENYLIST_EXEMPT: frozenset[str] = frozenset({"PWD", "OLDPWD"})
+
+# Credential *blobs* whose NAME ends in a benign suffix (CONFIG / AUTH /
+# STRING / BASE / DSN) that the suffix-token regex cannot express, yet whose
+# VALUE is a secret: base64 registry auth (DOCKER_AUTH_CONFIG), a basic-auth
+# header (BASIC_AUTH), a DSN with an embedded password (*_CONNECTION_STRING,
+# *_DSN, *_CONN_STR), or a framework master secret whose credential token is
+# an infix (SECRET_KEY_BASE -- the Rails master secret; the suffix anchor sees
+# only the benign _BASE tail and its SECRET_KEY sibling is masked, so the exact
+# name is curated here). Exact-name membership keeps benign siblings (KEYBASE_*,
+# CODEBASE_*, DATABASE, RELEASE_BASE) unaffected. The ``_AUTH`` suffix sweeps
+# the real npm/registry auth vars (NPM_CONFIG__AUTH -- the actual ``npm_config__auth``
+# env name -- and ARTIFACTORY_AUTH) that the curated NPM_AUTH/REGISTRY_AUTH
+# names alone miss; over-redacting a non-secret ``*_AUTH`` name is harmless.
+# The curated wallet-seed names (WALLET_SEED, MASTER_SEED, DERIVATION_SEED) are
+# listed here -- rather than as a bare ``SEED`` regex token -- precisely so the
+# legitimate RNG seeds a build legitimately needs (PYTHONHASHSEED, RANDOM_SEED,
+# TEST_SEED) are NOT stripped from the child env (which would break reproducible
+# builds); exact-name membership masks the wallet secret without that collision.
+_CREDENTIAL_BLOB_NAMES: frozenset[str] = frozenset(
+    {
+        "DOCKER_AUTH_CONFIG",
+        "BASIC_AUTH",
+        # ``AUTH`` alone is intentionally NOT a denylist token (too FP-prone),
+        # so the bare-stem Authorization-header carriers AUTH_HEADER /
+        # AUTH_HEADERS -- whose VALUE is a Basic/Bearer/opaque header secret --
+        # have no token to anchor the descriptive-suffix regex on. Curate the
+        # exact names so the header value is masked in scripts.log and stripped
+        # from the child env. Benign siblings (AUTH_HEADER_NAME, CONTENT_TYPE_HEADER)
+        # are not exact members and survive.
+        "AUTH_HEADER",
+        "AUTH_HEADERS",
+        "NPM_AUTH",
+        "REGISTRY_AUTH",
+        "SECRET_KEY_BASE",
+        "DSN",
+        "CONN_STR",
+        "WALLET_SEED",
+        "MASTER_SEED",
+        "DERIVATION_SEED",
+        # Secret-manager CLI unlock-session keys. ``bw unlock``/``op signin``/
+        # fastlane emit an opaque session blob (BW_SESSION / OP_SESSION /
+        # FASTLANE_SESSION) that grants vault/keychain access for the shell's
+        # lifetime -- a bearer to every other secret, with no token marker in the
+        # value (no structural masker fires). Exact-name membership strips it from
+        # the child env (a lifecycle script should not silently inherit an unlocked
+        # vault session; opt in via allowedEnvVars), masks it in scripts.log, and
+        # refuses it for $VAR header expansion. ``OP_SESSION_<account>`` (1Password
+        # keys the session by account suffix) is handled by _CREDENTIAL_NAME_PREFIX.
+        "BW_SESSION",
+        "OP_SESSION",
+        "FASTLANE_SESSION",
+    }
+)
+# A base64/hex-encoded CONFIG blob keyed by the bare ``KUBE_CONFIG`` /
+# ``KUBECONFIG`` stem (no credential token, so the denylist cannot see it) is
+# the kubeconfig content secret -- it embeds a client cert / bearer token. The
+# encoding tail is REQUIRED here so the bare ``KUBECONFIG`` *path* var (which
+# merely names a file, like PWD) is NOT stripped from the child env and break
+# ``kubectl``. The existing blob suffixes also accept an optional encoding tail
+# so ``DOCKER_AUTH_CONFIG_BASE64`` / ``*_DSN_B64`` are caught the same way.
+_CREDENTIAL_BLOB_SUFFIX = re.compile(
+    r"(?:"
+    r"(?:_AUTH|_AUTH_CONFIG|_CONNECTION_STRING|CONNECTIONSTRING|_DSN|_CONN_STR)"
+    r"(?:_?(?:BASE64|BASE32|B64|B32|HEX|PEM|DER|ASC))?"
+    r"|KUBE_?CONFIG_?(?:BASE64|BASE32|B64|B32|HEX)"
+    # Binary private-key CONTAINER names (Android app-signing + JVM/Windows
+    # code-signing): the signing key lives inside a keystore/PKCS#12 blob that
+    # CI base64-encodes into one var (ANDROID_KEYSTORE_BASE64, SIGNING_KEYSTORE,
+    # WINDOWS_PFX_BASE64, APPLE_CERT_P12, SERVER_JKS_BASE64). ``KEY`` is a token
+    # but only as the compound ``KEY+STORE`` -- the denylist tail cannot consume
+    # ``STORE`` so the token never reaches ``$``; PFX/P12/JKS carry no token and
+    # the value is binary base64 (no PEM armor / ``=`` key / URL) so no value-
+    # shape masker catches it either. The KEY_?STORE arm matches a bare keystore
+    # tail (RELEASE_KEYSTORE, SIGNING_KEY_STORE) OR a keystore token followed by
+    # an encoding tail anywhere to the end (KEYSTORE_FILE_BASE64), so the encoded
+    # blob is caught while the benign PATH/FILE/ALIAS file vars (no encoding
+    # tail) and TRUSTSTORE_* (public certs, no KEY) keep their suffixes and stay
+    # in the child env.
+    r"|(?:_PFX|_P12|_PKCS12|_JKS|KEY_?STORE)(?:[A-Z0-9_]*?(?:BASE64|BASE32|B64|B32|HEX|DER))?"
+    r")$",
+    re.IGNORECASE,
+)
+
+# Some ecosystems key a credential by HOST as a NAME SUFFIX, so the credential
+# token sits in a fixed PREFIX rather than the suffix the denylist anchors on.
+# Terraform Cloud / Enterprise reads ``TF_TOKEN_<host>`` (dots -> ``_``, e.g.
+# ``TF_TOKEN_app_terraform_io``) as the API bearer for ``terraform init``; the
+# ``_TOKEN`` is an infix, so the suffix-anchored denylist misses it and the
+# bearer both leaks to scripts.log AND expands into an outbound HTTP header with
+# no warning. A START-anchored prefix match closes both: nothing benign begins
+# with ``TF_TOKEN_`` (Terraform's other vars are ``TF_VAR_*`` / ``TF_CLI_*`` /
+# ``TF_LOG*``), so there is zero false-positive risk. The 1Password CLI keys its
+# unlock session by account as ``OP_SESSION_<account>``; the ``OP_SESSION_``
+# namespace is 1Password-owned (nothing benign begins with it), so the same
+# START-anchored treatment strips/masks/refuses every per-account session blob.
+_CREDENTIAL_NAME_PREFIX = re.compile(r"^(?:TF_TOKEN_|OP_SESSION_)", re.IGNORECASE)
+
+# Minimum value length that is substring-masked in the audit log. Short
+# values (e.g. a 4-char ``test``) are common substrings of ordinary words
+# and masking them would corrupt unrelated log text; real credential
+# values are long, so an 8-char floor catches secrets without false hits.
+_MIN_REDACT_LEN = 8
+
+
+def _matches_credential(name: str) -> bool:
+    """True if *name* conventionally holds a credential value.
+
+    Combines the suffix-token regex with a curated set of credential-blob
+    names whose benign suffix the regex cannot express. Bare shell
+    working-directory vars (``PWD`` / ``OLDPWD``) are exempt.
+    """
+    upper = name.upper()
+    if upper in _DENYLIST_EXEMPT:
+        return False
+    if _CREDENTIAL_DENYLIST.search(name):
+        return True
+    if _CREDENTIAL_NAME_PREFIX.search(name):
+        return True
+    if upper in _CREDENTIAL_BLOB_NAMES:
+        return True
+    return bool(_CREDENTIAL_BLOB_SUFFIX.search(name))
+
+
+# A credential keyed by a name suffix, such as a per-catalog marketplace token
+# or password, ``APM_REGISTRY_PASS_<NAME>`` or ``GITHUB_APM_PAT_<ORG>``: a
+# credential word followed by ``_<NAME>`` (#5990).
+_CREDENTIAL_SEGMENT_SUFFIX = re.compile(r"(?:^|_)(?:TOKEN|PAT|PASS|PASSWORD|SECRET)_[A-Z0-9_]+$")
+
+
+def credential_env_values(environ: Any) -> list[str]:
+    """Values of the credential env vars in *environ* that output must never show.
+
+    The one collector for script logs and the process-output backstop: a name
+    the credential denylist matches (or an APM-namespaced ``..._TOKEN_<NAME>``),
+    a value of at least ``_MIN_REDACT_LEN`` characters, and its newline-normalised
+    form when that differs (captured output rewrites CRLF and CR to LF).
+    """
+    values: list[str] = []
+    for name, value in environ.items():
+        if not value or len(value) < _MIN_REDACT_LEN:
+            continue
+        if not (_matches_credential(name) or _CREDENTIAL_SEGMENT_SUFFIX.search(name.upper())):
+            continue
+        values.append(value)
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        if normalized != value and len(normalized) >= _MIN_REDACT_LEN:
+            values.append(normalized)
+    return values
+
+
 class _MaskingStream:
     """A text stream that masks recorded credential components on write."""
 
-    def __init__(self, stream: Any) -> None:
+    def __init__(self, stream: Any, known: tuple[str, ...] = ()) -> None:
         self._stream = stream
+        self._known = known
+
+    def _mask(self, text: Any) -> Any:
+        text = mask_declared_values(text)
+        if self._known and isinstance(text, str):
+            text = mask_known_values(text, self._known)
+        return text
 
     def write(self, text: Any) -> Any:
-        return self._stream.write(mask_declared_values(text))
+        return self._stream.write(self._mask(text))
 
     def writelines(self, lines: Iterable[Any]) -> None:
-        self._stream.writelines(mask_declared_values(line) for line in lines)
+        self._stream.writelines(self._mask(line) for line in lines)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
@@ -408,16 +933,22 @@ class _MaskingStream:
 def mask_process_output() -> None:
     """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
 
+    It also masks the values of APM's own credential env vars (8+ characters).
+
     A backstop behind ``redact_source_echo`` at each echo site. It cannot see
     a value split across writes (for example by line wrapping), the output of
     a child process such as git, or a stream a library rebuilds around the
     underlying buffer (an ASCII stream encoding, the Windows console). Costs
     one check per write while nothing is recorded.
     """
+    import os
+
+    # The values of APM's own credential env vars, read once (#5990).
+    known = tuple(credential_env_values(os.environ))
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
-            setattr(sys, name, _MaskingStream(stream))
+            setattr(sys, name, _MaskingStream(stream, known))
 
 
 def is_credential_key(key: str) -> bool:

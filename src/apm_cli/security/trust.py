@@ -1533,25 +1533,30 @@ def _ascii(text: str) -> str:
 def _env_summary(env: Any) -> str:
     if not isinstance(env, dict) or not env:
         return ""
+    from apm_cli.utils.credential_rendering import is_variable_reference
+
+    # Names only; a value shows only when it is a pure $NAME reference (#5990).
     parts = []
     for key in sorted(env, key=str):
-        value = env[key]
-        text = str(value)
-        if str(key) in _CODE_LOADING_ENV or str(key).startswith("DYLD_") or text.startswith("$"):
-            parts.append(f"{key}={text}")
-        else:
-            parts.append(str(key))
+        text = str(env[key])
+        parts.append(f"{key}={text.strip()}" if is_variable_reference(text) else str(key))
     return "env: " + ", ".join(parts)
 
 
 def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -> str:
-    """One-line description of what an MCP server runs (values hidden)."""
+    """One-line description of what an MCP server runs (values hidden).
+
+    The URL shows its scheme and host, the command its S-1 outline
+    (``utils/credential_rendering``); env and headers show names only.
+    """
+    from apm_cli.utils.credential_rendering import COMMAND_PLACEHOLDER, shape_argv, shape_url
+
     transport = dependency.transport or ("stdio" if dependency.command else "http")
     if dependency.url:
-        target = str(dependency.url)
+        target = shape_url(str(dependency.url)) or COMMAND_PLACEHOLDER
     elif dependency.command:
         args = dependency.args if isinstance(dependency.args, list) else []
-        target = " ".join([str(dependency.command), *(str(a) for a in args)])
+        target = shape_argv([str(dependency.command), *(str(a) for a in args)])
     elif registry_entry is not None:
         version = registry_entry.get("version")
         target = f"registry {registry_entry.get('name', dependency.name)}" + (
@@ -1569,14 +1574,14 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
 def _hook_summary(hook_file: Path) -> str:
     import logging
 
-    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands
     from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
     commands = list(dict.fromkeys(d.command for d in walk_hook_commands(data) if d.command))
     if not commands:
         return "no commands"
-    first = _ascii(commands[0])
+    first = display_hook_command(commands[0])
     if len(first) > 72:
         first = first[:69] + "..."
     more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
