@@ -15,12 +15,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
-from apm_cli.install.skill_winners import (
-    SHALLOWEST_WINS,
-    keep_won_skills,
-    selected_route_sources,
-    source_memo_key,
-)
+from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.skill_adoption import (
@@ -1682,6 +1677,8 @@ class SkillIntegrator(BaseIntegrator):
         package_info = copy(package_info)
         package_path = package_info.install_path.resolve()
         package_info.install_path = package_path
+        from apm_cli.install.skill_winners import selected_route_sources
+
         selection = self.skill_source_memo.get(memo_key)  # already narrowed by path
         if selection is None:
             selection = selected_route_sources(
