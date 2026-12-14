@@ -51,6 +51,7 @@
       "selectors": [
         "src/apm_cli/adapters/client/fingerprint_final.py",
         "src/apm_cli/install/mcp/fingerprint.py",
+        "src/apm_cli/install/mcp/kept_verdict.py",
         "src/apm_cli/install/mcp/ownership.py",
         "src/apm_cli/install/mcp/native_entry.py",
         "src/apm_cli/install/mcp/receipt_removal.py",
@@ -60,6 +61,7 @@
         "src/apm_cli/install/mcp/write_receipts.py",
         "src/apm_cli/integration/config_file_provenance.py",
         "src/apm_cli/integration/user_config_reader.py",
+        "src/apm_cli/policy/kept_mcp_audit.py",
         "src/apm_cli/policy/mcp_ownership_checks.py"
       ],
       "guards": [
@@ -345,6 +347,7 @@
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
         "src/apm_cli/install/phases/cleanup.py",
+        "src/apm_cli/install/unlocked_hook_entries.py",
         "src/apm_cli/commands/uninstall/hook_absence.py"
       ],
       "guards": [

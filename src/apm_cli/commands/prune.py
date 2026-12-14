@@ -691,11 +691,11 @@ def prune(ctx, dry_run):
             return
 
         # Again on the lockfile reconciliation left, right before the first removal.
-        _refuse_lock_graph(
+        rekey = _refuse_graph_then_plan_rekey(
             lockfile,
             planned_pruned_keys | set(missing_orphaned_keys),
             logger,
-            "No package directory was removed.",
+            (decision, declared_deps, project_root),
         )
 
         # Deletion evidence (#3701): receipts, or the locked render, which is
@@ -809,7 +809,9 @@ def prune(ctx, dry_run):
             _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
-            DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)
+            rekey = _apply_ledger_and_rekey(
+                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
+            )
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
                 lockfile,
@@ -826,7 +828,7 @@ def prune(ctx, dry_run):
                 else:
                     remove_lockfile(lockfile_path)
             except Exception as e:
-                logger.render_summary()
+                _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
                 logger.error(f"Failed to update apm.lock.yaml: {e}")
                 if removed_packages:
                     logger.error_detail(
@@ -853,6 +855,7 @@ def prune(ctx, dry_run):
             logger,
             dry_run,
             native_before,
+            rekey=rekey,
         )
 
         logger.render_summary()
@@ -911,6 +914,59 @@ def prune(ctx, dry_run):
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
+    """Refuse a broken lock graph, then plan the survivor re-key (#5435); before any removal."""
+    from .uninstall.local_reanchor import plan_prune_rekey_or_exit
+
+    _refuse_lock_graph(lockfile, keys, logger, "No package directory was removed.")
+    decision, declared_deps, project_root = planning
+    return plan_prune_rekey_or_exit(lockfile, decision, declared_deps, project_root, logger)
+
+
+def _apply_ledger_and_rekey(
+    ledger, lockfile, rekey, apm_modules_dir: Path, logger, removed_packages: list[str]
+):
+    """Apply the reconciled ledger, re-key survivors so the renamed owners stand, and move
+    their apm_modules copies before the lock commits. Returns ``(plan, promoted, moved)``."""
+    from types import SimpleNamespace
+
+    from .uninstall.local_reanchor import _move_reanchored_dirs, apply_prune_rekey
+
+    DeploymentLedgerCodec.apply_to_lockfile(ledger, lockfile)
+    if rekey is None:
+        return None
+    apply_prune_rekey(lockfile, rekey)
+
+    def move_failed(cause: str) -> None:
+        # The moves were undone and the lock never written, but the orphan
+        # directories are already gone: say so, never "every file is kept" (I7).
+        logger.render_summary()
+        logger.error(
+            f"The re-keyed package's apm_modules directory could not be moved {cause}; "
+            "apm.lock.yaml was not changed."
+        )
+        if removed_packages:
+            logger.error_detail(
+                f"Package directories already removed: {', '.join(removed_packages)}."
+            )
+        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
+        sys.exit(1)
+
+    moved = _move_reanchored_dirs(
+        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
+    )
+    return (*rekey, moved)
+
+
+def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
+    """The lock did not commit: move re-keyed copies back, then render the summary."""
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import _report_unrestored, _restore_reanchored_dirs
+
+        _report_unrestored(_restore_reanchored_dirs(rekey[2], apm_modules_dir), logger)
+    logger.render_summary()
 
 
 def _harness_targets(project_root: Path, apm_package) -> list:
@@ -1097,11 +1153,21 @@ def _native_ownership(lockfile, lockfile_path):
 
 
 def _resync_native_plugins(
-    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before
+    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before, rekey=None
 ) -> None:
-    """Retire pruned and gate-retired native plugins through the shared owner."""
+    """Retire pruned and gate-retired native plugins through the shared owner.
+
+    A committed survivor re-key (#5435) first carries its receipts.
+    """
     from ..claude_plugins.admission import ClaudeNativePluginError
     from ..native_plugins.uninstall import reconcile_after_uninstall
+
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import commit_prune_rekey_receipts
+
+        commit_prune_rekey_receipts(
+            rekey[:2], get_lockfile_path(project_root), project_root, rekey[2], logger
+        )
 
     ownership, lock_bytes = native_before
     try:

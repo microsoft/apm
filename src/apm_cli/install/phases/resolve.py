@@ -810,7 +810,6 @@ def _resolve_dependencies(
                 ctx.logger.error(f"  {cycle_path}")
         raise RuntimeError("Cannot install packages with circular dependencies")
 
-    # Get flattened dependencies for installation
     flat_deps = dependency_graph.flattened_dependencies
     deps_to_install = flat_deps.get_installation_list()
     report_resolved_dependencies(ctx, resolver, deps_to_install, dependency_graph.dependency_tree)
@@ -836,9 +835,10 @@ def _resolve_dependencies(
         deps_to_install,
         downloader,
         update_refs=update_refs,
-        # A dependency refused by identity is never contacted, not even for its ref.
-        failed_keys=callback_failures
-        | {dep.get_unique_key() for dep in ctx.prefetch_policy_denials},
+        failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
+        update_keys=update_keys,
+        existing_lockfile=existing_lockfile,
+        semver_resolutions=ctx.git_semver_resolutions,
     )
 
     # ------------------------------------------------------------------

@@ -737,8 +737,13 @@ def try_apply(
         import click
 
         from apm_cli.deps.lockfile_generator import require_current_cli
-        from apm_cli.install import verdict_attest
+        from apm_cli.install import unlocked_hook_entries, verdict_attest
 
+        lock_path = get_lockfile_path(project_root)
+        lock = LockFile.read(lock_path)
+        if lock is None:
+            raise Decline("no lockfile")
+        unlocked_hook_entries.refuse_fast_path(project_root, lock)  # #6260: before gates read
         # An attested record MACs these exact lock bytes and this build, which
         # passed the generator gate when it committed them: the gate's answer is
         # the same, so only a run without a matching attestation re-reads it.
@@ -749,10 +754,6 @@ def try_apply(
                 require_current_cli(project_root, command="apm install")
         except click.ClickException:
             raise Decline("lockfile generator") from None
-        lock_path = get_lockfile_path(project_root)
-        lock = LockFile.read(lock_path)
-        if lock is None:
-            raise Decline("no lockfile")
         if lock.needs_identity_rewrite:
             raise Decline("lockfile keyed by a GITHUB_HOST fold")  # rewrite it once (#5965)
         if lock.apm_version != installed_apm_version():

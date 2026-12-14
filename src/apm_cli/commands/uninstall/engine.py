@@ -1819,6 +1819,7 @@ def _remove_stale_mcp_from_recorded_targets(
 
     failures: list[tuple[str, Exception]] = []
     from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...install.mcp.retirement import _kept_refusal
 
     native_hashes = DeploymentLedgerCodec.mcp_native_hashes(lockfile)
     for runtime, managed_servers in sorted(target_servers.items()):
@@ -1837,7 +1838,8 @@ def _remove_stale_mcp_from_recorded_targets(
                 native_hashes=native_hashes,
             )
         except Exception as exc:
-            failures.append((runtime, exc))
+            # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
+            failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
     if failures:
         raise MCPUninstallCleanupError(failures) from failures[0][1]
     return target_servers

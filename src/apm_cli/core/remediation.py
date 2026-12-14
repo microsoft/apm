@@ -201,6 +201,19 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
+KEPT_HOOK_ENTRY_REMOVE = _entry(
+    "kept-hook-entry-remove",
+    "apm install",
+    "retire its record",
+    before="remove that hook entry from {config} by hand",
+)
+KEPT_HOOK_ENTRIES_REMOVE = _entry(
+    "kept-hook-entries-remove",
+    "apm install",
+    "retire their records",
+    before="remove those {count} hook entries from {config} by hand",
+)
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).
@@ -1635,6 +1648,18 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     "apm install",
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
+)
+KEPT_MCP_CLAIM_STALE = _entry(
+    "kept-mcp-claim-stale",
+    "apm install",
+    "update apm.lock.yaml",
+)
+KEPT_MCP_ENTRY_UNPROVEN = _entry(
+    "kept-mcp-entry-unproven",
+    "apm install",
+    "confirm no kept MCP entry remains",
+    # Only the branch that converges: re-declaring collides with the kept entry (#4864 G1).
+    before="remove each from its file",
 )
 KEPT_MCP_ENTRIES = _entry(
     "kept-mcp-entries",
