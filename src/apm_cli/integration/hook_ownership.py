@@ -915,7 +915,7 @@ def verified_apm_hook_files(project_root: Path, lock) -> frozenset[str]:
     try:
         sources = {
             dependency_hook_source_marker(locked.to_dependency_ref())
-            for locked in lock.get_all_dependencies()
+            for locked in lock.get_package_dependencies()
         }
         approved = _approved_bundle_hook_keys(project_root)
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
