@@ -344,6 +344,8 @@ def _lock_projection(key: bytes, lock_tag: str, lock_text: bytes) -> str | None:
     hit parses the YAML lock."""
     from apm_cli.install import lock_projection
 
+    if (verified := lock_projection.verified(key, lock_tag)) is not None:
+        return verified  # this run's hit proved it for these exact lock bytes
     try:
         return lock_projection.encode(key, lock_tag, vr.load_lock(lock_text))
     except Exception as exc:

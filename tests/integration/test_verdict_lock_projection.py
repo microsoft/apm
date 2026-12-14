@@ -233,3 +233,24 @@ def test_the_projection_carries_every_lock_field_the_replay_reads(project: Path)
 )
 def test_a_lock_json_cannot_carry_unchanged_gets_no_projection(lock: object) -> None:
     assert lock_projection.project(lock) is None
+
+
+def test_a_run_that_verified_the_projection_records_it_without_hashing_it_again(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, yaml_loads: list[int]
+) -> None:
+    """The record-writing run reuses the projection its hit verified (count budget)."""
+    _record()
+    assert verdict_record.replay(["install"]) is True
+    first = _projection(project)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the writer re-encoded a projection this run verified")
+
+    monkeypatch.setattr(lock_projection, "encode", refuse)
+    _record()
+
+    assert _projection(project) == first
+    capsys.readouterr()
+    yaml_loads.clear()
+    assert verdict_record.replay(["install"]) is True
+    assert not yaml_loads

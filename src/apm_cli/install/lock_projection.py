@@ -39,6 +39,9 @@ ROW_FIELDS = (
     "resolved_commit",
 )
 _DOMAIN = b"apm-lock-projection\x00"
+# The projection this process last verified (key, lock tag, value): a run that
+# hit records the same lock again, and reuses it instead of hashing it twice.
+_VERIFIED: list[tuple[bytes, str, str]] = []
 
 
 def project(lock: Any) -> dict | None:
@@ -95,4 +98,14 @@ def decode(value: Any, key: bytes, lock_tag: str) -> dict | None:
     if not isinstance(lock_tag, str) or body.get("lock_tag") != lock_tag:
         return None  # another lock's projection: the caller reads the YAML lock
     fields = body.get("lock")
-    return fields if isinstance(fields, dict) else None
+    if not isinstance(fields, dict):
+        return None
+    _VERIFIED[:] = [(key, lock_tag, value)]
+    return fields
+
+
+def verified(key: bytes, lock_tag: str) -> str | None:
+    """The encoded projection this process verified for *key* and *lock_tag*, if any."""
+    if _VERIFIED and _VERIFIED[0][:2] == (key, lock_tag):
+        return _VERIFIED[0][2]
+    return None
