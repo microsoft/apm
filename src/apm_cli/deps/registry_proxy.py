@@ -212,8 +212,6 @@ class RegistryConfig:
         configured ``PROXY_REGISTRY_URL`` origin and is never attached to a
         request for a different scheme, host or port.
         """
-        if not self.serves(scheme, host):
-            return {}
         return self.get_headers()
 
     def get_client(self) -> RegistryClient:
