@@ -26,8 +26,8 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
 (docs/src/content/docs/reference/compatibility.md, "Versions and deprecations"):
 
 - a patch release (X.Y.Z with Z > 0) refuses ``Breaking changes``; from
-  0.41.0 it carries fixes only, so it also refuses ``Added`` and ``Upgrade
-  notes`` entries;
+  0.41.0 it carries fixes only, so it also refuses ``Added``, ``Removed``
+  and ``Upgrade notes`` entries;
 - a deprecation leaves ``src/apm_cli/core/deprecations.py`` only in a minor
   release at least two minors after the one that first shipped its warning.
   Entries first shipped before 0.41.0 keep the removal they already announce.
@@ -84,7 +84,7 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PATCH = re.compile(r"[0-9]+\.[0-9]+\.(?P<patch>[0-9]+)")
 _MINOR = re.compile(r"(?P<major>[0-9]+)\.(?P<minor>[0-9]+)")
 # A patch never breaks; from POLICY_START it also carries fixes only.
-PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added")
+PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added", "Removed")
 DEPRECATIONS = "src/apm_cli/core/deprecations.py"
 # The release policy starts here; deprecations first shipped before this minor
 # keep the removal they announce.

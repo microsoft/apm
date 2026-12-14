@@ -103,8 +103,9 @@ surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
   release that deprecated it and its removal version.
 
 APM's release tooling enforces both rules: from 0.41.0, a patch release
-refuses new features, breaking changes and upgrade notes, and a release
-refuses to remove a deprecation that has not warned for two minor releases.
+refuses new features, removals, breaking changes and upgrade notes, and a
+release refuses to remove a deprecation that has not warned for two minor
+releases.
 
 ## Upgrade order
 

@@ -219,6 +219,7 @@ def test_patch_release_with_fixes_only_renders(
     ("name", "line", "section"),
     [
         ("12.added.md", "- `apm new` scaffolds a package. (#12)", "Added"),
+        ("12.removed.md", "- `apm old` is gone. (#12)", "Removed"),
         ("12.upgrade-notes.md", "- Set `transport:` in `apm.yml`. (#12)", "Upgrade notes"),
         ("12.breaking-changes.md", "- **BREAKING:** Drop `--x`; use `--y`. (#12)", "Breaking"),
     ],
@@ -248,6 +249,7 @@ def test_patch_release_refuses_anything_but_fixes(
     ("version", "name", "line"),
     [
         ("0.40.3", "6158.upgrade-notes.md", "- Run `apm install` once to refresh pins. (#6158)"),
+        ("0.40.2", "6100.removed.md", "- `apm old` is gone. (#6100)"),
         (
             "0.40.4",
             "6303.added.md",
