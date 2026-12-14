@@ -437,9 +437,36 @@ def compare_native_mcp_connection(
         return NativeMcpConnectionState.CONFLICT
     if retired_shape:
         return NativeMcpConnectionState.UPDATE_MANAGED
-    if not declaration_changed and not client.refreshes_environment_renders:
+    if (
+        not declaration_changed
+        and not client.refreshes_environment_renders
+        and not _holds_environment_resolved_value(client, native, requested)
+    ):
         return NativeMcpConnectionState.MATCHING_MANAGED
     return NativeMcpConnectionState.UPDATE_MANAGED
+
+
+def _holds_environment_resolved_value(client: Any, native: object, requested: object) -> bool:
+    """Whether an APM-written entry keeps an environment-resolved value its render drops.
+
+    Only env and header values whose current render differs are checked, so an
+    entry that a fresh install writes the same way is never rewritten.
+    """
+    from apm_cli.registry.operations import is_environment_resolved_value
+
+    if not isinstance(native, dict) or not isinstance(requested, dict):
+        return False
+    current = client.managed_server_config(native)
+    for field in ("env", "headers"):
+        values = current.get(field)
+        wanted = requested.get(field)
+        if not isinstance(values, dict):
+            continue
+        wanted = wanted if isinstance(wanted, dict) else {}
+        for name, value in values.items():
+            if wanted.get(name) != value and is_environment_resolved_value(name, value):
+                return True
+    return False
 
 
 def managed_unsupported_connection(
