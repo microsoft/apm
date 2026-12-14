@@ -106,9 +106,9 @@ def test_cleanup_reuses_an_existing_target_decision(
     ids=["resolved-target", "apm-lock", "unrestricted"],
 )
 def test_pipeline_reuses_its_target_decision(
-    value: list[str] | None, lockfile_only: bool, expected: bool
+    tmp_path: Path, value: list[str] | None, lockfile_only: bool, expected: bool
 ) -> None:
     """The pipeline gate keys on the run's decision; ``apm lock`` returns early."""
-    ctx = SimpleNamespace(target_decision=SimpleNamespace(value=value))
+    ctx = SimpleNamespace(target_decision=SimpleNamespace(value=value), project_root=tmp_path)
 
     assert retained_local_work(ctx, _lockfile(), lockfile_only) is expected
