@@ -510,6 +510,77 @@ def test_a_listed_script_keeps_the_display_cap() -> None:
     assert len(printed) <= COMMAND_DISPLAY_CAP + len(" (truncated)")
 
 
+def _shrinking_prefix() -> str:
+    """199 recognized tokens: their redaction shrinks the line by about 6,000 characters."""
+    return " ".join(f"ghp_{i:04d}{'a' * 32}" for i in range(199)) + " "
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "--api-key 'part one LEAK" + "b" * 32 + " rest'",
+        '--api-key "part one LEAK' + "b" * 32 + ' rest"',
+    ],
+    ids=["single-quoted-flag", "double-quoted-flag"],
+)
+def test_a_listed_script_redacts_a_credential_beyond_twice_the_cap(secret: str) -> None:
+    """Redaction reads the whole text: a value past 2x the cap never prints in part."""
+    from apm_cli.hook_contract import display_script_command
+
+    prefix = _shrinking_prefix()
+    command = prefix + "z" * (2 * COMMAND_DISPLAY_CAP - len(prefix) - 30) + f" {secret} tail"
+    assert command.index("LEAK") < 2 * COMMAND_DISPLAY_CAP < len(command)
+
+    printed = display_script_command(command)
+
+    assert "LEAK" not in printed, printed[-120:]
+
+
+def test_a_listed_script_never_prints_part_of_a_token_at_the_cap() -> None:
+    from apm_cli.hook_contract import display_script_command
+
+    printed = display_script_command("echo " + "x" * (COMMAND_DISPLAY_CAP - 15) + f" {_GHP} y")
+
+    assert "ghp_" not in printed and _GHP[4:14] not in printed, printed[-60:]
+
+
+def test_a_listed_script_caps_after_escaping_and_never_splits_an_escape() -> None:
+    from apm_cli.hook_contract import display_script_command
+
+    printed = display_script_command("a" * (COMMAND_DISPLAY_CAP - 2) + "\x1b" * 50 + "zz")
+    body = printed.removesuffix(" (truncated)")
+
+    assert printed.endswith(" (truncated)")
+    assert len(body) <= COMMAND_DISPLAY_CAP
+    assert body == "a" * (COMMAND_DISPLAY_CAP - 2), body[-12:]
+
+
+@pytest.mark.parametrize(
+    ("padding", "secret", "leaked"),
+    [
+        (8172, "ghp_A1b2C3d4E5f6G7h8" + "I9j0" * 4, "ghp_A1b2C3d4E5f6G7h8"),
+        (8178, "https://user:secretpassword@host", "user:s"),
+    ],
+    ids=["token", "url-userinfo"],
+)
+def test_a_listed_script_redacts_a_credential_past_any_cut(
+    padding: int, secret: str, leaked: str
+) -> None:
+    """Gate C's seeds: whitespace before a credential never moves it past redaction."""
+    from apm_cli.hook_contract import display_script_command
+
+    printed = display_script_command(" " * padding + secret)
+
+    assert leaked not in printed, printed
+    assert "secret" not in printed
+
+
+def test_a_listed_script_prints_on_one_line() -> None:
+    from apm_cli.hook_contract import display_script_command
+
+    assert display_script_command("echo one\n  echo\ttwo\n") == "echo one echo two"
+
+
 def test_only_the_two_script_listings_print_a_script_as_written() -> None:
     """The listing owner has exactly two call sites; every panel stays masked."""
     import ast

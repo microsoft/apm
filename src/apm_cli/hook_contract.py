@@ -329,9 +329,10 @@ def display_hook_command(text: str) -> str:
 def display_script_command(text: str) -> str:
     """How ``apm run --list`` prints an apm.yml script: its own text (#6100).
 
-    The script listing only: one line, recognized credentials and URL
-    userinfo redacted, control characters as visible ``\\xNN`` escapes, and
-    the same display cap as :func:`display_hook_command`. No shape masking:
+    The script listing only: recognized credentials and URL userinfo
+    redacted over the whole text, then one line, then control characters as
+    visible ``\\xNN`` escapes within the same display cap as
+    :func:`display_hook_command`. No shape masking:
     previews, run panels, hooks and MCP print through
     :func:`display_hook_command`.
     """
@@ -343,12 +344,22 @@ def display_script_command(text: str) -> str:
     )
     from apm_cli.utils.diagnostics import terminal_safe_text
 
-    # Redacted before the cut, so a cut can never expose part of a credential.
-    line = " ".join(text[: 2 * COMMAND_DISPLAY_CAP].split())
-    line = redact_secrets(redact_embedded_urls(line, drop_query=True))
-    if len(line) > COMMAND_DISPLAY_CAP or len(text) > 2 * COMMAND_DISPLAY_CAP:
-        line = f"{line[:COMMAND_DISPLAY_CAP]} {COMMAND_TRUNCATED}"
-    return terminal_safe_text(line)
+    # The whole text is redacted before any cut, so a cut (or the shrinkage
+    # of earlier redactions) can never expose part of a credential.
+    redacted = redact_secrets(redact_embedded_urls(text, drop_query=True))
+    # One display line, as display_hook_command prints; the file holds the text.
+    line = " ".join(redacted.split())
+    # Capped on the escaped text, one escape at a time: the cap holds after
+    # escaping and never splits an escape.
+    shown: list[str] = []
+    size = 0
+    for char in line:
+        piece = terminal_safe_text(char)
+        if size + len(piece) > COMMAND_DISPLAY_CAP:
+            return f"{''.join(shown)} {COMMAND_TRUNCATED}"
+        shown.append(piece)
+        size += len(piece)
+    return "".join(shown)
 
 
 # Mappings whose values APM never prints as written, and a value that is only a
