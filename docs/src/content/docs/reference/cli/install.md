@@ -497,8 +497,13 @@ orphan-removal predictions; the exit code stays `0`. A removed dependency's
 file the real cleanup would keep (edited, or with no deployment evidence) is
 named once in a `[!] Would keep <path>: ...` line, worded as the real run's
 `Kept` line, instead of listed for removal; the preview still exits `0`, as the
-real install does. Stale-file integration
-cleanup is not previewed.
+real install does. Merged hook entries a package stopped shipping are listed
+under `Would retire N hook entries that <package> no longer ships:`, with the
+real run's lines, for every package whose source is on disk (a local path, or
+a locked release already in `apm_modules/`). A package whose new release is
+not in `apm_modules/` yet is named once with `Run 'apm install' ...`; the
+preview fetches no package content for it. Stale-file integration cleanup is
+not previewed.
 
 ### Redirect writes to a scratch directory
 
