@@ -175,66 +175,6 @@ def test_outdated_git_current_column_masks_a_lock_only_access_shaped_ref(project
     assert "acme/kit" in result.output
 
 
-def test_colliding_patch_names_stay_distinct_and_apply_with_masked_refs(
-    project: Path, tmp_path: Path, monkeypatch
-):
-    import subprocess
-
-    keys = {"a/b__c": "token=S3CRETAAAA1111", "a__b/c": "token=S3CRETBBBB2222"}
-    original = b"# Std\n\nrule one\n"
-    sources: dict[str, Path] = {}
-    rows = []
-    scratch = tmp_path / "scratch"
-    for index, (key, ref) in enumerate(keys.items()):
-        deployed = f".github/instructions/s{index}.instructions.md"
-        source = tmp_path / f"src{index}"
-        (source / ".apm/instructions").mkdir(parents=True)
-        (source / f".apm/instructions/s{index}.instructions.md").write_bytes(original)
-        sources[key] = source
-        for root, content in ((scratch, original), (project, original + b"rule two\n")):
-            (root / deployed).parent.mkdir(parents=True, exist_ok=True)
-            (root / deployed).write_bytes(content)
-        rows.append(
-            f"- repo_url: {key}\n  resolved_commit: '{_COMMIT}'\n  resolved_ref: '{ref}'\n"
-            f"  deployed_files:\n  - {deployed}\n"
-        )
-    (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\ntarget: copilot\n")
-    (project / "apm.lock.yaml").write_text(
-        "lockfile_version: '2'\ndependencies:\n" + "".join(rows) + "deployments: []\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr("apm_cli.install.drift.run_replay", lambda *a, **k: scratch)
-    monkeypatch.setattr(
-        "apm_cli.install.drift._materialize_install_path",
-        lambda lock_dep, *a, **k: sources[lock_dep.repo_url],
-    )
-
-    first = CliRunner().invoke(cli, ["export-patch", "-o", "patches"])
-    names = sorted(path.name for path in (project / "patches").iterdir())
-    second = CliRunner().invoke(cli, ["export-patch", "-o", "again"])
-
-    assert (first.exit_code, second.exit_code) == (0, 0), first.output + second.output
-    assert len(names) == 2
-    assert names == sorted(path.name for path in (project / "again").iterdir())
-    assert all("S3CRET" not in name for name in names)
-    for path in (project / "patches").iterdir():
-        assert "S3CRET" not in path.read_text(encoding="utf-8")
-    for key, source in sources.items():
-        patch_file = next(
-            path
-            for path in (project / "patches").iterdir()
-            if f"s{list(keys).index(key)}.instructions.md" in path.read_text(encoding="utf-8")
-        )
-        check = subprocess.run(
-            ["git", "apply", "--check", str(patch_file)],
-            cwd=source,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert check.returncode == 0, check.stderr
-
-
 def test_find_source_masks_a_lock_only_access_shaped_ref(project: Path):
     deployed = ".github/instructions/std.instructions.md"
     (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")

@@ -55,6 +55,7 @@ from ..constants import APM_YML_FILENAME
 from ..core.command_logger import CommandLogger
 from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
 from ..utils.content_hash import _EXCLUDED_DIRS
+from ..utils.credential_rendering import display_ref
 from ..utils.normalization import _normalize
 
 if TYPE_CHECKING:
@@ -132,8 +133,9 @@ def patch_ref(dep: LockedDependency) -> str:
     """
     if dep.source == "registry":
         return str(dep.version or "unknown")
-    if dep.resolved_ref:
-        return str(dep.resolved_ref)
+    # A credential-shaped ref is masked before names are made unique.
+    if ref := display_ref(dep.resolved_ref):
+        return ref
     if dep.resolved_commit:
         return str(dep.resolved_commit)[:12]
     return str(dep.version or "unknown")
@@ -333,8 +335,8 @@ def _base_label(dep: LockedDependency) -> str:
         return " ".join(parts)
     if dep.resolved_commit:
         label = f"commit {_header_value(dep.resolved_commit)}"
-        if dep.resolved_ref:
-            label += f" ({_header_value(dep.resolved_ref)})"
+        if ref := display_ref(dep.resolved_ref):
+            label += f" ({_header_value(ref)})"
         return label
     return f"version {_header_value(dep.version or 'unknown')}"
 
