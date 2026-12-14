@@ -404,3 +404,20 @@ def test_a_real_run_prints_parameter_names_and_never_their_values(
     assert "- token" in output, output
     shown = [line for line in output.splitlines() if "Command:" in line or "Args:" in line]
     assert all(_HB not in line for line in shown), shown
+
+
+def test_gatea_proposal_a_run_env_assignment_value_never_prints(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Gate A proposal (not for merge): a script's NAME=value prints the name only (R3)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dump_yaml(
+        {"name": "proj", "version": "1.0.0", "scripts": {"deploy": f"MYKEY={_HB} echo hi"}},
+        world.project / "apm.yml",
+    )
+
+    result = world.apm("run", "deploy", "--verbose", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _HB not in output, output
