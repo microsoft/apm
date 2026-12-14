@@ -28,12 +28,13 @@ v2's KILL CAUSE (product, now fixed; no bar was ever measured under v2)
 - Shipped W3d (main) was checked and is NOT affected (it judges only the key file it re-ACLs).
 
 BASE: 00aef224faf689b8da2a34a99bc0d43bc734b666 (contains #6053, #6092 and #6181).
-NEW: 376d34e4fa1a6c6f818432b2bca6c907018e5420 (tree 5f5c0223). The merge resolution is
+NEW: 61e5b4fc18d335d23e9bce182af96d3693a15adc (tree 9e452dd7). The merge resolution is
 shown as commuting diffs (QL C7, the #6092 T4 method) and gate-signed by Gate B before the
 values commit. Car D's own src delta is the one
 at #6086@8ed4f182 (own-src patch-id dfde27749f753a4e77f5e45cb7c04af8761acdf7), plus only the merge resolution, shown as
 commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
 the delta, DELTA SIGN from QL before running.
+OUT OF SCOPE: the chmod-exemption thread (T-current) keeps main's posture at NEW; its fix is its own car, https://github.com/microsoft/apm/issues/5384#issuecomment-7693895780.
 HARNESS: compose/t5-bench-oracle @ bb366150b70f6f4f1ab8101270c0f52067e47fa5, = main's S91 harness (pin 6adb07df + QL Gate A folds 69e6d2cb + XDG fix 0513bc21) plus 65d95622's skills-path oracle fix (fail-closed build probe). The XDG fix is needed since Train 2 (runs 49153161875 / 49153262200). Any other harness change voids this text.
 
 INSTRUMENT RESOLUTION (S91 as amended: every bar uses a margin measured by a same-SHA A/A;
@@ -71,7 +72,7 @@ Its expected output is its own copied tree (equal on both sides), not the instal
 install-g-14-plugins is NOT a control on Windows (NEW parses the argv and reads the lockfile
 in _candidate there, BASE does not): it is a product-overhead row, judged below.
 
-ENGAGEMENT FIRST (amends 911d8621, order only): before any timing field is read, every NEW install-g-23-plugins-replay sample is checked for replay=hit, spawns=0 and requests=0 (missing = fail), and every NEW replay sample's recording-run field for 'recorded (...)'. Any failing sample = KILL under the PRIMARY block (lines 78-88) (unchanged; no rerun), and that run's timing fields are neither computed nor reported.
+ENGAGEMENT FIRST (amends 911d8621, order only): before any timing field is read, every NEW install-g-23-plugins-replay sample is checked for replay=hit, spawns=0 and requests=0 (missing = fail), and every NEW replay sample's recording-run field for 'recorded (...)'. Any failing sample = KILL under the PRIMARY block (unchanged; no rerun), and that run's timing fields are neither computed nor reported.
 PRIMARY (Windows, default PARALLEL resolve; S88): install-g-23-plugins-replay, windows-2025,
 PAIRS=9 x 3 runners = 27 pairs. KILL if paired x < 2, hit < 27/27, or the deployed/lockfile
 oracle is unequal on any sample. Also KILL if any NEW replay sample shows spawns > 0 or
@@ -110,13 +111,13 @@ plus #6092's C1 cells and #6094's dir_fd cells passing on Windows where they run
 VERDICT CUSTODY (QL C6): the raw shard artifacts of every A/A and verdict run go to QL, who
 recomputes every row with car_d_compute_r.py before any PASS or FAIL counts.
 
-KILL DATE (absolute, CET 2026-12-14; v4 times, VP ruling 08:10):
+KILL DATE (absolute, CET 2026-12-14; v4.1 times, PERF VP re-time 10:5x):
 - Earliest start: QL's sign of this text. Nothing runs before it (no lane data, no A/A).
-- 12:00: NEW pushed and Gate B-signed (C7), correctness gate green (incl. the O1-O4 OWNER
+- 14:00: NEW pushed and Gate B-signed (C7), correctness gate green (incl. the O1-O4 OWNER
   RIGHTS cells re-run at NEW, AUD cc'd), A/A runs done, values-only commit made and
   QL-checked. Missed = KILL by schedule.
-- 14:00: verdict in, QL-recomputed. Missed = KILL by schedule.
-- If QL has not signed this text by 10:30, nothing starts and this text lapses (re-sign needed).
+- 16:00: verdict in, QL-recomputed. Missed = KILL by schedule.
+- If QL has not signed this text by 12:00, nothing starts and this text lapses (re-sign needed).
 - Queue delay, harness repair or a VOID never moves these times. No third run of anything.
 
 COUPLING HOLD (QL/AUD/VP, 2026-12-14): car D's Windows records must not ship without #6181
