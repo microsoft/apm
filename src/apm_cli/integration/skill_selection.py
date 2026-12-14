@@ -12,9 +12,10 @@ skills (``metadata.internal``) are selectable only by naming them.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 from apm_cli.integration.skill_discovery import (
     DiscoveredSkill,
     SkillDiscoveryError,
@@ -37,6 +38,10 @@ class SkillSelectorIndex:
     by_frontmatter: dict[str, tuple[DiscoveredSkill, ...]]
     by_key: dict[str, tuple[DiscoveredSkill, ...]]
     by_folder: dict[str, tuple[DiscoveredSkill, ...]]
+    #: ``{folder name: subpath}`` of the skills a ``skills/`` repository installs
+    #: without ``--skill``; such a folder name picks that skill over a copy that
+    #: deploys under the same name.
+    default_folders: dict[str, str] = field(default_factory=dict)
 
     def match(self, selector: str) -> tuple[DiscoveredSkill, ...]:
         """The skills a selector names by frontmatter name; none when it is a folder or path."""
@@ -69,11 +74,29 @@ class SkillSelectorIndex:
         for selector in selectors:
             if selector in self.subpaths:
                 continue
-            if selector in self.shared_folders:
-                found[selector] = self.shared_folders[selector]
+            default = self.default_folders.get(selector)
+            if default is not None:
+                # Same-name copies lose to the default skill; other skills still compete.
+                key = promoted_skill_name(selector).lower()
+                others = [
+                    s.subpath
+                    for s in self._named(selector)
+                    if s.subpath != default and s.name.lower() != key
+                ]
+                if others:
+                    found[selector] = (default, *dict.fromkeys(others))
+            elif shared := self._shared(selector):
+                found[selector] = shared
             elif len(skills := self._named(selector)) > 1:
                 found[selector] = tuple(skill.subpath for skill in skills)
         return found
+
+    def _shared(self, selector: str) -> tuple[str, ...]:
+        """The paths of a same-name group *selector* names by folder, in any ASCII case."""
+        if selector in self.shared_folders:
+            return self.shared_folders[selector]
+        key = selector.lower()
+        return next((v for k, v in self.shared_folders.items() if k.lower() == key), ())
 
     def _named(self, selector: str) -> tuple[DiscoveredSkill, ...]:
         """Every skill a selector names: by its exact folder or by its frontmatter name.
@@ -130,15 +153,17 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
     A package with its own layout (``apm.yml``) answers through the routes its
     deployment takes; a skills repository through the npx discovery walk.
     """
-    from apm_cli.integration.skill_discovery import SkillDiscovery, walks_package
+    from apm_cli.integration.skill_discovery import (
+        SkillDiscovery,
+        default_skill_folders,
+        walks_package,
+    )
 
     root = Path(package_root)
     try:
-        found = (
-            discover_skills(root)
-            if walks_package(root)
-            else SkillDiscovery(skills=_apm_layout_skills(root))
-        )
+        walked = walks_package(root)
+        found = discover_skills(root) if walked else SkillDiscovery(skills=_apm_layout_skills(root))
+        default = default_skill_folders(root, found) if walked else {}
     except (OSError, SkillDiscoveryError):
         return None
     members = tuple(skill for group in found.conflicts for skill in group)
@@ -151,7 +176,8 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
         if skill.frontmatter_name and skill.frontmatter_name != skill.folder_name:
             by_frontmatter.setdefault(skill.frontmatter_name, []).append(skill)
     return SkillSelectorIndex(
-        folders=frozenset(skill.folder_name for skill in (*found.skills, *found.internal)),
+        folders=frozenset(skill.folder_name for skill in (*found.skills, *found.internal))
+        | frozenset(default),
         subpaths=frozenset(skill.subpath for skill in skills if skill.subpath != "."),
         shared_folders={
             group[0].folder_name: tuple(skill.subpath for skill in group)
@@ -163,6 +189,7 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
             name: tuple(s for s in (*found.skills, *found.internal) if s.folder_name == name)
             for name in {s.folder_name for s in (*found.skills, *found.internal)}
         },
+        default_folders=default,
     )
 
 

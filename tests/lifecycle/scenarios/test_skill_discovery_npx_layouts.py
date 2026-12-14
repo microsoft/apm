@@ -188,7 +188,9 @@ def test_same_name_skills_are_reported_in_the_summary_and_skipped(
     assert ".claude/skills/group-b/review" in lines[0]
 
 
-def test_the_printed_skill_hint_installs_exactly_that_skill(lifecycle_world: World) -> None:
+def test_the_printed_skill_hint_adds_that_skill_and_keeps_the_others(
+    lifecycle_world: World,
+) -> None:
     world = lifecycle_world
     package = _package(world)
     _conflicted(package)
@@ -196,14 +198,17 @@ def test_the_printed_skill_hint_installs_exactly_that_skill(lifecycle_world: Wor
 
     first = driver.run(world, ("install", "../npx-layout"))
     output = first.stdout + first.stderr
-    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    match = re.search(
+        r"Run 'apm (install [^']+ --skill [^']+)' to install that skill and keep the others",
+        output,
+    )
     assert match, output
     hint = shlex.split(match.group(1))
     assert hint[-1] == ".claude/skills/group-a/review"
 
     second = driver.run(world, tuple(hint))
     assert second.returncode == 0, (second.stdout, second.stderr)
-    assert "review" in _deployed(world)
+    assert _deployed(world) == ["fmt", "review"]  # F1: the remedy drops no installed skill
     assert "appears more than once" not in second.stdout + second.stderr
     deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
     assert deployed.endswith("review\n") and "other" not in deployed
@@ -388,3 +393,162 @@ def test_a_git_skills_repo_with_no_valid_skill_names_each_skip(lifecycle_world: 
     assert ".agents/skills/broken/SKILL.md (missing frontmatter description)" in output, output
     assert "No valid skills found" in output, output
     assert _snapshot(world) == before
+
+
+_FM = "---\nname: pwn\ndescription: pwn skill.\n---\npwn\n"
+# A folder name carrying a colour (CSI) and a window-title (OSC) terminal sequence.
+_ESC_FOLDER = "ev\x1b[31mil\x1b]0;pwn\x07"
+
+
+def _printable(text: str) -> bool:
+    return all(char in "\n\t" or " " <= char <= "~" for char in text)
+
+
+@pytest.mark.parametrize("shape", ["left-out", "conflict"])
+def test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal(
+    lifecycle_world: World, shape: str
+) -> None:
+    """AUD C1 (#6105): package-controlled folder names are printed as printable ASCII."""
+    world = lifecycle_world
+    package = _package(world)
+    if shape == "left-out":
+        _skill(package, "skills/foo")
+        _skill(package, f".claude/skills/{_ESC_FOLDER}", frontmatter=_FM)
+    else:
+        # Two same-name copies in one container: neither installs, both are named.
+        _skill(package, ".claude/skills/fmt")
+        _skill(package, f".claude/skills/group-a/{_ESC_FOLDER}", frontmatter=_FM)
+        _skill(package, f".claude/skills/group-b/{_ESC_FOLDER}", frontmatter=_FM)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    for control in ("\x1b", "\x07"):
+        assert control not in result.stdout and control not in result.stderr
+    assert _printable(result.stdout) and _printable(result.stderr)
+    assert "ev?[31mil?]0;pwn?" in result.stdout + result.stderr  # still named, made printable
+    assert _deployed(world) == (["foo"] if shape == "left-out" else ["fmt"])
+
+
+_PWN_FOLDER = "$(touch PWNED)"
+
+
+def test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run(
+    lifecycle_world: World,
+) -> None:
+    """AUD C2 (#6105): the printed hint is executed in a shell (lifecycle step 9); it installs
+    the named copy and runs nothing the folder name spells."""
+    import subprocess
+
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, f".claude/skills/group-a/{_PWN_FOLDER}", frontmatter=_FM)
+    _skill(package, f".claude/skills/group-b/{_PWN_FOLDER}", frontmatter=_FM)
+
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    assert first.returncode != 0, output
+    match = re.search(r"Run '(apm install .+?)' to install that one skill", output)
+    assert match, output
+    hint = match.group(1)
+    assert shlex.split(hint)[-1] == f".claude/skills/group-a/{_PWN_FOLDER}", hint
+
+    apm = " ".join(shlex.quote(part) for part in driver.driver_command())
+    second = subprocess.run(
+        ["bash", "-c", f'apm() {{ {apm} "$@"; }}; {hint}'],
+        cwd=world.project,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        timeout=driver.TIMEOUT_SECONDS,
+        check=False,
+    )
+
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert not (world.project / "PWNED").exists()
+    assert not (package / "PWNED").exists()
+    assert len(_deployed(world)) == 1
+    deployed = next((world.project / _SKILLS).iterdir())
+    assert (deployed / "SKILL.md").read_text(encoding="ascii").endswith("pwn\n")
+
+
+@pytest.mark.parametrize("folder", ["foo_bar", "foo bar", "fooBar"])
+def test_skill_names_a_skills_folder_whose_deployed_name_differs(
+    lifecycle_world: World, folder: str
+) -> None:
+    """T5 (0.40.1 parity): `--skill <folder>` for an underscore, space or camelCase
+    skills/ folder installs it under its deployed name; it is never ambiguous with itself."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, f"skills/{folder}")
+
+    result = driver.run(world, ("install", "../npx-layout", "--skill", folder))
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "names more than one skill" not in result.stdout + result.stderr
+    assert _deployed(world) == [promoted_skill_name(folder)]
+
+
+def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
+    lifecycle_world: World,
+) -> None:
+    """T2: with foo/, skills/foo and .claude/skills/cl, the printed command keeps skills/foo
+    and adds cl when executed in a shell (lifecycle step 9)."""
+    import subprocess
+
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, "foo", frontmatter="---\nname: foo\ndescription: top.\n---\ntop\n")
+    _skill(package, "skills/foo", frontmatter="---\nname: foo\ndescription: c.\n---\nclassic\n")
+    _skill(package, ".claude/skills/cl")
+
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    assert first.returncode == 0, output
+    assert _deployed(world) == ["foo"]
+    match = re.search(r"Run '(apm install .+?)' to install that skill and keep the others", output)
+    assert match, output
+
+    apm = " ".join(shlex.quote(part) for part in driver.driver_command())
+    second = subprocess.run(
+        ["bash", "-c", f'apm() {{ {apm} "$@"; }}; {match.group(1)}'],
+        cwd=world.project,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        timeout=driver.TIMEOUT_SECONDS,
+        check=False,
+    )
+
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert _deployed(world) == ["cl", "foo"]
+    foo = (world.project / _SKILLS / "foo" / "SKILL.md").read_text(encoding="ascii")
+    assert foo.endswith("classic\n")
+
+
+def test_an_internal_skills_folder_skill_installs_as_in_0_40_1(
+    lifecycle_world: World,
+) -> None:
+    """T3 (0.40.1 parity): a skills/<name> skill marked internal installs without --skill,
+    as 0.40.1 does, and the default never widens to another folder's skill."""
+    world = lifecycle_world
+    package = _package(world)
+    _skill(
+        package,
+        "skills/wip",
+        frontmatter="---\nname: wip\ndescription: wip.\nmetadata:\n  internal: true\n---\nwip\n",
+    )
+    _skill(package, ".claude/skills/cl")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["wip"]
+    deployed = (world.project / _SKILLS / "wip" / "SKILL.md").read_bytes()
+    assert deployed == (package / "skills/wip/SKILL.md").read_bytes()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (row,) = lock["dependencies"]
+    assert "skill_paths" not in row  # the lock 0.40.1 writes for this layout
+    assert f"{_SKILLS}/wip/SKILL.md" in row["deployed_files"]
