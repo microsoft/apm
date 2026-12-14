@@ -183,17 +183,53 @@ def test_legacy_combined_section_is_split_by_the_breaking_marker(
     )
 
 
-def test_patch_release_without_breaking_changes_renders(
+FIXES_ONLY = {
+    "4120.fixed.md": FIXTURE["4120.fixed.md"],
+    "4121.changed.md": "- `apm list` prints paths relative to the project. (#4121)\n",
+    "4122.deprecated.md": "- `apm foo` is deprecated; use `apm bar`. (#4122)\n",
+    "4150.security.md": FIXTURE["4150.security.md"],
+}
+
+
+def test_patch_release_with_fixes_only_renders(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    files = {**FIXTURE, "4111.upgrade-notes.md": "- Align `^1` and `^2` ranges. (#4111)\n"}
-    del files["4111.breaking-changes.md"]
-    root = _project(tmp_path, files=files)
+    root = _project(tmp_path, files=FIXES_ONLY)
 
     out = _render(root, capsys, "--version", "0.1.1", "--date", "2026-02-02")
 
-    assert out.startswith("## [0.1.1] - 2026-02-02\n\n### Upgrade notes\n")
-    assert "Breaking" not in out
+    assert out.startswith("## [0.1.1] - 2026-02-02\n\n### Changed\n")
+    assert "### Security" in out
+
+
+@pytest.mark.parametrize(
+    ("name", "line", "section"),
+    [
+        ("12.added.md", "- `apm new` scaffolds a package. (#12)", "Added"),
+        ("12.removed.md", "- `apm old` is gone. (#12)", "Removed"),
+        ("12.upgrade-notes.md", "- Set `transport:` in `apm.yml`. (#12)", "Upgrade notes"),
+        ("12.breaking-changes.md", "- **BREAKING:** Drop `--x`; use `--y`. (#12)", "Breaking"),
+    ],
+)
+def test_patch_release_refuses_anything_but_fixes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, line: str, section: str
+) -> None:
+    root = _project(tmp_path, files={**FIXES_ONLY, name: f"{line}\n"})
+    before = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    code = fragments.main(
+        ["--root", str(root), "assemble", "--version", "0.1.1", "--date", "2026-02-02"]
+    )
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert f"[x] 0.1.1 is a patch release but has {section}" in out
+    assert "a patch carries fixes only" in out
+    assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == before
+    assert (root / "changelog.d" / name).exists()
+    assert _render(root, capsys, "--version", "0.2.0", "--date", "2026-02-02").startswith(
+        "## [0.2.0]"
+    )
 
 
 def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path) -> None:

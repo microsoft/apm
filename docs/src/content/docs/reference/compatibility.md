@@ -1,6 +1,6 @@
 ---
 title: Compatibility
-description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, and when the lockfile format changes.
+description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and what each kind of release may change.
 sidebar:
   order: 4
 ---
@@ -84,6 +84,27 @@ fields your APM does not know (other than `x-` vendor keys), it fails with
 exit 1 and names those fields, whatever `apm_version` says, because an APM
 cannot certify data it does not understand. Plain `apm audit` warns and
 evaluates. See [`apm audit`](../cli/audit/).
+
+## Versions and deprecations
+
+From 0.41.0, APM releases follow these rules on its documented, non-experimental
+surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
+`apm.lock.yaml`, primitive file formats, what APM writes into each harness, and
+`apm-policy.yml`.
+
+- **A patch release (0.41.x) carries fixes only.** It adds no feature, removes
+  nothing and changes no documented behaviour, except to restore it.
+- **Breaking changes land only in a minor release**, after the old behaviour has
+  printed a deprecation warning, naming its replacement, in at least two earlier
+  minor releases. A warning first shipped in 0.42.0 keeps working through 0.43
+  and stops in 0.44.0 at the earliest.
+- **Deprecations announced before 0.41.0 keep their announced removal.** The
+  [deprecations table](../#deprecations) lists every deprecated surface with the
+  release that deprecated it and its removal version.
+
+APM's release tooling enforces both rules: a patch release refuses new
+features, removals, breaking changes and upgrade notes, and a release refuses
+to remove a deprecation that has not warned for two minor releases.
 
 ## Upgrade order
 
