@@ -328,12 +328,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
     # (only Claude Code ends its JSON configs with a newline).
     json_config_trailing_newline: bool = False
 
-    # Whether an existing native entry with the requested name is compared by
-    # content before writing, so a differing user connection is preserved and
-    # reported as a conflict instead of "already configured" (#3239, #3681).
-    # Consumed only through ``install.mcp.ownership.native_comparison_clients``.
-    compares_native_connections: bool = True
-
     # Whether an unchanged declaration still rewrites an APM-written entry whose
     # render now differs only through the install environment (credential
     # source precedence, resolved values). Claude and Codex reconcile those; the
