@@ -290,6 +290,15 @@
         "src/apm_cli/marketplace/version_pins.py"
       ],
       "guards": ["marketplace-integrations-ref-pin-commit"]
+    },
+    {
+      "id": "pack-catalog-lock-commit-check",
+      "decision": "Whether each remote Git commit apm pack writes to a marketplace catalog is the one apm.lock.yaml records for the same host, repository and subdirectory, and which entries --strict-lock refuses (#5763)",
+      "owner": "marketplace/lock_check.py (check_catalog_against_lock, LockCheckReport); core/build_orchestrator.py MarketplaceProducer.prepare is the single caller and validate_strict_lock the single refusal, before any pack output is written",
+      "selectors": [
+        "src/apm_cli/marketplace/lock_check.py"
+      ],
+      "guards": ["marketplace-integrations-pack-lock-check"]
     }
   ]
 }

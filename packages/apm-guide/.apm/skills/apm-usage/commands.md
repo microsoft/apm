@@ -839,8 +839,8 @@ fail explicitly. Existing branch restrictions and Claude-only defaults remain.
 
 Every `apm pack` compares each remote Git catalog commit with the one
 `apm.lock.yaml` row for the same host, repository and subdirectory, without
-fetching: a different commit warns with both commits (pin `ref: <locked sha>`
-or review and run `apm update`); local paths, listings with no or several lock
+fetching: a different commit warns with both commits (pin `ref: <locked sha>`,
+or review it, point the `apm.yml` dependency at it and run `apm install`); local paths, listings with no or several lock
 rows, and archive-hash rows are listed as not verified. `--json` reports this
 under `lock_check`.
 

@@ -22,6 +22,7 @@ from apm_cli.utils.yaml_io import dump_yaml
 pytestmark = [
     pytest.mark.component,
     pytest.mark.promise("P-LAW-marketplace.entry_sha_matches_lock"),
+    pytest.mark.promise("P-OWN-pack-catalog-lock-commit-check"),
 ]
 
 COMMIT_A = "a" * 40
@@ -133,7 +134,7 @@ def test_mismatch_warns_names_both_commits_and_still_writes(project: Path, remot
     warning = next(w for w in payload["warnings"] if "demo" in w and COMMIT_A in w)
     assert COMMIT_B in warning
     assert f"ref: {COMMIT_A}" in warning
-    assert "apm update" in warning
+    assert "run 'apm install'" in warning
     # No default refusal and no relock: the catalog carries the resolved commit.
     assert _catalog_sha(project) == COMMIT_B
     assert "a" * 40 in (project / "apm.lock.yaml").read_text(encoding="utf-8")
@@ -243,6 +244,7 @@ def test_catalog_only_listing_is_not_verified_and_fails_only_strict(
     errors = _payload(strict)["errors"]
     assert [e["code"] for e in errors] == ["lock_commit_unverified"]
     assert "demo" in errors[0]["message"]
+    assert "run 'apm install'" in errors[0]["message"]
 
 
 def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote):

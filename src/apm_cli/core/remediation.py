@@ -680,6 +680,19 @@ MARKETPLACE_SHARED_SOURCE = _entry(
     before="keep one of them in apm.yml",
     then="run 'apm update'",
 )
+# #5763: 'apm pack' found a catalog commit apm.lock.yaml does not record.
+PACK_LOCK_COMMIT_RELOCK = _entry(
+    "pack-lock-commit-relock",
+    "apm install",
+    "record it in apm.lock.yaml",
+    before="review {change} and point the apm.yml dependency at {commit}",
+)
+PACK_LOCK_COMMIT_UNVERIFIED = _entry(
+    "pack-lock-commit-unverified",
+    "apm install",
+    "record exactly one lock row for it",
+    before="declare it in apm.yml dependencies",
+)
 # -- end W2 marketplace --
 # -- W2 bundle --
 PACK_LOCKFILE_MISSING = _entry(

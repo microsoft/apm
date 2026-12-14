@@ -238,7 +238,8 @@ rewrites the lockfile and never changes the catalog.
 
 - A different commit prints a `[!]` warning naming the entry and both commits.
   Keep the reviewed commit with `ref: <locked sha>` on the marketplace entry,
-  or review the change and record it with `apm update`.
+  or review the change, point the `apm.yml` dependency at the new commit and
+  run `apm install` to record it.
 - Entries with nothing to compare are listed once as not verified: local
   paths, listings with no lock row (or no lockfile), several matching rows,
   and rows locked by an archive hash instead of a commit. `--verbose` names

@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..core.remediation import PACK_LOCK_COMMIT_RELOCK, PACK_LOCK_COMMIT_UNVERIFIED
 from ..utils.github_host import default_host, is_full_commit_sha
 
 if TYPE_CHECKING:
@@ -103,11 +104,14 @@ class LockCheckReport:
         """Name the entry, both commits, and how to pin or review the change."""
         lock = entry.lock_commit or ""
         catalog = entry.catalog_commit or ""
+        relock = PACK_LOCK_COMMIT_RELOCK.bind(
+            change=f"{lock[:_SHORT]}..{catalog[:_SHORT]}", commit=catalog[:_SHORT]
+        )
         return (
             f"Package '{entry.package}' ({entry.identity}): catalog commit {catalog} "
             f"differs from {self.lockfile} commit {lock}. To keep the reviewed commit, "
-            f"set 'ref: {lock}' on this marketplace entry; to ship the new one, review "
-            f"{lock[:_SHORT]}..{catalog[:_SHORT]} and record it with 'apm update'."
+            f"set 'ref: {lock}' on this marketplace entry; to ship the new one, "
+            f"{relock.clause()}."
         )
 
     def reason(self, entry: LockCheckEntry) -> str:
@@ -134,9 +138,8 @@ class LockCheckReport:
             return self.mismatch_message(entry)
         return (
             f"Package '{entry.package}' ({entry.identity}): cannot verify catalog commit "
-            f"{entry.catalog_commit or '<none>'}: {self.reason(entry)}. Declare it in "
-            "apm.yml dependencies and run 'apm install' so exactly one lock row records "
-            "it, or pack without --strict-lock."
+            f"{entry.catalog_commit or '<none>'}: {self.reason(entry)}. To verify it, "
+            f"{PACK_LOCK_COMMIT_UNVERIFIED.clause()}, or pack without --strict-lock."
         )
 
     def summary(self) -> str | None:
