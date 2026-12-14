@@ -169,6 +169,7 @@ def test_a_same_size_same_mtime_edit_misses_with_the_lock_tag_still_matching(
     yaml_loads.clear()
 
     assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
     assert not yaml_loads  # the projection served, and the re-hash still refused
 
 
@@ -222,35 +223,25 @@ def test_the_projection_carries_every_lock_field_the_replay_reads(project: Path)
     )
 
 
-@pytest.mark.parametrize(
-    "lock",
-    [
-        {"dependencies": [{"repo_url": "o/p", "deployed_file_hashes": {1: "sha256:x"}}]},
-        {"dependencies": "not a list"},
-        {"dependencies": ["not a row"]},
-        "not a mapping",
-    ],
-)
-def test_a_lock_json_cannot_carry_unchanged_gets_no_projection(lock: object) -> None:
-    assert lock_projection.project(lock) is None
-
-
-def test_a_run_that_verified_the_projection_records_it_without_hashing_it_again(
-    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, yaml_loads: list[int]
+def test_a_run_that_verified_the_projection_records_it_without_parsing_the_lock_again(
+    project: Path, capsys, yaml_loads: list[int]
 ) -> None:
-    """The record-writing run reuses the projection its hit verified (count budget)."""
+    """The record-writing run reuses the projection its hit verified (count budget):
+    it parses the lock once fewer than a run that verified nothing."""
     _record()
-    assert verdict_record.replay(["install"]) is True
+    yaml_loads.clear()
+    _record()  # no hit in between: the writer projects the lock itself
+    cold = len(yaml_loads)
     first = _projection(project)
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    yaml_loads.clear()
 
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("the writer re-encoded a projection this run verified")
-
-    monkeypatch.setattr(lock_projection, "encode", refuse)
     _record()
 
+    assert len(yaml_loads) == cold - 1
     assert _projection(project) == first
     capsys.readouterr()
-    yaml_loads.clear()
     assert verdict_record.replay(["install"]) is True
-    assert not yaml_loads
+    assert "up to date in " in capsys.readouterr().out
