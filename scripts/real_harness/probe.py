@@ -1206,13 +1206,34 @@ def scan(paths: list[Path], token: str) -> list[Path]:
     return hits
 
 
+def unauthenticated_session(row: dict) -> str | None:
+    """Why a Copilot session cell lacks proof of an authenticated session, or None.
+
+    Startup signals alone can make a user-scope cell LOADS without any model
+    call, so only the plugin tool's reply proves the session authenticated.
+    """
+    signals = row.get("signals") or {}
+    if "model_reply_tool_ok" not in signals:
+        return None
+    evidence = row.get("evidence") or {}
+    output = evidence.get("headless_tail", "") + evidence.get("screen_tail", "")
+    auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
+    if auth:
+        return f"harness auth failed ({auth})"
+    if not signals["model_reply_tool_ok"]:
+        return "no authenticated model reply (RH_PROBE_TOOL_OK)"
+    return None
+
+
 def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
     BLOCKED (no credential, rate limit) is reported but does not fail, unless
-    ``fail_blocked`` is set: a run that holds a Copilot token must start every
-    session. Any other divergence fails, including a known bug cell that now
-    LOADS: flip its expectation and close the linked issue in the fixing PR.
+    ``fail_blocked`` is set: a run that holds a Copilot token must authenticate
+    every Copilot session, so BLOCKED and any session cell without proof of an
+    authenticated session fail. Any other divergence fails, including a known
+    bug cell that now LOADS: flip its expectation and close the linked issue
+    in the fixing PR.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
@@ -1226,6 +1247,9 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
             else:
                 print(f"[!] {cell}: BLOCKED ({row['reason']})")
             continue
+        unproven = unauthenticated_session(row) if fail_blocked else None
+        if unproven:
+            problems.append(f"{cell}: {verdict}, but {unproven} although a token was provided")
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"

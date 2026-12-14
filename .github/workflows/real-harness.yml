@@ -13,12 +13,12 @@
 # Copilot session run, which holds a token and must start every session.
 #
 # Not a required check. Trust model (#5197, #5202): the Copilot token is this
-# run's own GITHUB_TOKEN (no stored secret); only the `probe-copilot` job holds
-# `copilot-requests: write`. Copilot jobs receive the token, and enter the
-# `real-harness` environment (deployment branches: main only), only for
-# schedule and workflow_dispatch on main, so neither pull requests nor a
-# dispatch of another branch's workflow get it or spend Copilot requests;
-# their Copilot session cells report BLOCKED. Only the probe step runs code
+# run's own GITHUB_TOKEN (no stored secret). Only the `probe-copilot` job holds
+# `copilot-requests: write`, and that job runs only for schedule and
+# workflow_dispatch on main, inside the `real-harness` environment (deployment
+# branches: main only). Pull requests and dispatches of another branch run the
+# read-only `probe-copilot-list` job instead, so they never get a Copilot-capable
+# token or spend Copilot requests; their Copilot session cells report BLOCKED. Only the probe step runs code
 # with the token (exported as COPILOT_GITHUB_TOKEN); the summary and staging
 # steps hold it only to scan their output (raw and base64) before publishing
 # it, since Actions masks logs but
@@ -236,17 +236,14 @@ jobs:
           if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
           python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
 
-  # The only job that may spend Copilot requests: copilot-requests: write lets the
-  # Copilot CLI authenticate with this run's GITHUB_TOKEN. Same steps as `probe`.
-  probe-copilot:
+  # Copilot pins without a token (pull requests, other branches): listing cells
+  # only, read-only token, session cells report BLOCKED. Same steps as `probe`.
+  probe-copilot-list:
+    if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
-    environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
-    permissions:
-      contents: read
-      copilot-requests: write
-    strategy:
+    strategy: &copilot-pins
       fail-fast: false
       matrix:
         include:
@@ -254,5 +251,22 @@ jobs:
           - { harness: copilot, version: '1.0.113', os: ubuntu-24.04 }
           - { harness: copilot, version: '1.0.114-0', os: ubuntu-24.04 }
           - { harness: copilot, version: '1.0.122', os: ubuntu-24.04 }
+    env: *probe-env
+    steps: *probe-steps
+
+  # The only job that may spend Copilot requests, and it runs only for schedule
+  # and workflow_dispatch on main, inside the main-only `real-harness`
+  # environment: copilot-requests: write lets the Copilot CLI authenticate with
+  # this run's GITHUB_TOKEN. Same steps as `probe`.
+  probe-copilot:
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
+    permissions:
+      contents: read
+      copilot-requests: write
+    strategy: *copilot-pins
     env: *probe-env
     steps: *probe-steps
