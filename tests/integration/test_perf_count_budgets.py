@@ -290,7 +290,8 @@ def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             fs=False,
         )
         assert pre.returncode == 0, pre.stdout[-3000:] + pre.stderr[-3000:]
-        skills = isolated.home / ".config" / "opencode" / "skills"
+        # #5831: user-scope OpenCode skills deploy to the shared ~/.agents/skills.
+        skills = isolated.home / ".agents" / "skills"
         runs: dict[str, tuple] = {}
         for journey, paths in (
             ("install-g-14-plugins", plugins.new),
