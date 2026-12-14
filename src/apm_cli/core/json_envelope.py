@@ -10,10 +10,11 @@ document is written to stdout per handled outcome, success or failure.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 
 import click
 
@@ -88,10 +89,34 @@ def reserved_stdout() -> Iterator[None]:
     """Send everything written to stdout inside the block to stderr instead.
 
     Wrap report construction so a stray notice can never precede or corrupt
-    the one JSON document written afterwards with :func:`emit`.
+    the one JSON document written afterwards with :func:`emit`. File
+    descriptor 1 is pointed at stderr too, so a child process that inherits
+    stdout cannot write into the document either.
     """
-    with redirect_stdout(sys.stderr):
-        yield
+    saved_fd = _point_stdout_fd_at_stderr()
+    try:
+        with redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if saved_fd is not None:
+            with suppress(OSError):
+                sys.stderr.flush()
+            os.dup2(saved_fd, 1)
+            os.close(saved_fd)
+
+
+def _point_stdout_fd_at_stderr() -> int | None:
+    try:
+        sys.stdout.flush()
+        saved = os.dup(1)
+    except (AttributeError, OSError, ValueError):
+        return None
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        os.close(saved)
+        return None
+    return saved
 
 
 def emit(doc: dict) -> None:

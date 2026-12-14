@@ -107,6 +107,7 @@ from ._helpers import (
     resolve_requested_packages,
     trust_transitive_mcp_option,
 )
+from ._update_report import CONSENT_REQUIRED, active_observer
 
 if TYPE_CHECKING:
     from ..core.command_logger import CommandLogger
@@ -847,6 +848,18 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
         "the shared .agents/skills/ directory. Env: APM_LEGACY_SKILL_PATHS=1."
     ),
 )
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    show_default=True,
+    help=(
+        "Output format; json writes one versioned document to stdout, never prompts "
+        "(applying still needs --yes) and never forwards to 'apm self-update'."
+    ),
+)
 @trust_transitive_mcp_option
 @explicit_policy_option
 @click.pass_context
@@ -864,6 +877,7 @@ def update(
     target: str | list[str] | None,
     legacy_skill_paths: bool,
     trust_transitive_mcp: bool,
+    output_format: str = "text",
 ) -> None:
     """Refresh APM dependencies to the latest matching refs.
 
@@ -874,6 +888,7 @@ def update(
         apm update org/pkg-a org/pkg-b  # Refresh only the named packages
         apm update -g                   # Refresh user-scope deps (~/.apm/)
         apm update --policy ./org-policy.yml  # Also enforce a vendored policy
+        apm update --dry-run -f json    # Plan as one JSON document
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
     from apm_cli.integration.targets import (
@@ -882,6 +897,24 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    if output_format.lower() == "json":
+        from ._update_json import run_update_json
+
+        run_update_json(
+            run=_run_dep_update,
+            packages=packages,
+            assume_yes=assume_yes,
+            dry_run=dry_run,
+            verbose=verbose,
+            global_=global_,
+            force=force,
+            parallel_downloads=parallel_downloads,
+            check_only=check_only,
+            target=target,
+            legacy_skill_paths=legacy_skill_paths or should_use_legacy_skill_paths(),
+            trust_transitive_mcp=trust_transitive_mcp,
+        )
+        return
     if global_:
         # User scope: operate on $APM_HOME/apm.yml. The cwd manifest walk and
         # the self-update back-compat shim apply only to project scope.
@@ -1287,6 +1320,10 @@ def _run_dep_update_locked(
     revision_pin_updates = revision_pin_resolution.updates
 
     plan_state = _UpdateRunState()
+    observer = active_observer()
+    if observer is not None:
+        observer.state = plan_state
+        observer.revision_pin_updates = tuple(revision_pin_updates)
     # v0.39.2 root rows of legacy marketplace subdir entries, staged after the
     # lock is re-verified below; written to apm.yml only at the consent gate (#5669).
     subdir_migrations: list = []
@@ -1314,11 +1351,16 @@ def _run_dep_update_locked(
             plan_state.proceeded = True
             return True
 
-        if not _stdin_is_tty():
-            _rich_error(
+        observer = active_observer()
+        if observer is not None or not _stdin_is_tty():
+            message = (
                 "Cannot prompt for confirmation in non-interactive shell. "
                 "Re-run with --yes to apply, or --dry-run to preview."
             )
+            if observer is not None:
+                message = "JSON output never prompts. Re-run with --yes to apply."
+                observer.refusal = (CONSENT_REQUIRED, message)
+            _rich_error(message)
             sys.exit(1)
 
         proceed = click.confirm("Apply these changes?", default=False, show_default=True)
