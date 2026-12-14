@@ -208,6 +208,12 @@ KEPT_HOOK_ENTRY_REMOVE = _entry(
     "retire its record",
     before="remove that hook entry from {config} by hand",
 )
+KEPT_HOOK_ENTRIES_REMOVE = _entry(
+    "kept-hook-entries-remove",
+    "apm install",
+    "retire their records",
+    before="remove those {count} hook entries from {config} by hand",
+)
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).

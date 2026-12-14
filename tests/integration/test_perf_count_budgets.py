@@ -48,7 +48,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
@@ -181,7 +181,8 @@ def _run_claude_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             ("install-local-claude-hookfree", False),
             ("install-local-claude-hooked", True),
         ):
-            package = _skills_package(isolated.package_root / journey)
+            # Named apart from the project: a package spelled like the project is its own (#5602).
+            package = _skills_package(isolated.package_root / f"{journey}-package")
             if hooked:
                 hook = package / ".apm" / "hooks" / "post-write.json"
                 hook.parent.mkdir(parents=True)
@@ -210,6 +211,51 @@ def _run_claude_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             )
             locked = (project / "apm.lock.yaml").is_file()
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+            if hooked:
+                runs.update(_run_dropped_journeys(work, apm, world, env, project))
+    return runs
+
+
+def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project: Path) -> dict:
+    """A pull drops the last hook package: its merged entry waits for the full install
+    (#6263). Counted with the fast path on (it must decline first, cheaply) and off."""
+    runs: dict[str, tuple] = {}
+    snapshot = work / "dropped-snapshot"
+    shutil.copytree(project, snapshot, symlinks=True)
+    # Both runs start from the same receipts: the first one's sweep retires them.
+    home = world.apm_home
+    receipts = {
+        path.name: work / f"dropped-{path.name}" for path in home.glob("deployment-receipts*")
+    }
+    for name, saved in receipts.items():
+        shutil.copytree(home / name, saved, symlinks=True)
+    for journey, fast in (
+        ("install-local-claude-dropped", None),
+        ("install-local-claude-dropped-full", "0"),
+    ):
+        shutil.rmtree(project)
+        shutil.copytree(snapshot, project, symlinks=True)
+        for name, saved in receipts.items():
+            shutil.rmtree(home / name, ignore_errors=True)
+            shutil.copytree(saved, home / name, symlinks=True)
+        manifest = load_yaml(project / "apm.yml")
+        manifest["dependencies"]["apm"] = []
+        dump_yaml(manifest, project / "apm.yml")
+        lock = load_yaml(project / "apm.lock.yaml")
+        lock["dependencies"] = []
+        lock["deployments"] = []
+        dump_yaml(lock, project / "apm.lock.yaml")
+        world.reset_traffic()
+        # With the fast path on, files_written runs +2 over the off pass: fast_entry's
+        # lifecycle-lock state writes before any decline, the same floor main pays.
+        run_env = env if fast is None else {**env, "APM_INSTALL_FAST_PATH": fast}
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=run_env, log=work / f"{journey}.jsonl"
+        )
+        settings = project / ".claude" / "settings.json"
+        held = settings.is_file() and "post-write" in settings.read_text(encoding="utf-8")
+        retired = result.returncode == 0 and not held  # the last entry's file goes with it
+        runs[journey] = (result, retired, flatten(counts, world.traffic().as_dict()))
     return runs
 
 

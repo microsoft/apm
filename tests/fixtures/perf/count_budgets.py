@@ -52,7 +52,12 @@ LIST_JOURNEYS = ("list-50-skills-2-targets",)
 # A converged claude project re-installing one local package (local packages
 # re-integrate on every install): without hooks, and with a hook merged into
 # .claude/settings.json (an apm-hooks.json sidecar exists) (#6263).
-CLAUDE_JOURNEYS = ("install-local-claude-hookfree", "install-local-claude-hooked")
+CLAUDE_JOURNEYS = (
+    "install-local-claude-hookfree",
+    "install-local-claude-hooked",
+    "install-local-claude-dropped",
+    "install-local-claude-dropped-full",
+)
 JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS + CLAUDE_JOURNEYS
 _FS_COUNTERS = (
     "files_written",

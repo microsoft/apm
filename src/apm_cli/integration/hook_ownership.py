@@ -1886,23 +1886,38 @@ def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False
     from apm_cli.integration.hook_exact_twin import named_twin
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = []
-    for event, entry in (pair for pair in kept if refusing or not named_twin(shown, *pair)):
+    # One line per distinct rendering, counted by entry identity: masking can make
+    # distinct entries print alike, and each must still be removed (#6263 F5).
+    shown_as: dict[tuple[str, str], set[int]] = {}
+    pairs = (pair for pair in kept if refusing or not named_twin(shown, *pair))
+    for event, entry in pairs:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
-        subject = f"a hook entry in {shown} that matches {slot} entry"
-        subject += _commands_suffix([(event, entry)])
+        shown_as.setdefault((slot, _commands_suffix([(event, entry)])), set()).add(id(entry))
+    lines = []
+    for (slot, commands), entries in shown_as.items():
+        count = len(entries)
+        subject = (
+            f"a hook entry in {shown} that matches {slot} entry"
+            if count == 1
+            else f"{count} hook entries in {shown} that match {slot} entry"
+        ) + commands
         lines.append(
             _refusal_note(subject, "APM cannot prove it wrote it")
             if refusing
             else kept_note(
                 subject,
-                "it differs from what APM deployed, so APM did not remove it",
+                "it differs from what APM deployed, so APM did not remove it"
+                if count == 1
+                else "they differ from what APM deployed, so APM did not remove them",
                 "Remove it yourself if it is no longer wanted, or restore the deployed "
-                "entry so the next install retires it.",
+                "entry so the next install retires it."
+                if count == 1
+                else "Remove them yourself if they are no longer wanted, or restore the "
+                "deployed entries so the next install retires them.",
             )
         )
-    return list(dict.fromkeys(lines))
+    return lines
 
 
 def _unrecorded_notice(kept: list, shown: str, root_dir: str, state: str) -> list[str]:

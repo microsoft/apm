@@ -25,6 +25,9 @@
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_case_only_marker_of_a_live_package_is_kept_when_its_hooks_are_not_redeployed",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_case_only_marker_of_a_dropped_package_is_still_retired",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_kept_entrys_credential_shaped_command_is_masked_in_install_and_audit",
-    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_hand_added_and_other_tools_entries_never_decline_or_retire"
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_hand_added_and_other_tools_entries_never_decline_or_retire",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_bare_legacy_entry_of_the_last_dropped_package_is_named_on_every_run",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_distinct_kept_entries_that_print_alike_are_counted_and_the_remedy_converges",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_kept_entrys_receipted_script_stays_with_its_settings"
   ]
 }

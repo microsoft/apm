@@ -628,12 +628,48 @@ def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_pa
     result = world.run("install")
 
     output = result.stdout + result.stderr
-    assert json.loads(settings.read_text(encoding="utf-8"))["hooks"] == {"Stop": [mine]}, output
+    # The whole document: every top-level key kept, only beta's entry gone (#6260).
+    expected = {**data, "hooks": {"Stop": [mine]}}
+    assert json.loads(settings.read_text(encoding="utf-8")) == expected, output
     assert not (world.root / ".claude/hooks/beta").exists(), output
     assert output.count("guard.sh") == 1 and "Kept .claude/hooks/beta/" not in output, output
     assert not (world.root / _BETA).exists(), _evidence(result)
     assert (world.root / _ALPHA).is_file()
     assert world.run("audit", "--ci").returncode == 0
+
+
+def test_a_kept_entrys_receipted_script_stays_with_its_settings(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Done-when 10, kept side (#3188 x #6260): the pull drops beta, but its entry was
+    edited, so it is kept and named; the receipted script it still runs stays and the
+    settings file is byte-identical (keep and report)."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    hooks = world.root / "pkgs" / "beta" / ".apm" / "hooks"
+    _write(hooks / "scripts" / "guard.sh", "#!/bin/bash\necho guard\n")
+    _write(
+        hooks / "guard.json",
+        '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
+        '[{"type": "command", "command": "bash ./scripts/guard.sh"}]}]}}\n',
+    )
+    world.run("install")
+    world.run("approve", "./pkgs/beta")
+    world.run("install")
+    settings = world.root / ".claude/settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30  # the user's own tweak
+    settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    settings_bytes = settings.read_bytes()
+    world.pull()
+
+    result = world.run("install")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert settings.read_bytes() == settings_bytes, _evidence(result)
+    assert (world.root / ".claude/hooks/beta/scripts/guard.sh").is_file(), _evidence(result)
+    assert "Kept a hook entry in .claude/settings.json" in output, output
+    assert not (world.root / _BETA).exists(), _evidence(result)
+    assert (world.root / _ALPHA).is_file()
 
 
 @pytest.mark.parametrize("layout", ["kept-legacy", "back-to-default"])

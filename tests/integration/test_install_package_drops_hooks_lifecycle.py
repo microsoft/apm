@@ -1750,3 +1750,69 @@ def test_hand_added_and_other_tools_entries_never_decline_or_retire(
     assert after["Stop"] == theirs, full.stdout  # untouched by the retirement
     assert "p.sh" in json.dumps(after["PreToolUse"])  # APM's own entry stays live
     assert "Retired" not in full.stdout + full.stderr, full.stdout
+
+
+def test_a_bare_legacy_entry_of_the_last_dropped_package_is_named_on_every_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6263 F4: a pre-#5602 bare marker no locked or declared dependency accounts for
+    is named by plain install on each run, even with no dependency left."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo p"}]}]
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    _recase_sidecar(world, "_local/p", "p")  # an older APM recorded the bare leaf
+    _drop_p_by_pull(world, [])
+
+    for _ in range(2):
+        result = world.apm("install")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Kept a hook entry in .claude/settings.json for PreToolUse" in output, output
+        assert "cannot prove which package wrote it" in output, output
+    assert "echo p" in (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+
+
+def test_distinct_kept_entries_that_print_alike_are_counted_and_the_remedy_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6263 F5: masking renders three edited entries the same, so install and audit
+    count them; removing all three by hand, as audit says, converges."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    commands = [f"API_TOKEN=Zr4Distinct{n}Secret node notify" for n in "ABC"]
+    entries = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        for command in commands
+    ]
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": entries}}))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert len(data["hooks"]["PreToolUse"]) == 3, data
+    for entry in data["hooks"]["PreToolUse"]:
+        entry["hooks"][0]["timeout"] = 30  # the user's own tweak, on each
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    _drop_p_by_pull(world, [])
+
+    result = world.apm("install")
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "Kept 3 hook entries in .claude/settings.json" in output, output
+    report = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode != 0, report
+    assert "3 PreToolUse hook entries" in report, report
+    assert "Remove those 3 hook entries from .claude/settings.json by hand" in report, report
+    assert not any(secret in output + report for secret in commands)
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"].pop("PreToolUse")  # the printed remedy, for all three
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    world.apm("install")
+    world.audit_clean()
