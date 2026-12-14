@@ -31,8 +31,9 @@ def unsupported_selected_source(ref: str) -> str | None:
         return None
     if ref.startswith(("http://", "file:")) or "://" in ref:
         return f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL, not {ref!r}"
-    path = _expand_policy_path(ref)
-    if path.is_absolute() or ref.startswith((".", "~")) or path.exists():
+    from .discovery import _is_unambiguous_local_policy_path
+
+    if _is_unambiguous_local_policy_path(ref) or _expand_policy_path(ref).exists():
         return None
     return (
         f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL; "
