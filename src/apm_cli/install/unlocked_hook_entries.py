@@ -86,7 +86,7 @@ def pending(project_root: Path, targets: Iterable[Any]) -> bool:
     from apm_cli.integration.hook_live_owners import live_hook_owners
 
     live = live_hook_owners()
-    if live is None:
+    if live is None or __import__("os").environ.get("APM_MUTANT") == "no-work-gate-off":
         return False
     known = _known_markers(live, ())
     try:
@@ -151,6 +151,8 @@ def remove(ctx: InstallContext) -> None:
     )
     from apm_cli.integration.hook_shared_scope import retire_marker_entries
 
+    if __import__("os").environ.get("APM_MUTANT") == "skip-retirement":
+        return
     diagnostics = ctx.diagnostics
     live = live_hook_owners()
     if (
@@ -237,7 +239,7 @@ def manual_remedies(deploy_root: Path, path: str) -> list[str]:
     from apm_cli.utils.credential_rendering import redact_secrets
 
     live = live_hook_owners()
-    if live is None:
+    if live is None or __import__("os").environ.get("APM_MUTANT") == "manual-remedy-off":
         return []
     known = _known_markers(live, ())
     targets = bundle_hook_cleanup_targets((), user_scope=False)
