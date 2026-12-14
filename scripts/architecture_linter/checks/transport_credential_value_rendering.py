@@ -386,8 +386,12 @@ def _raw_ref_reads(tree: ast.AST) -> list[tuple[str, int]]:
 def _check_resolved_ref_display(provider: FactsProvider) -> tuple[Violation, ...]:
     findings: list[Violation] = []
     for path in _src_python(provider, exclude={_OWNER}):
+        text = source_text(provider.file_facts(path))
+        # Only files that name the field are parsed; most of src never does.
+        if "resolved_ref" not in text:
+            continue
         try:
-            tree = ast.parse(source_text(provider.file_facts(path)))
+            tree = ast.parse(text)
         except SyntaxError as exc:
             findings.append(violation(_REF_RULE_ID, path, f"unparsable source: {exc.msg}"))
             continue
