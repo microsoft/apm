@@ -116,6 +116,13 @@ flag is enabled, select it with `--target` or list it in `apm.yml`
 `targets:`. While the flag is disabled, `--target <name>` skips the target
 and prints the `apm experimental enable <name>` hint without failing, and an
 `apm.yml` `targets:` entry naming it is rejected as an unknown target.
+These names are APM CLI experimental values. They are not OpenAPM canonical
+target identifiers ([Section 4.2.1](../../specs/openapm-v01/#421-target)) and
+not `x-<vendor>-<name>` extensions. Listing one under `targets:` is an APM
+extension outside
+[`req-tg-008`](../../specs/openapm-v01/#req-tg-008), so a manifest or lockfile
+that uses it is not portable, and a conforming consumer rejects it in a
+dependency package.
 
 ## copilot
 
