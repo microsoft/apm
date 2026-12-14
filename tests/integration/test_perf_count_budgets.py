@@ -51,6 +51,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
+    CLAUDE_JOURNEYS,
     LIST_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
@@ -160,6 +161,56 @@ def _skills_package(root: Path) -> Path:
             f"---\nname: s{i:02d}\ndescription: skill {i}\n---\nBody {i}.\n", encoding="utf-8"
         )
     return root
+
+
+@pytest.fixture(scope="module")
+def claude_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged claude project re-installing one local package, without and with a hook."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_claude_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_claude_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    runs: dict[str, tuple] = {}
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        for journey, hooked in (
+            ("install-local-claude-hookfree", False),
+            ("install-local-claude-hooked", True),
+        ):
+            package = _skills_package(isolated.package_root / journey)
+            if hooked:
+                hook = package / ".apm" / "hooks" / "post-write.json"
+                hook.parent.mkdir(parents=True)
+                command = {"type": "command", "command": "echo post-write"}
+                document = {"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [command]}]}}
+                hook.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+            project = isolated.work_root / journey
+            (project / ".claude").mkdir(parents=True)
+            manifest = {
+                "name": f"{journey}-project",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            }
+            dump_yaml(manifest, project / "apm.yml")
+            env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+            first, _ = run_counted(
+                [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl"
+            )
+            assert first.returncode == 0, first.stdout[-2000:] + first.stderr[-2000:]
+            sidecar = (project / ".claude" / "apm-hooks.json").is_file()
+            assert sidecar is hooked, f"{journey}: apm-hooks.json present={sidecar}"
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+            )
+            locked = (project / "apm.lock.yaml").is_file()
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+    return runs
 
 
 def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
@@ -358,6 +409,12 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
 def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
     """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
     _assert_within_budget(journey, *list_runs[journey])
+
+
+@pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
+def test_claude_journey_stays_within_its_count_budget(journey: str, claude_runs) -> None:
+    """#6263: a converged claude re-install of a local package, without and with hooks."""
+    _assert_within_budget(journey, *claude_runs[journey])
 
 
 @pytest.mark.parametrize("journey", PLUGIN_JOURNEYS)
