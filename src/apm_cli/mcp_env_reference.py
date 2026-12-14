@@ -312,7 +312,7 @@ def retired_placeholders(
     pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
     changed = [(old, new) for old, new in pairs if old != new]
     return bool(changed) and all(
-        isinstance(old, str) and isinstance(new, str) and _as_written(old, declared, new)
+        isinstance(old, str) and isinstance(new, str) and len(_split_on(old, declared)) > 1
         for old, new in changed
     )
 
