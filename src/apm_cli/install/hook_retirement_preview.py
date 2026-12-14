@@ -8,6 +8,10 @@ is never fetched for the preview, ruling B) is named instead of guessed.
 
 from __future__ import annotations
 
+import os as _mutant_os
+
+_M = frozenset(_mutant_os.environ.get("MUTANT_6079", "").split(","))
+
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -53,19 +57,22 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
             continue
         source = _on_disk_source(ctx, dep, locked)
         if isinstance(source, Path):
-            candidates.append((key, dep, source, locked))
-        elif _deploys_hooks(locked):
+            if "M2" not in _M or _deploys_hooks(locked):
+                candidates.append((key, dep, source, locked))
+        elif "M7" not in _M and _deploys_hooks(locked):
             not_previewed.append((key, source))
         else:
             unseen.append((key, dep, source))
-    if getattr(ctx, "root_has_local_primitives", False):
+    if "M1" not in _M and getattr(ctx, "root_has_local_primitives", False):
         candidates.append((LOCAL, None, Path(ctx.source_root or ctx.project_root), None))
     retired: list[tuple[str, RetiredEntries]] = []
     if candidates or unseen:
         with write_seam.previewing():
             # A source the preview cannot read is named when it owns merged entries.
             not_previewed.extend(
-                (key, reason) for key, dep, reason in unseen if _owns_merged_entries(ctx, dep)
+                (key, reason)
+                for key, dep, reason in unseen
+                if "M6" not in _M and _owns_merged_entries(ctx, dep)
             )
             for key, dep, source, locked in candidates:
                 # UnseamedPreviewWriteError is a BaseException: it still aborts the run.
@@ -77,7 +84,8 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
                 except (Exception, SystemExit):
                     entries = None
                 if entries is None and _had_hooks(ctx, dep, locked):
-                    not_previewed.append((key, UNREADABLE))
+                    if "M5" not in _M:
+                        not_previewed.append((key, UNREADABLE))
                 elif entries:
                     retired.append((key, entries))
     return HookRetirementPreview(tuple(retired), tuple(not_previewed))
@@ -162,8 +170,10 @@ def _on_disk_source(ctx: Any, dep: Any, locked: Any) -> Path | str:
     same_release = (dep.reference or None) == (locked.resolved_ref or None)
     if not same_release or not install_path.is_dir():
         return NOT_ON_DISK
-    if locked.content_hash and not locked_copy_verifies(
-        ctx, dep.get_unique_key(), locked, install_path
+    if (
+        "M3" not in _M
+        and locked.content_hash
+        and not locked_copy_verifies(ctx, dep.get_unique_key(), locked, install_path)
     ):
         return CACHE_MISMATCH
     return install_path
@@ -247,7 +257,7 @@ def _retired_by_plan(
         reconcile([t for t in selection.targets if t.name in native.harnesses])
         if not plan.projection_targets:
             return entries
-    if plan.codex_native is not None or not plan.approvals[0]:
+    if plan.codex_native is not None or ("M4" not in _M and not plan.approvals[0]):
         reconcile(selection.targets)
         return entries
     for target in plan.projection_targets:
