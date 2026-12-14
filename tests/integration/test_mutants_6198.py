@@ -11,7 +11,11 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.unit
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.component,
+    pytest.mark.promise("P-INV-I6"),
+]
 
 _T = "tests/unit/test_diagnostics.py"
 _MUTANTS = {
