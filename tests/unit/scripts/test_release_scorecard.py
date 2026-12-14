@@ -441,3 +441,59 @@ def test_an_older_to_tag_sees_its_next_patch_and_ignores_older_and_later_history
     assert (rows["0.1.1"]["R_candidates"], rows["0.1.2"]["R_candidates"]) == ([], [])
     assert (rows["0.1.1"]["R"], rows["0.1.2"]["R"]) == ([], [22])
     assert queries and not any(query.split(":", 1)[1].startswith(">=") for query in queries)
+
+
+def test_an_ancestry_error_fails_instead_of_dropping_the_rollback(monkeypatch) -> None:
+    def run(args, **_):
+        if args[:3] == ["gh", "pr", "view"]:
+            return _completed(args, "sha-missing")
+        return _completed(args, returncode=128)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    shipped_in = _SCRIPT._shipped_in_git(["0.2.0", "0.2.1"], "microsoft/apm")
+
+    with pytest.raises(SystemExit) as raised:
+        shipped_in("14")
+    assert "git merge-base --is-ancestor sha-missing v0.2.0 exited 128" in str(raised.value)
+
+
+@pytest.mark.parametrize("answer", ["", "[e.g. 0.39.2]", "not sure"])
+def test_template_wording_alone_is_not_a_text_match_candidate(answer: str) -> None:
+    body = f"**Environment**\n - Last working release (if this used to work): {answer}\n"
+
+    assert (
+        regression_candidates([_issue(1, "2026-01-03T05:00:00Z", body)], DATES, text_match=True)
+        == []
+    )
+
+
+def test_tag_dates_compare_in_utc_with_github_timestamps(monkeypatch) -> None:
+    monkeypatch.setattr(
+        subprocess, "run", lambda args, **_: _completed(args, "2026-01-03T12:00:00+02:00\n")
+    )
+
+    dates = _SCRIPT._tag_dates(["0.2.1"])
+    window = [*DATES[:2], *dates]
+    found = regression_candidates(
+        [
+            _issue(
+                1, "2026-01-03T11:00:00Z", " - Last working release (if this used to work): 0.2.0"
+            )
+        ],
+        window,
+    )
+
+    assert dates == [("0.2.1", "2026-01-03T10:00:00Z")]
+    assert [(r["release"], r["number"]) for r in found] == [("0.2.1", 1)]
+
+
+def test_offline_json_reports_k_as_unmeasured(tmp_path, capsys) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(CHANGELOG, encoding="utf-8")
+
+    main(
+        ["--from", "v0.1.1", "--to", "v0.2.1", "--changelog", str(changelog), "--offline", "--json"]
+    )
+    rows = json.loads(capsys.readouterr().out)
+
+    assert rows and all(row["K"] is None and row["R"] is None for row in rows)

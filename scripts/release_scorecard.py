@@ -48,6 +48,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 _RELEASE_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\]", re.M)
@@ -246,7 +247,8 @@ def regression_candidates(
             continue
         last_working = last_working_release(issue.get("body"))
         if last_working is None:
-            if not text_match:
+            # The field's own label says "used to work"; text matching is only for older reports.
+            if not text_match or _LAST_WORKING.search(issue.get("body") or ""):
                 continue
             text = _NOT_REGRESSION.sub("", f"{issue['title']}\n{issue.get('body') or ''}")
             if not _REGRESSION.search(text):
@@ -417,7 +419,8 @@ def _tag_dates(versions: list[str]) -> list[tuple[str, str]]:
     rows = []
     for version in versions:
         date = _run(["git", "log", "-1", "--format=%cI", f"v{version}"]).strip()
-        rows.append((version, date))
+        utc = datetime.fromisoformat(date).astimezone(UTC)
+        rows.append((version, utc.strftime("%Y-%m-%dT%H:%M:%SZ")))
     return rows
 
 
@@ -441,12 +444,17 @@ def _shipped_in_git(window: list[str], repo: str) -> Callable[[str], str | None]
                 ]
             ).strip()
             cache[number] = None
-            for version in window:
+            for version in window if oid else []:
                 check = subprocess.run(  # noqa: S603 - fixed git argv, no shell
                     ["git", "merge-base", "--is-ancestor", oid, f"v{version}"],  # noqa: S607 - git from PATH
                     capture_output=True,
                 )
-                if oid and check.returncode == 0:
+                if check.returncode not in (0, 1):
+                    raise SystemExit(
+                        f"[x] git merge-base --is-ancestor {oid} v{version} exited "
+                        f"{check.returncode}; fetch full history and tags, then rerun"
+                    )
+                if check.returncode == 0:
                     cache[number] = version
                     break
         return cache[number]
@@ -506,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
                 "type": "patch" if release.is_patch else "minor",
                 "B": len(b),
                 "F": len(f),
-                "K": len(k),
+                "K": len(k) if measured else None,
                 "K_final": measured and (index + 1 < len(releases) or after is not None),
                 "measured": measured,
                 "R": r if measured else None,
