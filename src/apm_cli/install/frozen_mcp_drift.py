@@ -22,6 +22,7 @@ def frozen_mcp_drift_reasons(
     diff: McpConfigDiff,
     pending: frozenset[str],
     package: Any = None,
+    target: Any = None,
 ) -> list[str]:
     """Name every way *current* (whose config *diff* InstallService computed) differs from *lockfile*.
 
@@ -29,7 +30,7 @@ def frozen_mcp_drift_reasons(
     refused first, with audit's kept-mcp-entries verdict (#4864 I3); its server
     then gets no other reason.
     """
-    claims = _claims(current, lockfile, package)
+    claims = _claims(current, lockfile, package, target)
     kept = claims.kept_names if claims is not None else set()
     masked = (
         claims.deselection_only(lockfile.mcp_configs or {}, current.configs) if claims else set()
@@ -56,10 +57,11 @@ def frozen_mcp_drift_reasons(
     return reasons
 
 
-def _claims(current: Any, lockfile: Any, package: Any) -> Any:
+def _claims(current: Any, lockfile: Any, package: Any, target: Any) -> Any:
     """The claim verdict at audit's root and scope; raises the kept refusal before any write."""
     from apm_cli.install.mcp.kept_verdict import (
         claim_verdict,
+        deselected_runtimes,
         frozen_kept_refusal,
         undecided_servers,
     )
@@ -71,10 +73,11 @@ def _claims(current: Any, lockfile: Any, package: Any) -> Any:
     deploy_root, user_scope, _targets = resolve_audit_scope(_lock_workspace(Path(root)), lockfile)
     claims = claim_verdict(
         lockfile,
-        manifest_selected(current.configs, package, user_scope=user_scope),
+        current.configs,
         project_root=deploy_root,
         user_scope=user_scope,
         undecided=undecided_servers(current, lockfile),
+        deselected=deselected_runtimes(lockfile.mcp_target_servers, package, target),
     )
     if (refusal := frozen_kept_refusal(claims, user_scope=user_scope)) is not None:
         raise refusal
@@ -90,28 +93,6 @@ def _lock_workspace(root: Path) -> Path:
     if override is not None and root.resolve() == override:
         return get_lockfile_dir(InstallScope.PROJECT)
     return root
-
-
-def manifest_selected(declared: Mapping[str, Any], package: Any, *, user_scope: bool) -> dict:
-    """*declared* with each server's runtimes narrowed to the manifest's top-level ``targets:``.
-
-    A runtime the manifest no longer selects deploys nothing, so a claim on it is
-    judged like a per-server ``targets:`` drop, and a shared-file peer exempts a
-    claim only while it stays selected (#4864).
-    """
-    from apm_cli.install.mcp.integration import _declared_manifest_runtimes
-
-    runtimes = _declared_manifest_runtimes(package, user_scope=user_scope) if package else None
-    if runtimes is None:
-        return dict(declared)
-    narrowed: dict = {}
-    for name, spec in declared.items():
-        if isinstance(spec, Mapping):
-            own = spec.get("targets")  # architecture-authority-exempt: dependency-target-subset
-            allowed = runtimes & set(own) if isinstance(own, list) else runtimes
-            spec = {**spec, "targets": sorted(allowed)}
-        narrowed[name] = spec
-    return narrowed
 
 
 def frozen_drift_headline(

@@ -150,25 +150,74 @@ def claim_verdict(
     project_root: Path,
     user_scope: bool,
     undecided: set[str] | frozenset[str] = frozenset(),
+    deselected: frozenset[str] = frozenset(),
 ) -> ClaimVerdict:
     """Partition the lockfile's claims the manifest (*declared*) no longer selects. Read-only.
 
-    *undecided* servers (see :func:`undecided_servers`) are never judged.
+    *undecided* servers (see :func:`undecided_servers`) are never judged. A
+    *deselected* runtime (:func:`deselected_runtimes`) deploys nothing, so its
+    claims are judged whatever the declaration says, and a shared-file peer
+    vouches for an entry only while it stays selected.
     """
     from apm_cli.install.mcp.ownership import shared_destination_peers
 
     verdict = ClaimVerdict(user_scope=user_scope)
     for runtime, names in sorted((lock.mcp_target_servers or {}).items()):
-        peers = shared_destination_peers(runtime, user_scope=user_scope)
+        peers = shared_destination_peers(runtime, user_scope=user_scope) - deselected
         pending = sorted(
             name
             for name in set(names) - set(undecided)
-            if not declares_runtime(declared.get(name), runtime)
+            if (runtime in deselected or not declares_runtime(declared.get(name), runtime))
             and not any(declares_runtime(declared.get(name), peer) for peer in peers)
         )
         if pending:
             _judge(verdict, lock, runtime, pending, Path(project_root), user_scope)
     return verdict
+
+
+def deselected_runtimes(claimed: Any, package: Any, target: Any = None) -> frozenset[str]:
+    """The *claimed* runtimes the command's effective targets positively leave out (#4864).
+
+    The decision is the install owner's: *target* (this run's ``--target``, raw or
+    as an :class:`EffectiveTargetDecision`), else apm.yml's ``targets:``. Runtimes
+    compare by canonical target (the ``vscode`` alias is copilot). A runtime no
+    target maps to, or no ``--target`` and no ``targets:``, drops nothing.
+    """
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        MANIFEST_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        get_target_capability,
+    )
+    from apm_cli.models.apm_package import package_target_selection
+
+    decision = target
+    if target and not isinstance(target, EffectiveTargetDecision):
+        decision = EffectiveTargetDecision(target, FLAG_TARGET_SOURCE)
+    if decision is None or decision.value is None or not decision.from_flag:
+        selection = package_target_selection(package) if package is not None else None
+        decision = EffectiveTargetDecision(selection, MANIFEST_TARGET_SOURCE) if selection else None
+    if decision is None or decision.value is None:
+        return frozenset()
+
+    def canonical(runtime: str) -> str | None:
+        try:
+            return get_target_capability(runtime).name
+        except KeyError:
+            return None
+
+    from apm_cli.install.mcp.ownership import shared_destination_peers
+
+    # A shared-file peer vouches for a claim only while selected, so it is judged too.
+    judged = set(claimed)
+    for runtime in list(judged):
+        judged |= shared_destination_peers(runtime, user_scope=False)
+    selected = {canonical(runtime) for runtime in decision.runtime_equivalents or ()}
+    return frozenset(
+        runtime
+        for runtime in judged
+        if (name := canonical(runtime)) is not None and name not in selected
+    )
 
 
 def frozen_kept_refusal(verdict: ClaimVerdict, *, user_scope: bool) -> Exception | None:

@@ -129,3 +129,33 @@ def test_a_top_level_targets_drop_gets_the_kept_verdict(
     assert rc == 1, report
     assert set(_failed(report)) == {"kept-mcp-entries"}, _failed(report)
     assert scenario.path("claude").read_bytes() == before
+
+
+def test_a_target_flag_keeps_the_runtimes_it_names_selected(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#4864 Gate C (b): the kept verdict follows the command's effective targets.
+    apm.yml selects claude only; ``--target intellij,claude,copilot`` deploys and
+    records all three. A frozen replay with the same ``--target`` judges none of
+    them dropped: it exits 0 and writes nothing."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "native", base_env=dict(os.environ))
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml(
+        {"name": "native-consumer", "version": "1.0.0", "targets": ["claude"]}, project / "apm.yml"
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    scenario = _Scenario(isolated, project, project, False, runner)
+    scenario.declare([_http()])
+    flag = "intellij,claude,copilot"
+    _success(scenario.install(targets=flag))
+    claimed = scenario.lock().mcp_target_servers
+    assert {"intellij", "claude", "copilot"} <= set(claimed), claimed
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+
+    frozen = scenario.install("--frozen", targets=flag)
+
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 0, output
+    assert "kept MCP entr" not in output and "Kept MCP server" not in output, output
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before

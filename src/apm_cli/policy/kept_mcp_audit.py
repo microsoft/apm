@@ -31,21 +31,25 @@ def audit_claims(
     no_policy: bool = False,
 ) -> ClaimVerdict:
     """The claim verdict for the declarations audit judges (the same view config-consistency reads)."""
-    from ..install.mcp.kept_verdict import ClaimVerdict, claim_verdict, undecided_servers
+    from ..install.mcp.kept_verdict import (
+        ClaimVerdict,
+        claim_verdict,
+        deselected_runtimes,
+        undecided_servers,
+    )
     from .ci_checks import audit_mcp_view
 
     if not lock.mcp_target_servers:
         return ClaimVerdict()
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
-    from ..install.frozen_mcp_drift import manifest_selected
-
     return claim_verdict(
         lock,
-        manifest_selected(view.configs, manifest, user_scope=user_scope),
+        view.configs,
         project_root=project_root,
         user_scope=user_scope,
         undecided=undecided_servers(view, lock),
+        deselected=deselected_runtimes(lock.mcp_target_servers, manifest),
     )
 
 

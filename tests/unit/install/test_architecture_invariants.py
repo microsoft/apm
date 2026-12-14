@@ -57,7 +57,8 @@ KNOWN_LARGE_MODULES = {
     "services.py": 1210,
     # #5455: the manifest refusal (one local dependency directory spelled twice)
     # runs in InstallService.run before pre-install scripts can write.
-    "service.py": 1002,
+    # #4864: both frozen MCP checks carry this run's --target to the kept verdict.
+    "service.py": 1006,
     # drift.py crossed 1000 when replay target-root claim scoping (#2655)
     # merged atop main's replay growth. Decomposition tracked as follow-up.
     # Replay builds the project's own package through the install builder (#3151).
