@@ -558,8 +558,9 @@ def _case_sensitive(root) -> bool:
         probe.rmdir()
 
 
+@pytest.mark.parametrize("selector", ["Review", "review"])
 def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
-    lifecycle_world: World,
+    lifecycle_world: World, selector: str
 ) -> None:
     """D-SEL-ALIAS on a case-sensitive file system: two folders that differ only in
     case make `--skill Review` ambiguous, so the install is refused naming both
@@ -570,10 +571,10 @@ def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
     _world(world, {"Review": ("alpha", False), "review": ("beta", False)})
     before = _snapshot(world)
 
-    result = driver.run(world, ("install", _SLUG, "--skill", "Review"))
+    result = driver.run(world, ("install", _SLUG, "--skill", selector))
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert "skills/Review, skills/review" in output, output
+    assert "skills/Review" in output and "skills/review" in output, output
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
 

@@ -470,3 +470,83 @@ def test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run(
     assert len(_deployed(world)) == 1
     deployed = next((world.project / _SKILLS).iterdir())
     assert (deployed / "SKILL.md").read_text(encoding="ascii").endswith("pwn\n")
+
+
+@pytest.mark.parametrize("folder", ["foo_bar", "foo bar", "fooBar"])
+def test_skill_names_a_skills_folder_whose_deployed_name_differs(
+    lifecycle_world: World, folder: str
+) -> None:
+    """T5 (0.40.1 parity): `--skill <folder>` for an underscore, space or camelCase
+    skills/ folder installs it under its deployed name; it is never ambiguous with itself."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, f"skills/{folder}")
+
+    result = driver.run(world, ("install", "../npx-layout", "--skill", folder))
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "names more than one skill" not in result.stdout + result.stderr
+    assert _deployed(world) == [promoted_skill_name(folder)]
+
+
+def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
+    lifecycle_world: World,
+) -> None:
+    """T2: with foo/, skills/foo and .claude/skills/cl, the printed command keeps skills/foo
+    and adds cl when executed in a shell (lifecycle step 9)."""
+    import subprocess
+
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, "foo", frontmatter="---\nname: foo\ndescription: top.\n---\ntop\n")
+    _skill(package, "skills/foo", frontmatter="---\nname: foo\ndescription: c.\n---\nclassic\n")
+    _skill(package, ".claude/skills/cl")
+
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    assert first.returncode == 0, output
+    assert _deployed(world) == ["foo"]
+    match = re.search(r"Run '(apm install .+?)' to install that skill and keep the others", output)
+    assert match, output
+
+    apm = " ".join(shlex.quote(part) for part in driver.driver_command())
+    second = subprocess.run(
+        ["bash", "-c", f'apm() {{ {apm} "$@"; }}; {match.group(1)}'],
+        cwd=world.project,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        timeout=driver.TIMEOUT_SECONDS,
+        check=False,
+    )
+
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert _deployed(world) == ["cl", "foo"]
+    foo = (world.project / _SKILLS / "foo" / "SKILL.md").read_text(encoding="ascii")
+    assert foo.endswith("classic\n")
+
+
+def test_an_internal_only_skills_folder_never_widens_to_other_folders(
+    lifecycle_world: World,
+) -> None:
+    """T3: when every skills/ child is internal, install refuses instead of installing a
+    skill from another folder; nothing is written."""
+    world = lifecycle_world
+    package = _package(world)
+    _skill(
+        package,
+        "skills/wip",
+        frontmatter="---\nname: wip\ndescription: wip.\nmetadata:\n  internal: true\n---\nwip\n",
+    )
+    _skill(package, ".claude/skills/cl")
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "every skill in skills/ is internal" in output, output
+    assert "--skill skills/wip" in output, output
+    assert _snapshot(world) == before
