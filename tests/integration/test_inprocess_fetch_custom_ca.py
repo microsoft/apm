@@ -1,9 +1,10 @@
 """The in-process fetch trusts a custom CA configured the supported way, per OS (#5476).
 
-Each cell serves the tree-10 offline mirror through a proxy whose TLS leaf is
+Each cell serves the tree-10-sha offline mirror (every dependency pinned to a commit, so no ref resolution runs before the fetch) through a proxy whose TLS leaf is
 signed by a per-world test CA. A cold negative control first names no CA
 source (no ``GIT_SSL_CAINFO``, ``SSL_CERT_FILE`` or ``http.sslCAInfo``) and
-shows the in-process fetch attempted and refused. The same cell then
+shows the in-process path attempted and refused (its anonymous ref listing
+reads the same trust owner as the fetch) with nothing fetched in process. The same cell then
 configures only the supported source -- ``http.sslCAInfo`` on Linux and
 macOS, schannel with the test CA in the Windows store on Windows -- and shows
 every package fetched in process, so a regression that ignores the source
@@ -33,7 +34,9 @@ pytestmark = [
 ]
 
 _ENGAGED = "In-process fetch: "
-_ATTEMPTED = "in-process fetch https://github.com/"
+# The in-process path's first github.com request is the anonymous ref listing,
+# which reads the same trust owner (anonymous_ref_listing._verify) as the fetch.
+_REFUSED = "anonymous ref listing falls back to git: "
 # Every CA source the in-process fetch may read; a cell names exactly one.
 _CA_SOURCES = ("GIT_SSL_CAINFO", "SSL_CERT_FILE")
 
@@ -102,9 +105,9 @@ def _output(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def _negative_control(apm: Path, project: Path, env: dict[str, str]) -> None:
-    """No CA source named: the in-process fetch is attempted, refused, and lands nothing."""
+    """No CA source named: the in-process path is attempted, refused, and lands nothing."""
     refused = _install(apm, project, _without_ca_sources(env))
-    assert refused.stderr.count(_ATTEMPTED) >= 1, _output(refused)
+    assert refused.stderr.count(_REFUSED) >= 1, _output(refused)
     assert refused.stderr.count(_ENGAGED) == 0, _output(refused)
     assert refused.returncode != 0, _output(refused)
 
@@ -113,7 +116,7 @@ def _negative_control(apm: Path, project: Path, env: dict[str, str]) -> None:
 def test_in_process_fetch_trusts_the_ca_named_by_http_sslcainfo(
     apm_binary_path: Path, tmp_path: Path
 ) -> None:
-    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
+    tree = build_tree(TREE_RECIPES["tree-10-sha"], tmp_path / "fixture")
     with serve_offline(tree, tmp_path / "world") as world:
         _announce(world)
         env = dict(world.env)
@@ -129,6 +132,7 @@ def test_in_process_fetch_trusts_the_ca_named_by_http_sslcainfo(
         fetched = _install(apm_binary_path, project, named)
 
     assert fetched.returncode == 0, _output(fetched)
+    assert fetched.stderr.count(_REFUSED) == 0, _output(fetched)
     assert fetched.stderr.count(_ENGAGED) == len(tree.packages) == 10, _output(fetched)
     assert (project / "apm.lock.yaml").is_file()
 
@@ -140,7 +144,7 @@ def test_in_process_fetch_trusts_the_ca_named_by_http_sslcainfo(
 def test_in_process_fetch_trusts_the_windows_store_under_schannel(
     apm_binary_path: Path, tmp_path: Path
 ) -> None:
-    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
+    tree = build_tree(TREE_RECIPES["tree-10-sha"], tmp_path / "fixture")
     # Negative control: git's OpenSSL backend with no CA file named, before the
     # test CA enters the store.
     with serve_offline(tree, tmp_path / "cold-world") as world:
@@ -158,5 +162,6 @@ def test_in_process_fetch_trusts_the_windows_store_under_schannel(
         fetched = _install(apm_binary_path, project, named)
 
     assert fetched.returncode == 0, _output(fetched)
+    assert fetched.stderr.count(_REFUSED) == 0, _output(fetched)
     assert fetched.stderr.count(_ENGAGED) == len(tree.packages) == 10, _output(fetched)
     assert (project / "apm.lock.yaml").is_file()
