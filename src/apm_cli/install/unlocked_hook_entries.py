@@ -130,6 +130,32 @@ def _legacy_notices(project_root: Path, target: Any, markers: Iterable[str]) -> 
     return lines
 
 
+def _surviving_commands(json_path: Path) -> list[str] | None:
+    """Every command the merged config still runs; ``None`` when it cannot be read."""
+    import json
+
+    from apm_cli.integration.hook_shared_scope import _entry_commands
+
+    if not json_path.is_file():
+        return []
+    try:
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return list(_entry_commands(data))
+
+
+def _runs_from(commands: Iterable[str], folder: str) -> bool:
+    """Whether a command runs a file under *folder*, judged by whole path segments.
+
+    ``.claude/hooks/p`` is never matched by ``.claude/hooks/p2/...`` (Gate E F1).
+    """
+    import re
+
+    pattern = re.compile(r"(?:^|[\s\"'/=])" + re.escape(folder.rstrip("/")) + r"/")
+    return any(pattern.search(command.replace("\\", "/")) for command in commands)
+
+
 def _already_named(diagnostics: Any, shown: str) -> bool:
     return any(
         shown in item.message for items in diagnostics.by_category().values() for item in items
@@ -201,14 +227,13 @@ def remove(ctx: InstallContext) -> None:
                 ctx.logger.hook_entries_retired(marker, retired)
         if not retirable:
             continue
-        try:
-            text = json_path.read_text(encoding="utf-8") if json_path.is_file() else ""
-        except (OSError, UnicodeDecodeError):
+        commands = _surviving_commands(json_path)
+        if commands is None:
             continue  # an unreadable config may still run them: name nothing
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for marker in sorted(retirable):
             folder = f"{parent}{marker.rsplit('/', 1)[-1]}"
-            if (root / folder).is_dir() and folder not in text:
+            if (root / folder).is_dir() and not _runs_from(commands, folder):
                 diagnostics.warn(
                     kept_note(
                         f"{folder}/",

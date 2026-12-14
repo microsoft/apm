@@ -1273,8 +1273,14 @@ def _pull_without(lock_dir: Path, manifest: dict, name: str) -> None:
     dump_yaml(manifest, lock_dir / "apm.yml")
     lock = load_yaml(lock_dir / "apm.lock.yaml")
     lock["dependencies"] = [row for row in lock["dependencies"] if name not in json.dumps(row)]
+    # A name ending in '"' matches exactly (p, never its prefix neighbour p2).
+    leaf = name.rstrip('"').rsplit("/", 1)[-1]
+
+    def owned(owner: str) -> bool:
+        return owner.endswith(f"/{leaf}") if name.endswith('"') else name in owner
+
     lock["deployments"] = [
-        row for row in lock.get("deployments", []) if not any(name in o for o in row["owners"])
+        row for row in lock.get("deployments", []) if not any(owned(o) for o in row["owners"])
     ]
     dump_yaml(lock, lock_dir / "apm.lock.yaml")
 
@@ -1461,3 +1467,49 @@ def test_a_pull_that_drops_the_last_hook_package_retires_its_entry(
     assert (world.project / ".claude/hooks/p/scripts/p.sh").is_file()
     world.audit_clean()
     _assert_converged(world)
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+@pytest.mark.parametrize("survivor", ["p2", "p"], ids=["prefix-neighbour", "same-folder"])
+def test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it(
+    tmp_path: Path, apm_binary_path: Path, target: str, survivor: str
+) -> None:
+    """#6260 F1: "still referenced" is a path-segment test. A surviving p2 whose script
+    path only starts like p's never hides p's leftover folder; a survivor that really
+    runs a script under hooks/p/ keeps it unnamed."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root_dir = KNOWN_TARGETS[target].root_dir
+    (world.project / root_dir).mkdir(parents=True, exist_ok=True)
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _hook_package(world.project / "vendor" / "p2", "p2", matcher="Bash")
+    _manifest(world, ["./vendor/p", "./vendor/p2"], ["./vendor/p", "./vendor/p2"], (target,))
+    world.apm("install")
+    config = world.project / root_dir / _MERGE_HOOK_TARGETS[target].config_filename
+    if survivor == "p":
+        # The user's own entry runs p's copied script: the folder stays referenced.
+        text = config.read_text(encoding="utf-8")
+        data = json.loads(text)
+        container = _MERGE_HOOK_TARGETS[target].event_container_key
+        events = data[container]
+        event, entries = next(iter(events.items()))
+        mine = json.loads(json.dumps(entries[0]))
+        mine.pop("_apm_source", None)
+        events[event] = [*entries, mine]
+        config.write_text(json.dumps(data), encoding="utf-8")
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = ["./vendor/p2"]
+    manifest["executables"]["allow"] = {"./vendor/p2": {"hooks": True}}
+    _pull_without(world.project, manifest, 'vendor/p"')
+
+    result = world.apm("install")
+
+    folder = f"{hook_scripts_parent(_MERGE_HOOK_TARGETS[target].target_key, root_dir)}p/"
+    output = result.stdout + result.stderr
+    scripts = list((world.project / root_dir).rglob("p.sh"))
+    assert scripts, "the leftover script is never deleted"
+    if survivor == "p2":
+        assert f"Kept {folder}" in output, output
+    else:
+        assert f"Kept {folder}" not in output, output

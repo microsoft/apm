@@ -15,6 +15,7 @@
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pulled_drop_keeps_an_entry_the_user_edited_and_names_it",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_unreadable_sidecar_refuses_the_retirement_and_changes_nothing",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_linked_project_hook_config_is_left_untouched",
-    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_frozen_dry_run_and_narrowed_installs_retire_nothing"
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_frozen_dry_run_and_narrowed_installs_retire_nothing",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it"
   ]
 }
