@@ -776,6 +776,16 @@ def _integrate_materialization(
         if int_result.get("parked_native"):
             deltas["installed"] = 0
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
+        if deltas["installed"]:
+            # Only a real integration names a kept-out declared skill; a no-op replay is silent.
+            from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills
+
+            report_shadowed_declared_skills(
+                m.package_info,
+                diagnostics,
+                package=dep_key,
+                deployed_files=int_result["deployed_files"],
+            )
         from apm_cli.core.deployment_state import CompletedReintegration
 
         completed = int_result.get("completed_reintegration")
