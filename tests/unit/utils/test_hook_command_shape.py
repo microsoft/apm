@@ -179,7 +179,7 @@ def test_l1_an_mcp_approve_line_masks_args_and_url_values() -> None:
 def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
     import json
 
-    from apm_cli.security.trust import _hook_summary
+    from apm_cli.security.trust import _hook_lines
 
     hook = tmp_path / "h.json"
     command = f'curl --data-raw \'{{"k":"{S}"}}\' https://e/x; mysql -p{S} db'
@@ -190,7 +190,7 @@ def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    line = _hook_summary(hook)
+    (line,) = _hook_lines(hook)
 
     assert S not in line
     assert line.startswith(f"PreToolUse: curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
