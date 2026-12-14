@@ -927,7 +927,7 @@ def _apply_ledger_and_rekey(
     DeploymentLedgerCodec.apply_to_lockfile(ledger, lockfile)
     if rekey is None:
         return None
-    apply_prune_rekey(lockfile, rekey)
+    pass  # MUTANT b: skip apply_prune_rekey
 
     def move_failed(cause: str) -> None:
         # The moves were undone and the lock never written, but the orphan
