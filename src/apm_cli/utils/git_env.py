@@ -115,15 +115,15 @@ _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
     r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/@\n'\"]*@)?[^\s'\"<>]+"
 )
-_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@|(?<![\w:/-])[\w-]+:(?!//)\S+@(?=[\w.-]+:)")
+_URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@]*[=(\[,;])?)[\w.-]+:(?!//)\S+@(?=[\w.-]+:)"
+)
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
 )
 _SECRET_ENV_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b("
-    r"ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
-    r"GITLAB_APM_PAT|GITLAB_TOKEN"
-    r")=[^\s]+"
+    r"(?i)\b(ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
+    r"GITLAB_APM_PAT|GITLAB_TOKEN)=[^\s]+"
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:"
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = _URL_USERINFO_RE.sub(r"\1***@", without_url_secrets)
+    without_userinfo = _URL_USERINFO_RE.sub(r"\1\2***@", without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)

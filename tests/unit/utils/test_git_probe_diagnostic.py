@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 import pytest
 
@@ -164,3 +165,14 @@ def test_diagnostic_redacts_scp_and_spaced_userinfo(
 )
 def test_diagnostic_keeps_remotes_without_secrets_readable(text: str, expected: str | None) -> None:
     assert redact_git_diagnostic(text) == (expected or text)
+
+
+@pytest.mark.parametrize("unit", (".a:", "a:,", "a:="), ids=("dots", "commas", "assignments"))
+def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
+    text = "fatal: " + unit * 70000
+
+    started = time.monotonic()
+    message = redact_git_diagnostic(text)
+
+    assert time.monotonic() - started < 0.5
+    assert message == text
