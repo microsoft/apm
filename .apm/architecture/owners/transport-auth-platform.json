@@ -307,7 +307,10 @@
         "src/apm_cli/utils/credential_rendering.py",
         "src/apm_cli/commands/config.py"
       ],
-      "guards": ["transport-platform-credential-value-rendering"]
+      "guards": [
+        "transport-platform-credential-value-rendering",
+        "transport-platform-resolved-ref-display"
+      ]
     },
     {
       "id": "archive-extraction-limits",
