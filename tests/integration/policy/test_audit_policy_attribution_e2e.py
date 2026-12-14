@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,7 @@ _TEAM = "acme/dept-a/team-x/apm-policy"
 _KNOWN_CHECK_KEYS = {
     "name",
     "passed",
+    "warned",
     "message",
     "details",
     "content_findings",
@@ -92,6 +94,45 @@ def _assert_contract(report: dict) -> None:
             assert all(0 <= index < len(chain) for index in row["sources"]), (row, chain)
             if row["basis"] in {"default", "unknown"}:
                 assert row["sources"] == [], row
+
+
+def _assert_owners(report: dict, check_name: str, expected: dict[str, list[int]]) -> None:
+    """Each violation's subject (its detail) maps to exactly the expected authors."""
+    _assert_contract(report)
+    check = _check(report, check_name)
+    rows = check["policy_attribution"]
+    owners = {
+        check["details"][row["detail_index"]].split(":", 1)[0]: row["sources"] for row in rows
+    }
+    assert len(rows) == len(expected), rows
+    assert owners == expected, owners
+
+
+def _assert_seeded_wrong_attribution_fails(
+    report: dict, check_name: str, expected: dict[str, list[int]]
+) -> None:
+    """Negative controls: a wrong owner or a wrong detail index must fail the oracle."""
+    _assert_owners(report, check_name, expected)
+    seeds = []
+    wrong_owner = deepcopy(report)
+    rows = _check(wrong_owner, check_name)["policy_attribution"]
+    rows[0]["sources"] = [0, 1, 2] if rows[0]["sources"] != [0, 1, 2] else [1]
+    seeds.append(wrong_owner)
+    swapped_detail = deepcopy(report)
+    rows = _check(swapped_detail, check_name)["policy_attribution"]
+    rows[0]["detail_index"], rows[1]["detail_index"] = (
+        rows[1]["detail_index"],
+        rows[0]["detail_index"],
+    )
+    seeds.append(swapped_detail)
+    out_of_range = deepcopy(report)
+    _check(out_of_range, check_name)["policy_attribution"][0]["detail_index"] = len(
+        _check(out_of_range, check_name)["details"]
+    )
+    seeds.append(out_of_range)
+    for seeded in seeds:
+        with pytest.raises((AssertionError, IndexError)):
+            _assert_owners(seeded, check_name, expected)
 
 
 class _Project:
@@ -288,19 +329,16 @@ def test_composed_chain_attributes_owners_cold_warm_and_offline(
 
     assert cold_result.returncode == warm_result.returncode == offline_result.returncode
     assert cold["policy"]["chain"] == [f"gitlab.com/{ref}" for ref in (_COMPANY, _DEPT, _TEAM)]
-    _assert_contract(cold)
     rows = _attribution(cold)
-    denylist = _check(cold, "dependency-denylist")
-    by_detail = {row["detail_index"]: row for row in rows["dependency-denylist"]}
-    owners = {
-        denylist["details"][index].split(":", 1)[0]: row["sources"]
-        for index, row in by_detail.items()
-    }
-    assert owners == {
-        "github.com/evil-org/evil-pkg": [0],
-        "github.com/team-only/blocked": [2],
-        "github.com/shared/bad": [0, 2],
-    }
+    _assert_seeded_wrong_attribution_fails(
+        cold,
+        "dependency-denylist",
+        {
+            "github.com/evil-org/evil-pkg": [0],
+            "github.com/team-only/blocked": [2],
+            "github.com/shared/bad": [0, 2],
+        },
+    )
     assert {row["basis"] for row in rows["dependency-denylist"]} == {"direct"}
     assert rows["dependency-allowlist"] == [_row(0, "dependencies.allow", "direct", [1])]
     assert _attribution(warm) == rows
@@ -342,3 +380,51 @@ def test_joint_intersection_and_swapped_authors_move_attribution(
     assert _attribution(after)["dependency-denylist"] == [
         _row(0, "dependencies.deny", "direct", [0])
     ]
+
+
+@_composed
+@pytest.mark.requires_e2e_mode
+def test_attribution_adds_no_fetches_or_scans(
+    tmp_path: Path, apm_binary_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """The same audit with attribution (JSON) and without it (text) costs the same.
+
+    Counted on the Python CLI (the perf counters hook its interpreter): policy
+    fetches from the loopback GitLab, git spawns, and filesystem scans and reads.
+    """
+    from tests.fixtures.perf.count_budgets import AA_JITTER
+    from tests.fixtures.perf.counters import run_counted
+
+    project = _gitlab_project(tmp_path, apm_binary_path, "evil-org/evil-pkg", "outside/pkg")
+    projects = {
+        _COMPANY: "name: company\ndependencies:\n  deny: [evil-org/*]\n",
+        _TEAM: "name: team\ndependencies:\n  allow: [evil-org/*]\n",
+    }
+    base = ("audit", "--ci", "--no-fail-fast", "--no-drift", "--no-cache")
+    measured: dict[str, tuple[dict, list[str], str]] = {}
+    with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
+        for fmt in ("json", "text"):
+            fixture.publish(projects)
+            result, counts = run_counted(
+                [*apm_engine_command, *base, "-f", fmt],
+                cwd=project.root,
+                env=fixture.child_environment(project.env),
+                log=tmp_path / f"{fmt}.jsonl",
+            )
+            fetched = sorted(request.project for request in fixture.requests)
+            measured[fmt] = (counts, fetched, result.stdout)
+
+    (with_counts, with_fetches, stdout), (without_counts, without_fetches, _) = (
+        measured["json"],
+        measured["text"],
+    )
+    assert _attribution(json.loads(stdout)), stdout  # the counted JSON run attributed
+    assert with_counts["fs"].get("open_reads", 0) > 0, with_counts  # the counters ran
+    assert with_fetches == without_fetches == sorted([_TEAM, _DEPT, _COMPANY])
+    assert with_counts["spawns"] == without_counts["spawns"]
+    assert with_counts["git_verbs"] == without_counts["git_verbs"]
+    # Every filesystem counter (scans, reads, writes, hashing) within run-to-run jitter.
+    for counter in sorted(set(with_counts["fs"]) | set(without_counts["fs"])):
+        slack = AA_JITTER.get(f"fs.{counter}", 0)
+        moved = with_counts["fs"].get(counter, 0) - without_counts["fs"].get(counter, 0)
+        assert moved <= slack, (counter, with_counts["fs"], without_counts["fs"])
