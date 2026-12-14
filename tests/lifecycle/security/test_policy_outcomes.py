@@ -1194,6 +1194,39 @@ def test_audit_policy_add_allows_compliant_project(lifecycle_world: World) -> No
     assert report["policy"]["chain"][-1].endswith("loose.yml")
 
 
+@pytest.mark.parametrize(("second", "expected_exit"), [("warn", 0), ("block", 1)])
+def test_audit_policy_add_layers_share_one_enforcement(
+    lifecycle_world: World, second: str, expected_exit: int
+) -> None:
+    """Two additions deny one package each; enforcement is the stricter of all layers."""
+    layers = {
+        "base": "enforcement: warn\ndependencies:\n  allow: ['**']\n",
+        "a": "enforcement: warn\ndependencies:\n  deny: ['**/p-exec']\n",
+        "b": f"enforcement: {second}\ndependencies:\n  deny: ['**/p-skill']\n",
+    }
+    for name, body in layers.items():
+        (lifecycle_world.project / f"{name}.yml").write_text(
+            f"name: {name}\nversion: '1.0'\n{body}", encoding="utf-8"
+        )
+    options = "--policy ./base.yml --policy-add ./a.yml --policy-add ./b.yml --no-fail-fast -f json"
+    result = _audit_layers(lifecycle_world, options, expected_exit)
+
+    report = json.loads(result.stdout)
+    assert report["policy"]["chain"] == ["file:base.yml", "file:a.yml", "file:b.yml"]
+    assert report["policy"]["source"] == "file:base.yml + file:a.yml + file:b.yml"
+    assert report["policy"]["enforcement"] == second
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert len(check["details"]) == 2
+    assert any("p-exec: denied by pattern" in detail for detail in check["details"])
+    assert any("p-skill: denied by pattern" in detail for detail in check["details"])
+    warned = second == "warn"
+    assert check["passed"] is warned and check.get("warned", False) is warned
+    summary = report["summary"]
+    assert summary["warned"] == int(warned) and summary["failed"] == int(not warned)
+    assert summary["passed"] + summary["failed"] == summary["total"]
+    assert report["passed"] is warned
+
+
 def test_audit_policy_replacement_still_selects_one_source(lifecycle_world: World) -> None:
     result = _audit_layers(lifecycle_world, "--policy ./loose.yml -f json", 0)
     policy = json.loads(result.stdout)["policy"]
