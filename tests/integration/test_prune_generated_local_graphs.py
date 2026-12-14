@@ -631,6 +631,20 @@ def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
     assert after == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_prune_then_install_keeps_the_rekeyed_chain_of_seed_628739199(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6327: after prune, install --no-frozen must not move p7 from p3 to p6."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+    verdict, _ = _check_seed(628739199, tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert verdict in ("converged", "unchanged"), verdict
+
+
 def _diamond(project: Path, order: tuple[str, str]) -> None:
     """Root declares a; a declares both *order* parents; each declares d."""
     vendor = project / "vendor"
