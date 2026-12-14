@@ -509,3 +509,24 @@ def test_all_dot_components_include_trailing_dots_and_spaces(
 ) -> None:
     """A component of dots and spaces counts once it has min_dots dots (Win32 strips both)."""
     assert has_all_dot_component(path, min_dots=min_dots) is expected
+
+
+@pytest.mark.parametrize(
+    ("attributes", "tag", "expected"),
+    [
+        (0x400, 0xA0000003, True),  # mount point (directory junction)
+        (0x400, 0xA000000C, True),  # symbolic link
+        (0x400, 0x8000001B, False),  # app execution alias: not a name surrogate
+        (0, 0xA0000003, False),  # no reparse-point attribute
+        (0, 0, False),
+    ],
+)
+def test_a_name_surrogate_reparse_point_is_a_link(
+    attributes: int, tag: int, expected: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.utils.path_security import is_link_stat
+
+    info = SimpleNamespace(st_mode=0o040755, st_file_attributes=attributes, st_reparse_tag=tag)
+    assert is_link_stat(info) is expected

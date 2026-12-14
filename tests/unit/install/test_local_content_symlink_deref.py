@@ -12,9 +12,8 @@ Coverage gates (typed: bug):
 from __future__ import annotations
 
 import os
-import stat
+import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -486,23 +485,6 @@ class TestDirectoryLinkTheNameCheckMisses:
         assert not list((tmp_path / "apm_modules").rglob("sentinel.md"))
 
 
-@pytest.mark.parametrize(
-    ("attributes", "tag", "expected"),
-    [
-        (0x400, 0xA0000003, True),  # mount point (directory junction)
-        (0x400, 0xA000000C, True),  # symbolic link
-        (0x400, 0x8000001B, False),  # app execution alias: not a name surrogate
-        (0, 0xA0000003, False),  # no reparse-point attribute
-        (0, 0, False),
-    ],
-)
-def test_a_name_surrogate_reparse_point_is_a_link(
-    attributes: int, tag: int, expected: bool
-) -> None:
-    info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=attributes, st_reparse_tag=tag)
-    assert is_link_stat(info) is expected
-
-
 def test_the_content_filter_skips_a_link_the_name_check_misses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -512,9 +494,13 @@ def test_the_content_filter_skips_a_link_the_name_check_misses(
     (tmp_path / "pkg").mkdir()
     _try_symlink(tmp_path / "pkg" / "linked", tmp_path / "outside")
     (tmp_path / "pkg" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    (tmp_path / "outside" / "sentinel.md").write_text("# Outside\n", encoding="utf-8")
     monkeypatch.setattr(Path, "is_symlink", lambda self: False)
 
-    assert ignore_non_content(str(tmp_path / "pkg"), ["linked", "notes.md"]) == ["linked"]
+    shutil.copytree(tmp_path / "pkg", tmp_path / "copy", ignore=ignore_non_content)
+
+    assert (tmp_path / "copy" / "notes.md").read_text(encoding="utf-8") == "# Notes\n"
+    assert not (tmp_path / "copy" / "linked").exists()
 
 
 def test_a_plugin_destination_holding_a_link_the_name_check_misses_is_refused(
