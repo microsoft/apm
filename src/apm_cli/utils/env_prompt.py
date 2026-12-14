@@ -49,9 +49,14 @@ def env_prompts_allowed(
     """True only when an environment-variable prompt can reach a user.
 
     ``require_stdout_tty`` keeps the client adapters' existing rule that the
-    prompt must also be visible on a terminal.
+    prompt must also be visible on a terminal. ``APM_NON_INTERACTIVE`` refuses
+    every prompt without being CI (it fills no credential nobody was asked for).
     """
     if ci_or_e2e_run(environ):
+        return False
+    # An explicitly non-interactive run (as every --format json run is) never
+    # prompts, whatever its streams are attached to.
+    if (os.environ if environ is None else environ).get("APM_NON_INTERACTIVE"):
         return False
     if not _is_tty(sys.stdin if stdin is None else stdin):
         return False

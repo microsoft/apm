@@ -61,3 +61,20 @@ def test_adapter_skips_prompts_for_ci_marker_on_a_terminal(monkeypatch, marker) 
     assert MCPClientAdapter._should_skip_env_prompts({}) is False
     monkeypatch.setenv(marker, "true")
     assert MCPClientAdapter._should_skip_env_prompts({}) is True
+
+
+def test_non_interactive_run_refuses_prompts_even_on_a_terminal() -> None:
+    """#2070: APM_NON_INTERACTIVE refuses the prompt but is not treated as CI."""
+
+    class _Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    allowed = env_prompts_allowed(
+        require_stdout_tty=True,
+        environ={"APM_NON_INTERACTIVE": "1"},
+        stdin=_Tty(),
+        stdout=_Tty(),
+    )
+    assert allowed is False
+    assert env_prompts_allowed(environ={}, stdin=_Tty(), stdout=_Tty()) is True

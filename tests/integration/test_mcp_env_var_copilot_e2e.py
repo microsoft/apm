@@ -253,6 +253,7 @@ class TestMcpEnvVarHeadersCopilot:
 # strips them so a run never depends on the host's CI variables (#5822).
 _NON_INTERACTIVE_MARKERS = (
     "APM_E2E_TESTS",
+    "APM_NON_INTERACTIVE",
     "BUILDKITE",
     "CI",
     "GITHUB_ACTIONS",

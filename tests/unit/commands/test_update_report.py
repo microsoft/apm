@@ -140,3 +140,34 @@ def test_cache_restored_only_after_a_successful_run() -> None:
     assert _single(entry, {}, {}, state=state)["data"]["cache_restored"] is True
     failed = _single(entry, {}, {}, exit_code=1, state=state)
     assert failed["data"]["cache_restored"] is False
+
+
+class _Tty:
+    """A terminal-looking text stream."""
+
+    def isatty(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def test_json_update_run_never_allows_an_env_prompt_on_a_terminal(monkeypatch) -> None:
+    """#2070: inside the JSON run stdout is stderr; a terminal there must not enable prompts."""
+    import sys
+
+    from apm_cli.commands._update_json import _non_interactive
+    from apm_cli.core.json_envelope import reserved_stdout
+    from apm_cli.utils.env_prompt import env_prompts_allowed
+
+    for name in ("CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE", "APM_E2E_TESTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys, "stdin", _Tty())
+    monkeypatch.setattr(sys, "stderr", _Tty())
+    with reserved_stdout(), _non_interactive():
+        assert env_prompts_allowed(require_stdout_tty=True) is False
+        assert env_prompts_allowed() is False
