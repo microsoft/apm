@@ -435,3 +435,17 @@ def test_no_display_caller_emits_a_stand_in(caller: str, tmp_path) -> None:
 
     assert shown.isascii(), shown
     assert not _STAND_INS & set(shown), shown
+
+
+@pytest.mark.parametrize(
+    "command",
+    [f"srv --key {S} " + "a" * 5_000_000, "srv " + " " * 20_000 + S],
+    ids=["long-word", "long-whitespace"],
+)
+def test_a_huge_command_is_read_only_up_to_its_bound(command: str) -> None:
+    """Only a bounded prefix is read, and a command cut there still says so."""
+    shown = display_hook_command(command)
+
+    assert S not in shown, shown[:200]
+    assert len(shown) < 200, shown[:200]
+    assert shown.endswith("(truncated)"), shown[-200:]
