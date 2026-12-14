@@ -767,20 +767,18 @@ def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
 
     A repository with ``skills/<name>/`` folders installs exactly the ones
     the walk found there, chosen before same-name handling, so a nested or
-    agent-folder copy never adds to or replaces them; an internal skill
-    still installs only when named. Other repositories follow
+    agent-folder copy never adds to or replaces them. As in 0.40.1, a
+    ``skills/<name>/`` skill marked internal installs too: this default
+    reads no frontmatter. Other repositories follow
     :data:`INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER`.
     """
     from dataclasses import replace
 
-    internal = {id(skill) for skill in found.internal}
-    walked = {
-        skill.subpath: skill for skill in found.path_selectable() if id(skill) not in internal
-    }
+    walked = {skill.subpath: skill for skill in found.path_selectable()}
     legacy = set(legacy_subpaths(Path(root)).values())
     default = tuple(walked[subpath] for subpath in sorted(legacy) if subpath in walked)
-    if default or {skill.subpath for skill in found.internal} & legacy:
-        return replace(found, default=default)  # never widened past skills/
+    if default:
+        return replace(found, default=default)
     return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
 
 
@@ -912,9 +910,6 @@ def _selection_refusal(
         return f"--skill selects more than one skill that installs under one name: {_shown(paths)}. {hint}"
     if found.resolve(tokens):
         return None
-    if tokens is None and found.default == () and found.internal:
-        hint = _one_skill_hint(spec, found.internal[0].subpath)
-        return f"No skill installed without --skill: every skill in skills/ is internal. {hint}"
     if tokens is None and found.default == () and found.left_out():
         return "No skill installed without --skill. " + found.left_out_messages(install_spec)[0]
     if found.conflicts:
