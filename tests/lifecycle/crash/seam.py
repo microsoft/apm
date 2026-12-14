@@ -243,7 +243,7 @@ def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None =
         return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
 
 
-def run_cell(
+def run_kill_cell(
     tmp: Path, point: KillPoint, side: str, *, extra_faults: Mapping[str, str] | None = None
 ) -> Cell:
     """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""

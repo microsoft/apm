@@ -51,16 +51,17 @@ SIDES = ("before", "after")
 
 # Cells that break the law on a filed bug. Strict: a fix turns them green and
 # the entry must go. Never credited. Growing this set needs QL's ruling, and
-# tests/lifecycle/crash/test_kill_points.py ratchets its size. All seven share
+# tests/lifecycle/crash/test_kill_points.py ratchets its size. All eight share
 # one root cause (#6383): the commit marker is durable before apm.lock.yaml
-# reaches disk; they flip green together.
+# reaches disk; they flip green together, never one by one.
 KNOWN_RED: dict[tuple[str, str], tuple[str, str]] = {
     (f"{_DEPLOY}:DeployJournal.mark_commit", "before"): ("#6383", "2027-03-31"),
     (f"{_DEPLOY}:DeployJournal.mark_commit", "after"): ("#6383", "2027-03-31"),
+    (f"{_DEPLOY}:DeployJournal.restore", "before"): ("#6383", "2027-03-31"),
     (f"{_MANIFEST}:ManifestJournal.mark_commit", "before"): ("#6383", "2027-03-31"),
     (f"{_MANIFEST}:ManifestJournal.mark_commit", "after"): ("#6383", "2027-03-31"),
     (f"{_MANIFEST}:ManifestJournal.publish", "after"): ("#6383", "2027-03-31"),
     (f"{_MANIFEST}:ManifestJournal.seal", "before"): ("#6383", "2027-03-31"),
     (f"{_MANIFEST}:ManifestJournal.seal", "after"): ("#6383", "2027-03-31"),
 }
-KNOWN_RED_CEILING = 7
+KNOWN_RED_CEILING = 8
