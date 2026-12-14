@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils.credential_rendering import display_ref
 
 from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
@@ -193,7 +194,7 @@ def _check_ref_consistency(
             continue
         if detect_ref_change(dep_ref, locked_dep):
             manifest_ref = dep_ref.reference or "(default branch)"
-            locked_ref = locked_dep.resolved_ref or "(default branch)"
+            locked_ref = display_ref(locked_dep.resolved_ref) or "(default branch)"
             mismatches.append(
                 f"{key}: manifest ref '{manifest_ref}' != lockfile ref '{locked_ref}'"
             )
