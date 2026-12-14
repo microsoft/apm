@@ -79,7 +79,8 @@ class _World:
 
     @property
     def skills(self) -> Path:
-        return self.home / ".config" / "opencode" / "skills"
+        # #5831: user-scope OpenCode skills deploy to the shared ~/.agents/skills.
+        return self.home / ".agents" / "skills"
 
     def install(self, *, kill: bool = False, umask: int = 0o022) -> subprocess.CompletedProcess:
         env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
