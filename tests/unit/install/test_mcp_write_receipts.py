@@ -16,6 +16,7 @@ from apm_cli.install.mcp.unowned_writes import (
 )
 from apm_cli.install.mcp.write_receipts import (
     McpWriteReceipts,
+    _parses,
     forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
@@ -1481,3 +1482,26 @@ def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
 
     assert first.read_bytes() == before
     assert not logger.removed and not logger.warnings
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "parses"),
+    [
+        ("mcp.json", "[]", False),
+        ("mcp.json", '{"servers": {', False),
+        ("mcp.json", '// JetBrains keeps comments\n{\n  "servers": {},\n}\n', True),
+        ("mcp.json", "", True),
+        ("config.yaml", "- a\n", False),
+        ("config.toml", "[mcp_servers]\n", True),
+    ],
+    ids=["list-root", "truncated", "empty-jsonc", "blank", "yaml-list-root", "toml"],
+)
+def test_an_empty_server_table_proves_absence_only_for_an_object_document(
+    tmp_path: Path, name: str, text: str, parses: bool
+) -> None:
+    """Gate C (d): a ``[]`` root holds no entry APM wrote, so an empty table read from it
+    is not evidence of absence; a valid commented (JSONC) empty file is."""
+    config = tmp_path / name
+    config.write_text(text, encoding="utf-8")
+
+    assert _parses(str(config)) is parses
