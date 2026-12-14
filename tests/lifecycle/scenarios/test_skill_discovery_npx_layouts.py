@@ -396,7 +396,8 @@ def test_a_git_skills_repo_with_no_valid_skill_names_each_skip(lifecycle_world: 
 
 
 _FM = "---\nname: pwn\ndescription: pwn skill.\n---\npwn\n"
-_ESC_FOLDER = "ev\x1b[31mil"  # a folder name carrying a terminal escape sequence
+# A folder name carrying a colour (CSI) and a window-title (OSC) terminal sequence.
+_ESC_FOLDER = "ev\x1b[31mil\x1b]0;pwn\x07"
 
 
 def _printable(text: str) -> bool:
@@ -422,9 +423,10 @@ def test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal(
     result = driver.run(world, ("install", "../npx-layout"))
 
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "\x1b" not in result.stdout and "\x1b" not in result.stderr
+    for control in ("\x1b", "\x07"):
+        assert control not in result.stdout and control not in result.stderr
     assert _printable(result.stdout) and _printable(result.stderr)
-    assert "ev?[31mil" in result.stdout + result.stderr  # still named, made printable
+    assert "ev?[31mil?]0;pwn?" in result.stdout + result.stderr  # still named, made printable
     assert _deployed(world) == (["foo"] if shape == "left-out" else ["fmt"])
 
 
