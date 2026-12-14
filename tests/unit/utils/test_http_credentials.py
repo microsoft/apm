@@ -16,6 +16,7 @@ from apm_cli.utils.http_credentials import (
     RedirectRefusedError,
     origin_bound_refusal,
     origin_bounded_request,
+    origin_key,
 )
 
 pytestmark = pytest.mark.component
@@ -395,3 +396,7 @@ def test_unfollowed_redirect_request_never_follows_a_same_path_redirect(suffix: 
 
     assert response.status_code == 302
     assert len(origin.seen) == 1
+
+
+def test_an_unparsable_bracketed_authority_has_no_origin() -> None:
+    assert origin_key("https://[127.0.0.1:33815]/x") is None

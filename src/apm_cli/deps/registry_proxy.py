@@ -200,9 +200,11 @@ class RegistryConfig:
         """Return whether ``scheme://host`` is this registry's own origin.
 
         *host* is a request authority (``host[:port]``); scheme, host name
-        and effective port must all match the configured origin.
+        and effective port must all match the configured origin. An origin
+        that cannot be parsed on either side never matches.
         """
-        return proxy_origin(scheme, host) == proxy_origin(self.scheme, self.authority)
+        requested = proxy_origin(scheme, host)
+        return requested is not None and requested == proxy_origin(self.scheme, self.authority)
 
     def headers_for(self, scheme: str, host: str) -> dict:
         """Return registry auth headers only for this registry's own origin.

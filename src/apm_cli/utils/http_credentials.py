@@ -212,11 +212,15 @@ def origin_key(url: str) -> tuple[str, str, int] | None:
     The one origin rule for credential scoping: redirects here and the proxy
     registry token (``deps/registry_proxy.py``) compare origins only through it.
     """
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = _comparable_host(parts.hostname)
+    except ValueError:
+        # An unparsable authority (e.g. a bracketed non-IPv6 host) has no origin.
+        return None
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
         return None
-    host = _comparable_host(parts.hostname)
     if host is None:
         return None
     try:

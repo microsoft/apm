@@ -8,6 +8,7 @@ against a fake transport that records every request.
 from __future__ import annotations
 
 import os
+import urllib.parse
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,6 +17,7 @@ from apm_cli.deps.artifactory_orchestrator import ArtifactoryRouter
 from apm_cli.deps.lockfile import LockedDependency
 from apm_cli.deps.registry_proxy import RegistryConfig
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.utils.http_credentials import origin_key
 
 from ._registry_proxy_fake import BEARER, FakeProxy, env, isolated_home
 
@@ -228,3 +230,52 @@ def test_a_shorthand_added_through_the_proxy_is_probed_on_its_port_with_its_toke
     for _probed, headers in seen:
         assert headers.get("Authorization") == BEARER["Authorization"], headers
     assert (resolved.repo_url, resolved.virtual_path) == ("owner/repo", "skills/x")
+
+
+def _registry(host: str, port: int | None = None) -> RegistryConfig:
+    return RegistryConfig(
+        url="http://registry.invalid/artifactory/api/vcs",
+        host=host,
+        port=port,
+        prefix="artifactory/api/vcs",
+        scheme="http",
+        token="t0ken",
+        enforce_only=False,
+    )
+
+
+def test_an_unparsable_request_authority_is_not_the_proxy_origin() -> None:
+    registry = _registry("127.0.0.1", 33815)
+
+    assert registry.serves("http", "[127.0.0.1:33815]") is False
+    assert registry.headers_for("http", "[127.0.0.1:33815]") == {}
+
+
+def test_an_unparsable_proxy_origin_matches_no_request() -> None:
+    # A host carrying its port is bracketed into "[127.0.0.1:33815]": both
+    # origins are unparsable, and two missing origins are not one origin.
+    registry = _registry("127.0.0.1:33815")
+
+    assert registry.serves("http", "[127.0.0.1:33815]") is False
+    assert registry.headers_for("http", "[127.0.0.1:33815]") == {}
+
+
+class _UnreadableHost:
+    scheme = "http"
+
+    @property
+    def hostname(self) -> str:
+        raise ValueError("'127.0.0.1:33815' does not appear to be an IPv4 or IPv6 address")
+
+
+def test_an_authority_whose_host_cannot_be_read_has_no_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # urlsplit may accept the authority and raise only when the host is read;
+    # that read must fail closed too.
+    registry = _registry("127.0.0.1", 33815)
+    monkeypatch.setattr(urllib.parse, "urlsplit", lambda _url: _UnreadableHost())
+
+    assert origin_key("http://[127.0.0.1:33815]/x") is None
+    assert registry.serves("http", "[127.0.0.1:33815]") is False
+    assert registry.headers_for("http", "[127.0.0.1:33815]") == {}
