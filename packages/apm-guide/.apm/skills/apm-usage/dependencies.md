@@ -268,8 +268,8 @@ A package without `apm.yml` is searched where `npx skills add` searches: top-lev
 folders, `skills/` and agent folders such as `.claude/skills/` up to three levels, then any
 folder up to five levels. Without a selection, a package with `skills/<name>/` folders
 installs exactly those and names the skills found elsewhere. Same-name skills in one folder
-tree install only when picked with `--skill <path>`; `metadata.internal: true` skills only
-when named.
+tree install only when picked with `--skill <path>`; `metadata.internal: true` skills outside
+`skills/<name>/` only when named.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
 in later releases. `"*"` is a whole-list token: `["*", "name"]` is refused, and

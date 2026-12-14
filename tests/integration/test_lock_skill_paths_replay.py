@@ -334,6 +334,35 @@ def test_skill_foo_picks_the_skills_folder_copy_and_reports_no_duplicate(
     assert "appears more than once" not in output, output
 
 
+@pytest.mark.lifecycle_smoke
+def test_update_moves_an_internal_skills_folder_skill_to_new_content(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T3 (0.40.1 parity): skills/wip marked internal installs, and `update --yes` at a
+    moved commit replaces it with the new content; .claude/skills/cl never joins."""
+    world = _World(tmp_path, (".claude/skills/cl",))
+    folder = world.repo.worktree / "skills" / "wip"
+    folder.mkdir(parents=True)
+    internal = "---\nname: wip\ndescription: d\nmetadata:\n  internal: true\n---\n{}\n"
+    (folder / "SKILL.md").write_text(internal.format("v1"), encoding="ascii")
+    world.repos.commit(world.repo, message="internal skills/wip")
+    installed = world.run(apm_binary_path, "install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.deployed_skills() == {"wip"}
+    assert "skill_paths" not in world.row()
+    (folder / "SKILL.md").write_text(internal.format("v2"), encoding="ascii")
+    moved = world.repos.commit(world.repo, message="v2")
+
+    updated = world.run(apm_binary_path, "update", "--yes")
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert world.deployed_skills() == {"wip"}
+    skill = world.project / ".claude" / "skills" / "wip" / "SKILL.md"
+    assert skill.read_text(encoding="ascii").endswith("v2\n")
+    assert world.row()["resolved_commit"] == moved.sha
+    assert "skill_paths" not in world.row()
+
+
 def _lock_as_040_2(world: _World, apm: Path) -> None:
     """Write the lock 0.40.2 leaves at C2: skill_paths {bar, baz, cl}, cl deployed."""
     manifest = load_yaml(world.project / "apm.yml")

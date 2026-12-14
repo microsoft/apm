@@ -61,7 +61,7 @@ exactly those, as earlier APM releases did; APM names the skills it found elsewh
 the `--skill` command that adds one and keeps the rest. Other repositories install every skill
 found. A repository with an `apm.yml` or an `.apm/` entry keeps APM's own layout. From agent folders APM installs only
 skills, never their settings, hooks or agents. A skill marked `metadata.internal: true`
-installs only when you name it with `--skill`.
+outside `skills/<name>/` installs only when you name it with `--skill`.
 
 ### Where APM differs from npx skills
 

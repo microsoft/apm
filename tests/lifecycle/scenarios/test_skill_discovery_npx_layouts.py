@@ -528,11 +528,11 @@ def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
     assert foo.endswith("classic\n")
 
 
-def test_an_internal_only_skills_folder_never_widens_to_other_folders(
+def test_an_internal_skills_folder_skill_installs_as_in_0_40_1(
     lifecycle_world: World,
 ) -> None:
-    """T3: when every skills/ child is internal, install refuses instead of installing a
-    skill from another folder; nothing is written."""
+    """T3 (0.40.1 parity): a skills/<name> skill marked internal installs without --skill,
+    as 0.40.1 does, and the default never widens to another folder's skill."""
     world = lifecycle_world
     package = _package(world)
     _skill(
@@ -541,12 +541,14 @@ def test_an_internal_only_skills_folder_never_widens_to_other_folders(
         frontmatter="---\nname: wip\ndescription: wip.\nmetadata:\n  internal: true\n---\nwip\n",
     )
     _skill(package, ".claude/skills/cl")
-    before = _snapshot(world)
 
     result = driver.run(world, ("install", "../npx-layout"))
 
-    output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode != 0, output
-    assert "every skill in skills/ is internal" in output, output
-    assert "--skill skills/wip" in output, output
-    assert _snapshot(world) == before
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["wip"]
+    deployed = (world.project / _SKILLS / "wip" / "SKILL.md").read_bytes()
+    assert deployed == (package / "skills/wip/SKILL.md").read_bytes()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (row,) = lock["dependencies"]
+    assert "skill_paths" not in row  # the lock 0.40.1 writes for this layout
+    assert f"{_SKILLS}/wip/SKILL.md" in row["deployed_files"]

@@ -44,6 +44,7 @@
     "tests/integration/test_lock_skill_paths_replay.py::test_skill_foo_picks_the_skills_folder_copy_and_reports_no_duplicate",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_skill_names_a_skills_folder_whose_deployed_name_differs",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_keep_the_others_hint_converges_beside_a_top_level_copy",
-    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_an_internal_only_skills_folder_never_widens_to_other_folders"
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_an_internal_skills_folder_skill_installs_as_in_0_40_1",
+    "tests/integration/test_lock_skill_paths_replay.py::test_update_moves_an_internal_skills_folder_skill_to_new_content"
   ]
 }

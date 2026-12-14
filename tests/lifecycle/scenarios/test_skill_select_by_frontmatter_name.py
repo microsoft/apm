@@ -3,8 +3,9 @@
 PROMISE: P-INV-I7 -- `apm install PKG --skill NAME` deploys exactly the skill
 whose SKILL.md `name:` (or folder name) is NAME; an unknown or ambiguous NAME
 fails with nothing written; an internal skill (`metadata.internal: true`)
-installs only when named explicitly, and INSTALL_INTERNAL_SKILLS changes
-nothing (source: issue #5990 record 7622853736; QL oracle SEL-1..6, AUD X4).
+outside skills/ installs only when named explicitly, a skills/<name> one installs
+as 0.40.1 did, and INSTALL_INTERNAL_SKILLS changes nothing (source: issue
+#5990 record 7622853736 and its 0.40.3 parity rule; QL oracle SEL-1..6, AUD X4).
 CELL: OP=install SRC=git PRIM=skill SCOPE=project GATE=policy-allow
 SELECT={none, frontmatter, folder, repeated, unknown, ambiguous, internal}.
 """
@@ -83,7 +84,9 @@ def test_sel1_no_skill_flag_installs_every_public_skill(lifecycle_world: World) 
 
     result = driver.run(world, ("install", _SLUG))
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert _deployed(world) == ["linter", "reviewer"]
+    # 0.40.1 parity (#5990, 0.40.3): the skills/ default reads no frontmatter, so the
+    # internal skills/hidden installs as 0.40.1 installs it.
+    assert _deployed(world) == ["hidden", "linter", "reviewer"]
     installed = _snapshot(world)
     again = driver.run(world, ("install",))
     assert again.returncode == 0, (again.stdout, again.stderr)
