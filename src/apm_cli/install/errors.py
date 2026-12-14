@@ -48,6 +48,13 @@ class DirectDependencyError(RuntimeError):
     """
 
 
+class NoEnabledTargetRequested(Exception):
+    """Every ``--target`` is a disabled experimental target; hints are printed.
+
+    ``install`` exits 0 without writing anything (#6328).
+    """
+
+
 def _reject_duplicate_local_refs(refs: list[Any]) -> None:
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
@@ -67,18 +74,33 @@ def reject_duplicate_local_declarations(apm_package: Any) -> None:
     )
 
 
-def reject_manifest_before_write(apm_package: Any, logger: Any) -> None:
+def reject_manifest_before_write(
+    apm_package: Any,
+    logger: Any,
+    *,
+    cli_target: str | list[str] | None = None,
+    create_config: bool = True,
+) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
     The one pre-write manifest check of ``install`` and ``update``, called
     before any hook, script, marketplace or lock write. An undeployable manifest
     target exits 2 (``phases.targets``); one local dependency directory declared
-    twice raises :class:`DirectDependencyError`.
+    twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
+    disabled experimental targets prints the enable hints and raises
+    :class:`NoEnabledTargetRequested` (#6328).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
+    if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
+        if logger:
+            logger.progress(
+                "No files were installed. Enable the experimental flag and retry.", symbol="info"
+            )
+        raise NoEnabledTargetRequested
 
 
 def _declared_local_refs(data: Any) -> list[Any]:

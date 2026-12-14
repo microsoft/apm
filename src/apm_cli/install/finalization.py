@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,14 @@ def close_install_contexts(
             transaction.__exit__(*sys.exc_info())
         if failed and created_root is not None:
             created_root.discard()
+
+
+def restore_apm_verbose(previous: str | None) -> None:
+    """Put ``APM_VERBOSE`` back to *previous* (unset when ``None``) on install exit."""
+    if previous is None:
+        os.environ.pop("APM_VERBOSE", None)
+    else:
+        os.environ["APM_VERBOSE"] = previous
 
 
 def close_pipeline_attempt(ctx: InstallContext) -> None:

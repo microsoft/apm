@@ -234,11 +234,22 @@ def _flag_only_world(tmp_path: Path, apm_binary_path: Path, target: str, scope: 
     return world
 
 
-def _tree(root: Path) -> dict[str, bytes | None]:
+# Every user-scope command takes the lifecycle lock and may stamp the version
+# check; neither is install state.
+_COMMAND_INFRA = (".apm-local", ".apm/.apm-lifecycle.lock", ".cache/apm/last_version_check")
+
+
+def _tree(root: Path, ignore: tuple[str, ...] = ()) -> dict[str, bytes | None]:
     """Every path under *root* with its bytes (``None`` for a directory)."""
-    return {
+    tree = {
         path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
         for path in sorted(root.rglob("*"))
+    }
+    return {
+        rel: data
+        for rel, data in tree.items()
+        if not any(rel == skip or rel.startswith(f"{skip}/") for skip in ignore)
+        and not any(skip.startswith(f"{rel}/") for skip in ignore)
     }
 
 
@@ -263,7 +274,8 @@ def test_only_disabled_experimental_targets_requested_writes_nothing(
     """#6328: the hint, exit 0, and the project or user root byte-identical."""
     world = _flag_only_world(tmp_path, apm_binary_path, target, scope)
     root = world.manifest.parent if scope == "project" else world.isolated.root / "home"
-    before = _tree(root)
+    ignore = _COMMAND_INFRA if scope == "user" else ()
+    before = _tree(root, ignore)
 
     result = world.apm("install", "--target", target)
 
@@ -271,7 +283,7 @@ def test_only_disabled_experimental_targets_requested_writes_nothing(
     _assert_hint(result, target)
     assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(result)
     assert not (world.manifest.parent / "apm_modules").exists(), _evidence(result)
-    assert _tree(root) == before, _evidence(result)
+    assert _tree(root, ignore) == before, _evidence(result)
 
 
 def test_only_disabled_experimental_target_keeps_an_earlier_install(
