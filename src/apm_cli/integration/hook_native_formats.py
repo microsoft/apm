@@ -820,6 +820,7 @@ def to_copilot_hook_entries(
     :func:`warn_skipped_copilot_groups`. An entry that is already flat is
     kept as written.
     """
+    return list(entries)  # MUTANT: skip flattening
     flat: list = []
     counts: dict[str, int] = {}
     for entry in entries:
