@@ -131,3 +131,56 @@ def test_a_project_audit_reports_an_unusable_shared_config(
     assert "cannot be read" in output, output
     assert "missing from" not in output, output
     assert projects.shared.read_bytes() == before
+
+
+_PERSONAL = "http://127.0.0.1:9/personal"
+
+
+@pytest.mark.parametrize("state", ["removed", "edited"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_install_gives_main_s_verdict_on_a_removed_or_edited_shared_entry(
+    tmp_path: Path, apm_binary_path: Path, scope: str, state: str
+) -> None:
+    """The install fast path skips the shared-entry audit (its own MCP phase reconciles
+    the same state), so it never hides a changed shared entry: a removed entry is written
+    back, an edited one is kept as the user wrote it, and the next audit passes, as on
+    main, at both scopes."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    root = isolated.home / ".apm" if scope == "user" else isolated.work_root / "beta"
+    root.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "beta",
+            "version": "1.0.0",
+            "targets": ["windsurf"],
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        root / "apm.yml",
+    )
+    flags = ("-g",) if scope == "user" else ()
+    cwd = isolated.work_root if scope == "user" else root
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args, cwd=cwd, env=isolated.subprocess_env(), scenario_id="shared-entry-fast-path"
+        )
+
+    first = run("install", *flags, "--no-policy")
+    assert first.returncode == 0, first.stdout + first.stderr
+    shared = isolated.home / ".codeium" / "windsurf" / "mcp_config.json"
+    data = json.loads(shared.read_text(encoding="utf-8"))
+    if state == "removed":
+        del data["mcpServers"]["notes"]
+    else:
+        data["mcpServers"]["notes"]["url"] = _PERSONAL
+    shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    again = run("install", *flags, "--no-policy")
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    entry = json.loads(shared.read_text(encoding="utf-8"))["mcpServers"]["notes"]
+    assert entry["url"] == (_SERVER["url"] if state == "removed" else _PERSONAL)
+    if scope == "project":
+        audit = run("audit", "--ci", "--no-policy")
+        assert audit.returncode == 0, audit.stdout + audit.stderr
