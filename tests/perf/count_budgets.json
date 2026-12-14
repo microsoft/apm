@@ -293,7 +293,7 @@
       "fs.stat_calls": {
         "budget": 217,
         "measured": 206,
-        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by -4..+5 (spread 9) within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
+        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls new-minus-base by -4..+5 across its 3 runners, at most 5 on any one runner, on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {
