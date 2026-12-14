@@ -3190,7 +3190,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:6147d105aff7399828863ecd24fc8617a06590228f7b8ce203c6ccff4df81f0f
+  content_hash: sha256:2e04deaeb176a42deca919dda9855e88896de8a48d939c3da97b2aa89bb93149
 - kind: project-relative
   target: copilot
   value: .github/instructions/cli.instructions.md
@@ -3733,7 +3733,7 @@ local_deployed_file_hashes:
   .github/agents/test-coverage-expert.agent.md: sha256:6754110c0c19ad9e787febd92a6e326670b90bf21e39cf4f017002c2638616e0
   .github/instructions/architecture.instructions.md: sha256:71c0da596267f223b6a536234c3ac8e8c565fa7f289bbf23d0fe568bd9681859
   .github/instructions/changelog.instructions.md: sha256:68f0b4cbed6ccc163522b33c96ca9c778c8b9047584d951300a85b784d8efa92
-  .github/instructions/cicd.instructions.md: sha256:6147d105aff7399828863ecd24fc8617a06590228f7b8ce203c6ccff4df81f0f
+  .github/instructions/cicd.instructions.md: sha256:2e04deaeb176a42deca919dda9855e88896de8a48d939c3da97b2aa89bb93149
   .github/instructions/cli.instructions.md: sha256:8e39e8d5047ce88575cb02f87c2bcede584dfef258bd86f7466c7badf136541a
   .github/instructions/doc-sync.instructions.md: sha256:bb3816254f8df6bffc6faacd556871f36903e9d7f348982f1e2de0339384c696
   .github/instructions/encoding.instructions.md: sha256:93db7377dc896f6efecf2c5d8c5d89255a555562f468d034d64c42edd5cf46d5
