@@ -11,6 +11,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -166,7 +167,7 @@ def test_branch_update_retains_marketplace_alias_for_offline_uninstall(
     )
     assert not deployed_skill.exists()
     assert unrelated_skill.read_text(encoding="utf-8") == "User-owned content\n"
-    assert not lock_path.exists()
+    assert is_empty_lock(lock_path)
     assert not load_yaml(workspace / "apm.yml").get("dependencies", {}).get("apm")
 
 

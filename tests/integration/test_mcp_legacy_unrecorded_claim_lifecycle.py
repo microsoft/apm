@@ -41,6 +41,7 @@ from tests.integration.test_mcp_stale_removal_ownership_lifecycle import (
     _load,
     config_path,
 )
+from tests.utils.empty_lock import is_empty_lock
 
 pytestmark = [
     pytest.mark.integration,
@@ -447,9 +448,9 @@ def test_an_uninstall_keeps_the_cursor_entry_while_codex_still_refuses(
 def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
     scene: HarnessScene, edited: bool
 ) -> None:
-    """Uninstalling the last package deletes the lockfile, so only the write receipts
-    could act on a kept entry later: forgetting them keeps the entries the user's and
-    every later install silent (I2, I9)."""
+    """Uninstalling the last package keeps an empty lockfile (#3188), so only the write
+    receipts could act on a kept entry later: forgetting them keeps the entries the
+    user's and every later install silent (I2, I9)."""
     legacy = _Legacy(scene, "cursor", False)
     legacy.anchor = "kiro"
     package = scene.isolated.package_root / "legacy-pkg"
@@ -477,7 +478,8 @@ def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
     assert result.returncode == 0, describe(result)
     assert len(_kept_lines(result)) == 2, describe(result)
     assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, describe(result)
-    assert not legacy.lock.exists(), describe(result)
+    # Converted from "the lockfile is deleted" (regent and QL rulings, 12:30, #3188).
+    assert is_empty_lock(legacy.lock), describe(result)
 
     for _ in range(2):
         again = legacy.install()
