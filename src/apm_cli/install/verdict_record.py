@@ -619,10 +619,8 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
                 return False
         parts = _package_parts(dep.get)
         expected = dep.get("content_hash")
-        if parts is None:
-            return False
-        package = root / "apm_modules" / Path(*parts)
-        if package.is_symlink() or not package.is_dir():
+        package = root.joinpath("apm_modules", *parts) if parts else None
+        if package is None or package.is_symlink() or not package.is_dir():
             return False
         from apm_cli.deps.carried_license import verify_locked_package
 
