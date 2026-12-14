@@ -60,6 +60,7 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 | `--policy SOURCE` | none | Also enforce this policy, as with [`apm install --policy`](../install/#policy-and-trust). It combines with auto-discovered org policy and can only add constraints; a source that cannot be loaded fails the command before anything is written. Not valid with `--global`. |
 | `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. |
 | `--legacy-skill-paths` | off | Keep refreshed skills in per-client paths (`.cursor/skills/`, `.github/skills/`, ...) instead of the converged `.agents/skills/`. Pass it when the project was installed with `apm install --legacy-skill-paths`. Env: `APM_LEGACY_SKILL_PATHS=1`. |
+| `--format`, `-f` | `text` | `json` writes one versioned document to stdout; see [JSON output](#json-output). It never prompts: applying still needs `--yes`. |
 
 ## Examples
 
@@ -136,6 +137,71 @@ When a revision-pinned dependency has no eligible stable annotated semver tag,
 APM emits one summary warning and retains its current SHA while continuing with
 unrelated updates. Use `--verbose` to list each retained pin. Transport failures
 and malformed or ambiguous tag records still fail the update before writes.
+
+## JSON output
+
+`apm update --format json` runs the same update and writes exactly one JSON
+document to stdout for every handled outcome: preview, refusal, apply,
+no-op and handled failure. The plan, progress, lifecycle-script output and
+warnings go to stderr. The envelope matches `apm list -f json` and
+`apm outdated -f json`.
+
+```json
+{
+  "schema_version": 1, "command": "update", "apm_version": "0.41.0", "ok": true,
+  "data": {
+    "scope": "project",
+    "selected": [],
+    "dry_run": false,
+    "assume_yes": true,
+    "outcome": "applied",
+    "plan": {
+      "available": true,
+      "unchanged": 3,
+      "changes": [{
+        "package": "acme/agent-skills", "lock_key": "acme/agent-skills", "action": "update",
+        "from": {"ref": "main", "commit": "<old sha>"},
+        "to": {"ref": "main", "commit": "<new sha>"},
+        "observed": "applied"
+      }]
+    },
+    "observed": {"applied": 1, "not-applied": 0, "unknown": 0, "attempted": true},
+    "cache_restored": false
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `outcome` | `preview` (`--dry-run`), `applied`, `no-changes`, `no-plan` (nothing to resolve, for example no APM dependencies), or `failed`. |
+| `plan.changes[].action` | `add`, `update`, `remove`, or `revision-pin` (a full-SHA pin moved to an annotated tag; `to.ref` is the tag). |
+| `plan.changes[].observed` | Read back from `apm.lock.yaml` after the run: `applied`, `not-applied` or `unknown`. Always `null` for a preview or when nothing was attempted. |
+| `observed.attempted` | `true` once consent was given and changes were applied. |
+| `cache_restored` | The lockfile was unchanged but missing or stale `apm_modules/` copies were restored. |
+| `errors` | Present when `ok` is `false`: `code` and `message`. |
+
+JSON output never asks for consent and never waits on a prompt:
+
+| Situation | Result |
+|---|---|
+| Changes planned, no `--yes` | Exit `1`, `consent-required`, nothing written. Add `--yes` to apply. |
+| No project `apm.yml` | Exit `1`, `project-scope-required`. JSON output never forwards to `apm self-update`. |
+| `--check` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
+| `--global` without `$APM_HOME/apm.yml` | Exit `1`, `manifest-not-found`. |
+| Any other failure | The text-mode exit code, `update-failed`, details on stderr. |
+
+A failed update does not mean every planned change failed, or that anything
+was rolled back. Read each change's `observed` value. An unknown package name
+is a handled failure (`update-failed`, exit `1`). Click usage errors, such as an
+unknown option, print plain text to stderr and exit `2` before a report can be
+built.
+
+Preview in CI, then apply:
+
+```bash
+apm update --dry-run -f json | jq '.data.plan.changes[] | {lock_key, from, to}'
+apm update --yes -f json | jq -e '.ok and ([.data.plan.changes[] | select(.observed != "applied")] | length == 0)'
+```
 
 ## Back-compat: `apm update` used to be the self-updater
 

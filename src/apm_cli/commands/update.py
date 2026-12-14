@@ -765,6 +765,9 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
     }
 
 
+_FORMAT_META = "apm_update_output_format"
+
+
 @click.command(
     name="update",
     help="Refresh APM dependencies to the latest matching refs",
@@ -855,6 +858,8 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
     type=click.Choice(["text", "json"], case_sensitive=False),
     default="text",
     show_default=True,
+    expose_value=False,
+    callback=lambda ctx, _param, value: ctx.meta.__setitem__(_FORMAT_META, value),
     help=(
         "Output format; json writes one versioned document to stdout, never prompts "
         "(applying still needs --yes) and never forwards to 'apm self-update'."
@@ -877,7 +882,6 @@ def update(
     target: str | list[str] | None,
     legacy_skill_paths: bool,
     trust_transitive_mcp: bool,
-    output_format: str = "text",
 ) -> None:
     """Refresh APM dependencies to the latest matching refs.
 
@@ -897,7 +901,7 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
-    if output_format.lower() == "json":
+    if ctx.meta.get(_FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json
 
         run_update_json(
