@@ -303,6 +303,8 @@ class SkillDiscovery:
         if tokens is None and self.default is not None:
             return messages  # the default set is chosen before same-name handling
         chosen = {skill.subpath for skill in self.resolve(tokens)} if tokens is not None else set()
+        if _mutant("f2-line"):
+            chosen = set()
         for group in self.conflicts:
             if tokens is not None and any(
                 skill.subpath in tokens or skill.subpath in chosen for skill in group
