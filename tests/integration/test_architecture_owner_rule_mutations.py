@@ -5206,6 +5206,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
     ),
     MutationCase(
+        guard_id="transport-platform-hook-command-display",
+        rule_id="transport-platform-hook-command-display",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="display_hook_command('; '.join(commands))",
+        new="'; '.join(commands)",
+        intent="The kept-entry notice prints a hook command without the display owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-credential-resolution",
         rule_id="transport-platform-host-credential-resolution",
         path="src/apm_cli/deps/download_strategies.py",
@@ -5304,6 +5312,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="and effective_repo == _DEFAULT_REPO",
         new="and True",
         intent="Release metadata recovery drops the exact public repository boundary.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-ref-display",
+        rule_id="transport-platform-resolved-ref-display",
+        path="src/apm_cli/commands/find.py",
+        old="    ref_part = display_ref(dep.resolved_ref)\n",
+        new="    ref_part = dep.resolved_ref\n",
+        intent="apm find --source prints a lock-only resolved_ref without display_ref.",
     ),
     MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
