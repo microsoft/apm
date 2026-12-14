@@ -12,6 +12,7 @@
     "tests/unit/policy/test_policy_checks_io.py::TestUnmanagedFiles::test_a_projected_write_through_a_linked_entry_is_judged_at_its_real_path",
     "tests/unit/policy/test_policy_checks_io.py::TestUnmanagedFiles::test_a_governed_subfolder_beneath_a_linked_parent_is_judged_at_its_real_path",
     "tests/unit/policy/test_policy_checks_io.py::TestUnmanagedFiles::test_a_sibling_of_the_link_target_stays_ungoverned",
-    "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entry"
+    "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entry",
+    "tests/unit/policy/test_policy_checks_io.py::TestUnmanagedFiles::test_a_link_resolving_outside_or_to_the_project_root_adds_no_projection_root"
   ]
 }
