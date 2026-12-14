@@ -1225,12 +1225,26 @@ def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
         for key in removed_keys
         if key in lockfile.dependencies
     }
+    # A re-key a child cannot follow exactly is blocked and the whole result is
+    # computed again, never partly withdrawn: that chain stays fail-closed and
+    # unrelated re-keys stand. Each pass blocks one more survivor, so it ends.
+    blocked: set[str] = set()
+    while True:
+        anchors, block = _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked)
+        if block is None:
+            return anchors
+        rekeys.clear()
+        blocked.add(block)
+
+
+def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
+    """One pass of :func:`_alias_anchors`: ``(anchors, None)``, or ``(_, key)`` to block."""
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
     anchors: dict[str, str] = {}
     identity_counts = parent_identity_counts(lockfile)
     # A re-keyed survivor's old identity goes too: its children are ranked again,
-    # as install ranks them, until no new re-key appears (#5435, a fixpoint). Any
-    # child that cannot follow its re-keyed parent exactly abandons every re-key of
-    # this prune: the chains stay fail-closed, never partly withdrawn.
+    # as install ranks them, until no new re-key appears (#5435, a fixpoint).
     rekeyed_gone: dict[str, str] = {}
     seen: set[str] = set()
     while True:
@@ -1245,24 +1259,22 @@ def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
                 or row.replacement is not None
             ):
                 continue
-            under_rekey = row.resolved_by in rekeyed_gone
-            if (row.resolved_by not in gone and not under_rekey) or key not in walk.depths:
+            holder = rekeyed_gone.get(row.resolved_by)
+            if (row.resolved_by not in gone and holder is None) or key not in walk.depths:
                 continue
             seen.add(key)
-            kind, reason = _survivor_rekey(lockfile, walk, key, identity_counts, rekeys)
-            if under_rekey and not _follows_rekey(
-                walk, key, kind, reason, rekeyed_gone[row.resolved_by]
-            ):
-                rekeys.clear()
-                return _alias_anchors(lockfile, removed_keys, walk, None)
+            kind, reason = _survivor_rekey(
+                lockfile, walk, key, identity_counts, None if key in blocked else rekeys
+            )
+            if holder is not None and not _follows_rekey(walk, key, kind, reason, holder):
+                return anchors, holder
             if reason is None:
                 continue
             if kind is not None:
                 identity = lockfile_parent_identity(row, lockfile.replacements)
                 if identity in gone or identity in rekeyed_gone:
                     # Another row shares this parent identity: which one a child names is unknown.
-                    rekeys.clear()
-                    return _alias_anchors(lockfile, removed_keys, walk, None)
+                    return anchors, key
                 rekeys[key] = kind
                 rekeyed_gone[identity] = key
                 fresh = True
@@ -1272,7 +1284,36 @@ def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
                 anchors[parent] = reason
                 parent = gone.get(lockfile.dependencies[parent].resolved_by)
         if not fresh:
-            return anchors
+            return anchors, None
+
+
+def standing_rekeys(lockfile, rekeys, removed_keys) -> dict[str, str]:
+    """The re-keys prune applies: each survivor's recorded parent goes or is re-keyed (#5435).
+
+    Prune re-keys a survivor only when it removes the parent the row records
+    (record v4). A re-key whose parent another chain keeps is dropped, with
+    every re-key beneath it, and the survivor keeps its recorded row (fail
+    closed). A parent identity several rows share stands only when all go.
+    """
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
+    if lockfile is None or not removed_keys:
+        return {}
+    keys_by_identity: dict[str, set[str]] = {}
+    for key, row in lockfile.dependencies.items():
+        keys_by_identity.setdefault(
+            lockfile_parent_identity(row, lockfile.replacements), set()
+        ).add(key)
+    standing = dict(rekeys)
+    while stale := [
+        key
+        for key in standing
+        if not (parents := keys_by_identity.get(lockfile.dependencies[key].resolved_by))
+        or any(parent not in removed_keys and parent not in standing for parent in parents)
+    ]:
+        for key in stale:
+            del standing[key]
+    return dict(sorted(standing.items()))
 
 
 def _follows_rekey(walk, key, kind, reason, holder) -> bool:
