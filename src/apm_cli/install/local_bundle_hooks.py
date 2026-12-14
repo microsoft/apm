@@ -16,7 +16,7 @@ import stat
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
@@ -417,6 +417,16 @@ def _file_hashes(root: Path) -> dict[str, str]:
     }
 
 
+def root_key(path: str) -> str:
+    """One normal form for comparing deploy roots (#5488).
+
+    POSIX separators, no trailing "/", and on Windows the case-insensitive
+    spelling folded (``C:\\Users\\Me\\codex`` matches ``c:/users/me/codex``).
+    """
+    key = PurePath(path).as_posix().rstrip("/")
+    return os.path.normcase(key).replace("\\", "/") if os.name == "nt" else key
+
+
 def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:
     """The directories under *root* that writing the *deployed* files creates.
 
@@ -453,13 +463,14 @@ def _planned_user_hook_configs(
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from ..integration.hook_root_rule import hook_writer_reaches
 
+    created = {root_key(root) for root in materialized}
     planned: list[str] = []
     for target in hook_targets:
-        root = str(target.root_dir).rstrip("/")
+        root = Path(str(target.root_dir)).as_posix().rstrip("/")
         merge = _MERGE_HOOK_TARGETS.get(target.name)
         auto_create = bool(getattr(target, "auto_create", False))
         # The writers' own rule, asked of the root as it will stand at write time.
-        reached = root in materialized or hook_writer_reaches(
+        reached = root_key(root) in created or hook_writer_reaches(
             target.name, home / root, auto_create=auto_create
         )
         if not reached:
@@ -483,10 +494,11 @@ def _seed_preview_destinations(
 
     specs = merge_hook_config_projection_specs(list(hook_targets))
     config_files = {*specs, *(sidecar for sidecar, _key in specs.values())}
+    created = {root_key(root) for root in materialized}
     for target in hook_targets:
         root = project_root / target.root_dir
         if not _is_regular_dir(root):
-            if target.root_dir.strip("/") in materialized and not os.path.lexists(root):
+            if root_key(str(target.root_dir)) in created and not os.path.lexists(root):
                 (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
             continue
         (scratch / target.root_dir).mkdir(exist_ok=True)

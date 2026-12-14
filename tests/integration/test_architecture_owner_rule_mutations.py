@@ -2860,7 +2860,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-hook-root-rule",
         rule_id="mutation_writes.hook_root_rule_owner",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        reached = root in materialized or hook_writer_reaches(\n",
+        old="        reached = root_key(root) in created or hook_writer_reaches(\n",
         new="        reached = not (merge and merge.require_dir) or hook_writer_reaches(\n",
         intent="The user-scope hook plan re-derives the root rule instead of asking the owner.",
     ),

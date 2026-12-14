@@ -30,6 +30,25 @@ _OWNER = "src/apm_cli/integration/hook_root_rule.py"
 _OPT_IN = "_PER_FILE_OPT_IN"
 
 
+def _may_name_the_rule(text: str) -> bool:
+    """Whether *text* may read ``require_dir`` or name the per-file opt-in.
+
+    Python NFKC-normalizes identifiers, so a non-ASCII spelling such as a
+    fullwidth letter still names them: such a file is always parsed.
+    """
+    return not text.isascii() or "require_dir" in text or _OPT_IN in text
+
+
+def _rule_reads(tree: ast.AST) -> list[int]:
+    """Lines reading a hook target's ``require_dir`` or naming the per-file opt-in."""
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.Attribute) and node.attr in ("require_dir", _OPT_IN))
+        or (isinstance(node, ast.Name) and node.id == _OPT_IN)
+    )
+
+
 def _check_hook_root_rule_owner(provider: FactsProvider) -> tuple[Violation, ...]:
     """Only the owner reads ``require_dir`` or names the per-file opt-in."""
     paths = tuple(sorted(_python_paths(provider, under=_TREE)))
@@ -47,27 +66,19 @@ def _check_hook_root_rule_owner(provider: FactsProvider) -> tuple[Violation, ...
         )
     )
     for path in paths:
-        if path == _OWNER:
-            continue
         text = source_text(facts_by_path[path])
-        if _OPT_IN in text:
-            findings.append(
-                violation(RULE_ID, path, "only hook_root_rule names the per-file opt-in")
-            )
-        if "require_dir" not in text:
+        if path == _OWNER or not _may_name_the_rule(text):
             continue
         try:
             tree = ast.parse(text)
         except SyntaxError as exc:
             findings.append(violation(RULE_ID, path, f"unparsable source: {exc.msg}"))
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "require_dir":
-                message = (
-                    "reads a hook target's require_dir outside the owner; "
-                    "call hook_root_rule.hook_writer_reaches"
-                )
-                findings.append(violation(RULE_ID, path, message, line=node.lineno))
+        message = (
+            "re-derives whether a hook writer reaches its root (require_dir or the "
+            "per-file opt-in); call hook_root_rule.hook_writer_reaches"
+        )
+        findings.extend(violation(RULE_ID, path, message, line=line) for line in _rule_reads(tree))
     return tuple(findings)
 
 

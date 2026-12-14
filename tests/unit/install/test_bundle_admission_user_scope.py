@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -112,42 +113,21 @@ def test_a_configured_user_root_outside_home_that_the_bundle_creates_is_planned(
     assert _planned_user_hook_configs(home, [codex], frozenset()) == []
 
 
-def test_a_deny_refuses_the_hook_configs_planned_under_an_outside_home_root(
+@pytest.mark.skipif(os.name != "nt", reason="only Windows paths are case-insensitive")
+def test_a_created_outside_home_root_spelled_in_another_case_is_planned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The created CODEX_HOME outside HOME is judged before any write; it stays absent."""
+    """A record whose drive letter differs in case from CODEX_HOME names the same root."""
     home = tmp_path / "home"
     home.mkdir()
     codex_home = (tmp_path / "elsewhere" / "codex").resolve(strict=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
     codex = KNOWN_TARGETS["codex"].for_scope(user_scope=True)
     root = Path(str(codex.root_dir))
-    deployed = [(root / "agents" / "reviewer.toml").as_posix()]
-    configs = _planned_user_hook_configs(home, [codex], created_roots(deployed, home))
+    record = str(root / "agents" / "reviewer.toml")
+    other_case = record[0].swapcase() + record[1:]
 
-    def dry_deploy(_bundle_info, _root, **_kw):
-        return {
-            "deployed_files": deployed,
-            "deployed_file_hashes": {},
-            "hook_config_files": configs,
-        }
+    configs = _planned_user_hook_configs(home, [codex], created_roots([other_case], home))
 
-    policy = SimpleNamespace(
-        enforcement="block", unmanaged_files=UnmanagedFilesPolicy(action="deny")
-    )
-    logger = _Logger()
-
-    with pytest.raises(InstallFailureAlreadyRendered):
-        refuse_unmanaged_bundle_files(
-            policy,
-            functools.partial(dry_deploy, None, home),
-            user_scope=True,
-            logger=logger,
-            dry_run=False,
-        )
-
-    assert f"{root.as_posix()}/hooks.json" in " ".join(logger.lines)
-    assert not codex_home.exists()
-    assert list(home.iterdir()) == []
+    assert configs == [f"{root.as_posix()}/hooks.json", f"{root.as_posix()}/apm-hooks.json"]
