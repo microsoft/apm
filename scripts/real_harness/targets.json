@@ -1,0 +1,42 @@
+{
+  "_doc": "Owner of the real-harness lane's harness pins (#6277, lane 1). Each pin is an npm lockfile directory scripts/real_harness/npm/<target>-<version>/; the workflow matrix is generated from this file (probe.py matrix). `floor` is the load-tested floor: the lane's oldest pin, re-proven on every run. The targets matrix says 'tested at' that version. It is not a minimum-supported version and adds no frozen surface. Codex keeps its code-declared minimum (MINIMUM_CODEX_VERSION in src/apm_cli/codex_plugins/client.py) as its floor. `latest` is the newest pin. Every pin is required: a missing CLI fails the run. `limits` names every stable target the lane does not load-test, with the reason.",
+  "targets": {
+    "claude": {
+      "package": "@anthropic-ai/claude-code",
+      "floor": "2.1.323",
+      "latest": "2.1.326",
+      "pins": ["2.1.323", "2.1.326"]
+    },
+    "copilot": {
+      "package": "@github/copilot",
+      "floor": "1.0.106",
+      "latest": "1.0.122",
+      "pins": ["1.0.106", "1.0.113", "1.0.114-0", "1.0.122"]
+    },
+    "pi": {
+      "package": "@earendil-works/pi-coding-agent",
+      "floor": "1.6.0",
+      "latest": "1.6.0",
+      "pins": ["1.6.0"]
+    },
+    "codex": {
+      "package": "@openai/codex",
+      "floor": "0.163.0",
+      "latest": "0.163.0",
+      "pins": ["0.163.0"]
+    }
+  },
+  "limits": {
+    "windsurf": "IDE only; no headless CLI to pin",
+    "antigravity": "IDE only; no headless CLI to pin",
+    "intellij": "IDE plugin; APM configures MCP only",
+    "agent-skills": "a directory convention, not a harness; covered through the harnesses that read .agents/skills/",
+    "grok-bot": "hosted agent; no local CLI",
+    "cursor": "no vendor-published, version-pinnable package verified yet",
+    "kiro": "no vendor-published, version-pinnable package verified yet",
+    "grok-build": "no vendor-published, version-pinnable package verified yet",
+    "hermes": "no vendor-published, version-pinnable package verified yet",
+    "gemini": "pin pending (#6277, follow-up PR 11)",
+    "opencode": "pin pending (#6277, follow-up PR 11)"
+  }
+}

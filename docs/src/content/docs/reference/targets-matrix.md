@@ -49,6 +49,34 @@ desktop App), `grok-cloud` (xAI Grok Cloud), and `openclaw` (OpenClaw agent
 runtime) are gated behind experimental flags and not listed above. Hermes is
 stable but explicit-only. See [Experimental](../experimental/).
 
+## Load-tested versions
+
+The real-harness lane installs an ordinary APM package with one skill, one hook,
+one MCP server and one instruction, runs `apm compile`, and checks on each run
+that the pinned harness loads every one of them, at user and project scope.
+"Tested at" is the oldest pinned version the lane re-proves on each run. It is
+not a minimum supported version. Pins live in `scripts/real_harness/targets.json`.
+
+| Target  | Harness CLI                          | Tested at | Newest pin |
+|---------|--------------------------------------|-----------|------------|
+| claude  | Claude Code (`@anthropic-ai/claude-code`) | 2.1.323 | 2.1.326 |
+| copilot | Copilot CLI (`@github/copilot`)      | 1.0.106   | 1.0.122    |
+| codex   | Codex CLI (`@openai/codex`)          | 0.163.0   | 0.163.0    |
+| pi      | Pi (`@earendil-works/pi-coding-agent`) | 1.6.0   | 1.6.0      |
+
+Not load-tested:
+
+- `windsurf`, `antigravity`: IDE only, no headless CLI to pin.
+- `intellij`: IDE plugin; APM configures MCP only.
+- `agent-skills`: a directory convention, not a harness. It is covered through
+  the harnesses that read `.agents/skills/`.
+- `grok-bot`: hosted agent, no local CLI.
+- `cursor`, `kiro`, `grok-build`, `hermes`: no vendor-published,
+  version-pinnable CLI package verified yet.
+- `gemini`, `opencode`: pin pending.
+- `copilot` in VS Code: the `copilot` target is load-tested through Copilot CLI
+  only.
+
 ## Post-install instruction compilation
 
 After a project install stages dependency instructions, the APM CLI requires a

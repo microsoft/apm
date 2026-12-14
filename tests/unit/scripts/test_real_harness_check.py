@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts.real_harness import probe
+from scripts.real_harness.deploy import deploy_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -145,6 +146,7 @@ def test_committed_expectations_name_only_known_cells() -> None:
         for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS
         for scope in probe.SCOPES
     }
+    known |= {cell for harness in probe.HARNESSES for cell in deploy_cells(harness)}
     assert set(expected) <= known
     assert {row["verdict"] for row in expected.values()} <= {
         "LOADS",

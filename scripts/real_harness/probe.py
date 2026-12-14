@@ -1322,6 +1322,22 @@ def cells_line(out: Path) -> str:
     )
 
 
+TARGETS = Path(__file__).with_name("targets.json")
+# Copilot pins run in their own jobs: only main-gated ones may hold a token.
+_TOKEN_JOBS = {"copilot": "copilot"}
+
+
+def matrix(targets_path: Path = TARGETS) -> dict[str, list[dict[str, str]]]:
+    """The workflow matrix, one job per pin in targets.json (the pins' only owner)."""
+    targets = json.loads(targets_path.read_text(encoding="utf-8"))["targets"]
+    jobs: dict[str, list[dict[str, str]]] = {"probe": [], "copilot": []}
+    for harness, target in targets.items():
+        for version in target["pins"]:
+            row = {"harness": harness, "version": version, "os": "ubuntu-24.04"}
+            jobs[_TOKEN_JOBS.get(harness, "probe")].append(row)
+    return jobs
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Real-harness native plugin load probe")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1346,6 +1362,7 @@ def main() -> int:
         action="append",
         help="harness whose expected cells this run must hold (default: all)",
     )
+    sub.add_parser("matrix", help="print the workflow matrix from targets.json")
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
@@ -1365,6 +1382,10 @@ def main() -> int:
             print(f"[x] {problem}")
         print(cells_line(args.out))
         return 1 if problems else 0
+    if args.command == "matrix":
+        for job, rows in matrix().items():
+            print(f"{job}={json.dumps(rows, separators=(',', ':'))}")
+        return 0
     if args.command == "pi-contract":
         verdicts = [PiCell(args.out, "pi", "contract", scope).contract() for scope in SCOPES]
         for scope, (verdict, reason) in zip(SCOPES, verdicts, strict=True):

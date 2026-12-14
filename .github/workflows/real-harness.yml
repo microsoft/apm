@@ -1,11 +1,23 @@
-# Real Harness: does a real, pinned Claude Code / Copilot / Pi CLI LOAD what
-# apm installs natively? The lifecycle suite asserts deployed files and
-# settings; this lane asserts that the harness itself loads them: the plugin's
+# Real Harness: does a real, pinned Claude Code / Copilot / Pi / Codex CLI LOAD
+# what apm installs? The lifecycle suite asserts deployed files and settings;
+# this lane asserts that the harness itself loads them: the plugin's
 # SessionStart hook fires, its stdio MCP server handshakes, and its skill is
 # listed (Claude: the `claude -p` init event; Copilot: `copilot skill list`;
 # Pi: its RPC `get_commands` lists the skill and prompt template from its
 # standard dirs, with PI_CODING_AGENT_DIR as the user-scope sandbox, #2908).
+# Lane 1 deploy cells (#6277, scripts/real_harness/deploy.py) do the same for
+# an ordinary package's skill, hook, MCP server and compiled instructions.
 # See scripts/real_harness/probe.py.
+#
+# Pins: scripts/real_harness/targets.json owns every harness pin and its
+# load-tested floor; the `plan` job turns it into the matrix. Every pin is
+# required: a missing CLI fails the run.
+#
+# Candidate: `main` (the APM built from this SHA) everywhere. A dispatch on
+# main may name a microsoft/apm release tag vX.Y.Z instead; candidate.py checks
+# the input against a strict pattern before any download, fetches that
+# release's Linux binary and verifies it against the release's own .sha256
+# asset before it runs. No URL or artifact input exists.
 #
 # APM starts only through tests/utils/apm_launcher.py (apm_command): the probe
 # runs the checked `apm` console script of the venv named by APM_TEST_VENV,
@@ -40,6 +52,11 @@ on:
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: "APM under test: main, or a microsoft/apm release tag vX.Y.Z (dispatch on main only)"
+        type: string
+        default: main
   pull_request:
     paths:
       - scripts/real_harness/**
@@ -53,13 +70,12 @@ on:
       - src/apm_cli/install/diff_apply.py
       - src/apm_cli/install/manifest_reconcile.py
       - src/apm_cli/install/target_governance.py
-      - src/apm_cli/integration/targets.py
+      - src/apm_cli/integration/**
       - src/apm_cli/core/target_catalog.py
       - src/apm_cli/install/phases/finalize.py
-      - src/apm_cli/integration/base_integrator.py
-      - src/apm_cli/adapters/client/pi.py
-      - src/apm_cli/adapters/client/kiro.py
-      - src/apm_cli/adapters/client/mcp_json_values.py
+      - src/apm_cli/adapters/client/**
+      - src/apm_cli/compilation/**
+      - src/apm_cli/codex_plugins/**
       - src/apm_cli/factory.py
       - src/apm_cli/mcp_env_reference.py
 
@@ -74,17 +90,29 @@ env:
   PYTHON_VERSION: '3.12'
 
 jobs:
+  plan:
+    name: plan pins from targets.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      probe: ${{ steps.plan.outputs.probe }}
+      copilot: ${{ steps.plan.outputs.copilot }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 scripts/real_harness/probe.py matrix >> "$GITHUB_OUTPUT"
+
   probe:
+    needs: plan
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { harness: claude, version: '2.1.326', os: ubuntu-24.04 }
-          - { harness: claude, version: '2.1.323', os: ubuntu-24.04 }
-          - { harness: pi, version: '1.6.0', os: ubuntu-24.04 }
+        include: ${{ fromJSON(needs.plan.outputs.probe) }}
     env: &probe-env
       PIN_DIR: scripts/real_harness/npm/${{ matrix.harness }}-${{ matrix.version }}
     steps: &probe-steps
@@ -109,11 +137,25 @@ jobs:
           node-version: '22.23.5'
           package-manager-cache: false
 
-      - name: Build apm from this SHA
+      - name: Build apm from this SHA, or fetch the release candidate
+        env:
+          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || 'main' }}
         run: |
-          uv sync --frozen
-          echo "APM_TEST_VENV=$PWD/.venv" >> "$GITHUB_ENV"
-          .venv/bin/apm --version
+          if [ "$CANDIDATE" = main ]; then
+            uv sync --frozen
+            echo "APM_TEST_VENV=$PWD/.venv" >> "$GITHUB_ENV"
+            .venv/bin/apm --version
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a release candidate runs only on a dispatch of main"
+            exit 1
+          fi
+          # Refuses anything but vX.Y.Z before any download; verifies the
+          # published .sha256 before the binary ever runs.
+          BINARY=$(python3 scripts/real_harness/candidate.py "$CANDIDATE" "$RUNNER_TEMP/candidate")
+          echo "APM_BINARY_PATH=$BINARY" >> "$GITHUB_ENV"
+          "$BINARY" --version
 
       - name: Install the pinned ${{ matrix.harness }} ${{ matrix.version }}
         env:
@@ -138,7 +180,7 @@ jobs:
             echo "::error::${PACKAGE}@${VERSION} integrity ${PUBLISHED} does not match the pinned ${PINNED}"
             exit 1
           fi
-          # Copilot and Pi pins need no install script. Claude Code's postinstall copies
+          # Copilot, Pi and Codex pins need no install script. Claude Code's postinstall copies
           # its platform binary out of the pinned optional dependency (no network), so
           # it keeps scripts; no job step before the probe ever holds a token.
           if [ "$HARNESS" = claude ]; then IGNORE=; else IGNORE=--ignore-scripts; fi
@@ -159,6 +201,9 @@ jobs:
           fi
           export COPILOT_GITHUB_TOKEN="$COPILOT_TOKEN"
           python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh"
+          if [ "$HARNESS" = codex ]; then exit 0; fi
+          python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+            --env deploy
           if [ "$HARNESS" != pi ]; then
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --env collision-distinct --env collision-same
@@ -228,7 +273,10 @@ jobs:
           for path in */cell.json */logs */markers */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
-              */work/*/apm.yml */work/*/apm.lock.yaml; do
+              */work/*/apm.yml */work/*/apm.lock.yaml */work/*/AGENTS.md */work/*/CLAUDE.md \
+              */work/*/.codex */home/.codex/config.toml */home/.codex/hooks.json \
+              */home/.copilot/hooks */home/.copilot/instructions \
+              */pi-agent/models.json; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
           if [ -f cells.json ]; then cp cells.json "$RUNNER_TEMP/evidence/"; fi
@@ -251,18 +299,15 @@ jobs:
   # Copilot pins without a token (pull requests, other branches): listing cells
   # only, read-only token, session cells report BLOCKED. Same steps as `probe`.
   probe-copilot-list:
+    needs: plan
     if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy: &copilot-pins
       fail-fast: false
       matrix:
-        include:
-          - { harness: copilot, version: '1.0.106', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.113', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.114-0', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.122', os: ubuntu-24.04 }
+        include: ${{ fromJSON(needs.plan.outputs.copilot) }}
     env: *probe-env
     steps: *probe-steps
 
@@ -271,10 +316,11 @@ jobs:
   # environment: copilot-requests: write lets the Copilot CLI authenticate with
   # this run's GITHUB_TOKEN. Same steps as `probe`.
   probe-copilot:
+    needs: plan
     if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
     permissions:
       contents: read
