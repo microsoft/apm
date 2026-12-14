@@ -15,8 +15,7 @@ never hands a name to a deeper package.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -60,17 +59,6 @@ def node_id(dependency_ref) -> str:
     """The resolver's node id for *dependency_ref* (``DependencyNode.get_id``)."""
     key = dependency_ref.get_unique_key()
     return f"{key}#{dependency_ref.reference}" if dependency_ref.reference else key
-
-
-@contextmanager
-def use_winners(skill_integrator, winners: SkillWinners) -> Iterator[None]:
-    """Give every skill write site of *skill_integrator* one decision for this loop."""
-    previous = getattr(skill_integrator, "skill_winners", NO_COLLISIONS)
-    skill_integrator.skill_winners = winners
-    try:
-        yield
-    finally:
-        skill_integrator.skill_winners = previous
 
 
 def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
