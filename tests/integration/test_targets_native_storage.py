@@ -1,6 +1,6 @@
 """apm targets shows where a native-storage target writes, never its placeholder root (#5819).
 
-Drives the CLI as a process (``python -m apm_cli.cli``) with HOME, XDG_CONFIG_HOME
+Drives the installed CLI (``apm_binary_path``) with HOME, XDG_CONFIG_HOME
 and APM_HOME isolated in the test directory, in the table and --json views.
 """
 
@@ -12,19 +12,19 @@ from pathlib import Path
 import pytest
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-list.target_is_filter"),
 ]
 
 
-def _apm(cwd: Path, env: dict, *args: str):
+def _apm(binary: Path, cwd: Path, env: dict, *args: str):
     import subprocess
-    import sys
 
     return subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", *args],
+        [str(binary), *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -42,7 +42,7 @@ class TestTargetsNativeStorageDestination:
     )
     @pytest.mark.parametrize("view", ["table", "json"])
     def test_the_row_names_the_real_destination(
-        self, tmp_path: Path, target: str, flag: str, view: str
+        self, tmp_path: Path, apm_binary_path: Path, target: str, flag: str, view: str
     ) -> None:
         import os
 
@@ -65,10 +65,12 @@ class TestTargetsNativeStorageDestination:
         (project / "apm.yml").write_text(
             f"name: demo\nversion: 1.0.0\ntargets: [{target}]\n", encoding="utf-8"
         )
-        enabled = _apm(project, env, "experimental", "enable", flag)
+        enabled = _apm(apm_binary_path, project, env, "experimental", "enable", flag)
         before = sorted(path.as_posix() for path in tmp_path.rglob("*"))
 
-        result = _apm(project, env, "targets", *(["--json"] if view == "json" else []))
+        result = _apm(
+            apm_binary_path, project, env, "targets", *(["--json"] if view == "json" else [])
+        )
 
         assert enabled.returncode == 0, enabled.stdout + enabled.stderr
         assert result.returncode == 0, result.stdout + result.stderr
