@@ -223,6 +223,13 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
+        return self._removed_paths(
+            cleanup.announced_paths,
+            lambda noun: f"deployed {noun} no package in apm.lock.yaml claims",
+        )
+
     def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
         """Name each merged hook entry retired because the package stopped shipping it (#5541).
 
@@ -829,6 +836,12 @@ class InstallLogger(CommandLogger):
         path must be visible without ``--verbose``.
         """
         count = super().stale_cleanup(dep_key, cleanup)
+        self._stale_cleaned_total += count
+        return count
+
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
+        count = super().receipt_orphan_cleanup(cleanup)
         self._stale_cleaned_total += count
         return count
 
