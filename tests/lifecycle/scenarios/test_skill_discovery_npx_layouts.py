@@ -395,6 +395,12 @@ def test_a_git_skills_repo_with_no_valid_skill_names_each_skip(lifecycle_world: 
     assert _snapshot(world) == before
 
 
+@pytest.fixture(params=["c1-raw", "c2-raw"])
+def _c_mutant(request, lifecycle_world):  # [mutant] #6105 do not merge
+    lifecycle_world.env["APM_MUTANT"] = request.param
+    return request.param
+
+
 _FM = "---\nname: pwn\ndescription: pwn skill.\n---\npwn\n"
 # A folder name carrying a colour (CSI) and a window-title (OSC) terminal sequence.
 _ESC_FOLDER = "ev\x1b[31mil\x1b]0;pwn\x07"
@@ -406,7 +412,7 @@ def _printable(text: str) -> bool:
 
 @pytest.mark.parametrize("shape", ["left-out", "conflict"])
 def test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal(
-    lifecycle_world: World, shape: str
+    lifecycle_world: World, shape: str, _c_mutant: str
 ) -> None:
     """AUD C1 (#6105): package-controlled folder names are printed as printable ASCII."""
     world = lifecycle_world
@@ -434,7 +440,7 @@ _PWN_FOLDER = "$(touch PWNED)"
 
 
 def test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run(
-    lifecycle_world: World,
+    lifecycle_world: World, _c_mutant: str
 ) -> None:
     """AUD C2 (#6105): the printed hint is executed in a shell (lifecycle step 9); it installs
     the named copy and runs nothing the folder name spells."""

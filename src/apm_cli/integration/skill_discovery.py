@@ -422,6 +422,8 @@ def _shown(values: Iterable[str]) -> str:
     """Package-controlled names and folder paths as one printable ASCII list."""
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    if _mutant("c1-raw"):
+        return ", ".join(values)
     return ", ".join(printable_ascii_text(value) for value in values)
 
 
@@ -431,13 +433,15 @@ def _skill_arg(path: str) -> str:
 
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    if _mutant("c1-raw"):
+        return shlex.quote(path)
     return printable_ascii_text(shlex.quote(path))
 
 
 def _one_skill_hint(install_spec: str | None, path: str) -> str:
     """The command that installs the one skill at *path*."""
     return SKILL_NAME_CONFLICT.bind(
-        package=install_spec or "<package>", path=_skill_arg(path)
+        package=install_spec or "<package>", path=path if _mutant("c2-raw") else _skill_arg(path)
     ).sentence()
 
 
