@@ -12,6 +12,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -346,7 +347,7 @@ def test_hook_path_install_restore_update_remove(
 
     _run(runner, consumer.root, environment, ("uninstall", ref.to_canonical()), "hook-path-remove")
     assert not installed.exists()
-    assert not (consumer.root / "apm.lock.yaml").exists()
+    assert is_empty_lock(consumer.root / "apm.lock.yaml")
     for target in _TARGETS:
         assert not (consumer.root / f".{target}/hooks/markdown-lint").exists()
     for config in _CONFIGS:

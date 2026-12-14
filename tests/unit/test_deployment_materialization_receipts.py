@@ -545,10 +545,13 @@ def _empty_cleanup_outcome():
     return IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0)
 
 
-@pytest.mark.parametrize("defer", [True, False])
-def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
-    tmp_path: Path, defer: bool
-) -> None:
+@pytest.mark.parametrize("keep", [True, False])
+def test_empty_uninstall_lock_is_kept_unless_told_otherwise(tmp_path: Path, keep: bool) -> None:
+    """The last package's uninstall keeps an empty lock (#3188).
+
+    Converted from the deferred-removal pin per the QL and regent rulings of
+    2026-12-13 12:30.
+    """
     from unittest.mock import MagicMock
 
     from apm_cli.commands.uninstall.cli import _persist_uninstall_lockfile
@@ -556,19 +559,23 @@ def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
     lock_path = tmp_path / "apm.lock.yaml"
     lock_path.write_text("stale\n", encoding="utf-8")
     outcome = _persist_uninstall_lockfile(
-        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), defer_empty_removal=defer
+        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), keep_empty=keep
     )
     assert outcome.saved is True
-    assert outcome.removal_pending is defer
-    assert lock_path.exists() is defer
-    if defer:
+    assert lock_path.exists() is keep
+    if keep:
         assert not LockFile.read(lock_path).dependencies
 
 
 @pytest.mark.parametrize("native_fails", [False, True])
-def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
+def test_empty_uninstall_lock_is_kept_through_native_resync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_fails: bool
 ) -> None:
+    """The empty lock exists during native resync and stays after it (#3188).
+
+    Converted from the removal pin per the QL and regent rulings of
+    2026-12-13 12:30: uninstall of the last package keeps an empty lock.
+    """
     import contextlib
     from unittest.mock import MagicMock
 
@@ -599,7 +606,7 @@ def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
             scope=InstallScope.USER,
             native_before=cli._NativeBefore({}, None),
         )
-    assert lock_path.exists() is native_fails
+    assert LockFile.read(lock_path).dependencies == {}
 
 
 @pytest.mark.parametrize("case", ["withheld", "write_failed", "unchanged"])
