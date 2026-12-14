@@ -550,7 +550,6 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
     """
     from apm_cli.codex_plugins.ledger import ledger_path_for
     from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.record import lock_native_plugins
 
     if lock_native_plugins(lock):
@@ -563,9 +562,24 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
     if project_release_pending(project_root):
         # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
         raise Decline("claude marketplace registration")
-    plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
-    if any(getattr(dep, "package_type", None) in plugins for dep in lock.dependencies.values()):
-        raise Decline("plugin package")
+
+
+def _refuse_plugin_packages(lock: Any, targets: Any) -> None:
+    """Native admission (claude_plugins/admission.py) re-decides a plugin package on
+    every full run while a target can load it natively: it may register, park or retire
+    it. An Agent Plugin always declines; a Claude-format plugin with no such target among
+    the proven targets deploys loose, like any package, and keeps the fast path (#6332).
+    """
+    from apm_cli.models.validation import PackageType
+    from apm_cli.native_plugins.scopes import plugin_harnesses
+
+    native = plugin_harnesses(agent_plugin=False, user_scope=False) & {t.name for t in targets}
+    for dep in lock.dependencies.values():
+        kind = getattr(dep, "package_type", None)
+        if kind == PackageType.AGENT_PLUGIN.value or (
+            kind == PackageType.MARKETPLACE_PLUGIN.value and native
+        ):
+            raise Decline("plugin package")
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -794,6 +808,7 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
+        _refuse_plugin_packages(lock, targets)  # audit proves these targets current
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
