@@ -13,8 +13,10 @@ TGT=claude DEPLOYED=hooks UPDATE=package-content-changed
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -39,13 +41,32 @@ pytestmark = [
 ]
 
 
-def _snapshot(*roots: Path) -> dict[str, bytes]:
-    """Every file under *roots*, apm_modules and caches included: a dry run writes none."""
+def _entry(path: Path) -> tuple:
+    """Type, mode, owner, mtime and content of one entry, never following a link."""
+    meta = path.lstat()
+    kind = stat.S_IFMT(meta.st_mode)
+    if stat.S_ISLNK(meta.st_mode):
+        content: object = os.readlink(path)
+    elif stat.S_ISREG(meta.st_mode):
+        content = path.read_bytes()
+    else:
+        content = None
+    # A directory's mtime moves when the coordination lock is created in it;
+    # its entries (created or removed) are snapshotted one by one instead.
+    mtime = None if stat.S_ISDIR(meta.st_mode) else meta.st_mtime_ns
+    return (kind, meta.st_mode, meta.st_uid, meta.st_gid, mtime, content)
+
+
+def _snapshot(*roots: Path) -> dict[str, tuple]:
+    """Every entry under *roots*, apm_modules and caches included: a dry run changes none.
+
+    Directories and links count, and so do mode, owner and mtime (lstat).
+    """
     return {
-        f"{index}:{path.relative_to(root).as_posix()}": path.read_bytes()
+        f"{index}:{path.relative_to(root).as_posix()}": _entry(path)
         for index, root in enumerate(roots)
         for path in sorted(root.rglob("*"))
-        if path.is_file() and path.name != ".apm-lifecycle.lock"
+        if path.name != ".apm-lifecycle.lock"
     }
 
 

@@ -54,6 +54,23 @@ def test_an_unseamed_write_raises_and_changes_nothing(tmp_path: Path, mutation: 
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
+@pytest.mark.skipif(not hasattr(os, "fchmod"), reason="fchmod is POSIX only")
+def test_a_metadata_change_through_a_read_only_descriptor_raises(tmp_path: Path) -> None:
+    """fchmod needs no write-open, so the descriptor itself is the write (AUD C1)."""
+    existing = tmp_path / "keep.json"
+    existing.write_text("{}", encoding="utf-8")
+    existing.chmod(0o644)
+    fd = os.open(existing, os.O_RDONLY)
+    try:
+        with pytest.raises(write_seam.UnseamedPreviewWriteError, match="descriptor"):
+            with write_seam.previewing():
+                os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+    assert existing.stat().st_mode & 0o777 == 0o644
+
+
 def test_a_swallowed_violation_still_fails_the_preview(tmp_path: Path) -> None:
     with pytest.raises(write_seam.UnseamedPreviewWriteError):
         with write_seam.previewing():
