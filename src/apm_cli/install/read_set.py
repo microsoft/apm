@@ -892,9 +892,10 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
     if kind != "dir" or "stat" not in row:
         return False
     if "entries" in row:
-        same = _tuple(info) == row["stat"]
-        return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
-    return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
+        # AUD D3: a row keeps its names because its stat cannot prove the listing (an
+        # unproven device, the strict zone, or racy at issue); the names decide, always.
+        return _entries(path, False) != row["entries"]
+    return _tuple(info) != row["stat"]  # proven, settled listing: any entry change moves it
 
 
 def _identity_differs(row: dict, info: os.stat_result | None) -> bool:

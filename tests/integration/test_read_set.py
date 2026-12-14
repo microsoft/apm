@@ -936,3 +936,60 @@ def test_a_followed_file_that_becomes_a_directory_makes_no_snapshot(tmp_path) ->
     with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
         read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
     assert probed.is_dir()
+
+
+# -- AUD D3 at replay: a row that keeps its names is judged by them, never by its stat
+
+
+def _names_changed_behind_an_unmoved_stat(shot: dict, directory) -> None:
+    """What a filesystem whose directory times do not move leaves behind: the listing
+    differs from the recorded one while the stat tuple is the recorded one."""
+    row = shot["paths"][str(directory)]
+    row["entries"] = "/".join(n for n in row["entries"].split("/") if n != "fb.md")
+
+
+def test_an_unproven_device_listing_misses_when_its_names_change_behind_its_stat(
+    tmp_path,
+) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+
+    shot, issued = _listed(keyed, devices=frozenset())  # unproven: names are kept
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert shot["paths"][str(keyed)]["stat"] == read_set._tuple(os.lstat(keyed))
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "b.md").is_file()
+
+
+def test_a_strict_zone_listing_misses_when_its_names_change_behind_its_stat(tmp_path) -> None:
+    keyed = tmp_path / "src"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+    reads = _captured(lambda: os.listdir(keyed))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, issued, (str(keyed),), frozenset({os.lstat(keyed).st_dev}))
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "a.md").is_file()
+
+
+def test_a_proven_settled_listing_hits_without_listing_again(tmp_path, monkeypatch) -> None:
+    """Control: on a proven device a settled listing keeps no names and is judged by its
+    stat alone, so a hit lists nothing."""
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    listings = []
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda *a, **k: listings.append(a) or real(*a, **k))
+
+    assert "entries" not in shot["paths"][str(keyed)]
+    assert read_set.unchanged(shot, issued) == ""
+    assert listings == []
+    assert (keyed / "a.md").is_file()
