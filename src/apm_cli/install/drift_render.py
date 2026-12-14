@@ -192,10 +192,30 @@ def render_drift_text(
                 bundle=bundle, exportable=bool(exportable), user_scope=user_scope
             )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
-        if len(edited) < len(findings):
+        manual = _kept_hook_remedies(findings, deploy_root, user_scope)
+        for remedy in dict.fromkeys(line for remedies in manual.values() for line in remedies):
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy}")
+        if len(edited) + len(manual) < len(findings):
             remedy = _resync_remedy(findings, user_scope)
             lines.append(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _kept_hook_remedies(
+    findings: list[DriftFinding], deploy_root: Path, user_scope: bool
+) -> dict[str, list[str]]:
+    """Manual remedies for hook entries install keeps, by finding path (#6260)."""
+    if user_scope:
+        return {}
+    from apm_cli.install.unlocked_hook_entries import manual_remedies
+
+    found = {}
+    for finding in findings:
+        if finding.kind == "modified" and finding.owned_entries_only:
+            remedies = manual_remedies(deploy_root, finding.path)
+            if remedies:
+                found[finding.path] = remedies
+    return found
 
 
 def _resync_remedy(findings: list[DriftFinding], user_scope: bool) -> Remediation:

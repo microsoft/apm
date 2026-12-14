@@ -201,6 +201,13 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
+KEPT_HOOK_ENTRY_REMOVE = _entry(
+    "kept-hook-entry-remove",
+    "apm install",
+    "retire its record",
+    before="remove that hook entry from {config} by hand",
+)
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).

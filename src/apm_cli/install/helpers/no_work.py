@@ -66,11 +66,14 @@ def local_rows_need_reconciling(
     (none detected, or several), the install stays a no-op instead of
     failing target resolution (#3179). Targets recalled from apm.lock.yaml
     itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
+    A merged hook entry no lock row accounts for is work too (#6260).
     """
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.scope import is_user_scope
     from apm_cli.core.target_detection import resolve_package_target_decision
 
+    if not is_user_scope(scope) and unlocked_hook_work(project_root, lockfile):
+        return True
     if not _has_authored_rows(lockfile):
         return False
     if target_decision is not None:
@@ -88,6 +91,17 @@ def local_rows_need_reconciling(
     return _decides_targets(decision)
 
 
+def unlocked_hook_work(project_root: Path, lockfile: LockFile | None) -> bool:
+    """Whether a merged hook entry here waits for retirement by a full install (#6260)."""
+    from apm_cli.install import unlocked_hook_entries
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+
+    if lockfile is None:
+        return False
+    targets = bundle_hook_cleanup_targets((), user_scope=False)
+    return unlocked_hook_entries.pending(project_root, targets)
+
+
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:
     """Whether *decision* names targets from intent, not from the lockfile's own record."""
     from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE
@@ -102,12 +116,16 @@ def retained_local_work(
 
     ``apm lock`` never cleans up.
     """
+    from apm_cli.core.scope import is_user_scope
+
     decision = ctx.target_decision
-    return (
-        not lockfile_only
-        and decision is not None
-        and decision.value is not None
-        and _has_authored_rows(lockfile)
+    return not lockfile_only and (
+        (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
+        or (
+            getattr(ctx, "project_root", None) is not None
+            and not is_user_scope(getattr(ctx, "scope", None))
+            and unlocked_hook_work(ctx.project_root, lockfile)
+        )
     )
 
 

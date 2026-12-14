@@ -254,6 +254,16 @@ def _run_cleanup(
             ctx.partial_pinned_dep_keys = settled.retained_keys
             _remove_dropped_package_dirs(ctx, settled)
         _trim_superseded_package_roots(ctx, settled)
+    if not (
+        only_packages
+        or frozen_disposition.retain_package_orphans
+        or getattr(ctx, "skill_subset_from_cli", None)
+        or getattr(ctx, "dry_run", False)
+        or getattr(ctx, "lockfile_only", False)
+    ):
+        from apm_cli.install import unlocked_hook_entries
+
+        unlocked_hook_entries.remove(ctx)  # entries a pulled lock no longer accounts for (#6260)
 
     # ------------------------------------------------------------------
     # Stale-file cleanup: within each package still present in the
