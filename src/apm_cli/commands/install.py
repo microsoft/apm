@@ -1238,7 +1238,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
-            readable=not dry_run,  # before --mcp or a bundle writes anything (#5549)
+            preview=dry_run,  # before --mcp or a bundle writes anything (#5549, #6224)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)
@@ -1853,8 +1853,8 @@ def _install_apm_packages(ctx, outcome):
     ) | {"frozen": frozen_disposition.replay}
 
     if ctx.dry_run:
-        preview = None
-        if should_install_apm and has_any_apm_deps and APM_DEPS_AVAILABLE:
+        preview, own = None, _project_has_root_primitives(ctx.project_root)
+        if should_install_apm and (has_any_apm_deps or own) and APM_DEPS_AVAILABLE:
             preview = pipeline_preview(
                 lambda: _install_apm_dependencies(
                     apm_package,
@@ -2034,10 +2034,9 @@ def _install_apm_packages(ctx, outcome):
         except Exception as e:
             raise render_apm_dependency_failure(e, logger, verbose=ctx.verbose) from e
     elif should_install_apm and not has_any_apm_deps:
-        logger.verbose_detail("No APM dependencies found in apm.yml")
-        from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+        from apm_cli.install.helpers.no_work import settle_dependency_free
 
-        release_undeclared_marketplaces(_cli_project_root, ctx.scope, logger)  # #5258
+        settle_dependency_free(_cli_project_root, ctx.scope, apm_package, logger)
 
     service_result = reconcile_services.settle(install_result)
     ctx.target_decision = service_result.target_decision

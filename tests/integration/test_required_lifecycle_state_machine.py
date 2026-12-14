@@ -33,6 +33,7 @@ from tests.utils.artifact_snapshot import (
     assert_snapshot_set_unchanged,
     assert_unchanged,
 )
+from tests.utils.empty_lock import is_empty_lock, is_empty_lock_text
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
@@ -236,7 +237,9 @@ def _hook(command: str) -> dict[str, object]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Bash",
+                    # Match-all, so every hook target deploys it (#6061: Copilot
+                    # skips a group with a specific matcher).
+                    "matcher": "*",
                     "hooks": [{"type": "command", "command": command}],
                 }
             ]
@@ -1471,7 +1474,7 @@ def test_required_hybrid_manifest_installs_as_apm_package_through_cli_state_mach
     after_audit = LifecycleStateSnapshot.capture(consumer.root, **capture_args)
 
     assert after_uninstall.file(deployed_instruction).kind == "missing"
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert audit["passed"] is True
     assert audit["summary"]["failed"] == 0
@@ -2781,7 +2784,7 @@ def test_required_skill_support_files_with_consecutive_dots_deploy_and_uninstall
 
     assert not (consumer.root / deployed).exists()
     assert not (consumer.root / skill_dir).exists()
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
 
 
@@ -2877,7 +2880,7 @@ def test_required_dependency_prune_then_uninstall_cascades_owned_state(
     manifest = load_yaml(consumer.manifest_path)
 
     assert not manifest.get("dependencies", {}).get("apm")
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert _hook_commands(settings) == []
     assert uninstall_audit["passed"] is True
@@ -3010,7 +3013,7 @@ def test_required_diamond_uninstall_preserves_shared_instructions_until_last_par
         else:
             assert manifest_dependencies == []
             assert after.file(deployed_instruction).kind == "missing"
-            assert after.lockfile_bytes is None
+            assert is_empty_lock_text(after.lockfile_bytes)
             assert after.deployment_records == ()
             assert not list(modules.glob("**/apm.yml"))
 
@@ -3896,7 +3899,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         cwd,
         external_roots=(_apm_home_root(scenario),),
     )
-    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "missing"
+    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "file"
 
     _, final_audit = _audit_at(
         scenario,
@@ -3920,7 +3923,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         scenario_id="global-audit-closure",
     )
     assert closure["passed"] is True
-    assert not lock_path.exists()
+    assert is_empty_lock(lock_path)
     for target in targets:
         assert not (external_roots[target] / skill_paths[target]).exists()
 

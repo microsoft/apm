@@ -812,6 +812,7 @@ mutation_writes.drift_hook_membership
 mutation_writes.hook_cleanup_scope
 mutation_writes.hook_command_vocabulary
 mutation_writes.hook_containment_root
+mutation_writes.hook_root_rule_owner
 mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
 mutation_writes.mcp_config_link_policy
@@ -904,6 +905,7 @@ transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing
+transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
@@ -916,6 +918,7 @@ transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
+transport-platform-resolved-ref-display
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod

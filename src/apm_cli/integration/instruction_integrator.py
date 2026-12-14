@@ -10,6 +10,7 @@ Content transforms are selected by the ``format_id`` field in
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -946,7 +947,9 @@ class InstructionIntegrator(BaseIntegrator):
             for line in body.splitlines():
                 stripped = line.strip().lstrip("#").strip()
                 if stripped:
-                    description = stripped.split(".")[0].strip()
+                    # End the sentence at a period followed by a space or the
+                    # line end, so "package.json" and "3.12" stay whole.
+                    description = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
                     break
 
         # Build Cursor Rules frontmatter

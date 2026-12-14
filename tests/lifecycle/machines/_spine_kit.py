@@ -998,7 +998,9 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         )
         self.materialized = False
         self.declared = False
-        self.locked = False
+        # The last package's uninstall keeps an empty lock (#3188; QL and regent
+        # rulings 2026-12-13 12:30): it was locked = False.
+        self.locked = True
 
     @rule()
     @precondition(

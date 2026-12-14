@@ -94,6 +94,21 @@ def _expect_clean(report) -> None:
             id="stale-allowlist-entry",
         ),
         pytest.param(
+            RELEASE,
+            "src/apm_cli/utils/archive.py",
+            None,
+            "\n\ndef _promote(payload, target):\n    import os\n\n    os.replace(payload, target)\n",
+            id="archive-raw-promote",
+        ),
+        pytest.param(
+            RELEASE,
+            "src/apm_cli/utils/archive.py",
+            "        _stream_download_to_file(response, download_path, url)\n",
+            "        _stream_download_to_file(response, download_path, url)\n"
+            "        os.replace(destination_root, destination_root)\n",
+            id="archive-raw-rename-beside-allowlisted-cleanup",
+        ),
+        pytest.param(
             REGISTRATION,
             "src/apm_cli/commands/uninstall/engine.py",
             None,

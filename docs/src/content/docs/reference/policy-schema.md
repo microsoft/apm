@@ -209,7 +209,7 @@ Rules over MCP server references, including transitive ones declared by deep dep
 
 Files in primitive target directories that are not recorded in `apm.lock.yaml`.
 
-The check also counts the MCP server config files an install would create or edit in a governed directory, such as `.kiro/settings/mcp.json`: they carry server ownership records, not lockfile rows, so under `deny` the install refuses before writing them. Add the file to `unmanaged_files.exclude`, or set `action: warn`, to keep installing. Installs that pass today can be refused after upgrading.
+The check also counts the MCP and LSP server config files an install would create or edit in a governed directory, such as `.kiro/settings/mcp.json`, `.github/lsp.json`, `opencode.json` or `.claude/skills/apm-lsp/.claude-plugin/plugin.json`: they carry server ownership records, not lockfile rows, so under `deny` the install refuses before writing them. Add the file to `unmanaged_files.exclude`, or set `action: warn`, to keep installing. Installs that pass today can be refused after upgrading.
 
 | Field         | Type           | Default  | Notes                                                                            |
 |---------------|----------------|----------|----------------------------------------------------------------------------------|

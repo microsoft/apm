@@ -33,6 +33,8 @@ pytestmark = [
 _TARGET = ("--target", "opencode")
 # Where each swap-run target deploys at user scope, under the home directory.
 _TARGET_ROOTS = {"opencode": (".config", "opencode"), "kiro": (".kiro",)}
+# #5831: user-scope OpenCode skills deploy to the shared ~/.agents/skills.
+_SKILL_ROOTS = {"opencode": (".agents", "skills"), "kiro": (".kiro", "skills")}
 _CACHE_ROOT: list[Path] = []
 _EDITED = "np00"
 _SKILL = "np00-s0"
@@ -121,7 +123,7 @@ def _repass(apm: list[str], mutation: str) -> dict:
                 fs=False,
                 calls=True,
             )
-            skills = isolated.home / ".config" / "opencode" / "skills"
+            skills = isolated.home.joinpath(*_SKILL_ROOTS["opencode"])
             source = plugins.new[0] / "skills" / _SKILL
             lock = load_yaml(isolated.config_root / "apm.lock.yaml")
             row = next(
@@ -320,7 +322,11 @@ seam.copy2 = _swap_after_first_copy
 
 
 def _state(home: Path, config_root: Path, target: str = "opencode") -> dict[str, bytes]:
-    roots = (home.joinpath(*_TARGET_ROOTS[target]), config_root / "deployment-receipts")
+    roots = (
+        home.joinpath(*_TARGET_ROOTS[target]),
+        home.joinpath(*_SKILL_ROOTS[target]),
+        config_root / "deployment-receipts",
+    )
     state = {"lock": (config_root / "apm.lock.yaml").read_bytes()}
     for root in roots:
         for path in sorted(root.rglob("*")) if root.exists() else ():
@@ -332,10 +338,12 @@ def _state(home: Path, config_root: Path, target: str = "opencode") -> dict[str,
 def _snapshot(home: Path, config_root: Path, target: str = "opencode"):
     from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 
-    root = LifecycleStateRoot(
-        f"{target}-user", target, "user", home.joinpath(*_TARGET_ROOTS[target])
-    )
-    return LifecycleStateSnapshot.capture(config_root, external_roots=(root,))
+    target_root = home.joinpath(*_TARGET_ROOTS[target])
+    roots = [LifecycleStateRoot(f"{target}-user", target, "user", target_root)]
+    skill_root = home.joinpath(*_SKILL_ROOTS[target])
+    if not skill_root.is_relative_to(target_root):
+        roots.append(LifecycleStateRoot("agent-skills-user", "agent-skills", "user", skill_root))
+    return LifecycleStateSnapshot.capture(config_root, external_roots=tuple(roots))
 
 
 def _swap_run(
@@ -360,7 +368,7 @@ def _swap_run(
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         # A deleted deployment makes integrate copy the member again.
-        deployed_skill = deploy_root / "skills" / _SKILL
+        deployed_skill = isolated.home.joinpath(*_SKILL_ROOTS[target]) / _SKILL
         deployed = deployed_skill / "SKILL.md"
         for path in sorted(p for p in deployed_skill.rglob("*") if p.is_file())[: redeploy - 1]:
             if path != deployed:

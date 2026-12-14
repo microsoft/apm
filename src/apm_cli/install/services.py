@@ -1168,7 +1168,7 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import integrate_local_bundle_hooks
+    from .local_bundle_hooks import HookRun, integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
         bundle_info,
@@ -1178,8 +1178,7 @@ def integrate_local_bundle(
         slug=str(slug),
         allow_executables=allow_executables,
         approval_key=approval_key,
-        force=force,
-        dry_run=dry_run,
+        run=HookRun(force, dry_run, deployed_files),
         scope=scope,
         diagnostics=diagnostics,
         logger=logger,

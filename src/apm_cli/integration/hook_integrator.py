@@ -34,7 +34,11 @@ from apm_cli.core.deployment_state import (
 from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
 from apm_cli.core.scope import InstallScope, is_user_scope_source_root, manifest_file
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS as _HOOK_COMMAND_KEYS
-from apm_cli.hook_contract import summarize_hook_command, walk_hook_commands
+from apm_cli.hook_contract import (
+    display_hook_document,
+    summarize_hook_command,
+    walk_hook_commands,
+)
 from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
@@ -72,7 +76,9 @@ from apm_cli.integration.hook_native_formats import (
     _to_gemini_hook_entries,
     representable_hooks,
     require_claude_native_events,
+    to_copilot_hook_entries,
     validate_copilot_payload,
+    warn_skipped_copilot_groups,
 )
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
@@ -108,6 +114,7 @@ from apm_cli.integration.hook_reserved_container import (
     reserved_container_snapshot,
     settle_reserved_container,
 )
+from apm_cli.integration.hook_root_rule import hook_writer_reaches
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     drop_other_scope_files,
@@ -468,7 +475,7 @@ class HookIntegrator(BaseIntegrator):
             if hasattr(source_hook_file, "name")
             else str(source_hook_file),
             "actions": actions,
-            "rendered_json": json.dumps(rewritten, indent=2, sort_keys=True),
+            "rendered_json": display_hook_document(rewritten),
         }
 
     def find_hook_files(self, package_path: Path, source_plan=None) -> list[Path]:
@@ -1087,10 +1094,15 @@ class HookIntegrator(BaseIntegrator):
             hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
+            skipped_groups: list[tuple[str, str, int]] = []
             if isinstance(hooks, dict):
                 renamed_hooks = {}
                 for raw_event_name, entries in hooks.items():
                     event_name = event_map.get(raw_event_name, raw_event_name)
+                    if isinstance(entries, list) and entries:
+                        entries = to_copilot_hook_entries(entries, raw_event_name, skipped_groups)
+                        if not entries:
+                            continue
                     if event_name in renamed_hooks and isinstance(renamed_hooks[event_name], list):
                         if isinstance(entries, list):
                             renamed_hooks[event_name].extend(entries)
@@ -1143,6 +1155,8 @@ class HookIntegrator(BaseIntegrator):
                 if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
+                    # Only a (re)write announces a skipped group; a no-op settles (#6061).
+                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
                 elif not self.receipted_unchanged(target_path):
                     # A managed file already holding the render is APM's bytes (#3701).
                     if managed_files and rel_path in managed_files:
@@ -1226,7 +1240,7 @@ class HookIntegrator(BaseIntegrator):
         # Opt-in check: some targets only deploy when their dir exists. A target
         # whose root APM creates on demand (auto_create) is opted in by selection.
         auto_create = bool(getattr(target, "auto_create", False))
-        if config.require_dir and not auto_create and not target_dir.exists():
+        if not hook_writer_reaches(config.target_key, target_dir, auto_create=auto_create):
             return _empty
 
         _deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)

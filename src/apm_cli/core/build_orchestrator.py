@@ -349,8 +349,8 @@ class PluginManifestProducer:
         )
         from .plugin_manifest import (
             PLUGIN_ECOSYSTEM_PATHS,
-            PLUGIN_MANIFEST_ECOSYSTEMS,
             build_plugin_manifest,
+            project_manifest_ecosystems,
             write_plugin_manifest_with_outcome,
         )
 
@@ -375,21 +375,7 @@ class PluginManifestProducer:
             # nothing -- e.g. declaring both 'target:' and 'targets:'.
             raise BuildError(str(exc)) from exc
 
-        # Deduplicate by output path (defensive -- canonical targets currently
-        # map one-to-one to a path, but keep the guard if aliases are added).
-        seen_paths: set[str] = set()
-        ecosystems: list[str] = []
-        for target in targets:
-            if (
-                target == "claude"
-                and coerce_bundle_format(options.bundle_format) is not BundleFormat.CLAUDE_PLUGIN
-            ):
-                continue
-            if target in PLUGIN_MANIFEST_ECOSYSTEMS:
-                path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")
-                if path and path not in seen_paths:
-                    seen_paths.add(path)
-                    ecosystems.append(target)
+        ecosystems = project_manifest_ecosystems(targets, options.bundle_format)
         has_agent_sources = any(
             (options.project_root / relative).exists()
             for relative in (".apm", "skills", "mcp.json", ".mcp.json", ".lsp.json")

@@ -80,6 +80,9 @@ def same_repo_child_reference(
     """
     commit = _full_commit(getattr(parent_dep, "resolved_reference", None))
     if commit:
+        # The parent's later fetch (drift.build_download_ref) must come from
+        # the commit its children are pinned to, not the lock or a moved ref.
+        parent_dep.fetch_commit = commit
         return commit
     if refresh is not None:
         if is_full_revision_pin(parent_dep.reference):

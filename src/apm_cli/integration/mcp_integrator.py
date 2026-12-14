@@ -46,6 +46,7 @@ from apm_cli.integration.user_config_reader import parse_user_json, parse_user_t
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
 from apm_cli.mcp_env_reference import (
     DECLARED_BY_INFO_KEY,
+    ROOT_AUTHORED_INFO_KEY,
     declared_by_dependency,
 )
 from apm_cli.mcp_transport import canonical_remote_transport
@@ -573,7 +574,7 @@ def _owner_check(
     from apm_cli.install.mcp.ownership import require_removable_mcp_connections
     from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
 
-    def verify(text: str, path: str | None = None) -> builtins.set:
+    def verify(text: str, path: str | None = None, *, remove: bool = True) -> builtins.set:
         configs = stored_configs or {}
         hashes = (native_hashes or {}).get(runtime)
         unrecorded = keep_unrecorded_mcp_claims(
@@ -581,6 +582,9 @@ def _owner_check(
         )
         if kept is not None:
             kept.update(unrecorded)
+        if not remove:
+            # A file nothing is removed from: only its kept entries are named.
+            return builtins.set()
         return require_removable_mcp_connections(
             client, stale_names - unrecorded, configs, hashes, text=text, path=path
         )
@@ -659,7 +663,9 @@ class MCPIntegrator:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _build_self_defined_info(dep, *, plugin_root: str | None = None) -> dict:
+    def _build_self_defined_info(
+        dep, *, plugin_root: str | None = None, requested_info: dict | None = None
+    ) -> dict:
         """Build a synthetic server_info dict from a self-defined MCPDependency.
 
         Mimics the structure returned by the MCP registry so that existing
@@ -680,6 +686,9 @@ class MCPIntegrator:
             with_absolute_plugin_root,
         )
 
+        if plugin_root is None and isinstance(requested_info, dict):
+            # A recorded declaration binds to the current request's package root.
+            plugin_root = requested_info.get(PLUGIN_ROOT_INFO_KEY)
         root = plugin_root or plugin_root_of(dep)
         declared_by = declared_by_dependency(dep)
 
@@ -694,6 +703,12 @@ class MCPIntegrator:
         }
         if declared_by:
             info[DECLARED_BY_INFO_KEY] = declared_by
+        elif getattr(dep, "root_authored", False) is True or (
+            # A recorded declaration has no marker: it inherits only the positive
+            # marker of the request it is compared for, never from absence.
+            isinstance(requested_info, dict) and requested_info.get(ROOT_AUTHORED_INFO_KEY) is True
+        ):
+            info[ROOT_AUTHORED_INFO_KEY] = True
         if root:
             info[PLUGIN_ROOT_INFO_KEY] = root
 

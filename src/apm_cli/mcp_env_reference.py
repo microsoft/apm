@@ -16,6 +16,8 @@ Values authored in the root ``apm.yml`` keep their bytes.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -51,6 +53,17 @@ class EnvReference:
     """Spelling of a literal ``$`` in expanded fields."""
     name_pattern: str | None = None
     """Full-match pattern a server name must satisfy."""
+    resolves_argument_references: bool = False
+    """An env reference in a launcher argument is resolved when APM writes the config
+    (the harness expands none there); one that cannot be resolved refuses the write."""
+    skips_argument_references: bool = False
+    """A server whose launcher argument references the environment is skipped: the
+    file must never hold a resolved value (a project file, often committed)."""
+    warns_unexpanded_arguments: bool = False
+    """A reference left in a launcher argument is written unchanged with one warning:
+    the harness may not expand references in args."""
+    prompts_for_inputs: bool = False
+    """The harness declares and prompts for ``${input:...}`` itself (VS Code)."""
 
     def __post_init__(self) -> None:
         if (self.exec_prefix or self.literal_dollar) and not self.fields:
@@ -66,10 +79,20 @@ class EnvReference:
 _ALL_FIELDS = ("command", "args", "env", "url", "headers")
 _RESOLVES = EnvReference(EnvKind.RESOLVES_AT_INSTALL)
 _NO_REFERENCES = EnvReference(EnvKind.NO_REFERENCES)
+_RESOLVES_EVERYWHERE = EnvReference(EnvKind.RESOLVES_AT_INSTALL, resolves_argument_references=True)
+_RESOLVES_WARNING = EnvReference(EnvKind.RESOLVES_AT_INSTALL, warns_unexpanded_arguments=True)
 
 
-def _interpolate(template: str, fields: tuple[str, ...], *, keep_literals: bool) -> EnvReference:
-    return EnvReference(EnvKind.INTERPOLATE, template, fields, keep_literals=keep_literals)
+def _interpolate(
+    template: str, fields: tuple[str, ...], *, keep_literals: bool, warns: bool = False
+) -> EnvReference:
+    return EnvReference(
+        EnvKind.INTERPOLATE,
+        template,
+        fields,
+        keep_literals=keep_literals,
+        warns_unexpanded_arguments=warns,
+    )
 
 
 def _both(row: EnvReference) -> dict[str, EnvReference]:
@@ -100,7 +123,9 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         "opencode": _both(
             _interpolate("{{env:{name}}}", ("command", "env", "headers"), keep_literals=True)
         ),
-        "kiro": _both(_interpolate("${{{name}}}", ("env", "headers"), keep_literals=False)),
+        "kiro": _both(
+            _interpolate("${{{name}}}", ("env", "headers"), keep_literals=False, warns=True)
+        ),
         "pi": _both(
             EnvReference(
                 EnvKind.INTERPOLATE,
@@ -110,26 +135,44 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
                 exec_prefix="!",
                 literal_dollar="$$",
                 name_pattern=r"[A-Za-z0-9_-]+",
+                warns_unexpanded_arguments=True,
             )
         ),
-        "intellij": _both(_interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False)),
+        "intellij": _both(
+            _interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False, warns=True)
+        ),
         # Codex has no interpolation (developers.openai.com/codex/mcp): env is
         # forwarded by name through env_vars, and a header through
         # env_http_headers / bearer_token_env_var. Other fields (command, args,
         # url) expand nothing: authored values are copied, never resolved.
-        "codex": _both(EnvReference(EnvKind.FORWARD_BY_NAME, fields=("env", "headers"))),
+        # Its launcher args expand nothing either: the private user file gets the
+        # resolved value; the project file, often committed, never does (#5881).
+        "codex": {
+            "project": EnvReference(
+                EnvKind.FORWARD_BY_NAME, fields=("env", "headers"), skips_argument_references=True
+            ),
+            "user": EnvReference(
+                EnvKind.FORWARD_BY_NAME,
+                fields=("env", "headers"),
+                resolves_argument_references=True,
+            ),
+        },
         # Antigravity documents no environment reference syntax for the
         # workspace .agents/mcp_config.json (antigravity.google/docs/mcp,
         # checked 2026-12-07: env and headers are static values; the
         # ${VARIABLE_NAME} of antigravity.google/docs/build-plugins is a
         # plugin's user-prompted variable, not the environment). A project
         # file never receives a value resolved from the environment.
-        "antigravity": {"project": _NO_REFERENCES, "user": _RESOLVES},
-        "hermes": _both(_RESOLVES),
-        "windsurf": _both(_RESOLVES),
+        # Its user file expands no reference in any field either, so an argument
+        # reference is resolved like an env value, never written as text (req-mf-013).
+        "antigravity": {"project": _NO_REFERENCES, "user": _RESOLVES_EVERYWHERE},
+        "hermes": _both(_RESOLVES_WARNING),
+        "windsurf": _both(_RESOLVES_WARNING),
         # VS Code's adapter writes ${env:VAR} itself and never uses the shared
-        # resolver, so its output is unchanged; the row keeps the flag off.
-        "vscode": _both(_RESOLVES),
+        # resolver, so its output is unchanged; the row keeps the flag off. It is
+        # no install target (only the retired .vscode/mcp.json recogniser renders
+        # through it), and VS Code prompts for ${input:...} natively.
+        "vscode": _both(EnvReference(EnvKind.RESOLVES_AT_INSTALL, prompts_for_inputs=True)),
     }.items()
     for scope, row in rows.items()
 }
@@ -141,9 +184,198 @@ def env_reference(target: str, user_scope: bool) -> EnvReference:
 
 
 def adapter_env_reference(adapter: Any) -> EnvReference:
-    scope_of = getattr(adapter, "_is_user_scope", None)
-    user_scope = scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
-    return env_reference(getattr(adapter, "target_name", ""), user_scope)
+    return env_reference(getattr(adapter, "target_name", ""), _is_user_scope(adapter))
+
+
+class UnresolvedArgumentReference(ValueError):
+    """A launcher argument references a variable this render has no value for."""
+
+    def __init__(self, names: str, *, host_environment: bool) -> None:
+        super().__init__(f"Unresolved environment reference in MCP launcher argument: {names}")
+        self.names = names
+        self.host_environment = host_environment
+
+
+def resolve_argument_references(
+    value: str,
+    resolved_env: Mapping[str, str] | None,
+    adapter: Any,
+    *,
+    host_environment: bool = False,
+) -> str:
+    """Resolve each env reference in a launcher argument for a harness that expands none.
+
+    A name resolves from the server's own declared env; only a server authored in
+    the root ``apm.yml`` (*host_environment*) may also read the host environment,
+    so a dependency never pulls an undeclared variable into its arguments. A
+    reference that cannot be resolved is never written as text: the write is
+    refused (req-mf-013): :func:`render_guarded` names the server and the variable,
+    and a comparison render, which writes nothing, names nothing.
+    """
+    missing: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        resolved = (resolved_env or {}).get(name)
+        if resolved and _SAME_NAME_RE.search(resolved):
+            resolved = None  # an env value left as a reference is not a value
+        if not resolved and host_environment:
+            resolved = os.environ.get(name)
+        if resolved:
+            return resolved
+        missing.append(name)
+        return match.group(0)
+
+    processed = _SAME_NAME_RE.sub(_replace, value)
+    if missing:
+        raise UnresolvedArgumentReference(
+            ", ".join(sorted(set(missing))), host_environment=host_environment
+        )
+    return processed
+
+
+_LEGACY_ANGLE_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+_TEMPLATE_RE = re.compile(r"(?<!\$)\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
+
+
+def resolve_launcher_argument(
+    adapter: Any,
+    value: str,
+    resolved_env: Mapping[str, str] | None,
+    runtime_vars: Mapping[str, Any] | None = None,
+    host_environment: bool = False,
+) -> str:
+    """A launcher argument's references for a harness that interpolates none.
+
+    The adapter's row decides. One that resolves argument references fills
+    ``{name}`` templates first and then resolves each env reference once, so a
+    value either step inserts is never read again; any other resolves only the
+    legacy ``<VAR>`` form from the server's resolved env, then the templates, and
+    keeps newer syntaxes verbatim, as before.
+    """
+    if adapter_env_reference(adapter).resolves_argument_references:
+        return resolve_argument_references(
+            _fill_templates(value, runtime_vars),
+            resolved_env,
+            adapter,
+            host_environment=host_environment,
+        )
+    return fill_legacy_placeholders(value, resolved_env, runtime_vars)
+
+
+def fill_legacy_placeholders(
+    value: str, resolved_env: Mapping[str, str] | None, runtime_vars: Mapping[str, Any] | None
+) -> str:
+    """Resolve only the legacy ``<VAR>`` form, then the templates; keep newer syntaxes.
+
+    For a value the harness reads by name (a Codex header forwarded through
+    ``env_http_headers``), never resolved like a launcher argument.
+    """
+    env = resolved_env or {}
+    legacy = _LEGACY_ANGLE_RE.sub(lambda match: env.get(match.group(1), match.group(0)), value)
+    return _fill_templates(legacy, runtime_vars)
+
+
+def _fill_templates(value: str, runtime_vars: Mapping[str, Any] | None) -> str:
+    """Fill APM ``{name}`` templates, never the brace of a ``${VAR}`` reference."""
+    if not runtime_vars:
+        return value
+    return _TEMPLATE_RE.sub(lambda match: runtime_vars.get(match.group(1), match.group(0)), value)
+
+
+_PLACEHOLDER_RE = re.compile(
+    r"(?<!\$)\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|<[A-Z_][A-Z0-9_]*>"
+)
+
+
+def retired_placeholders(
+    native: Mapping[str, Any], current: Mapping[str, Any], info: Mapping[str, Any] | None
+) -> bool:
+    """Whether *native* is *current* as an earlier release wrote it, placeholders as text.
+
+    An earlier release wrote an unset ``{name}`` or an unexpanded reference as
+    text (#5881). *native* qualifies only when its other fields equal *current*'s
+    and each differing ``args`` or ``env`` value is its current value with the
+    placeholders the declaration (*info*) spells still in place: an unrelated
+    edit, or braces inside a resolved value, never qualify.
+    """
+    declared = _declared_spellings(info)
+    fields = ("args", "env")
+    if not declared or {k: v for k, v in native.items() if k not in fields} != {
+        k: v for k, v in current.items() if k not in fields
+    }:
+        return False
+    old_args, new_args = native.get("args") or [], current.get("args") or []
+    old_env, new_env = native.get("env") or {}, current.get("env") or {}
+    if len(old_args) != len(new_args) or set(old_env) != set(new_env):
+        return False
+    pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
+    changed = [(old, new) for old, new in pairs if old != new]
+    return bool(changed) and all(
+        isinstance(old, str) and isinstance(new, str) and _as_written(old, declared, new)
+        for old, new in changed
+    )
+
+
+def _declared_spellings(info: Mapping[str, Any] | None) -> set[str]:
+    """The placeholders the declaration spells; a variable counts in any reference form."""
+    sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
+    spelled = set(_PLACEHOLDER_RE.findall(json.dumps(sources, default=str)))
+    names = {
+        match.group(1) or match.group(2) for match in map(_SAME_NAME_RE.match, spelled) if match
+    }
+    return spelled | {
+        form.format(name) for name in names for form in ("${{{}}}", "${{env:{}}}", "<{}>")
+    }
+
+
+def _as_written(old: str, spellings: set[str], new: str) -> bool:
+    """Whether *old* is *new* with declared placeholders written as text in its place.
+
+    Each placeholder in *old* stands for any text, matched in linear time with no
+    pattern built from *old* (a config file's content): the first and last
+    literals anchor *new*, and each middle literal is found leftmost, in order,
+    between them.
+    """
+    literals = _split_on(old, spellings)
+    if len(literals) == 1:
+        return False
+    head, *middle, tail = literals
+    if len(new) < len(head) + len(tail) or not new.startswith(head) or not new.endswith(tail):
+        return False
+    cursor, end = len(head), len(new) - len(tail)
+    for literal in middle:
+        found = new.find(literal, cursor, end)
+        if found < 0:
+            return False
+        cursor = found + len(literal)
+    return True
+
+
+_CLOSERS = {"{": "}", "$": "}", "<": ">"}
+
+
+def _split_on(value: str, spellings: set[str]) -> list[str]:
+    """*value*'s literals around each declared spelling, in one pass.
+
+    A spelling ends at its only closer (``}`` or ``>``), so the one candidate at
+    each opener is the text up to the next closer, at most the longest spelling
+    long: one bounded find and one set lookup per opener.
+    """
+    longest = max(map(len, spellings), default=0)
+    literals: list[str] = []
+    start = index = 0
+    while index < len(value):
+        closer = _CLOSERS.get(value[index])
+        end = value.find(closer, index, index + longest) if closer else -1
+        if end < 0 or value[index : end + 1] not in spellings:
+            index += 1
+            continue
+        literals.append(value[start:index])
+        index = end + 1
+        start = index
+    literals.append(value[start:])
+    return literals
 
 
 class RuntimeEnvSubstitution:
@@ -170,9 +402,28 @@ class RuntimeEnvSubstitution:
 # ---------------------------------------------------------------------------
 
 DECLARED_BY_INFO_KEY = "_declared_by"
+# Set only on a server the root manifest declares; absent means no host environment.
+ROOT_AUTHORED_INFO_KEY = "_root_authored"
 DEPENDENCY_EXEC_PREFIX = "!"
 _ANY_REFERENCE_RE = re.compile(r"\$\{(?!input:)|<[A-Z_][A-Z0-9_]*>")
 _SAME_NAME_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Z_][A-Z0-9_]*)>")
+# Placeholders APM itself renders (project root, plugin root), never the environment.
+_APM_PLACEHOLDERS = frozenset(
+    {"workspaceFolder", "projectRoot", "workspaceRoot", "CLAUDE_PLUGIN_ROOT"}
+)
+
+
+def _environment_references(value: Any) -> list[str]:
+    """Each env reference spelled in *value*, minus the placeholders APM renders."""
+    if not isinstance(value, str):
+        return []
+    return [
+        match.group(0)
+        for match in _SAME_NAME_RE.finditer(value)
+        if (match.group(1) or match.group(2)) not in _APM_PLACEHOLDERS
+    ]
+
+
 _WARNED: set[str] = set()
 
 
@@ -416,6 +667,47 @@ def mask_resolved_values(adapter: Any, managed: Mapping[str, Any]) -> dict:
     }
 
 
+_INPUT_RE = re.compile(r"\$\{input:([^}]+)\}")
+
+
+def _argument_and_env_values(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
+    """``(field, value)`` for each declared launcher argument, env and header value."""
+    for key, value in _declared_values(server_info):
+        yield key.split(".", 1)[0].split("[", 1)[0], value
+    for package in server_info.get("packages") or ():
+        if not isinstance(package, Mapping):
+            continue
+        for key in (
+            "runtime_arguments",
+            "runtimeArguments",
+            "package_arguments",
+            "packageArguments",
+        ):
+            for argument in package.get(key) or ():
+                if isinstance(argument, Mapping):
+                    yield "args", argument.get("value", argument.get("default"))
+        for key in ("environment_variables", "environmentVariables"):
+            for variable in package.get(key) or ():
+                if isinstance(variable, Mapping):
+                    yield "env", variable.get("value", variable.get("default"))
+
+
+def _input_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
+    """No install target prompts for ``${input:...}`` in args or env: such a server is
+    skipped (#5881). A header keeps its existing warning."""
+    if adapter_env_reference(adapter).prompts_for_inputs:
+        return None
+    for field, value in _argument_and_env_values(server_info):
+        if field not in ("args", "env"):
+            continue
+        found = _INPUT_RE.search(value) if isinstance(value, str) else None
+        if found:
+            verb = "use" if field == "args" else "uses"
+            target = _safe(getattr(adapter, "target_name", ""))
+            return f"its {field} {verb} ${{input:{_safe(found.group(1))}}}, which APM cannot resolve for {target}"
+    return None
+
+
 def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     if not isinstance(server_info, Mapping):
         return None
@@ -423,6 +715,14 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     exec_refusal = _exec_refusal(row, server_info)
     if exec_refusal is not None:
         return exec_refusal
+    input_refusal = _input_refusal(adapter, server_info)
+    if input_refusal is not None:
+        return input_refusal, False
+    if row.skips_argument_references and any(
+        key.startswith("args[") and _environment_references(value)
+        for key, value in _declared_values(server_info)
+    ):
+        return _NO_REFERENCE_REASON.format(field="args"), False
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
         reason = _forward_refusal(adapter, server_info)
@@ -461,12 +761,102 @@ def refuses_render(
         _warn_once(no_reference_notice(adapter, name, no_reference.group(1)), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0):
         where = "" if every_target else f" for {_safe(getattr(adapter, 'target_name', ''))}"
+        found = _INPUT_RE.search(reason)
+        hint = (
+            f" Use an environment variable reference such as "
+            f"${{{re.sub(r'[^A-Za-z0-9]', '_', found.group(1)).upper()}}} instead."
+            if found
+            else ""
+        )
         _warn_once(
             f"Skipping MCP server '{_safe(server_info.get('name', ''))}'{where}: {reason}; "
-            "nothing written for it.",
+            f"nothing written for it.{hint}",
             warn,
         )
     return True
+
+
+_ARGUMENT_REFERENCE_RE = re.compile(
+    r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|\{env:[A-Za-z_]\w*\}|<[A-Z_][A-Z0-9_]*>"
+)
+_REFERENCE_SPELLING = re.compile(r"^\$?\{(?:env:)?|\}$|^<|>$")
+
+
+def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
+    """Render one server for *adapter* through the env-reference owner (#5881).
+
+    The adapter wrapper has already skipped a server the row refuses. An argument
+    reference with no value refuses the write naming the server and the variable;
+    on a row that writes argument references unchanged, one warning names them. A
+    comparison render, which writes nothing, reports nothing.
+    """
+    server_info = args[0] if args else kwargs.get("server_info")
+    comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
+    name = _safe(server_info.get("name", "")) if isinstance(server_info, Mapping) else ""
+    target = _safe(getattr(adapter, "target_name", ""))
+    try:
+        rendered = formatter(adapter, *args, **kwargs)
+    except UnresolvedArgumentReference as error:
+        if not comparing:
+            _report_unresolved(name, target, error, user_scope=_is_user_scope(adapter))
+        raise
+    entry = rendered[0] if isinstance(rendered, tuple) and rendered else rendered
+    if (
+        not comparing
+        and isinstance(entry, Mapping)
+        and adapter_env_reference(adapter).warns_unexpanded_arguments
+    ):
+        found = []
+        for argument in entry.get("args") or ():
+            for match in _ARGUMENT_REFERENCE_RE.findall(
+                argument if isinstance(argument, str) else ""
+            ):
+                if (
+                    match not in found
+                    and _REFERENCE_SPELLING.sub("", match) not in _APM_PLACEHOLDERS
+                ):
+                    found.append(match)
+        if found:
+            _warn_once(
+                f"MCP server '{name}' for {target}: args reference {', '.join(found)}, which APM "
+                f"writes unchanged; {target} may not expand references in args. If the server can "
+                "read it from the environment, move it to the server's env."
+            )
+    return rendered
+
+
+def _is_user_scope(adapter: Any) -> bool:
+    scope_of = getattr(adapter, "_is_user_scope", None)
+    return scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
+
+
+def _report_unresolved(
+    name: str, target: str, error: UnresolvedArgumentReference, *, user_scope: bool
+) -> None:
+    from .core.command_logger import library_logger
+    from .core.remediation import MCP_ENV_VARS_UNRESOLVED
+
+    names = _safe(error.names)
+    if error.host_environment:
+        reason = (
+            f"which is not set, and {target} expands no references in args. "
+            + (
+                MCP_ENV_VARS_UNRESOLVED.with_command("apm install -g")
+                if user_scope
+                else MCP_ENV_VARS_UNRESOLVED
+            )
+            .bind(names=names)
+            .sentence()
+        )
+    else:
+        reason = (
+            "which the server does not declare with a value; APM reads no undeclared "
+            "variable into the args of a harness that expands no references."
+        )
+    message = f"Cannot write MCP server '{name}' for {target}: its args reference {names}, {reason}"
+    if message not in _WARNED:
+        _WARNED.add(message)
+        library_logger().error(message, symbol="error")
 
 
 def _overlay_stub(dep: Any, *, remote: bool) -> dict[str, Any]:

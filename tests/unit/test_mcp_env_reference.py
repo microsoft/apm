@@ -10,6 +10,7 @@ from apm_cli.mcp_env_reference import (
     EnvKind,
     EnvReference,
     env_reference,
+    retired_placeholders,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-env-reference")]
@@ -158,3 +159,74 @@ def test_declared_package_environment_variables_count_as_environment_sourced() -
 
     assert _declared_runtime_sources(info) == {"env"}
     assert _declared_runtime_sources({**info, "is_self_defined": True}) == set()
+
+
+def _antigravity_user(tmp_path, monkeypatch):
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return ClientFactory.create_client("antigravity", project_root=tmp_path, user_scope=True)
+
+
+@pytest.mark.parametrize(
+    ("value", "resolved_env", "runtime_vars", "expected"),
+    [
+        # An inserted env value is never read again as a template.
+        ("${TOKEN}", {"TOKEN": "literal-{o2}"}, {"o2": ""}, "literal-{o2}"),
+        # A template value that is a reference is resolved once.
+        ("{ref}", {"EX_SOURCE": "src-value"}, {"ref": "${EX_SOURCE}"}, "src-value"),
+    ],
+    ids=["env-value-keeps-braces", "template-value-reference-resolves"],
+)
+def test_templates_fill_before_references_resolve_once(
+    tmp_path, monkeypatch, value, resolved_env, runtime_vars, expected
+):
+    adapter = _antigravity_user(tmp_path, monkeypatch)
+    assert adapter._resolve_variable_placeholders(value, resolved_env, runtime_vars) == expected
+
+
+def test_an_env_value_left_as_a_reference_is_not_a_value(tmp_path, monkeypatch):
+    from apm_cli.mcp_env_reference import resolve_argument_references
+
+    adapter = _antigravity_user(tmp_path, monkeypatch)
+    monkeypatch.delenv("TOKEN", raising=False)
+    with pytest.raises(ValueError, match="TOKEN"):
+        resolve_argument_references("${TOKEN}", {"TOKEN": "${TOKEN}"}, adapter)
+    monkeypatch.setenv("TOKEN", "host-value")
+    resolved = resolve_argument_references(
+        "${TOKEN}", {"TOKEN": "${TOKEN}"}, adapter, host_environment=True
+    )
+    assert resolved == "host-value"
+
+
+def _heals(template: str, old: str, new: str) -> bool:
+    """*old* written for a declaration spelling *template*, against the render *new*."""
+    info = {"_raw_stdio": {"args": [template]}}
+    return retired_placeholders({"args": [old]}, {"args": [new]}, info)
+
+
+@pytest.mark.parametrize(
+    ("template", "old", "new", "heals"),
+    [
+        ("--t=${T}", "--t=${T}", "--t=sek", True),
+        ("${T}", "${T}-x", "sek", False),  # an append beside the placeholder
+        ("--k=aXb:${T}", "--k=a.b:${T}", "--k=aXb:sek", False),  # a metacharacter is literal
+        ("--o1={o1}", "--o1={o1}", "--o1=", True),  # an unset template renders empty
+        ("${T}", "literal-{o2}", "literal-new", False),  # braces the declaration never spelled
+        ("${A}${B}", "${A}${B}", "xy", True),  # adjacent placeholders
+        ("ab${T}ba", "ab${T}ba", "aba", False),  # prefix and suffix would overlap
+        ("${A}-${B}", "${A}-${B}", "x-y-z", True),
+        ("${A}-${B}-${C}", "${A}-${B}-${C}", "x-y-z", True),  # middles found in order
+    ],
+)
+def test_a_retired_placeholder_heals_only_its_exact_render(
+    template: str, old: str, new: str, heals: bool
+) -> None:
+    assert _heals(template, old, new) is heals
+
+
+def test_another_field_edit_is_not_a_retired_placeholder() -> None:
+    info = {"_raw_stdio": {"args": ["${T}"]}}
+    native = {"command": "edited", "args": ["${T}"]}
+
+    assert retired_placeholders(native, {"command": "npx", "args": ["sek"]}, info) is False

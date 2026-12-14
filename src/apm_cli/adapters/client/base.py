@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
-from ...mcp_env_reference import RuntimeEnvSubstitution
+from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
@@ -328,12 +328,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
     # (only Claude Code ends its JSON configs with a newline).
     json_config_trailing_newline: bool = False
 
-    # Whether an existing native entry with the requested name is compared by
-    # content before writing, so a differing user connection is preserved and
-    # reported as a conflict instead of "already configured" (#3239, #3681).
-    # Consumed only through ``install.mcp.ownership.native_comparison_clients``.
-    compares_native_connections: bool = True
-
     # Whether an unchanged declaration still rewrites an APM-written entry whose
     # render now differs only through the install environment (credential
     # source precedence, resolved values). Claude and Codex reconcile those; the
@@ -395,14 +389,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         @functools.wraps(formatter)
         def _format_with_plugin_root(self, *args, **kwargs):
             from ...deps.plugin_root_render import finalize_project_root
-            from ...mcp_env_reference import refuses_render
+            from ...mcp_env_reference import refuses_render, render_guarded
 
             if refuses_render(self, args[0] if args else kwargs.get("server_info")):
                 return None
-
-            return finalize_project_root(
-                formatter(self, *args, **kwargs), self._plugin_root_reference()
-            )
+            rendered = render_guarded(self, formatter, args, kwargs)
+            return finalize_project_root(rendered, self._plugin_root_reference())
 
         _format_with_plugin_root._finalizes_plugin_root = True
         cls._format_server_config = _format_with_plugin_root
@@ -1704,7 +1696,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
 
-    def _resolve_variable_placeholders(self, value, resolved_env, runtime_vars):
+    def _resolve_variable_placeholders(
+        self, value, resolved_env, runtime_vars, *, host_environment=False
+    ):
         """Resolve env-var and APM template placeholders in argument strings.
 
         Translate mode rewrites all three env-var placeholder syntaxes to
@@ -1720,6 +1714,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             resolved_env: Resolved env-var literals (legacy mode) or
                 placeholder strings (translate mode).
             runtime_vars: Resolved APM template variables.
+            host_environment: A root-authored server may read the host environment.
 
         Returns:
             str: ``value`` with placeholders translated or resolved.
@@ -1729,16 +1724,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         processed = str(value)
 
-        if self._supports_runtime_env_substitution:
-            self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
-            processed = self._translate_env_placeholder_for_runtime(processed)
-        else:
-            # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
-            # preserved verbatim for backward compatibility.
-            def _replace_legacy_angle(match):
-                return resolved_env.get(match.group(1), match.group(0))
-
-            processed = _LEGACY_ANGLE_VAR_RE.sub(_replace_legacy_angle, processed)
+        if not self._supports_runtime_env_substitution:
+            return resolve_launcher_argument(
+                self, processed, resolved_env, runtime_vars, host_environment
+            )
+        self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
+        processed = self._translate_env_placeholder_for_runtime(processed)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative
         # lookbehind on ``$`` ensures we never accidentally match the brace

@@ -18,7 +18,9 @@ def test_preview_run_hint_repeats_params(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli, ["preview", "start", "--param", "name=Alice Smith"])
     assert result.exit_code == 0, result.output
     flat = " ".join(result.output.split())
-    assert "Execute with: apm run start --param 'name=Alice Smith'" in flat
+    # The parameter is named, its value never printed (#5990 R2).
+    assert "Execute with: apm run start --param 'name=[REDACTED]'" in flat
+    assert "Alice Smith" not in result.output
 
 
 def test_run_reports_success_once(tmp_path, monkeypatch):

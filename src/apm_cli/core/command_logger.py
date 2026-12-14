@@ -29,6 +29,7 @@ from apm_cli.utils.console import (
     _rich_success,
     _rich_warning,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from apm_cli.deps.revision_pins import RevisionPinSkip
@@ -222,6 +223,13 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
+        return self._removed_paths(
+            cleanup.announced_paths,
+            lambda noun: f"deployed {noun} no package in apm.lock.yaml claims",
+        )
+
     def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
         """Name each merged hook entry retired because the package stopped shipping it (#5541).
 
@@ -233,8 +241,9 @@ class CommandLogger:
         if not entries:
             return 0
         noun = "entry" if len(entries) == 1 else "entries"
+        lead = "Would retire" if self.dry_run else "Retired"
         _rich_info(
-            f"Retired {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
+            f"{lead} {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
             symbol="info",
         )
         for config, event, matcher in entries:
@@ -680,9 +689,9 @@ class InstallLogger(CommandLogger):
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{ref} @{sha}"
+                msg += f" #{display_ref(ref)} @{sha}"
             elif ref:
-                msg += f" #{ref}"
+                msg += f" #{display_ref(ref)}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -726,7 +735,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
+            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
@@ -827,6 +836,12 @@ class InstallLogger(CommandLogger):
         path must be visible without ``--verbose``.
         """
         count = super().stale_cleanup(dep_key, cleanup)
+        self._stale_cleaned_total += count
+        return count
+
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
+        count = super().receipt_orphan_cleanup(cleanup)
         self._stale_cleaned_total += count
         return count
 
