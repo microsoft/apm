@@ -19,10 +19,13 @@ from apm_cli.install.errors import (
 from apm_cli.install.insecure_policy import InsecureDependencyPolicyError
 from apm_cli.install.pipeline_entry import (
     PipelinePreview,
+    declared_policy_subjects,
     install_pipeline_options,
     pipeline_preview,
     record_preview_resolution,
+    verified_marketplace_sources,
 )
+from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-entry-routing")]
 
@@ -243,3 +246,64 @@ def test_marketplace_provenance_needs_requested_packages_and_an_outcome(
         _install_ctx(packages=packages), outcome, logger=None, install_mcp=True, lsp_preflight=None
     )
     assert options["marketplace_provenance"] is None
+
+
+def _resolution(provenance: dict, *refs: str, lock_rows: dict | None = None) -> SimpleNamespace:
+    """A resolve-phase context: resolved roots, fresh provenance and lock rows."""
+    rows = {
+        key: SimpleNamespace(discovered_via=via, marketplace_plugin_name=plugin)
+        for key, (via, plugin) in (lock_rows or {}).items()
+    }
+    return SimpleNamespace(
+        dependency_graph=None,
+        deps_to_install=[DependencyReference.parse(ref) for ref in refs],
+        existing_lockfile=SimpleNamespace(dependencies=rows),
+        marketplace_provenance={
+            key: {"discovered_via": via, "marketplace_plugin_name": plugin}
+            for key, (via, plugin) in provenance.items()
+        },
+    )
+
+
+def test_a_marketplace_declaration_is_judged_as_its_verified_source(tmp_path) -> None:
+    """#6321: the no-change policy pass judges the source install judges."""
+    ctx = _resolution(
+        {"git.example.invalid/acme/skills/packages/review": ("acme", "review")},
+        "git.example.invalid/acme/skills/packages/review#review-v1.0.0",
+        "git.example.invalid/acme/raw",
+        lock_rows={"git.example.invalid/acme/raw": ("acme", "raw")},
+    )
+    review = DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"})
+    raw = DependencyReference.parse_from_dict({"name": "raw", "marketplace": "acme"})
+    plain = DependencyReference.parse("git.example.invalid/acme/plain")
+
+    subjects = declared_policy_subjects(
+        tmp_path, [review, raw, plain], verified_marketplace_sources(ctx)
+    )
+
+    assert [dep.get_unique_key() for dep in subjects.deps] == [
+        "git.example.invalid/acme/skills/packages/review",
+        "git.example.invalid/acme/raw",
+        "git.example.invalid/acme/plain",
+    ]
+
+
+def test_an_unproven_marketplace_declaration_keeps_its_declared_identity(tmp_path) -> None:
+    """A label two resolved sources share, or none resolved, proves no source."""
+    ctx = _resolution(
+        {
+            "git.example.invalid/acme/one": ("acme", "review"),
+            "git.example.invalid/acme/two": ("acme", "review"),
+            "git.example.invalid/acme/gone": ("acme", "gone"),
+        },
+        "git.example.invalid/acme/one",
+        "git.example.invalid/acme/two",
+    )
+    declared = [
+        DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"}),
+        DependencyReference.parse_from_dict({"name": "gone", "marketplace": "acme"}),
+    ]
+
+    assert verified_marketplace_sources(ctx) == {}
+    subjects = declared_policy_subjects(tmp_path, declared, verified_marketplace_sources(ctx))
+    assert list(subjects.deps) == declared
