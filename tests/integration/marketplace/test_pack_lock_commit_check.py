@@ -267,12 +267,12 @@ def test_catalog_only_listing_is_not_verified_and_fails_only_strict(
     assert "run 'apm install'" in errors[0]["message"]
 
 
-def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote):
+@pytest.mark.parametrize("duplicate", ["different-ports", "same-key"])
+def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote, duplicate: str):
     remote.refs["acme/demo"] = [RemoteRef("refs/tags/v1.0.0", COMMIT_A)]
-    _manifest(project, [_demo(source="ghe.example.com/acme/demo", ref="v1.0.0")])
-    _lock(
-        project,
-        [
+    if duplicate == "different-ports":
+        _manifest(project, [_demo(source="ghe.example.com/acme/demo", ref="v1.0.0")])
+        rows = [
             {
                 "repo_url": "acme/demo",
                 "host": "ghe.example.com",
@@ -280,8 +280,14 @@ def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote):
                 "resolved_commit": COMMIT_A,
             }
             for port in (7999, 8443)
-        ],
-    )
+        ]
+    else:
+        # The last row matches the catalog; the reader alone would keep only it.
+        _manifest(project, [_demo(ref="v1.0.0")])
+        rows = [
+            {"repo_url": "acme/demo", "resolved_commit": commit} for commit in (COMMIT_B, COMMIT_A)
+        ]
+    _lock(project, rows)
 
     result = _pack()
     assert result.exit_code == 0, result.output
@@ -289,6 +295,23 @@ def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote):
 
     strict = _pack("--strict-lock")
     assert strict.exit_code == STRICT_EXIT, strict.output
+
+
+def test_ported_default_host_matches_its_lock_row(
+    project: Path, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("GITHUB_HOST", "ghe.example.com:8443")
+    remote.refs["acme/demo"] = [RemoteRef("refs/tags/v1.0.0", COMMIT_A)]
+    _manifest(project, [_demo(ref="v1.0.0")])
+    _lock(
+        project,
+        [{"repo_url": "acme/demo", "host": "ghe.example.com", "resolved_commit": COMMIT_A}],
+    )
+
+    result = _pack("--strict-lock")
+
+    assert result.exit_code == 0, result.output
+    assert _entry(_payload(result))["status"] == "verified"
 
 
 def test_local_and_archive_only_entries_never_fail(project: Path, remote: _Remote):
@@ -361,6 +384,11 @@ def test_preview_and_check_clean_are_preserved(project: Path, remote: _Remote):
     clean = _pack("--check-clean")
     assert clean.exit_code == 0, clean.output
     assert _payload(clean)["drift"]["ok"] is True
+
+    plain_clean = CliRunner().invoke(pack_cmd, ["--check-clean"])
+    assert plain_clean.exit_code == 0, plain_clean.output
+    assert "[!]" in plain_clean.output
+    assert COMMIT_A in plain_clean.output and COMMIT_B in plain_clean.output
 
     strict_preview = _pack("--dry-run", "--strict-lock")
     assert strict_preview.exit_code == STRICT_EXIT, strict_preview.output

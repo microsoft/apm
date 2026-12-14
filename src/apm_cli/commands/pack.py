@@ -713,7 +713,10 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         logger.dry_run_notice("--check-clean is read-only; no pack outputs were written.")
 
     for sub in result.producer_results:
+        lock_check = getattr(sub.prepared, "lock_check", None)
         if implicit_check_clean_dry_run:
+            # No producer output is rendered, so the lock check reports itself.
+            _render_lock_check(logger, lock_check, include_warnings=True)
             continue
         if sub.kind is OutputKind.BUNDLE:
             _render_bundle_result(
@@ -735,12 +738,12 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 and drift_metadata_enrichment is not None
                 and not drift_metadata_enrichment.certifiable
             ):
+                _render_lock_check(logger, lock_check, include_warnings=True)
                 continue
             _render_marketplace_result(
                 logger, sub.payload, effective_dry_run, sub.warnings, sub.outputs
             )
-            if sub.prepared is not None and sub.prepared.lock_check is not None:
-                _render_lock_check(logger, sub.prepared.lock_check)
+            _render_lock_check(logger, lock_check)
 
     # Gate exit codes (after non-JSON rendering above): 3 wins over 4.
     if version_gate_failed:
@@ -777,8 +780,17 @@ def _emit_lock_check_failure(logger, report, json_output: bool, warnings: list[s
         logger.error(f"    {error['message']}")
 
 
-def _render_lock_check(logger, report) -> None:
-    """Summarize catalog entries the lockfile commit check could not verify."""
+def _render_lock_check(logger, report, *, include_warnings: bool = False) -> None:
+    """Summarize catalog entries the lockfile commit check could not verify.
+
+    *include_warnings* also prints the mismatch warnings, for paths that skip
+    the marketplace result rendering that normally carries them.
+    """
+    if report is None:
+        return
+    if include_warnings:
+        for warning in report.warnings:
+            logger.warning(warning)
     summary = report.summary()
     if summary is None:
         return

@@ -14,6 +14,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from ..core.remediation import PACK_LOCK_COMMIT_RELOCK, PACK_LOCK_COMMIT_UNVERIFIED
 from ..utils.github_host import default_host, is_full_commit_sha
@@ -165,6 +166,16 @@ class LockCheckReport:
         }
 
 
+def _split_host(host: str) -> tuple[str, int | None]:
+    """Split ``host[:port]`` (e.g. a ported ``GITHUB_HOST``) into its parts."""
+    parsed = urlsplit(f"//{host.strip()}")
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return (parsed.hostname or host.strip().lower()), port
+
+
 def _catalog_port(pkg: ResolvedPackage) -> int | None:
     """Return the port a remote catalog source names, if any."""
     if not pkg.source_url:
@@ -188,7 +199,7 @@ def _catalog_key(pkg: ResolvedPackage) -> tuple[str, str]:
     """Return ``(port-blind key, display identity)`` for a remote catalog entry."""
     from ..models.dependency.identity import build_dependency_unique_key, canonical_dependency_key
 
-    host = (pkg.host or default_host() or "github.com").strip().lower()
+    host, _port = _split_host(pkg.host or default_host() or "github.com")
     subdir = _clean_subdir(pkg.subdir)
     key = build_dependency_unique_key(
         pkg.source_repo,
@@ -246,25 +257,31 @@ def _compare(
 
 
 def _read_rows(project_root: Path) -> tuple[str, bool, list[LockedDependency] | None]:
-    """Read lock rows without migrating a legacy lockfile.
+    """Read every lock row, duplicates included, without migrating a legacy lockfile.
 
+    ``LockFile.read`` validates the file but keys rows by identity, so a later
+    row with the same key replaces an earlier one. The rows are rebuilt from
+    the validated document so duplicate identities stay visible as ambiguous.
     Returns ``(lockfile name, found, rows)``; *rows* is ``None`` when the
     lockfile exists but cannot be read.
     """
-    from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
+    from ..deps.lockfile import LockedDependency, LockFile, resolve_lockfile_path_for_read
+    from ..deps.lockfile_container import parse_lockfile_text
+    from ..deps.lockfile_regular import read_lockfile_text
 
     path = resolve_lockfile_path_for_read(project_root, read_only=True)
     if not path.is_file():
         return path.name, False, []
     try:
-        lock = LockFile.read(path)
+        if LockFile.read(path) is None:
+            return path.name, False, []
+        document = parse_lockfile_text(read_lockfile_text(path))
+        raw_rows = document.get("dependencies") or []
+        rows = [LockedDependency.from_dict(row) for row in raw_rows]
     except Exception:
         logger.debug("Could not read %s for the catalog commit check", path, exc_info=True)
         return path.name, True, None
-    if lock is None:
-        return path.name, False, []
-    rows = [row for row in lock.dependencies.values() if row.source != "local"]
-    return path.name, True, rows
+    return path.name, True, [row for row in rows if row.source != "local"]
 
 
 def check_catalog_against_lock(
