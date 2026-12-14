@@ -1304,6 +1304,7 @@ def standing_rekeys(lockfile, rekeys, removed_keys) -> dict[str, str]:
         keys_by_identity.setdefault(
             lockfile_parent_identity(row, lockfile.replacements), set()
         ).add(key)
+    return dict(sorted(rekeys.items()))  # MUTANT stale
     standing = dict(rekeys)
     while stale := [
         key
