@@ -258,7 +258,7 @@ class ImmutableRequirements:
                 f"{FROZEN_LOCKFILE_STALE.sentence()}"
             )
         ref_type, ref = parse_git_reference(dep.reference)
-        shown_ref = display_ref(locked.resolved_ref) or "HEAD"
+        shown_ref = locked.resolved_ref or "HEAD"
         locked_chain = f"apm.lock.yaml -> {dep.get_unique_key()}@{shown_ref}"
         if ref_type == GitReferenceType.COMMIT and not locked_commit.lower().startswith(
             ref.lower()
