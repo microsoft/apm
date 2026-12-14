@@ -255,10 +255,11 @@ def test_user_scope_bundle_dry_run_plans_hook_configs_through_a_linked_root(
     before = _tree(world.home)
     linked = _tree(dotfiles)
 
-    preview = _ok(world, "install", "--dry-run", "--target", "cursor", bundle, scope="user")
+    preview = _apm(world, "install", "--dry-run", "--target", "cursor", bundle, scope="user")
 
     text = _text(preview)
-    assert ".cursor/hooks.json" in text, text
+    assert preview.returncode == 0, _evidence(preview)
+    assert ".cursor/hooks.json" in preview.stdout, text
     assert ".cursor/apm-hooks.json" in text, text
     assert _tree(world.home) == before
     assert _tree(dotfiles) == linked

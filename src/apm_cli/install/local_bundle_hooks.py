@@ -449,8 +449,9 @@ def _planned_user_hook_configs(
     Each hook target writes its ownership sidecar, and a merge target also its
     native config, when its writer reaches the root: the root exists, the
     bundle's own files create it (*materialized*), or the writer creates it
-    (``require_dir=False`` or an ``auto_create`` target). Only path metadata is
-    read; nothing under HOME is written.
+    (``require_dir=False`` or an ``auto_create`` target). A root reached through
+    a link counts, as the writer follows it. Only path metadata is read;
+    nothing under HOME is written.
     """
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 
@@ -460,7 +461,8 @@ def _planned_user_hook_configs(
         merge = _MERGE_HOOK_TARGETS.get(target.name)
         opt_in = merge.require_dir if merge is not None else target.name in _PER_FILE_OPT_IN
         creates_root = not opt_in or bool(getattr(target, "auto_create", False))
-        if not (creates_root or root in materialized or _is_regular_dir(home / root)):
+        # The writer tests ``target_dir.exists()``, which follows a user-owned link.
+        if not (creates_root or root in materialized or (home / root).exists()):
             continue
         if merge is not None:
             planned.append(f"{root}/{merge.config_filename}")
