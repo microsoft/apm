@@ -153,7 +153,8 @@ def test_a_nested_file_from_an_earlier_apm_is_rewritten_flat_unless_edited(
     assert "collision" not in output.lower(), output
     assert _COPILOT not in output, output
 
-    # A nested file the user edited after the earlier APM wrote it is kept.
+    # A nested file the user edited after the earlier APM wrote it is kept and named;
+    # like any edited file that blocks a new render (#4381), the install refuses.
     _write_earlier(generated, _EARLIER_NESTED)
     record_as_pre_037_lock(root / "apm.lock.yaml", root)
     user_edit = json.loads(json.dumps(_EARLIER_NESTED))
@@ -162,6 +163,15 @@ def test_a_nested_file_from_an_earlier_apm_is_rewritten_flat_unless_edited(
 
     kept = _install(apm_binary_path, env, root, "copilot-flat-hooks-edited")
 
-    assert kept.returncode == 0, kept.stdout + kept.stderr
+    assert kept.returncode == 1, kept.stdout + kept.stderr
     assert generated.read_bytes() == edited
-    assert f"{_PACKAGE}-events.json" in kept.stdout + kept.stderr
+    kept_output = " ".join((kept.stdout + kept.stderr).split())
+    assert kept_output.count(f"Kept {_COPILOT}: it was modified since APM deployed it.") == 1
+    assert "Move it aside, then run 'apm install' to restore it" in kept_output
+
+    # The printed remedy works: moved aside, the next install writes the flat file.
+    generated.rename(tmp_path / "edited-hooks.json")
+    restored = _install(apm_binary_path, env, root, "copilot-flat-hooks-restored")
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert generated.read_bytes() == flat_bytes

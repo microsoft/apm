@@ -261,21 +261,26 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     producer, bundle, key = _packed_bundle(world, tmp_path)
 
     # Copilot keeps one hook file per package; the bundle's matches a source install's.
+    # Copilot entries take no matcher (#6061), so the 'Bash' group is not written for
+    # Copilot by either path, and the bundle install names it once.
     source = world.consumer("copilot-source", targets=("copilot",))
     world.apm(source, "install", str(producer), "--no-policy")
     world.apm(source, "approve", str(producer))
     world.apm(source, "install", "--no-policy")
     consumer = world.consumer("copilot-bundle", targets=("copilot",))
     _allow(consumer, key)
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    first = world.apm(consumer, "install", str(bundle), "--no-policy")
     world.apm(consumer, "install", str(bundle), "--no-policy")
 
     def copilot_hooks(project: Path) -> dict[str, list[str]]:
         (hook_file,) = (project / ".github" / "hooks").glob("*.json")
         data = json.loads(hook_file.read_text())
-        return {event: [e["matcher"] for e in entries] for event, entries in data["hooks"].items()}
+        return {event: [e["command"] for e in entries] for event, entries in data["hooks"].items()}
 
-    assert copilot_hooks(consumer) == copilot_hooks(source) == {"preToolUse": ["Bash"]}
+    assert copilot_hooks(consumer) == copilot_hooks(source) == {}
+    output = " ".join((first.stdout + first.stderr).split())
+    assert output.count("Hook group skipped for Copilot only") == 1, output
+    assert "matcher 'Bash' has no Copilot equivalent" in output, output
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # User scope registers once, with a cwd-independent command.
