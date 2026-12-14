@@ -7,6 +7,7 @@ following the Minimal Context Principle.
 
 import builtins
 import fnmatch
+import os
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -950,22 +951,23 @@ class ContextOptimizer:
                     if rel_path in self._glob_set_cache[expanded_pattern]:
                         return True
             else:
-                # Match one path segment at a time so a single ``*`` never
-                # crosses a directory (#6304); only ``**`` does.
                 rel_str = self._project_rel_path(file_path)[0]
+                # Preserve both legacy matches for slash-free patterns, including
+                # Windows patterns whose backslashes fnmatch normalizes.
+                if "/" not in expanded_pattern:
+                    if fnmatch.fnmatch(rel_str, expanded_pattern) or fnmatch.fnmatch(
+                        file_path.name, expanded_pattern
+                    ):
+                        return True
+                    continue
+
                 path_parts = rel_str.split("/")
-                pattern_parts = expanded_pattern.split("/")
+                pattern_parts = expanded_pattern.replace(os.sep, "/").split("/")
                 if len(path_parts) == len(pattern_parts) and all(
                     fnmatch.fnmatch(part, glob)
                     for part, glob in zip(path_parts, pattern_parts, strict=True)
                 ):
                     return True
-
-                # Only use filename match for patterns without directory structure
-                # This prevents "docs/**/*.md" from matching any "*.md" file anywhere
-                if "/" not in expanded_pattern:
-                    if fnmatch.fnmatch(file_path.name, expanded_pattern):
-                        return True
 
         return False
 
