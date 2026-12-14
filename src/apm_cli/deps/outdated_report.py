@@ -41,7 +41,7 @@ def _locked(dep) -> dict:
     return {
         "version": safe_text(dep.version) if dep.version else None,
         "ref": safe_text(ref) if ref else None,
-        "commit": dep.resolved_commit or None,
+        "commit": safe_text(dep.resolved_commit) if dep.resolved_commit else None,
     }
 
 

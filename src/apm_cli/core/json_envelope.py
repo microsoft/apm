@@ -80,7 +80,9 @@ def safe_text(value: object) -> str | None:
     from ..utils.diagnostics import printable_ascii_text
 
     text = printable_ascii_text(str(value))
-    text = redact_embedded_urls(redact_secrets(text), drop_query=True)
+    # URLs first: secret redaction would otherwise break a URL apart and hide
+    # its query string from the URL redactor.
+    text = redact_secrets(redact_embedded_urls(text, drop_query=True))
     return _ABSOLUTE_PATH_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
 
 
