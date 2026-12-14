@@ -256,6 +256,11 @@ LIST = {
             "name": str,
             "scope": str,
             "description?": str,
+            "mcp?": (
+                {"transport": str, "arg_count": int, "env_keys": [str]},
+                {"transport": str, "url_origin": _STR_OR_NULL, "header_keys": [str]},
+                {"transport": str},
+            ),
             "source": _LIST_SOURCE,
             "state": str,
             "locations": [
@@ -685,6 +690,31 @@ def test_list_json_managed_and_self_reported_sources(tmp_path: Path, apm_binary_
     assert set(items["other"]["source"]["self_reported"]) == {"github-repo", "github-ref"}
     assert _mismatches(payload, LIST) == []
     assert _seeded_breaks(payload, LIST)
+
+
+def test_list_json_mcp_transports(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [claude]\n")
+    servers = {
+        "local": {"command": "echo", "args": ["example"], "env": {"MODE": "test"}},
+        "remote": {"url": "https://example.invalid/mcp", "headers": {"Accept": "text/plain"}},
+        "unspecified": {"type": "http"},
+        "unknown": None,
+    }
+    cli.write(".mcp.json", json.dumps({"mcpServers": servers}))
+    result = cli.run("list", "--format", "json", "--target", "claude")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    entries = {i["name"]: i["mcp"] for i in payload["items"] if i["kind"] == "mcp"}
+    assert set(entries) == set(servers)
+    assert entries["local"]["env_keys"] and entries["local"]["arg_count"] == 1
+    assert entries["remote"]["header_keys"] and entries["remote"]["url_origin"] is not None
+    assert entries["unspecified"]["url_origin"] is None
+    assert set(entries["unknown"]) == {"transport"}
+    assert _mismatches(payload, LIST) == []
+    assert _seeded_breaks(payload, LIST)
+    for entry in entries.values():
+        assert _seeded_breaks(entry, LIST["items"][0]["mcp?"])
 
 
 def test_list_json_plugin_source(tmp_path: Path, apm_binary_path: Path) -> None:
