@@ -283,7 +283,7 @@ def release_block(
         if section in sections
         and (is_policy_patch(version) or (section == BREAKING and is_patch(version)))
     ]
-    problems += removal_problems(root, version, base_ref)
+    problems += removal_problems(root, version, base_ref, date)
     if problems:
         raise ChangelogError("\n".join(problems))
     return f"## [{version}] - {date}\n\n{body}"
@@ -315,6 +315,7 @@ class CatalogEntry:
     key: str
     since: str | None
     removal: str | None
+    removal_floor: str | None = None
 
 
 def catalog_entries(source: str) -> dict[str, CatalogEntry]:
@@ -326,15 +327,19 @@ def catalog_entries(source: str) -> dict[str, CatalogEntry]:
         fields = {
             kw.arg: kw.value.value
             for kw in node.keywords
-            if kw.arg in ("key", "since", "removal") and isinstance(kw.value, ast.Constant)
+            if kw.arg in ("key", "since", "removal", "removal_floor")
+            and isinstance(kw.value, ast.Constant)
         }
         # Positional indices follow the Deprecation dataclass constructor.
-        for index, name in ((0, "key"), (5, "since"), (6, "removal")):
+        for index, name in ((0, "key"), (5, "since"), (6, "removal"), (7, "removal_floor")):
             if index < len(node.args) and isinstance(arg := node.args[index], ast.Constant):
                 fields[name] = arg.value
         if isinstance(fields.get("key"), str):
             entries[fields["key"]] = CatalogEntry(
-                fields["key"], fields.get("since"), fields.get("removal")
+                fields["key"],
+                fields.get("since"),
+                fields.get("removal"),
+                fields.get("removal_floor"),
             )
     return entries
 
@@ -361,14 +366,21 @@ def _warning_minors(
     return warned
 
 
-def removal_problem(root: Path, base_ref: str, entry: CatalogEntry, version: str) -> str | None:
-    """Return why ``version`` may not remove ``entry``, or None."""
+def removal_problem(
+    root: Path, base_ref: str, entry: CatalogEntry, version: str, date: str | None = None
+) -> str | None:
+    """Return why ``version`` (released on ``date``) may not remove ``entry``, or None."""
     where = f"{version} removes deprecation '{entry.key}'"
     if is_policy_patch(version):
         return f"{where}, but removals ship only in minor releases"
     release = minor_of(version)
     if entry.removal is not None and release < minor_of(entry.removal):
         return f"{where} before its announced removal in {entry.removal}"
+    if entry.removal_floor and (date is None or date < entry.removal_floor):
+        return (
+            f"{where} dated {date}, but its removal was announced as not before "
+            f"{entry.removal_floor}"
+        )
     if entry.since is None:
         if entry.removal and _warning_minors(root, base_ref, entry, (0, 0), POLICY_START):
             return None
@@ -433,10 +445,13 @@ def base_catalog(root: Path, base_ref: str) -> str | None:
     return shown.stdout
 
 
-def removal_problems(root: Path, version: str, base_ref: str | None) -> list[str]:
+def removal_problems(
+    root: Path, version: str, base_ref: str | None, date: str | None = None
+) -> list[str]:
     """Check every catalog key removed since ``base_ref`` against the policy.
 
-    A deleted catalog removes every entry the base release shipped.
+    A deleted catalog removes every entry the base release shipped. ``date`` is
+    the release date, held against each entry's announced removal floor.
     """
     base_ref = base_ref or _previous_release(root)
     source = base_catalog(root, base_ref)
@@ -448,7 +463,7 @@ def removal_problems(root: Path, version: str, base_ref: str | None) -> list[str
     return [
         problem
         for key in sorted(before.keys() - after.keys())
-        if (problem := removal_problem(root, base_ref, before[key], version)) is not None
+        if (problem := removal_problem(root, base_ref, before[key], version, date)) is not None
     ]
 
 

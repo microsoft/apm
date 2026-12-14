@@ -25,8 +25,8 @@ CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n"
 FIX = "- `apm list` prints paths relative to the project. (#12)\n"
 
 
-def _load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("cut_release_changelog_policy", SCRIPT)
+def _load(script: Path = SCRIPT, name: str = "cut_release_changelog_policy") -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -224,6 +224,38 @@ def test_release_accepts_a_removal_the_policy_allows(
     out = _render(tmp_path, capsys, version)
 
     assert out.startswith(f"## [{version}] - 2026-02-02\n")
+
+
+@pytest.mark.parametrize("copy", [".apm", ".agents"])
+@pytest.mark.parametrize(
+    ("date", "refused"), [("2027-02-16", True), ("2027-02-17", False)], ids=["early", "on-floor"]
+)
+def test_a_removal_waits_for_its_announced_floor_date(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], copy: str, date: str, refused: bool
+) -> None:
+    """'v0.43.0 or later (not before 2027-02-17)': two warned minors are not enough before then."""
+    script = _load(
+        ROOT / copy / "skills/cut-release/scripts/changelog_fragments.py",
+        f"cut_release_changelog_policy_{copy[1:]}",
+    )
+    entry = (
+        'Deprecation(key="old-flag", since="0.41.0", removal="0.43.0", removal_floor="2027-02-17")'
+    )
+    catalog = _released_catalog(tmp_path, "v0.41.0", f"    {entry},\n")
+    _tag_release(tmp_path, "v0.42.0")
+    catalog.write_text("_CATALOG = ()\n", encoding="utf-8")
+
+    code = script.main(["--root", str(tmp_path), "assemble", "--version", "0.43.0", "--date", date])
+
+    out = capsys.readouterr().out
+    assert code == (1 if refused else 0), out
+    changelog = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
+    if refused:
+        assert "[x] 0.43.0 removes deprecation 'old-flag'" in out
+        assert "not before 2027-02-17" in out
+        assert changelog == CHANGELOG
+    else:
+        assert f"## [0.43.0] - {date}" in changelog
 
 
 def test_a_kept_deprecation_is_not_a_removal(
