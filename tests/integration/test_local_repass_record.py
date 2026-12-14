@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -166,6 +167,28 @@ def test_a_recording_run_never_moves_the_git_checkout_cache_roots_ctime(tmp_path
     world.install(kill=True)
 
     assert root.stat().st_ctime_ns == before
+    assert _trace(world.install()) == ["hit"]
+
+
+def test_a_permission_change_before_any_read_still_records_and_replays(tmp_path) -> None:
+    """#5384 record: opening the cache no longer chmods an unchanged root, so this cell
+    keeps the read set's permission-change path exercised. A source file's mode changes
+    (no content change) before the run reads it; the run falls through, still writes the
+    local re-pass record, and the next unchanged run replays it."""
+    world = _recorded(tmp_path / "w")
+    source = world.plugins[0] / ".claude-plugin" / "plugin.json"
+    content = source.read_bytes()
+    source.chmod(0o600)
+    time.sleep(0.1)  # past the same-device tick lag: the change precedes the run
+
+    seeded = world.install()
+
+    assert seeded.returncode == 0, seeded.stdout[-2000:] + seeded.stderr[-2000:]
+    trace = _trace(seeded)
+    assert any(t.startswith("miss") for t in trace), seeded.stderr[-2000:]
+    assert any(t.startswith("recorded") for t in trace), seeded.stderr[-2000:]
+    assert source.read_bytes() == content
+    assert stat.S_IMODE(source.stat().st_mode) == 0o600
     assert _trace(world.install()) == ["hit"]
 
 
