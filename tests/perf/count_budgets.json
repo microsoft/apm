@@ -273,10 +273,10 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 40,
+        "budget": 42,
         "measured": 38,
-        "reason": "budget 38 -> 40 (#5838 count-jitter, PERF): QL's standard slack over the measured 38; at 0 headroom any run-to-run read jitter would fail CI (open_reads moved by up to 3 within one runner, v0.40.2 Linux A/A run 49122724995). 27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
-        "pr": "#5968"
+        "reason": "budget 40 -> 42, measured 38 (FU-6156, #5838 count-jitter): headroom 2 was below the open_reads run-to-run jitter (AA_JITTER 3); budget = measured + 4 = measured + AA_JITTER + 1. Measured 38 on every Linux sample of the composed Train 4 tips: 87cdf256 (CI 49197456753 attempts 1 and 2) and 24fda643 (CI 49201001944, Lifecycle Smoke Shard 10 job 151358316885). Prior: 27 -> 38 when apm outdated began reading every installed package's apm.yml (#5954, #5968)",
+        "pr": "#6238"
       },
       "fs.realpath_calls": {
         "budget": 33,
