@@ -1178,3 +1178,81 @@ def test_prune_keeps_the_chain_when_install_would_record_the_survivor_differentl
     lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
     world.apm("prune")
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+
+def _promoted_chain(world: ReplayWorld) -> Path:
+    """d -> e -> f installed, then apm.yml declares ./vendor/f: f's copy before prune."""
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _manifest(world, ["./vendor/f"])
+    modules = world.project / "apm_modules"
+    (copy,) = [path.parent for path in modules.rglob("apm.yml") if path.parent.name == "f"]
+    return copy
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_link_planted_at_the_survivors_copy_never_chooses_its_identity(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A link in apm_modules naming another package refuses the re-key before any change."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    (other,) = [
+        p.parent for p in (world.project / "apm_modules").rglob("apm.yml") if p.parent.name == "d"
+    ]
+    shutil.rmtree(copy)
+    copy.symlink_to(other, target_is_directory=True)
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    before = tree_digest(world.project / "apm_modules")
+    project_before = tree_digest(world.project)
+
+    refused = world.apm("prune", expect=None)
+
+    text = _output(refused)
+    assert refused.returncode == 1, text
+    assert "Nothing was changed" in text and "_local/f stays" in text, text
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    assert tree_digest(world.project / "apm_modules") == before
+    assert tree_digest(world.project) == project_before
+    assert copy.is_symlink() and other.is_dir()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions as non-root"
+)
+def test_a_failed_lock_write_moves_the_rekeyed_copy_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The re-key commits with the lock or not at all: a failed write restores the copy (#5435).
+
+    Orphan directories prune already removed stay removed, as prune's partial-
+    failure contract says; the re-keyed survivor's copy returns to its path and
+    the lockfile is unchanged.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    lock = world.project / "apm.lock.yaml"
+    lock_bytes = lock.read_bytes()
+    copy_files = {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    }
+    lock.chmod(0o444)
+    world.project.chmod(0o555)
+    try:
+        failed = world.apm("prune", expect=None)
+    finally:
+        world.project.chmod(0o755)
+        lock.chmod(0o644)
+
+    text = _output(failed)
+    assert failed.returncode != 0, text
+    assert "Failed to update apm.lock.yaml" in text, text
+    assert lock.read_bytes() == lock_bytes
+    assert {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    } == copy_files
+    assert not (world.project / "apm_modules" / "_local" / "f").exists()
