@@ -73,7 +73,8 @@ def check_registry_source(
             hit = allow_hit(
                 len(violations),
                 "registry_source.require",
-                lambda required, name=registry_name: name not in required,
+                # An empty list requires nothing, so it never rejects alone.
+                lambda required, name=registry_name: bool(required) and name not in required,
             )
         if reason is not None:
             hits.append(hit)

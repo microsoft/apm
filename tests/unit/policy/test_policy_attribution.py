@@ -1,38 +1,33 @@
 """Policy attribution owner (#6000): composed evidence joined with check hits.
 
 Covers the cases the installed-CLI suite cannot reach cheaply: tied and
-stricter scalar limits, built-in defaults, rule order within one violation,
-and the cache evidence binding (legacy, tampered and mismatched entries
-yield ``unknown``; a swapped author moves attribution).
+stricter scalar limits, built-in defaults and rule order within one
+violation. Cache evidence binding lives in ``test_policy_attribution_cache``.
 """
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
 
-from apm_cli.policy import discovery
 from apm_cli.policy.attribution import (
     attach_policy_attribution,
     attribution_rows,
     compose_origins,
-    origins_from_cache,
-    origins_to_cache,
     report_origins,
     single_origins,
 )
 from apm_cli.policy.inheritance import resolve_policy_chain
 from apm_cli.policy.models import CheckResult, CIAuditResult
-from apm_cli.policy.parser import authored_paths, load_policy
+from apm_cli.policy.parser import load_policy
 from apm_cli.policy.policy_checks import (
     _check_mcp_self_defined,
     _check_required_package_version,
     _check_transitive_depth,
 )
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-DOC-audit-ci-policy-attribution")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-audit-ci-policy-attribution")]
 
 
 def _compose(*documents: str):
@@ -101,6 +96,38 @@ def test_built_in_default_is_default_and_an_authored_equal_value_is_direct() -> 
     assert _rows(explicit, authored) == [(0, "mcp.self_defined", "direct", [0])]
 
 
+def test_trust_transitive_turned_false_by_a_silent_policy_is_default() -> None:
+    from apm_cli.policy.policy_checks import _trust_transitive_result
+
+    merged, origins = _compose("name: a\n", "name: b\nmcp:\n  trust_transitive: true\n")
+    _authored, authored = _compose("name: a\nmcp:\n  trust_transitive: false\n", "name: b\n")
+
+    silent = _trust_transitive_result(["srv"], merged.mcp.trust_transitive)
+    explicit = _trust_transitive_result(["srv"], False)
+
+    assert merged.mcp.trust_transitive is False
+    assert silent.passed is False
+    assert _rows(silent, origins) == [(0, "mcp.trust_transitive", "default", [])]
+    assert _rows(explicit, authored) == [(0, "mcp.trust_transitive", "direct", [0])]
+
+
+def test_empty_registry_require_never_rejects_alone() -> None:
+    from apm_cli.policy.registry_source_check import check_registry_source
+
+    merged, origins = _compose(
+        "name: a\nregistry_source:\n  require: [corp]\n",
+        "name: b\nregistry_source:\n  require: []\n",
+    )
+    dep = SimpleNamespace(
+        get_canonical_dependency_string=lambda: "acme/pkg", source="registry", registry_name="other"
+    )
+
+    check = check_registry_source([dep], merged.registry_source, {"corp": "https://corp"})
+
+    assert check.passed is False
+    assert _rows(check, origins) == [(0, "registry_source.require", "direct", [0])]
+
+
 def test_one_violation_lists_each_triggering_rule_in_rule_order() -> None:
     merged, origins = _compose(
         "name: a\ndependencies:\n  require: ['org/pkg#v1.0.0']\n",
@@ -149,73 +176,3 @@ def test_attribution_only_adds_its_field_to_checks_with_hits() -> None:
         {"detail_index": 0, "rule": "dependencies.max_depth", "basis": "direct", "sources": [0]}
     ]
     assert payload == result.to_json()
-
-
-# -- Cache evidence binding ------------------------------------------------------
-
-
-@pytest.fixture
-def cache_root(tmp_path, monkeypatch):
-    monkeypatch.setattr(discovery, "get_cache_root", lambda *a, **k: tmp_path / "cache")
-    return tmp_path / "project"
-
-
-def _meta_path(project_root, ref: str):
-    return discovery._get_cache_dir(project_root) / f"{discovery._cache_key(ref)}.meta.json"
-
-
-def test_cached_single_policy_restores_identical_evidence(cache_root) -> None:
-    policy = load_policy("name: a\nmcp:\n  self_defined: warn\n")[0]
-
-    discovery._write_cache("acme/apm-policy", policy, cache_root)
-    stored = json.loads(_meta_path(cache_root, "acme/apm-policy").read_text(encoding="utf-8"))
-    entry = discovery._read_cache_entry("acme/apm-policy", cache_root)
-
-    assert stored["rule_origins"]["rules"] == {"mcp.self_defined": [[0, "warn"]]}
-
-    assert entry is not None
-    assert authored_paths(entry.policy) is None
-    assert entry.rule_origins == single_origins(policy)
-
-
-def test_cached_composition_evidence_is_bound_to_its_exact_composition(cache_root) -> None:
-    chain = ["gitlab.com/acme/apm-policy", "gitlab.com/acme/team/apm-policy"]
-    merged, owned_by_root = _compose("name: a\ndependencies:\n  deny: [x/*]\n", "name: b\n")
-    _same, owned_by_team = _compose("name: a\n", "name: b\ndependencies:\n  deny: [x/*]\n")
-    ref = "gitlab.com/acme/team/apm-policy#ancestry"
-
-    discovery._write_cache(ref, merged, cache_root, chain_refs=chain, rule_origins=owned_by_root)
-    meta_path = _meta_path(cache_root, ref)
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    fingerprint = meta["fingerprint"]
-
-    assert discovery._read_cache_entry(ref, cache_root).rule_origins == owned_by_root
-    # The merged value is identical, but the evidence of the swapped author
-    # cannot ride on the binding written for the first composition.
-    swapped = origins_to_cache(owned_by_team, fingerprint=fingerprint, chain_refs=chain)
-    assert swapped["binding"] != meta["rule_origins"]["binding"]
-    forged = {**swapped, "binding": meta["rule_origins"]["binding"]}
-    assert origins_from_cache(forged, fingerprint=fingerprint, chain_refs=chain) is None
-    # A different chain or document never reuses the evidence.
-    assert (
-        origins_from_cache(meta["rule_origins"], fingerprint=fingerprint, chain_refs=chain[:1])
-        is None
-    )
-    assert (
-        origins_from_cache(meta["rule_origins"], fingerprint="sha256:0", chain_refs=chain) is None
-    )
-
-
-def test_legacy_cache_entry_without_evidence_is_unknown(cache_root) -> None:
-    merged, _origins = _compose("name: a\ndependencies:\n  max_depth: 2\n")
-    discovery._write_cache("acme/apm-policy", merged, cache_root)
-    meta_path = _meta_path(cache_root, "acme/apm-policy")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta.pop("rule_origins", None)
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
-
-    entry = discovery._read_cache_entry("acme/apm-policy", cache_root)
-    check = _check_transitive_depth(_deep_lock(3), entry.policy.dependencies)
-
-    assert entry.rule_origins is None
-    assert _rows(check, entry.rule_origins) == [(0, "dependencies.max_depth", "unknown", [])]

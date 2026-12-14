@@ -94,6 +94,11 @@ _RULES: dict[str, tuple[Callable[[ApmPolicy], Any], Any]] = {
 
 RULE_KEYS = frozenset(_RULES)
 
+# Effective values a silent policy's built-in produces beyond its default:
+# ``mcp.trust_transitive`` AND-merges, so a silent ``None`` turns an authored
+# ``true`` into ``false``.
+_DEFAULT_OUTCOMES: dict[str, tuple[Any, ...]] = {"mcp.trust_transitive": (None, False)}
+
 
 # -- Check-side evidence ----------------------------------------------------
 
@@ -287,7 +292,9 @@ def _value_row(hit: RuleHit, authored: Sequence[tuple[int, Any]]) -> dict:
     if sources:
         return _row(hit, "direct", sources)
     # No policy authored the winning value: a silent policy's built-in won.
-    if hit.rule is not None and hit.entry == _RULES[hit.rule][1]:
+    if hit.rule is not None and hit.entry in _DEFAULT_OUTCOMES.get(
+        hit.rule, (_RULES[hit.rule][1],)
+    ):
         return _row(hit, "default")
     return _row(hit, "unknown")
 

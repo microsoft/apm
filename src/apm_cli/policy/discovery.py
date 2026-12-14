@@ -1019,6 +1019,7 @@ def _fetch_from_url(
             outcome = "empty" if _is_policy_empty(cache_entry.policy) else "found"
             return PolicyFetchResult(
                 policy=cache_entry.policy,
+                rule_origins=cache_entry.rule_origins,
                 source=cache_entry.source,
                 cache_ref=url,
                 cached=True,
@@ -1786,6 +1787,7 @@ def _read_cache(
     outcome = "empty" if _is_policy_empty(entry.policy) else "found"
     return PolicyFetchResult(
         policy=entry.policy,
+        rule_origins=entry.rule_origins,
         source=entry.source,
         cached=True,
         cache_age_seconds=entry.age_seconds,
