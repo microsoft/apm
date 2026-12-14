@@ -119,7 +119,7 @@ def _assert_nothing_staged(world: World, checkout: Path) -> None:
 
 def _personal_items(world: World) -> dict[str, str]:
     """skill name -> profile of every personal item `apm list --json` reports."""
-    listed = _run(world, "list", "--json")
+    listed = _run(world, "list", "--format", "json")
     data = json.loads(listed.stdout)
     return {
         item["name"]: item["source"]["profile"]
@@ -128,17 +128,25 @@ def _personal_items(world: World) -> dict[str, str]:
     }
 
 
-def _two_checkouts(world: World, policy: str = "allow") -> tuple[World, World, Path]:
+def _two_checkouts(
+    world: World,
+    policy: str = "allow",
+    *,
+    team: str | None = None,
+    team_skill: str = _TEAM_SKILL,
+    extra_ignore: str = "",
+) -> tuple[World, World, Path]:
     """Checkout A (the main worktree) and linked checkout B, both team-installed."""
-    team = _package(world.root, "team-pkg", {"team-review": "TEAM"})
+    if team is None:
+        team = str(_package(world.root, "team-pkg", {"team-review": "TEAM"}))
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     manifest["targets"] = ["claude"]
-    manifest.setdefault("dependencies", {})["apm"] = [str(team)]
+    manifest.setdefault("dependencies", {})["apm"] = [team]
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
-    (world.project / ".gitignore").write_text(_IGNORE, encoding="ascii")
+    (world.project / ".gitignore").write_text(_IGNORE + extra_ignore, encoding="ascii")
     use_policy(world, policy)
     _run(world, "install")
-    assert (world.project / _TEAM_SKILL).is_file()
+    assert (world.project / team_skill).is_file()
     _git(world, world.project, "add", "-A")
     _git(
         world,
@@ -156,7 +164,7 @@ def _two_checkouts(world: World, policy: str = "allow") -> tuple[World, World, P
     _git(world, world.project, "worktree", "add", "-q", str(b_root))
     b = replace(world, project=b_root)
     _run(b, "install")
-    assert (b_root / _TEAM_SKILL).is_file()
+    assert (b_root / team_skill).is_file()
     personal = world.root / "personal"
     personal.mkdir()
     return world, b, personal
@@ -295,7 +303,7 @@ def test_policy_denial_in_b_with_a_warm_cache_refuses_before_any_write(
 ) -> None:
     a, b, personal = _two_checkouts(lifecycle_world, policy="deny-pkg")
     ok = _package(personal, "pa", {"my-a": "MINE-A"})
-    denied_spec = a.packages["p-exec"].spec
+    denied_spec = a.packages["p-exec:git"].spec
     bad = _package(personal, "pbad", {"my-bad": "BAD"}, deps=[denied_spec])
     _run(a, "profile", "save", "mine-a", str(ok))
     _run(a, "profile", "apply", "mine-a")
@@ -311,7 +319,7 @@ def test_policy_denial_in_b_with_a_warm_cache_refuses_before_any_write(
 
 def test_apply_needs_a_current_team_install_and_pinned_sources(lifecycle_world: World) -> None:
     world = lifecycle_world
-    a, _b, personal = _two_checkouts(world)
+    a, _b, personal = _two_checkouts(world, extra_ignore=".claude/skills/p-skill/\n")
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     _run(a, "profile", "save", "mine-a", str(pkg))
     shutil.rmtree(a.project / "apm_modules")
@@ -322,13 +330,21 @@ def test_apply_needs_a_current_team_install_and_pinned_sources(lifecycle_world: 
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
     _run(a, "install")
 
-    unpinned = world.packages["p-skill"].spec.split("#")[0]
-    _run(a, "profile", "save", "remote", unpinned)
+    pinned = world.packages["p-skill:git"].spec
+    _run(a, "profile", "save", "remote", pinned.split("#")[0])
     before = _tree(a.project)
     refused = _run(a, "profile", "apply", "remote", ok=False)
     assert refused.returncode != 0
-    assert "pin" in (refused.stdout + refused.stderr).lower()
+    assert "not pinned" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+    # The same package pinned is fetched outside the project and applied.
+    _run(a, "profile", "save", "remote", pinned)
+    _run(a, "profile", "apply", "remote")
+    assert (a.project / ".claude/skills/p-skill/SKILL.md").is_file()
+    assert not (a.project / "apm_modules" / "lifecycle" / "p-skill").exists()
+    assert _personal_items(_offline(a)) == {"p-skill": "personal:remote"}
+    _assert_nothing_staged(a, a.project)
 
 
 def test_an_interrupted_apply_recovers(lifecycle_world: World) -> None:
@@ -375,7 +391,10 @@ def _bundle_names(project: Path) -> list[str]:
 
 
 def test_ci_audit_and_pack_never_read_personal_state(lifecycle_world: World) -> None:
-    a, _b, personal = _two_checkouts(lifecycle_world)
+    world = lifecycle_world
+    a, _b, personal = _two_checkouts(
+        world, team=world.packages["p-skill:git"].spec, team_skill=".claude/skills/p-skill/SKILL.md"
+    )
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     baseline = _run(a, "audit", "--ci")
     _run(a, "profile", "save", "mine-a", str(pkg))

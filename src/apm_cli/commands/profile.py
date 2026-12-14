@@ -1,0 +1,161 @@
+"""``apm profile``: personal skill selections for one checkout (pilot, #5757)."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import click
+
+from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
+
+_NOT_A_CHECKOUT = (
+    "This folder is not inside a Git checkout. Personal skills are applied to one "
+    "checkout and only to destinations Git already ignores."
+)
+
+
+def _fail(message: str) -> None:
+    _rich_error(message, symbol="error")
+    sys.exit(1)
+
+
+def _absolute_source(source: str) -> str:
+    """A local path is saved absolute, so the saved selection names no project."""
+    from ..models.dependency.reference import DependencyReference
+
+    if DependencyReference.is_local_path(source):
+        return os.path.abspath(os.path.expanduser(source))
+    return source
+
+
+def _checkout():
+    from ..personal.store import find_checkout
+
+    checkout = find_checkout(Path.cwd())
+    if checkout is None:
+        _fail(_NOT_A_CHECKOUT)
+    return checkout
+
+
+@click.group(
+    help=(
+        "Personal skill selections for one checkout. Save a private set of "
+        "skill packages, preview and apply it to this checkout, reset it. "
+        "Never changes apm.yml, apm.lock.yaml or ignore rules."
+    )
+)
+def profile() -> None:
+    """Personal skill selections for one checkout."""
+
+
+@profile.command("save", help="Save (or replace) a personal selection; changes no project.")
+@click.argument("name")
+@click.argument("sources", nargs=-1, required=True)
+def save_cmd(name: str, sources: tuple[str, ...]) -> None:
+    from ..personal.store import ProfileError, save_profile
+
+    try:
+        path = save_profile(name, tuple(_absolute_source(s) for s in sources))
+    except ProfileError as exc:
+        _fail(str(exc))
+    _rich_success(f"Saved profile '{name}' ({len(sources)} package(s)) to {path}", symbol="check")
+    _rich_info(f"Preview it in a checkout with: apm profile apply {name} --dry-run", symbol="info")
+
+
+@profile.command("delete", help="Delete a saved selection; copies already applied stay.")
+@click.argument("name")
+def delete_cmd(name: str) -> None:
+    from ..personal.store import ProfileError, delete_profile
+
+    try:
+        deleted = delete_profile(name)
+    except ProfileError as exc:
+        _fail(str(exc))
+    if not deleted:
+        _rich_info(f"No saved profile '{name}'.", symbol="info")
+        return
+    _rich_success(f"Deleted saved profile '{name}'.", symbol="check")
+    _rich_info(f"Applied copies stay until: apm profile reset {name}", symbol="info")
+
+
+@profile.command(
+    "apply",
+    help=(
+        "Apply a saved selection's skills to this checkout. Needs a current team "
+        "install; writes only to skill folders Git ignores. --dry-run previews."
+    ),
+)
+@click.argument("name")
+@click.option("--dry-run", is_flag=True, help="Show what would be written; write nothing.")
+@click.option("--verbose", "-v", is_flag=True, help="Show detailed output.")
+def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
+    from ..core.command_logger import InstallLogger
+    from ..personal.apply import apply_plan
+    from ..personal.plan import plan_apply
+    from ..personal.store import ProfileError, load_profile, read_record
+
+    checkout = _checkout()
+    try:
+        saved = load_profile(name)
+        record = read_record(checkout)
+        logger = InstallLogger(verbose=verbose, dry_run=dry_run, command="profile apply")
+        plan = plan_apply(checkout, saved, record, logger)
+    except ProfileError as exc:
+        _fail(str(exc))
+    try:
+        if dry_run:
+            _rich_info(f"Dry run: applying profile '{name}' would write:", symbol="info")
+            for skill in plan.skills:
+                for rel_dir in skill.dirs:
+                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {skill.source})")
+            _rich_info("Nothing was written.", symbol="info")
+            return
+        folders = apply_plan(plan, record)
+    finally:
+        plan.cleanup()
+    for rel_dir in folders:
+        _rich_echo(f"  {rel_dir}")
+    _rich_success(
+        f"Applied profile '{name}': {len(plan.skills)} skill(s) to this checkout only.",
+        symbol="check",
+    )
+    _rich_info(f"Undo with: apm profile reset {name}", symbol="info")
+
+
+@profile.command(
+    "reset",
+    help=(
+        "Remove this checkout's unchanged personal copies (all profiles, or NAME). "
+        "Works offline and after the saved selection is deleted; keeps edits."
+    ),
+)
+@click.argument("name", required=False)
+def reset_cmd(name: str | None) -> None:
+    from ..personal.apply import reset_profiles
+    from ..personal.store import ProfileError, read_record, validate_profile_name
+
+    checkout = _checkout()
+    record = read_record(checkout)
+    if record.problem == "unreadable":
+        _fail(f"The personal record {checkout.record_path} cannot be read; nothing was removed.")
+    try:
+        if name is not None:
+            validate_profile_name(name)
+    except ProfileError as exc:
+        _fail(str(exc))
+    names = [name] if name is not None else sorted(record.profiles)
+    names = [n for n in names if n in record.profiles]
+    if not names:
+        label = f"profile '{name}'" if name else "any profile"
+        _rich_info(f"Nothing to reset: {label} is not applied in this checkout.", symbol="info")
+        return
+    result = reset_profiles(checkout, record, names)
+    for path, reason in result.kept:
+        _rich_warning(f"Kept {path}: {reason}", symbol="warning")
+    _rich_success(
+        f"Reset {', '.join(result.profiles)}: removed {len(result.removed)} file(s), "
+        f"kept {len(result.kept)}.",
+        symbol="check",
+    )

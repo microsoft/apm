@@ -865,6 +865,13 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     readers = readers if readers is not None else _readers()
     contexts = _scope_contexts(ctx)
     layers = [read_layer(scope_ctx) for scope_ctx in contexts]
+    profiles_applied: list[str] = []
+    if "project" in (ctx.get("scopes") or ()) and ctx.get("cwd") is not None:
+        from .personal_layer import read_personal_layer
+
+        personal, profiles_applied = read_personal_layer(ctx["cwd"])
+        if personal is not None:
+            layers.append(personal)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}
@@ -889,7 +896,7 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         "skipped": sorted(scan.skipped),
         "target": single,
         "name": name,
-        "profiles_applied": [],
+        "profiles_applied": profiles_applied,
         "has_manifest": has_manifest,
         "ancestor_manifest": None if has_manifest else _ancestor_manifest(cwd),
         "order_rules": {

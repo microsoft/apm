@@ -1,0 +1,278 @@
+"""Where personal skill selections are saved and what a checkout received.
+
+Two stores, both outside the team's files:
+
+- Saved selections: ``<APM_HOME>/profiles/<name>.yml``. Saving changes no
+  project; the file names packages only, never a checkout.
+- The checkout record: ``<git-dir>/apm/personal-skills.json``. ``<git-dir>``
+  is the checkout's own Git directory (``.git`` for the main worktree,
+  ``.git/worktrees/<name>`` for a linked one), so each checkout has its own
+  record, Git never stages it and no other checkout reads it. The record
+  names the project root it was written for; a record copied to another
+  checkout does not match and grants nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+PROFILES_DIRNAME = "profiles"
+RECORD_DIRNAME = "apm"
+RECORD_FILENAME = "personal-skills.json"
+RECORD_SCHEMA = "apm-personal-skills/1"
+STATE_APPLYING = "applying"
+STATE_APPLIED = "applied"
+_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_MAX_RECORD_BYTES = 4 << 20
+
+
+class ProfileError(Exception):
+    """A user-facing refusal; the message is printed as is."""
+
+
+def validate_profile_name(name: str) -> str:
+    """Return *name* when it is a valid profile name, else raise :class:`ProfileError`."""
+    if not _NAME.match(name or "") or ".." in name:
+        raise ProfileError(
+            f"Invalid profile name '{name}': use 1-64 lowercase letters, digits, '.', '_' or '-'."
+        )
+    return name
+
+
+def profiles_dir() -> Path:
+    from ..core.scope import get_apm_home
+
+    return get_apm_home() / PROFILES_DIRNAME
+
+
+def profile_path(name: str) -> Path:
+    return profiles_dir() / f"{validate_profile_name(name)}.yml"
+
+
+@dataclass(frozen=True)
+class SavedProfile:
+    name: str
+    sources: tuple[str, ...]
+
+
+def save_profile(name: str, sources: tuple[str, ...]) -> Path:
+    """Write the saved selection *name*; returns its path."""
+    from ..utils.atomic_io import atomic_write_text
+    from ..utils.yaml_io import yaml_to_str
+
+    path = profile_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"name": name, "packages": [{"source": source} for source in sources]}
+    atomic_write_text(path, yaml_to_str(body))
+    return path
+
+
+def load_profile(name: str) -> SavedProfile:
+    from ..utils.yaml_io import load_yaml
+
+    path = profile_path(name)
+    if not path.is_file():
+        raise ProfileError(f"No saved profile '{name}'. Save one with: apm profile save {name}")
+    try:
+        data = load_yaml(path)
+    except Exception as exc:
+        raise ProfileError(f"Cannot read saved profile '{name}' ({path}): {exc}") from exc
+    packages = data.get("packages") if isinstance(data, dict) else None
+    if not isinstance(packages, list):
+        raise ProfileError(f"Saved profile '{name}' ({path}) has no 'packages' list.")
+    sources: list[str] = []
+    for entry in packages:
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if not isinstance(source, str) or not source.strip():
+            raise ProfileError(f"Saved profile '{name}' ({path}) has an entry without 'source'.")
+        sources.append(source.strip())
+    return SavedProfile(name=name, sources=tuple(sources))
+
+
+def delete_profile(name: str) -> bool:
+    path = profile_path(name)
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
+
+
+# -- checkout --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Checkout:
+    """One working tree: the project root and that checkout's own Git directory."""
+
+    project: Path
+    git_dir: Path
+
+    @property
+    def record_path(self) -> Path:
+        return self.git_dir / RECORD_DIRNAME / RECORD_FILENAME
+
+
+def _norm(path: Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def find_checkout(project: Path) -> Checkout | None:
+    """The checkout holding *project*, read from ``.git`` without running Git.
+
+    A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
+    (``gitdir: <path>``) points a linked worktree at its own one.
+    """
+    project = Path(os.path.realpath(project))
+    for candidate in (project, *project.parents):
+        marker = candidate / ".git"
+        if marker.is_dir():
+            return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
+        if marker.is_file():
+            try:
+                text = marker.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+            for line in text.splitlines():
+                if line.startswith("gitdir:"):
+                    target = Path(line[len("gitdir:") :].strip())
+                    if not target.is_absolute():
+                        target = candidate / target
+                    if target.is_dir():
+                        return Checkout(project=project, git_dir=Path(os.path.realpath(target)))
+            return None
+    return None
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 16), b""):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
+
+
+# -- record ----------------------------------------------------------------------
+
+
+@dataclass
+class AppliedSkill:
+    source: str
+    dirs: dict[str, list[str]]  # project-relative destination folder -> targets
+
+
+@dataclass
+class AppliedProfile:
+    state: str
+    skills: dict[str, AppliedSkill] = field(default_factory=dict)
+    files: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Record:
+    """What this checkout received, per profile; empty when none or not this checkout's."""
+
+    profiles: dict[str, AppliedProfile] = field(default_factory=dict)
+    problem: str | None = None  # "unreadable" or "foreign" when the file was ignored
+
+    def owner_of(self, rel: str) -> set[str]:
+        return {name for name, applied in self.profiles.items() if rel in applied.files}
+
+
+def _parse_profile(raw: Any) -> AppliedProfile:
+    skills = {
+        str(name): AppliedSkill(
+            source=str(entry["source"]),
+            dirs={str(d): [str(t) for t in targets] for d, targets in entry["dirs"].items()},
+        )
+        for name, entry in raw["skills"].items()
+    }
+    files = {str(path): str(digest) for path, digest in raw["files"].items()}
+    state = str(raw["state"])
+    if state not in (STATE_APPLYING, STATE_APPLIED):
+        raise ValueError(state)
+    for rel in [*files, *(d for s in skills.values() for d in s.dirs)]:
+        if rel.startswith("/") or ".." in rel.split("/") or "\\" in rel:
+            raise ValueError(rel)
+    return AppliedProfile(state=state, skills=skills, files=files)
+
+
+def read_record(checkout: Checkout) -> Record:
+    path = checkout.record_path
+    if not path.is_file():
+        return Record()
+    try:
+        if path.stat().st_size > _MAX_RECORD_BYTES:
+            raise ValueError("too large")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema") != RECORD_SCHEMA:
+            raise ValueError("schema")
+        if data.get("project") != _norm(checkout.project) or data.get("git_dir") != _norm(
+            checkout.git_dir
+        ):
+            return Record(problem="foreign")
+        profiles = {
+            str(name): _parse_profile(raw) for name, raw in (data.get("profiles") or {}).items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return Record(problem="unreadable")
+    return Record(profiles=profiles)
+
+
+def write_record(checkout: Checkout, record: Record) -> None:
+    from ..utils.atomic_io import atomic_write_text
+
+    path = checkout.record_path
+    if not record.profiles:
+        if path.exists():
+            path.unlink()
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+        return
+    body = {
+        "schema": RECORD_SCHEMA,
+        "project": _norm(checkout.project),
+        "git_dir": _norm(checkout.git_dir),
+        "profiles": {
+            name: {
+                "state": applied.state,
+                "skills": {
+                    skill: {"source": entry.source, "dirs": dict(sorted(entry.dirs.items()))}
+                    for skill, entry in sorted(applied.skills.items())
+                },
+                "files": dict(sorted(applied.files.items())),
+            }
+            for name, applied in sorted(record.profiles.items())
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(body, indent=2, sort_keys=False) + "\n")
+
+
+__all__ = [
+    "STATE_APPLIED",
+    "STATE_APPLYING",
+    "AppliedProfile",
+    "AppliedSkill",
+    "Checkout",
+    "ProfileError",
+    "Record",
+    "SavedProfile",
+    "delete_profile",
+    "file_digest",
+    "find_checkout",
+    "load_profile",
+    "profile_path",
+    "profiles_dir",
+    "read_record",
+    "save_profile",
+    "validate_profile_name",
+    "write_record",
+]

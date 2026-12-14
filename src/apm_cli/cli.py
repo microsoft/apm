@@ -312,6 +312,14 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         False,
     ),
     (
+        "profile",
+        "apm_cli.commands.profile",
+        "profile",
+        "Personal skill selections for one checkout",
+        None,
+        False,
+    ),
+    (
         "prune",
         "apm_cli.commands.prune",
         "prune",

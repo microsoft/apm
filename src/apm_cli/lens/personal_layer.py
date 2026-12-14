@@ -1,0 +1,99 @@
+"""The personal layer of ``apm list``: copies a personal profile put in THIS checkout.
+
+Items come only from this checkout's record (``<git-dir>/apm/personal-skills.json``),
+never from saved selections: a saved but unapplied profile lists nothing, and a
+record copied from another checkout is ignored. Reading is offline: one small
+JSON file and a hash of each recorded file.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from . import verdict
+from .apm_layers import ApmLayer
+from .model import Content, Evidence, Item, Location, Source
+
+PROFILE_PREFIX = "personal:"
+
+
+def _folder_content(project: Path, rel_dir: str, files: dict[str, str]) -> tuple[Content, bool]:
+    from ..personal.store import file_digest
+
+    folder = project / rel_dir
+    if folder.is_symlink() or not folder.is_dir():
+        return ("missing" if not os.path.lexists(folder) else "unverifiable"), folder.exists()
+    members = {rel: digest for rel, digest in files.items() if rel.startswith(rel_dir + "/")}
+    results: list[Content] = []
+    for rel, digest in members.items():
+        path = project / rel
+        if not path.is_file() or path.is_symlink():
+            results.append("missing")
+        else:
+            results.append("matches" if file_digest(path) == digest else "modified")
+    extra = False
+    for dirpath, _dirs, names in os.walk(folder, followlinks=False):
+        for name in names:
+            rel = (Path(dirpath) / name).relative_to(project).as_posix()
+            if rel not in members:
+                extra = True
+    return verdict.folder_content(results, folder_present=True, extra_files=extra), True
+
+
+def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
+    """The personal items of the project at *cwd* and the profiles applied to it."""
+    from ..personal.store import find_checkout, read_record
+
+    project = Path(os.path.abspath(cwd))
+    checkout = find_checkout(project)
+    if checkout is None:
+        return None, []
+    record = read_record(checkout)
+    if not record.profiles:
+        return None, []
+    real = checkout.project
+    source_path = checkout.record_path.as_posix()
+    items: list[Item] = []
+    for name, applied in sorted(record.profiles.items()):
+        for skill, entry in sorted(applied.skills.items()):
+            locations = []
+            for rel_dir, targets in sorted(entry.dirs.items()):
+                content, present = _folder_content(real, rel_dir, applied.files)
+                evidence = Evidence(
+                    declared="yes",
+                    present="yes" if present else "no",
+                    content=content,
+                    content_check="hash",
+                    evidence_source=source_path,
+                )
+                locations.append(
+                    Location(
+                        path=str(project / rel_dir),
+                        entry=None,
+                        harnesses=(),
+                        targets=tuple(sorted(targets)),
+                        evidence=evidence,
+                    )
+                )
+            items.append(
+                Item(
+                    kind="skill",
+                    name=skill,
+                    scope="project",
+                    source=Source(
+                        layer="apm-profile",
+                        owner="you",
+                        tier="knows",
+                        package=entry.source,
+                        profile=PROFILE_PREFIX + name,
+                    ),
+                    state=verdict.item_state(verdict.state(loc.evidence) for loc in locations),
+                    locations=tuple(locations),
+                )
+            )
+    layer = ApmLayer(scope="project", items=tuple(items), lock="absent")
+    return layer, [PROFILE_PREFIX + name for name in sorted(record.profiles)]
+
+
+__all__ = ["read_personal_layer"]

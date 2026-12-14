@@ -1,0 +1,504 @@
+"""Decide what applying a personal selection would write, before any write.
+
+:func:`plan_apply` is the one place that judges a selection. It refuses the
+whole selection, naming every problem, when:
+
+- the checkout has no current team install (lockfile, ``apm_modules``);
+- a remote package (direct or transitive) has no pinned ``#ref``;
+- the project's policy denies any package of the dependency tree;
+- two packages provide the same skill name, or one repository is asked for
+  at two refs (in any selection order);
+- a personal skill would shadow a skill the team deploys;
+- a destination is not ignored by Git, holds tracked files, crosses a link,
+  or already exists without being this selection's unchanged copy;
+- a source skill contains a link.
+
+Only skills are planned; personal selections never deploy hooks, MCP
+servers, executables or any other primitive, so no approval is consulted.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .store import Checkout, ProfileError, Record, SavedProfile, file_digest
+
+MAX_PACKAGES = 64
+
+
+@dataclass
+class PlannedSkill:
+    name: str
+    source: str
+    source_dir: Path
+    dirs: dict[str, list[str]]  # project-relative POSIX destination folder -> targets
+    files: dict[str, tuple[Path, str]] = field(default_factory=dict)  # dest rel -> (src, digest)
+
+
+@dataclass
+class Plan:
+    profile: str
+    checkout: Checkout
+    skills: list[PlannedSkill]
+    notes: list[str]
+    staging: Path | None = None
+
+    def files(self) -> dict[str, tuple[Path, str]]:
+        out: dict[str, tuple[Path, str]] = {}
+        for skill in self.skills:
+            out.update(skill.files)
+        return out
+
+    def cleanup(self) -> None:
+        if self.staging is not None:
+            shutil.rmtree(self.staging, ignore_errors=True)
+            self.staging = None
+
+
+@dataclass
+class _Package:
+    source: str  # what the user (or a parent manifest) named
+    ref: Any  # DependencyReference
+    root: Path | None = None
+
+
+# -- team install ------------------------------------------------------------------
+
+
+def team_lockfile(project: Path):
+    """The team lockfile when this checkout has a current team install, else refuse."""
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..drift import locked_copy_is_stale
+    from ..models.apm_package import APMPackage
+
+    hint = "Run 'apm install' in this checkout first."
+    manifest = project / "apm.yml"
+    if not manifest.is_file():
+        raise ProfileError(f"No apm.yml in {project}. Personal skills need a team project.")
+    try:
+        lock = LockFile.read(get_lockfile_path(project))
+    except Exception as exc:
+        raise ProfileError(f"The team lockfile cannot be read ({exc}). {hint}") from exc
+    if lock is None:
+        raise ProfileError(f"No current team install: apm.lock.yaml is missing. {hint}")
+    try:
+        declared = APMPackage.from_apm_yml(manifest).get_apm_dependencies()
+    except Exception as exc:
+        raise ProfileError(f"apm.yml cannot be read ({exc}).") from exc
+    missing = [d.get_unique_key() for d in declared if d.get_unique_key() not in lock.dependencies]
+    modules = project / "apm_modules"
+    for key, dep in lock.dependencies.items():
+        if key == ".":
+            continue
+        try:
+            path = dep.to_dependency_ref().get_install_path(modules)
+        except (ValueError, OSError):
+            missing.append(key)
+            continue
+        if not path.is_dir() or locked_copy_is_stale(dep, path):
+            missing.append(key)
+    if missing:
+        raise ProfileError(
+            "No current team install: "
+            f"{', '.join(sorted(set(missing)))} not installed as locked. {hint}"
+        )
+    return lock
+
+
+# -- sources -----------------------------------------------------------------------
+
+
+def _parse(source: str, base: Path | None) -> _Package:
+    from ..models.dependency.reference import DependencyReference
+
+    try:
+        ref = DependencyReference.parse(source)
+    except ValueError as exc:
+        raise ProfileError(f"Invalid package source '{source}': {exc}") from exc
+    root = None
+    if ref.is_local:
+        local = Path(os.path.expanduser(ref.local_path or source))
+        if not local.is_absolute():
+            local = (base or Path.cwd()) / local
+        root = Path(os.path.abspath(local))
+    return _Package(source=source, ref=ref, root=root)
+
+
+def _identity(pkg: _Package) -> str:
+    if pkg.root is not None:
+        return "local:" + os.path.normcase(str(pkg.root))
+    return pkg.ref.get_identity() if hasattr(pkg.ref, "get_identity") else pkg.ref.repo_url
+
+
+def _child_specs(root: Path) -> list[str]:
+    from ..models.apm_package import APMPackage
+
+    manifest = root / "apm.yml"
+    if not manifest.is_file():
+        return []
+    package = APMPackage.from_apm_yml(manifest, create_config=False)
+    return [_spec_of(dep) for dep in package.get_apm_dependencies()]
+
+
+def _spec_of(dep) -> str:
+    if dep.is_local:
+        return dep.local_path or ""
+    text = dep.get_canonical_dependency_string()
+    if dep.reference:
+        text = f"{text}#{dep.reference}"
+    return text
+
+
+class _Policy:
+    """The project's policy, discovered once (cache first) and routed by its owner."""
+
+    def __init__(self, project: Path, logger) -> None:
+        from ..policy.discovery import discover_policy_with_chain, policy_disabled_by_env
+        from ..policy.outcome_routing import route_discovery_outcome
+        from ..policy.project_config import read_project_fetch_failure_default
+
+        self.policy = None
+        if policy_disabled_by_env():
+            logger.policy_disabled("APM_POLICY_DISABLE=1")
+            return
+        try:
+            fetched = discover_policy_with_chain(project)
+            self.policy = route_discovery_outcome(
+                fetched,
+                logger=logger,
+                fetch_failure_default=read_project_fetch_failure_default(project),
+                blocked_label="Profile apply blocked",
+            )
+        except Exception as exc:
+            if type(exc).__name__ == "PolicyViolationError":
+                raise ProfileError(str(exc)) from exc
+            raise
+
+    def denial(self, pkg: _Package) -> str | None:
+        from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
+
+        if self.policy is None or self.policy.enforcement == "off":
+            return None
+        allowed, reason = check_dependency_allowed(pkg.ref, self.policy.dependencies)
+        if allowed:
+            return None
+        subject = dependency_policy_subject(pkg.ref)
+        if self.policy.enforcement == "block":
+            return f"{subject}: blocked by project policy ({reason})"
+        return None
+
+
+def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
+    from ..deps.github_downloader import GitHubPackageDownloader
+
+    target = staging / f"pkg-{index}"
+    try:
+        GitHubPackageDownloader().download_package(pkg.ref, target)
+    except Exception as exc:
+        raise ProfileError(f"Cannot fetch {pkg.source}: {exc}") from exc
+    return target
+
+
+def resolve_tree(
+    sources: Iterable[str], project: Path, policy: _Policy, problems: list[str]
+) -> tuple[list[_Package], Path | None]:
+    """Every package of the selection's dependency tree, pinned and allowed.
+
+    Pins and policy are judged before any fetch; a problem stops fetching.
+    """
+    queue = [(source, None) for source in sources]
+    seen: dict[str, _Package] = {}
+    order: list[_Package] = []
+    staging: Path | None = None
+    while queue:
+        source, base = queue.pop(0)
+        pkg = _parse(source, base)
+        key = _identity(pkg)
+        if pkg.root is None:
+            unpinned = key
+            ref = pkg.ref.reference
+            earlier = seen.get(unpinned)
+            if earlier is not None:
+                if earlier.ref.reference != ref:
+                    problems.append(
+                        f"{key}: conflicting versions '{earlier.ref.reference}' and '{ref}'"
+                    )
+                continue
+            if not ref:
+                problems.append(f"{source}: not pinned; add '#<tag or commit>' to the source")
+        elif key in seen:
+            continue
+        seen[key] = pkg
+        if len(seen) > MAX_PACKAGES:
+            raise ProfileError(f"The selection has more than {MAX_PACKAGES} packages.")
+        denial = policy.denial(pkg)
+        if denial:
+            problems.append(denial)
+        order.append(pkg)
+        if problems:
+            continue
+        if pkg.root is None:
+            if staging is None:
+                staging = Path(tempfile.mkdtemp(prefix="apm-personal-"))
+            pkg.root = _fetch(pkg, staging, len(order))
+        if not pkg.root.is_dir():
+            problems.append(f"{source}: no such package folder ({pkg.root})")
+            continue
+        for child in _child_specs(pkg.root):
+            queue.append((child, pkg.root))
+    return order, staging
+
+
+# -- skills and destinations -------------------------------------------------------
+
+
+def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
+    from ..integration.skill_discovery import package_skills
+
+    try:
+        found = package_skills(pkg.root)
+    except Exception as exc:
+        problems.append(f"{pkg.source}: cannot read its skills ({exc})")
+        return []
+    for group in found.conflicts:
+        problems.append(f"{pkg.source}: conflicting skill name '{group[0].name}'")
+    chosen = found.default if found.default is not None else found.skills
+    return [(skill.name, (pkg.root / skill.subpath).resolve()) for skill in chosen]
+
+
+def _source_files(name: str, folder: Path, problems: list[str]) -> list[Path]:
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        for entry in [*dirnames, *filenames]:
+            if os.path.islink(os.path.join(dirpath, entry)):
+                problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
+        files.extend(Path(dirpath) / f for f in filenames)
+    return sorted(f for f in files if not f.is_symlink())
+
+
+def _skill_roots(project: Path, lock) -> list[tuple[str, str]]:
+    """``(target, project-relative skills root)`` of every target this install deploys."""
+    from ..integration.targets import resolve_audit_targets
+
+    roots: list[tuple[str, str]] = []
+    for profile in resolve_audit_targets(project, lockfile=lock):
+        if "skills" not in profile.primitives:
+            continue
+        path = Path(os.path.abspath(profile.skills_deploy_path(project)))
+        try:
+            rel = path.relative_to(project).as_posix()
+        except ValueError:
+            continue  # a skills root outside the checkout is never personal
+        if (profile.name, rel) not in roots:
+            roots.append((profile.name, rel))
+    if not roots:
+        raise ProfileError(
+            "The team install deploys skills to no target in this checkout; "
+            "nothing personal can be applied."
+        )
+    return roots
+
+
+def team_skill_names(project: Path, lock) -> set[str]:
+    """Skill folder names the team owns in any skills root (casefolded)."""
+    from ..integration.skill_layout import recorded_deployed_paths
+    from ..integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        if "skills" in profile.primitives:
+            roots.add(profile.skills_rel_root.rstrip("/") + "/")
+    names: set[str] = set()
+    for claim in recorded_deployed_paths(lock):
+        for root in roots:
+            if claim.startswith(root):
+                names.add(claim[len(root) :].split("/", 1)[0].casefold())
+    local = project / ".apm" / "skills"
+    if local.is_dir():
+        names.update(child.name.casefold() for child in local.iterdir())
+    return names
+
+
+def _git(project: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    from ..utils.git_env import get_git_executable
+
+    return subprocess.run(
+        (get_git_executable(), "-C", str(project), *args),
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _ignored(project: Path, paths: list[str]) -> set[str]:
+    if not paths:
+        return set()
+    result = _git(project, "check-ignore", "--stdin", "-z", stdin="\0".join(paths) + "\0")
+    if result.returncode not in (0, 1):
+        raise ProfileError(f"git check-ignore failed: {result.stderr.strip()}")
+    return {p for p in result.stdout.split("\0") if p}
+
+
+def _tracked(project: Path, rel_dir: str) -> list[str]:
+    result = _git(project, "ls-files", "-z", "--", rel_dir)
+    if result.returncode != 0:
+        raise ProfileError(f"git ls-files failed: {result.stderr.strip()}")
+    return [p for p in result.stdout.split("\0") if p]
+
+
+def _crosses_link(project: Path, rel: str) -> bool:
+    current = project
+    for part in rel.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record) -> bool:
+    """Whether *rel_dir* holds only files *profile* recorded, each unchanged."""
+    applied = record.profiles.get(profile)
+    if applied is None:
+        return False
+    folder = project / rel_dir
+    for dirpath, _dirs, filenames in os.walk(folder, followlinks=False):
+        for name in filenames:
+            path = Path(dirpath) / name
+            rel = path.relative_to(project).as_posix()
+            expected = applied.files.get(rel)
+            if expected is None or path.is_symlink() or file_digest(path) != expected:
+                return False
+    return True
+
+
+def _check_destination(
+    project: Path, rel_dir: str, plan_profile: str, record: Record, problems: list[str]
+) -> None:
+    if _crosses_link(project, rel_dir):
+        problems.append(f"{rel_dir}: the destination crosses a link; links are refused")
+        return
+    tracked = _tracked(project, rel_dir)
+    if tracked:
+        problems.append(f"{rel_dir}: holds files tracked by Git ({tracked[0]})")
+        return
+    if os.path.lexists(project / rel_dir):
+        others = sorted(
+            name
+            for name, applied in record.profiles.items()
+            if name != plan_profile
+            and rel_dir in {d for s in applied.skills.values() for d in s.dirs}
+        )
+        if others:
+            problems.append(f"{rel_dir}: already applied by profile '{others[0]}'")
+        elif not own_unchanged_copy(project, rel_dir, plan_profile, record):
+            problems.append(f"{rel_dir}: already exists and is not this profile's unchanged copy")
+
+
+def _place(
+    skills: list[tuple[str, Path, str]], roots: list[tuple[str, str]], problems: list[str]
+) -> list[PlannedSkill]:
+    from ..integration.skill_integrator import validate_skill_name
+
+    by_name: dict[str, list[tuple[str, Path, str]]] = {}
+    for name, folder, source in skills:
+        by_name.setdefault(name.casefold(), []).append((name, folder, source))
+    planned: list[PlannedSkill] = []
+    for key in sorted(by_name):
+        entries = by_name[key]
+        if len(entries) > 1:
+            sources = " and ".join(sorted({e[2] for e in entries}))
+            problems.append(
+                f"skill '{entries[0][0]}': provided by more than one package ({sources})"
+            )
+            continue
+        name, folder, source = entries[0]
+        valid, why = validate_skill_name(name)
+        if not valid:
+            problems.append(f"skill '{name}': {why}")
+            continue
+        dirs: dict[str, list[str]] = {}
+        for target, root in roots:
+            dirs.setdefault(f"{root}/{name}", []).append(target)
+        planned.append(PlannedSkill(name, source, folder, dirs))
+    return planned
+
+
+def plan_apply(checkout: Checkout, saved: SavedProfile, record: Record, logger) -> Plan:
+    """The full plan of applying *saved* here, or :class:`ProfileError` naming every problem."""
+    project = checkout.project
+    lock = team_lockfile(project)
+    roots = _skill_roots(project, lock)
+    problems: list[str] = []
+    policy = _Policy(project, logger)
+    packages, staging = resolve_tree(saved.sources, project, policy, problems)
+    plan = Plan(profile=saved.name, checkout=checkout, skills=[], notes=[], staging=staging)
+    try:
+        _fill(plan, packages, roots, lock, record, problems)
+    except BaseException:
+        plan.cleanup()
+        raise
+    if problems:
+        plan.cleanup()
+        raise ProfileError(
+            f"Refused to apply profile '{saved.name}'; nothing was written:\n"
+            + "\n".join(f"  - {p}" for p in dict.fromkeys(problems))
+        )
+    return plan
+
+
+def _fill(
+    plan: Plan,
+    packages: list[_Package],
+    roots: list[tuple[str, str]],
+    lock,
+    record: Record,
+    problems: list[str],
+) -> None:
+    project = plan.checkout.project
+    if problems:
+        return
+    found: list[tuple[str, Path, str]] = []
+    for pkg in packages:
+        found.extend((name, folder, pkg.source) for name, folder in _skills_of(pkg, problems))
+    plan.skills = _place(found, roots, problems)
+    team = team_skill_names(project, lock)
+    for skill in plan.skills:
+        if skill.name.casefold() in team:
+            problems.append(f"skill '{skill.name}': would shadow a team skill of the same name")
+    if problems:
+        return
+    paths: list[str] = []
+    for skill in plan.skills:
+        sources = _source_files(skill.name, skill.source_dir, problems)
+        for rel_dir in skill.dirs:
+            _check_destination(project, rel_dir, plan.profile, record, problems)
+            for src in sources:
+                rel = f"{rel_dir}/{src.relative_to(skill.source_dir).as_posix()}"
+                skill.files[rel] = (src, file_digest(src))
+                paths.append(rel)
+    ignored = _ignored(project, paths)
+    unignored = [rel for rel in paths if rel not in ignored]
+    for skill in plan.skills:
+        for rel_dir in skill.dirs:
+            hit = next((rel for rel in unignored if rel.startswith(rel_dir + "/")), None)
+            if hit is not None:
+                problems.append(f"{rel_dir}: not ignored by Git ({hit})")
+    previous = record.profiles.get(plan.profile)
+    if previous is not None:
+        dropped = sorted(set(previous.skills) - {s.name for s in plan.skills})
+        if dropped:
+            problems.append(
+                f"profile '{plan.profile}' is applied here with skills no longer selected "
+                f"({', '.join(dropped)}); run 'apm profile reset {plan.profile}' first"
+            )
+
+
+__all__ = ["Plan", "PlannedSkill", "own_unchanged_copy", "plan_apply", "team_lockfile"]
