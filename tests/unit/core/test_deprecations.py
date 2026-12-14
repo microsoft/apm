@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-user-facing-output-di
 
 _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 _VERSION = re.compile(r"\d+(\.\d+){1,2}")
-_ANNOUNCED_VERSION = re.compile(r"[Rr]emov(?:ed|al) in v(\d+\.\d+(?:\.\d+)?)\b")
+_ANNOUNCED_VERSION = re.compile(r"(?:[Rr]emov(?:ed|al)|stop working) in v(\d+\.\d+(?:\.\d+)?)\b")
 
 
 def test_keys_are_unique() -> None:
