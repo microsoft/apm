@@ -920,6 +920,8 @@ class TestSingleStarStaysInOneDirectory:
             ("*/*.py", "src/a.py", True),
             ("*/*.py", "src/api/b.py", False),
             ("src/*/*.py", "src/api/b.py", True),
+            ("src/**/*.py", "src/a.py", True),
+            ("src/**/*.py", "src/api/b.py", True),
             ("*.py", "src/api/b.py", True),
         ],
     )
@@ -940,7 +942,7 @@ class TestSingleStarStaysInOneDirectory:
         )
         placement = optimizer.optimize_instruction_placement([instruction])
         placed = {path.relative_to(nested_project).as_posix() for path in placement}
-        assert "src/api" not in placed
+        assert placed == {"src"}
 
 
 # ==================================================================

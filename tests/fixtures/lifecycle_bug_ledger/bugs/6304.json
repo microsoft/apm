@@ -1,0 +1,17 @@
+{
+  "issue": 6304,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile matched an applyTo pattern without ** against the whole path, so a single * crossed folders and src/*.py placed a rule in src/api/AGENTS.md.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/unit/compilation/test_compile_apply_to_single_star.py::test_compile_does_not_place_a_single_star_rule_in_a_subfolder",
+    "tests/unit/compilation/test_compile_apply_to_single_star.py::test_compile_places_rules_for_a_project_with_nested_folders",
+    "tests/unit/compilation/test_context_optimizer.py::TestSingleStarStaysInOneDirectory::test_single_star_does_not_cross_a_slash",
+    "tests/unit/compilation/test_context_optimizer.py::TestSingleStarStaysInOneDirectory::test_instruction_is_not_placed_in_a_subdirectory_it_does_not_match"
+  ]
+}
