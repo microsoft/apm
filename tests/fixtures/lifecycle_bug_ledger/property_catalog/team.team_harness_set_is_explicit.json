@@ -1,0 +1,7 @@
+{
+  "id": "team.team_harness_set_is_explicit",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "With targets: declared, the team is apm.yml `targets:`. With it absent, the team is the harnesses recorded in the committed lock plus git-tracked root folders. Either way a personal harness never enters the lock.",
+  "forward": "#5955"
+}

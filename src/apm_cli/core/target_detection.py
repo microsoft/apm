@@ -757,7 +757,7 @@ class ResolvedTargets:
     """Result of target resolution -- the single source of truth."""
 
     targets: list[str]  # sorted canonical target names
-    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <csv>'
+    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <evidence>'
     auto_create: bool  # always True after resolution (three-guard collapse)
 
 
@@ -930,6 +930,92 @@ class EffectiveTargetDecision:
                 seen.add(canonical)
                 targets.append(canonical)
         return tuple(targets)
+
+
+@dataclass(frozen=True)
+class TargetSplit:
+    """A run's target request split against the team set (#5955, team model v2).
+
+    ``mode`` is ``declared`` (apm.yml ``targets:``), ``inferred`` (no ``targets:``;
+    the team set inferred from the committed lock and tracked markers) or
+    ``legacy`` (neither: today's selection, kept as-is). ``declared`` is the
+    apm.yml set (``None`` unless declared); ``team`` is what the run deploys for
+    the team and the lockfile records; ``outside`` is what ``--target`` asked
+    for beyond the team set.
+    """
+
+    declared: tuple[str, ...] | None
+    team: tuple[str, ...]
+    outside: tuple[str, ...]
+    source: str
+    mode: Literal["declared", "inferred", "legacy"] = "legacy"
+
+
+def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    parts = value.split(",") if isinstance(value, str) else [str(part) for part in value]
+    return tuple(
+        dict.fromkeys(canonical_target_token(part.strip()) for part in parts if part.strip())
+    )
+
+
+def _split_against(team_set: tuple[str, ...], requested: tuple[str, ...]):
+    """``(team, outside)`` of *requested* against *team_set*; ``all`` asks for the set."""
+    if not requested or "all" in requested:
+        return team_set, ()
+    if "all" in team_set:
+        return requested, ()
+    inside = tuple(name for name in requested if name in team_set)
+    return inside, tuple(name for name in requested if name not in team_set)
+
+
+def split_declared_targets(
+    manifest_target: str | list[str] | None,
+    explicit_target: str | list[str] | None,
+    inferred: object | None = None,
+) -> TargetSplit:
+    """Split *explicit_target* against the team set; pure, no filesystem.
+
+    *inferred* is ``core.team_inference``'s ``InferredTeam`` (``team``, ``source``)
+    when apm.yml declares no ``targets:``; without it the run is legacy and the
+    request is kept as-is.
+    """
+    requested = _target_tokens(explicit_target)
+    flag_source = FLAG_TARGET_SOURCE if requested else None
+    if manifest_target is not None:
+        declared = _target_tokens(manifest_target)
+        team, outside = _split_against(declared, requested)
+        return TargetSplit(
+            declared, team, outside, flag_source or MANIFEST_TARGET_SOURCE, "declared"
+        )
+    if inferred is not None:
+        inferred_team = tuple(sorted(inferred.team))
+        team, outside = _split_against(inferred_team, requested)
+        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+    return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
+
+
+def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) -> dict:
+    """The deployment records the team lockfile keeps, called once at the lockfile seam.
+
+    Declared mode drops a record this run made for a harness outside the team set
+    (S4 routes those to personal receipts). A record the prior lockfile already
+    held stays: dropping it silently would orphan its files, so an existing lock's
+    per-developer records wait for the explicit migration. Records of non-harness
+    owners (MCP, LSP, legacy) always stay.
+    """
+    if split.mode != "declared" or "all" in split.declared:
+        return dict(records)
+    team = set(split.declared)
+    held = set(prior)
+    return {
+        key: record
+        for key, record in records.items()
+        if key in held
+        or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
+        or canonical_target_token(record.locator.target) in team
+    }
 
 
 def resolve_effective_target_decision(
@@ -1234,12 +1320,7 @@ def resolve_targets(
     value originated from a configured default rather than the CLI, so the
     provenance line does not misattribute a config default to ``--target``.
     """
-    from apm_cli.core.errors import (
-        AmbiguousHarnessError,
-        NoHarnessError,
-        render_ambiguous_error,
-        render_no_harness_error,
-    )
+    from apm_cli.core.errors import NoHarnessError, render_no_harness_error
 
     # Priority 1: --target flag
     if flag is not None:
@@ -1278,13 +1359,22 @@ def resolve_targets(
             auto_create=True,
         )
 
-    if len(target_set) >= 2:
-        raise AmbiguousHarnessError(render_ambiguous_error(project_root, target_set))
+    if len(target_set) == 1:
+        return ResolvedTargets(
+            targets=target_set,
+            source=f"auto-detect from {', '.join(signal_sources)}",
+            auto_create=True,
+        )
 
-    # Exactly 1 target detected
+    # Several root harnesses: deploy to each and name its evidence, never stop
+    # on ambiguity (#5955 T3). Only root markers count (SIGNAL_WHITELIST).
+    evidence = {
+        target: ", ".join(sorted(s.source for s in signals if s.target == target))
+        for target in target_set
+    }
     return ResolvedTargets(
         targets=target_set,
-        source=f"auto-detect from {', '.join(signal_sources)}",
+        source="auto-detect from " + ", ".join(f"{t} ({evidence[t]})" for t in target_set),
         auto_create=True,
     )
 

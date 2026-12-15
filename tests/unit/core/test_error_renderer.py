@@ -4,14 +4,13 @@
 #
 # Module: apm_cli.core.errors
 #   - render_no_harness_error(project_root: Path) -> str
-#   - render_ambiguous_error(project_root: Path, detected: list[str]) -> str
 #   - render_unknown_target_error(value: str, valid: list[str]) -> str
 #   - render_conflicting_schema_error() -> str
 #
 # All renderers MUST emit ASCII-only output (U+0020 .. U+007E) and
 # include three sections:
-#   (a) "what APM saw" headline (e.g. 'no harness detected', 'multiple
-#        harnesses detected', 'unknown target', 'cannot use both ...')
+#   (a) "what APM saw" headline (e.g. 'no harness detected',
+#        'unknown target', 'cannot use both ...')
 #   (b) at least three actionable commands, each line beginning with
 #        'apm ' (e.g. 'apm install --target claude', 'apm targets',
 #        'apm install --dry-run')
@@ -29,11 +28,9 @@ import re
 import pytest
 
 from apm_cli.core.errors import (
-    AmbiguousHarnessError,
     ConflictingTargetsError,
     NoHarnessError,
     UnknownTargetError,
-    render_ambiguous_error,
     render_conflicting_schema_error,
     render_no_harness_error,
     render_unknown_target_error,
@@ -56,12 +53,6 @@ def _assert_three_sections(text: str, headline_substrings: list[str]) -> None:
 def test_no_harness_error_has_three_parts(tmp_path):
     text = render_no_harness_error(tmp_path)
     _assert_three_sections(text, ["no harness detected"])
-
-
-def test_ambiguous_error_has_three_parts(tmp_path):
-    text = render_ambiguous_error(tmp_path, ["claude", "cursor"])
-    _assert_three_sections(text, ["multiple harnesses", "ambiguous"])
-    assert "claude" in text and "cursor" in text
 
 
 def test_unknown_target_error_lists_valid():
@@ -138,7 +129,6 @@ def test_all_errors_exit_code_2(tmp_path):
     """Every renderer-backed exception must carry exit_code == 2 (Click UsageError)."""
     for ctor in (
         lambda: NoHarnessError(render_no_harness_error(tmp_path)),
-        lambda: AmbiguousHarnessError(render_ambiguous_error(tmp_path, ["claude", "cursor"])),
         lambda: UnknownTargetError(render_unknown_target_error("foo", ["claude"])),
         lambda: ConflictingTargetsError(render_conflicting_schema_error()),
     ):
@@ -152,11 +142,10 @@ def test_all_errors_exit_code_2(tmp_path):
     "renderer",
     [
         lambda: render_no_harness_error(),
-        lambda: render_ambiguous_error(None, ["claude", "cursor"]),
         lambda: render_unknown_target_error("foo", ["claude", "copilot"]),
         lambda: render_conflicting_schema_error(),
     ],
-    ids=["no_harness", "ambiguous", "unknown", "conflict"],
+    ids=["no_harness", "unknown", "conflict"],
 )
 def test_error_output_ascii_only(renderer):
     """No char > U+007E may appear in any error message (Windows cp1252)."""
@@ -178,7 +167,6 @@ def test_renderers_leave_status_symbols_to_the_cli_output_owner():
 
     messages = [
         render_no_harness_error(None),
-        render_ambiguous_error(None, ["claude", "copilot"]),
         render_unknown_target_error("bogus", ["claude"]),
         render_unknown_target_error("bogus", ["claude"], command="compile"),
         render_conflicting_schema_error(),
