@@ -290,7 +290,7 @@ def test_an_untraced_step_of_a_multi_step_sample_voids_the_cell(tmp_path: Path) 
     tails = iter(["", f"{journeys._REPLAY_LINE}recorded"])
     world = SimpleNamespace(reset_traffic=lambda: None, traffic=dict)
     ctx = SimpleNamespace(
-        world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, next(tails), 0.1)
+        world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, next(tails), 0.1, 1)
     )
     journey = SimpleNamespace(steps=lambda _ctx: [(["install"], tmp_path)] * 2, oracle=None)
 
@@ -312,7 +312,7 @@ def test_binary_timed_runs_do_not_ask_for_hook_counts(tmp_path: Path) -> None:
 
 def test_an_uncounted_sample_reports_no_spawn_counts(tmp_path: Path) -> None:
     world = SimpleNamespace(reset_traffic=lambda: None, traffic=dict)
-    ctx = SimpleNamespace(world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, "", 0.1))
+    ctx = SimpleNamespace(world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, "", 0.1, 1))
     journey = SimpleNamespace(steps=lambda _ctx: [(["install"], tmp_path)], oracle=None)
 
     sample, _output = journeys._timed(ctx, journey)
