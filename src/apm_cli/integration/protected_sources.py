@@ -4,14 +4,15 @@ A local dependency (or a replacement with a local source) may live where a
 harness reads it, for example ``path: ./.claude/skills/review``. Its folder is
 then both the package source and its own deployment, so no cleanup caller
 (stale-file cleanup, receipt orphans, prune) may delete a path at or below it,
-whatever dependency key the caller passes. The set is built once per project
-root and scope from the canonical local-source resolver
+whatever dependency key the caller passes. The set is built once per command
+(an invocation memo) and scope from the canonical local-source resolver
 (:func:`~apm_cli.deps.path_anchoring.resolve_local_dep_dirs`) over the
 lockfile (its staged view and the committed run-start bytes, so an
-uninstalled dependency's source still counts) plus the manifest's local
-paths, so each source is canonicalized once; every per-path check is then
-lexical and case-folded, with no filesystem call. A false match only
-releases a claim and never deletes.
+uninstalled dependency's source still counts) plus the manifest's effective
+local sources (replacements included, before any lock records them), so each
+source is canonicalized once. Every per-path check is then lexical and
+case-folded: one set lookup per ancestor of the path, with no filesystem call.
+A false match only releases a claim and never deletes.
 """
 
 from __future__ import annotations
@@ -19,8 +20,6 @@ from __future__ import annotations
 import os
 import posixpath
 from pathlib import Path
-
-_SOURCES: dict[tuple[str, bool], tuple[frozenset[str], str]] = {}
 
 
 def _key(path: str) -> str:
@@ -37,11 +36,15 @@ def _committed_lock(path: Path):
     """The lockfile as committed on disk, before this command staged any change.
 
     A command stages its lockfile writes until it completes, so these are the
-    bytes the run started with: an uninstalled dependency is still named.
+    bytes the run started with: an uninstalled dependency is still named. With
+    nothing staged, :meth:`LockFile.read` already is this view: no second read.
     """
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_regular import read_lockfile_text
+    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
 
+    if has_staged_lockfile(path) is None:
+        return None
     try:
         text = read_lockfile_text(path)
     except FileNotFoundError:
@@ -55,9 +58,11 @@ def _declared_source_keys(anchor: Path) -> set[str]:
     Locked sources come canonical from the resolver (one realpath each); every
     declared spelling is also kept lexically, so no extra filesystem call is made.
     """
+    from apm_cli.core.scope import manifest_file
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.deps.path_anchoring import resolve_local_dep_dirs
     from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
     keys: set[str] = set()
     lock_path = get_lockfile_path(anchor)
@@ -75,11 +80,11 @@ def _declared_source_keys(anchor: Path) -> set[str]:
         except Exception:  # an unreadable lock protects nothing it cannot name
             pass
     try:
-        package = APMPackage.from_apm_yml(anchor / "apm.yml", create_config=False)
+        package = APMPackage.from_apm_yml(manifest_file(anchor), create_config=False)
         keys.update(
-            _lexical(anchor, reference.local_path)
-            for reference in package.get_all_apm_dependencies()
-            if reference.is_local and reference.local_path
+            _lexical(anchor, reference.anchored_local_path or reference.local_path)
+            for reference in project_manifest_dependencies(package)
+            if reference.is_local and (reference.anchored_local_path or reference.local_path)
         )
     except Exception:  # no or unparsable manifest: the lockfile still applies
         pass
@@ -87,8 +92,12 @@ def _declared_source_keys(anchor: Path) -> set[str]:
 
 
 def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], str]:
+    """The declared sources and the real root, once per command (none outside one)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("protected_sources")
     cache_key = (str(project_root), user_scope)
-    cached = _SOURCES.get(cache_key)
+    cached = None if memo is None else memo.get(cache_key)
     if cached is None:
         from apm_cli.core.scope import InstallScope, get_apm_dir
 
@@ -96,29 +105,80 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
         keys = _declared_source_keys(anchor)
         real_root = _key(os.path.realpath(project_root)) if keys else ""
         cached = (frozenset(keys), real_root)
-        _SOURCES[cache_key] = cached
+        if memo is not None:
+            memo[cache_key] = cached
     return cached
+
+
+def _at_or_below(candidate: str, sources: frozenset[str]) -> bool:
+    """Whether *candidate* or one of its ancestors is a source: path depth lookups."""
+    while candidate not in sources:
+        parent = posixpath.dirname(candidate)
+        if parent == candidate:
+            return False
+        candidate = parent
+    return True
+
+
+def _cowork_target(rel_path: str) -> Path | None:
+    """The physical entry a ``cowork://`` claim names, through the cowork locator."""
+    from apm_cli.integration.copilot_cowork_paths import (
+        COWORK_URI_SCHEME,
+        cowork_locator,
+        resolve_copilot_cowork_skills_dir,
+    )
+
+    if not rel_path.startswith(COWORK_URI_SCHEME):
+        return None
+    try:
+        root = resolve_copilot_cowork_skills_dir()
+        return None if root is None else cowork_locator(rel_path, root)
+    except Exception:  # an undecodable claim names no source; the cleanup gate rejects it
+        return None
 
 
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
     """Whether *rel_path* is, or lies inside, a local source the project declares."""
-    if "://" in rel_path:
-        return False
     sources, real_root = _protected(project_root, user_scope)
     if not sources:
         return False
+    if "://" in rel_path:
+        target = _cowork_target(rel_path)
+        if target is None:
+            return False
+        rel_path = target.as_posix()
     rel = rel_path.replace("\\", "/").rstrip("/")
     if Path(rel).is_absolute():
         candidates = {_key(rel)}
     else:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
-    return any(
-        candidate == source or candidate.startswith(source + "/")
-        for candidate in candidates
-        for source in sources
-    )
+    return any(_at_or_below(candidate, sources) for candidate in candidates)
 
 
-def forget_protected_sources() -> None:
-    """Drop the per-process cache (tests that rewrite one project's declarations)."""
-    _SOURCES.clear()
+def release_sources(stale_paths, project_root: Path, evidence, result) -> list[str]:
+    """The stale paths left to judge once each declared source among them is released.
+
+    A path the install keeps (``evidence.kept``) stays for the cleanup's kept gate.
+    """
+    remaining = []
+    for rel_path in stale_paths:
+        if not evidence.kept(rel_path) and protected_source(
+            project_root, rel_path, result.user_scope
+        ):
+            result.released.append(rel_path)
+        else:
+            remaining.append(rel_path)
+    return remaining
+
+
+def source_receipts(project_root: Path, result) -> list[Path]:
+    """The declared sources a cleanup released, as paths whose receipts to retire.
+
+    Their files stay; only the deployment receipts that could authorize deleting
+    them later (a prune or receipt-orphan sweep once the source is undeclared) go.
+    """
+    return [
+        _cowork_target(rel_path) or project_root / rel_path
+        for rel_path in result.released
+        if protected_source(project_root, rel_path, result.user_scope)
+    ]
