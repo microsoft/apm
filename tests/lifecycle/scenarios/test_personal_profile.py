@@ -1281,8 +1281,14 @@ def test_personal_and_team_selection_agree_on_one_manifest(lifecycle_world: Worl
     )
     pkg = _selecting_parent(personal)
     team_before = {k: v for k, v in _tree(a.project).items() if "/my-" not in k}
+    audit_before = _run(a, "audit", "--ci", ok=False)
     _run(a, "profile", "save", "mine", str(pkg))
     _run(a, "profile", "apply", "mine")
+    audit_after = _run(a, "audit", "--ci", ok=False)
+    assert (audit_after.returncode, audit_after.stdout) == (
+        audit_before.returncode,
+        audit_before.stdout,
+    )
     manifest = yaml.safe_load((b.project / "apm.yml").read_text(encoding="utf-8"))
     manifest["dependencies"]["apm"].append(str(pkg))
     (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
@@ -1303,3 +1309,25 @@ def test_a_package_without_child_selections_is_unchanged(lifecycle_world: World)
     names = [path.rsplit("/", 1)[1] for path in _deployed_skill_dirs(a.project)]
     assert sorted(set(names)) == ["my-a", "my-c1", "my-c2"]
     assert names.count("my-c1") == names.count("my-a") > 1
+
+
+def test_a_child_skills_list_naming_no_skill_refuses_like_a_team_install(
+    lifecycle_world: World,
+) -> None:
+    """A child `skills:` entry that matches nothing refuses before any write, as install does."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    child = _package(personal, "child", {"my-c1": "C1"})
+    pkg = _package(
+        personal, "pa", {"my-a": "MINE-A"}, deps=[{"path": str(child), "skills": ["my-typo"]}]
+    )
+    _run(a, "profile", "save", "mine", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine", ok=False)
+    assert refused.returncode != 0
+    assert "matches no skill" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    manifest = yaml.safe_load((b.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append(str(pkg))
+    (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    team = _run(b, "install", ok=False)
+    assert team.returncode != 0

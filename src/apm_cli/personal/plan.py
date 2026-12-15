@@ -80,6 +80,8 @@ class _Package:
     ref: Any  # DependencyReference
     root: Path | None = None
     label: str = ""  # store.display_source(source), computed once: the only text shown
+    # Every manifest edge that declared this package, with its skills:/targets:.
+    edges: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         from .store import display_source
@@ -355,17 +357,23 @@ def _seen_before(
 def _walk_tree(
     sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
 ) -> list[_Package]:
-    queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
+    queue: list[tuple[str, Path | None, Any, tuple[str, ...]]] = [
+        (source, None, None, ()) for source in sources
+    ]
     problems.extend(policy.unpinned([_parse(source, None, None) for source in sources]))
     seen: dict[str, _Package] = {}
     refs: dict[str, str | None] = {}
     order: list[_Package] = []
     while queue:
-        source, base, ref = queue.pop(0)
+        source, base, ref, chain = queue.pop(0)
         pkg = _parse(source, base, ref)
         key = _identity(pkg)
+        edge = _edge(ref, chain)
         if _seen_before(pkg, key, seen, refs, problems):
+            if key in seen:
+                seen[key].edges.append(edge)
             continue
+        pkg.edges.append(edge)
         if pkg.root is None and not pkg.ref.reference:
             problems.append(f"{pkg.label}: not pinned; add '#<tag or commit>' to the source")
         seen[key] = pkg
@@ -395,8 +403,67 @@ def _walk_tree(
                 f"{pkg.label}: a remote package declares local path dependencies {local}"
             )
             continue
-        queue.extend((_label(dep), pkg.root, dep) for dep in children)
+        queue.extend((_label(dep), pkg.root, dep, (*chain, pkg.label)) for dep in children)
     return order
+
+
+def _edge(ref: Any, chain: tuple[str, ...]):
+    """The selection one declaring manifest places on a package (a source: unrestricted)."""
+    from ..models.dependency.subsets import EdgeSelection
+
+    if ref is None:
+        return EdgeSelection(parent_chain=(), skill_subset=None, target_subset=None)
+    return EdgeSelection.from_dependency(ref, chain)
+
+
+def _selected_roots(
+    pkg: _Package,
+    skills: list[tuple[str, Path]],
+    roots: list[tuple[str, str]],
+    problems: list[str],
+) -> dict[Path, list[tuple[str, str]]]:
+    """The skills roots each skill of *pkg* deploys to under its declared selections.
+
+    The team's owners decide: :func:`merge_edge_selections` merges every
+    declaring edge's ``skills:`` and ``targets:``, and :func:`paired_name_filter`
+    names the skills each skills root receives, exactly as skill deployment does.
+    A ``skills:`` list that matches none of the package's skills refuses.
+    """
+    from ..integration.skill_integrator import SkillIntegrator
+    from ..models.dependency.subsets import (
+        merge_edge_selections,
+        paired_name_filter,
+        skill_subset_filter_tokens,
+        skill_subset_selects_all,
+    )
+
+    pairing = merge_edge_selections(pkg.edges).pairing
+    filtered = [(name, folder) for name, folder in skills if folder != pkg.root]
+    available = frozenset(folder.name for _name, folder in filtered)
+    for edge in pkg.edges:
+        tokens = skill_subset_filter_tokens(edge.skill_subset)
+        misses = SkillIntegrator._skill_filter_misses_available(
+            tokens, available, selects_all=skill_subset_selects_all(edge.skill_subset)
+        )
+        if edge.skill_subset and misses:
+            problems.append(
+                f"{pkg.label}: skills: {list(edge.skill_subset)} declared by "
+                f"{edge.declared_by()} matches no skill of the package"
+            )
+    sharing: dict[str, tuple[str, ...]] = {}
+    for target, rel in roots:
+        sharing[rel] = (*sharing.get(rel, ()), target)
+    placed: dict[Path, list[tuple[str, str]]] = {}
+    for _name, folder in skills:
+        native = folder == pkg.root  # a native skill package deploys itself, unnamed
+        chosen = []
+        for target, rel in roots:
+            names = paired_name_filter(None, pairing, sharing[rel])
+            if names is not None and (not names or (not native and folder.name not in names)):
+                continue  # this root's targets are not selected, or the skill is not named
+            chosen.append((target, rel))
+        placed[folder] = chosen
+    return placed
 
 
 # -- skills and destinations -------------------------------------------------------
@@ -721,13 +788,13 @@ def _check_file_shape(project: Path, rel: str, problems: list[str]) -> None:
 
 
 def _place(
-    skills: list[tuple[str, Path, str]], roots: list[tuple[str, str]], problems: list[str]
+    skills: list[tuple[str, Path, str, list[tuple[str, str]]]], problems: list[str]
 ) -> list[PlannedSkill]:
     from ..integration.skill_integrator import validate_skill_name
 
-    by_name: dict[str, list[tuple[str, Path, str]]] = {}
-    for name, folder, source in skills:
-        by_name.setdefault(name.casefold(), []).append((name, folder, source))
+    by_name: dict[str, list[tuple[str, Path, str, list[tuple[str, str]]]]] = {}
+    for name, folder, source, roots in skills:
+        by_name.setdefault(name.casefold(), []).append((name, folder, source, roots))
     planned: list[PlannedSkill] = []
     for key in sorted(by_name):
         entries = by_name[key]
@@ -739,7 +806,7 @@ def _place(
                 f"skill '{entries[0][0]}': provided by more than one package ({sources})"
             )
             continue
-        name, folder, source = entries[0]
+        name, folder, source, roots = entries[0]
         valid, why = validate_skill_name(name)
         if not valid:
             problems.append(f"skill '{name}': {why}")
@@ -793,11 +860,15 @@ def _fill(
     found: list[tuple[str, Path, str]] = []
     for pkg in packages:
         decision = _bin_skip(pkg, policy)
-        for name, folder in _skills_of(pkg, problems):
-            found.append((name, folder, pkg.source))
+        skills = _skills_of(pkg, problems)
+        placed = _selected_roots(pkg, skills, roots, problems)
+        for name, folder in skills:
+            if not placed[folder]:
+                continue  # its selections send it to no target of this checkout
+            found.append((name, folder, pkg.source, placed[folder]))
             # Each skill folder carries its package's executables decision.
             bin_skips[Path(os.path.normpath(folder))] = decision
-    plan.skills = _place(found, roots, problems)
+    plan.skills = _place(found, problems)
     team = team_skill_names(project, lock)
     for skill in plan.skills:
         if skill.name.casefold() in team:

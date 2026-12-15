@@ -70,9 +70,23 @@ naming every problem, when:
 Skills only: a skill's top-level `bin/` and a `.git` at the skill root are
 never deployed, and each is named in the output.
 
-A package is applied whole: every skill it installs by default goes to every
-skill target of this checkout. `apm profile apply` ignores `skills:` and
-`targets:` selections in a personal package's `apm.yml` dependencies.
+A package you name is applied whole: every skill it installs by default goes
+to every skill target of this checkout. Its own `apm.yml` dependencies keep
+their `skills:` and `targets:` selections, exactly as `apm install` honours
+them for the team: in this example the personal package deploys only
+`review` from `shared-skills`, and only to Claude.
+
+```yaml
+# apm.yml of a personal package
+dependencies:
+  apm:
+    - git: acme/shared-skills
+      ref: v1.2.0
+      skills: [review]
+      targets: [claude]
+```
+
+A `skills:` entry that matches no skill of its package refuses the apply.
 Credentials in a source URL are never stored or shown: `save` strips them,
 and `apm list` hides any a record from an earlier build still holds. Use
 `apm auth` for private hosts.
