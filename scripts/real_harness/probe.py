@@ -730,6 +730,27 @@ class Cell:
         missing = "missing: " + ", ".join(k for k, v in sig.items() if not v)
         return ("PARTIAL" if any(runtime) else "DOES NOT LOAD"), missing
 
+    def packed_plugins(self) -> dict[str, str]:
+        """The digest of each native plugin APM deployed in this world (#5752).
+
+        The bytes the harness was given, keyed by the plugin root relative to
+        the world, so a release-proof record names the artifact a load proves.
+        """
+        from scripts.real_harness.crosscheck import disk_digest
+
+        found = {}
+        for base, label in (
+            (self.project, "project"),
+            (self.home, "home"),
+            (self.worktree, "worktree"),
+        ):
+            root = base / ".agents" / "plugins"
+            for plugin in sorted(p for p in root.glob("*") if p.is_dir()) if root.is_dir() else ():
+                digest = disk_digest(plugin)
+                if digest:
+                    found[f"{label}/.agents/plugins/{plugin.name}"] = digest
+        return found
+
     def harness_version(self) -> str:
         """The version the cell's own environment runs, read after the session."""
         proc = self.run("version", [self.harness, "--version"], self.project, timeout=60)
@@ -779,6 +800,7 @@ class Cell:
             "signals": sig,
             "evidence": self.evidence,
             "steps": self.steps,
+            "packed_plugins": self.packed_plugins(),
             "hook_marker": _read(self.hook_marker),
             "mcp_marker": _read(self.mcp_marker),
         }
@@ -1015,6 +1037,7 @@ class CollisionCell(Cell):
             "signals": {},
             "evidence": self.evidence,
             "steps": self.steps,
+            "packed_plugins": self.packed_plugins(),
         }
         _json(self.root / "cell.json", result)
         return result

@@ -484,6 +484,7 @@ class StrictRun(Cell):
             "session_loaded": self.records["sessions"].get(cache, {}),
             "evidence": self.evidence,
             "steps": self.steps,
+            "packed_plugins": self.packed_plugins(),
         }
         _json(self.out / cell / "cell.json", result)
         return result
