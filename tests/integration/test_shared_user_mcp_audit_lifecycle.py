@@ -720,11 +720,14 @@ def test_a_deselected_root_target_is_never_judged_through_its_old_claim(
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
 
 
-def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_path: Path) -> None:
-    """A local bundle's server is wired to the shared Windsurf config under a
-    ``bundle:<owner>`` provenance. Plain ``apm install`` does not redeploy bundle
-    servers, so the audit's remedy could not restore a removed bundle entry: the
-    entry is not judged here (a reinstall-the-bundle remedy is a follow-up)."""
+def test_a_removed_bundle_entry_warns_with_the_bundle_reinstall_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A local bundle wired ``notes`` to the shared Windsurf config (provenance
+    ``bundle:mcppkg``) and it is removed (#6455): audit warns once, exit 0, with a
+    remedy naming the bundle to reinstall, since plain ``apm install`` does not
+    redeploy bundle servers. Reinstalling the bundle restores it and clears the warning;
+    an intact entry stays silent."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "bundle", base_env=dict(os.environ))
     runner = ApmLifecycleRunner((str(apm_binary_path),))
 
@@ -764,17 +767,36 @@ def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_pa
         "notes": "bundle:mcppkg"
     }
     shared = isolated.home / ".codeium" / "windsurf" / "mcp_config.json"
-    data = json.loads(shared.read_text(encoding="utf-8"))
-    del data["mcpServers"]["notes"]
-    shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    intact = run(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert intact.returncode == 0, intact.stdout + intact.stderr
+    assert "shared-mcp-entries" not in intact.stdout + intact.stderr
+    _drop_entry(shared, "mcpServers", "notes")
     lock_before = (consumer / "apm.lock.yaml").read_bytes()
 
-    audit = run(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast")
+    report = run(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
 
-    output = audit.stdout + audit.stderr
-    assert audit.returncode == 0, output
-    assert "shared-mcp-entries" not in output, output
+    assert report.returncode == 0, report.stdout + report.stderr
+    rows = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    assert [(c["passed"], c.get("warned"), c["details"]) for c in rows] == [
+        (
+            True,
+            True,
+            [
+                "MCP server 'notes' (windsurf): the mcppkg bundle wrote it, but it is missing "
+                f"from {shared.as_posix()}"
+            ],
+        )
+    ]
+    assert rows[0]["remediation"]["command"] == "apm install <path-to-mcppkg-bundle>"
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+    bundle = tmp_path / "out" / "mcppkg-1.0.0"
+    command = rows[0]["remediation"]["command"].replace("<path-to-mcppkg-bundle>", str(bundle))
+    restored = run(consumer, *shlex.split(command)[1:], "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "notes" in _read_servers(shared, "mcpServers")
+    clean = run(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "shared-mcp-entries" not in clean.stdout + clean.stderr
 
 
 _UNUSABLE_ROW = (

@@ -1673,6 +1673,12 @@ SHARED_MCP_CONFIG_UNUSABLE = _entry(
     "write this project's MCP entries to the shared user-wide config again",
     before="fix or remove the unreadable shared MCP config",
 )
+SHARED_MCP_BUNDLE_ENTRY_MISSING = _entry(
+    "shared-mcp-bundle-entry-missing",
+    "apm install <path-to-{bundle}-bundle>",
+    "reinstall the {bundle} bundle, which writes its MCP entries to the shared user-wide "
+    "config again",
+)
 NATIVE_MCP_ENTRY_EDITED = _entry(
     "native-mcp-entry-edited",
     "apm install",

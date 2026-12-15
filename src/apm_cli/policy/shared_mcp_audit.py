@@ -70,10 +70,9 @@ def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
 
     Candidates are the admitted declarations only; a removed, deselected or withheld
     server (even one the lock retains for consent) is not one. A local bundle's server
-    is not judged either: plain ``apm install`` does not redeploy it, so this check's
-    remedy could not restore it. A pair the env-reference owner refuses (a
-    dependency's ``!`` value, a reference the harness cannot hold) is never written,
-    so never missing.
+    is judged apart (:func:`_bundled_for`): plain ``apm install`` does not redeploy it.
+    A pair the env-reference owner refuses (a dependency's ``!`` value, a reference the
+    harness cannot hold) is never written, so never missing.
     """
     from ..integration.mcp_integrator_install import mcp_servers_for_runtime
     from ..mcp_env_reference import refused_pairs
@@ -87,11 +86,31 @@ def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
     return mcp_servers_for_runtime(admitted, runtime) - refused
 
 
+def _bundled_for(view: Any, lock: LockFile, runtime: str) -> dict[str, str]:
+    """Servers a local bundle wired for *runtime*, each with the bundle that owns it.
+
+    Only reinstalling that bundle writes them again, so a missing one is reported with
+    the bundle named (#6455). The view keeps only the bundle servers its recorded
+    approval still grants.
+    """
+    from ..integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
+    from ..integration.mcp_integrator_install import mcp_servers_for_runtime
+
+    provenance = lock.mcp_config_provenance or {}
+    bundled = [dep for dep in view.kept_dependencies() if dep.name in view.bundle_owned]
+    return {
+        name: str(provenance.get(name, "")).removeprefix(BUNDLE_MCP_OWNER_PREFIX)
+        for name in mcp_servers_for_runtime(bundled, runtime)
+        if str(provenance.get(name, "")).startswith(BUNDLE_MCP_OWNER_PREFIX)
+    }
+
+
 def _shared_entry_findings(
     project_root: Path, view: Any, lock: LockFile, targets: Sequence[str]
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """``(missing, unusable)`` as ``(runtime, detail)``: this project's servers absent
-    from, or unverifiable in, a shared user-wide config.
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(missing, unusable, bundled)``: this project's servers absent from, or
+    unverifiable in, a shared user-wide config as ``(runtime, detail)``, and the missing
+    servers a local bundle wired as ``(bundle, detail)``.
     A server counts only when the current declarations select and admit it for that
     runtime and this machine recorded this project's install writing it there. A lock
     claim alone never makes a server a candidate (it can be stale), a deliberate
@@ -107,6 +126,7 @@ def _shared_entry_findings(
     written = _written_here(project_root)
     missing: list[tuple[str, str]] = []
     unusable: list[tuple[str, str]] = []
+    bundle_missing: list[tuple[str, str]] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so a lock
     # claim discovers it alongside the profiles. A claim never re-adds an ordinary
     # runtime the current targets dropped. Only runtimes this machine recorded writing
@@ -118,6 +138,11 @@ def _shared_entry_findings(
         except ValueError:
             continue
         names = (_deployed_for(view, project_root, runtime) & set(written[runtime])) - omitted
+        bundled = {
+            name: owner
+            for name, owner in _bundled_for(view, lock, runtime).items()
+            if name in written[runtime] and name not in omitted
+        }
         try:
             config = _shared_config(client, runtime, project_root)
         except PathTraversalError:
@@ -126,11 +151,13 @@ def _shared_entry_findings(
             config, present = Path(next(iter(written[runtime].values()))), None
         else:
             present = lexists_or_unreadable(config) if config is not None else False
-        if config is None or present is False or not names:
+        if config is None or present is False or not (names or bundled):
             continue
         shown = config.as_posix()
         entries = profile_mcp_entries(client, config) if present else None
         if entries is None:
+            if not names:
+                continue
             unusable.append(
                 (
                     runtime,
@@ -139,16 +166,26 @@ def _shared_entry_findings(
                 )
             )
             continue
-        missing.extend(
-            (
-                runtime,
-                f"MCP server {name!a} ({runtime}): this project declares it, but it is "
-                f"missing from {shown}",
-            )
-            for name in sorted(names)
-            if _native_config_key(client, name, stored_config=stored.get(name)) not in entries
-        )
-    return missing, unusable
+        for name in sorted(names | set(bundled)):
+            if _native_config_key(client, name, stored_config=stored.get(name)) in entries:
+                continue
+            if name in bundled:
+                bundle_missing.append(
+                    (
+                        bundled[name],
+                        f"MCP server {name!a} ({runtime}): the {bundled[name]} bundle wrote it, "
+                        f"but it is missing from {shown}",
+                    )
+                )
+            else:
+                missing.append(
+                    (
+                        runtime,
+                        f"MCP server {name!a} ({runtime}): this project declares it, but it "
+                        f"is missing from {shown}",
+                    )
+                )
+    return missing, unusable, bundle_missing
 
 
 def _claimed_mcp_only(lock: LockFile) -> set[str]:
@@ -207,7 +244,7 @@ def check_shared_mcp_entries(
     project_root = Path(manifest.package_path or Path.cwd())
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
-    missing, unusable = _shared_entry_findings(project_root, view, lock, names)
+    missing, unusable, bundle_missing = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:
         fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names, lock)
@@ -236,6 +273,23 @@ def check_shared_mcp_entries(
                 ),
                 remediations=(fix,),
                 details=[detail for _, detail in missing],
+            )
+        )
+    for bundle in sorted({owner for owner, _ in bundle_missing}):
+        details = [detail for owner, detail in bundle_missing if owner == bundle]
+        fix = remediation.SHARED_MCP_BUNDLE_ENTRY_MISSING.bind(bundle=bundle)
+        results.append(
+            CheckResult(
+                name=CHECK_NAME,
+                passed=True,
+                warned=True,
+                advisory=True,
+                message=(
+                    f"{len(details)} MCP entr(ies) the {bundle} bundle wrote are missing from "
+                    f"a shared user-wide config -- {fix.clause()}"
+                ),
+                remediations=(fix,),
+                details=details,
             )
         )
     return tuple(results)

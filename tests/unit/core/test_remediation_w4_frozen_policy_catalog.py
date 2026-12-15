@@ -84,6 +84,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
     "test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config "
     "(runs the remedy)",
+    "shared-mcp-bundle-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
+    "test_a_removed_bundle_entry_warns_with_the_bundle_reinstall_remedy "
+    "(runs the remedy with the bundle path)",
     "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
     "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
     "pins the unusable row",
