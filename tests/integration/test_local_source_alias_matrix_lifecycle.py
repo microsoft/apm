@@ -86,6 +86,14 @@ class _World:
         return _tree(self.root / _SOURCE)
 
 
+def _assert_kept(world: _World, result: CommandResult, original: dict) -> None:
+    """The command succeeded and left the source folder byte-identical."""
+    assert result.returncode == 0, _evidence(result)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == _SKILL, _evidence(result)
+    assert world.source() == original, _evidence(result)
+    assert f"  - {_SOURCE}/" not in result.stdout.splitlines(), _evidence(result)
+
+
 def _case_insensitive(directory: Path) -> bool:
     probe = directory / "apm-case-probe"
     probe.write_bytes(b"")
@@ -203,14 +211,9 @@ def test_a_source_declared_through_an_alias_survives_switch_uninstall_and_prune(
     assert original.get("SKILL.md") == _SKILL, "the source skill must exist before the switch"
 
     world.manifest("copilot", spelling)
-    switched = world.apm("install")
-    assert world.source() == original, _evidence(switched)
-
-    removed = world.apm("uninstall", spelling)
-    assert world.source() == original, _evidence(removed)
-
-    pruned = world.apm("prune")
-    assert world.source() == original, _evidence(pruned)
+    _assert_kept(world, world.apm("install"), original)
+    _assert_kept(world, world.apm("uninstall", spelling), original)
+    _assert_kept(world, world.apm("prune"), original)
 
 
 def _parent_package(world: _World) -> str:
@@ -255,12 +258,7 @@ def test_a_source_whose_locked_parent_is_missing_survives_switch_uninstall_and_p
 
     _drop_resolved_by_parent(world)
     world.manifest("copilot", parent)
-    switched = world.apm("install")
-    assert world.source() == original, _evidence(switched)
-
+    _assert_kept(world, world.apm("install"), original)
     _drop_resolved_by_parent(world)
-    removed = world.apm("uninstall", parent)
-    assert world.source() == original, _evidence(removed)
-
-    pruned = world.apm("prune")
-    assert world.source() == original, _evidence(pruned)
+    _assert_kept(world, world.apm("uninstall", parent), original)
+    _assert_kept(world, world.apm("prune"), original)
