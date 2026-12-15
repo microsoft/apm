@@ -1294,6 +1294,9 @@ class TestResolveLinksForCompilation:
         assert "[api](../context/api.context.md)" in result
         assert f"[out]({outside})" in result
         assert [link for _, link in resolver.escaped_links] == [outside]
+        # Resolving reads nothing outside and writes nothing: no file appears, none changes.
+        assert not (project / ".apm" / "context" / "api.context.md").exists()
+        assert (tmp_path / "outside.context.md").read_text() == "outside\n"
 
 
 class TestGetReferencedContexts:
