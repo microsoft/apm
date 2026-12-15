@@ -317,6 +317,11 @@ def _hint_problems(step: dict) -> list[str]:
     return problems
 
 
+def _slot_token(value: str, before: str) -> str:
+    """*value* as printed, quoted for POSIX shlex unless the advice already quotes it."""
+    return value if before.count("'") % 2 else shlex.quote(value)
+
+
 def _hint_filled(advice: str, hint: Mapping) -> str:
     for name, value in (hint.get("values") or {}).items():
         advice = advice.replace(str(name), str(value))
@@ -1253,7 +1258,7 @@ class JourneyRun:
         values = {str(k): str(v) for k, v in (hint.get("values") or {}).items()}
         slots = "|".join(re.escape(name) for name in values)
         parts = re.split(f"({slots})", advice) if slots else [advice]
-        regex = "".join(r"[^\s']+" if part in values else re.escape(part) for part in parts)
+        regex = "".join(r"([^\s']+)" if part in values else re.escape(part) for part in parts)
         # The whole printed command: it ends at a closing quote, or at the end of the
         # line or a " (" aside, so 'apm install' is not the head of 'apm install
         # --no-frozen' and no trailing argument is dropped.
@@ -1261,7 +1266,14 @@ class JourneyRun:
         found = re.search(regex, self._printed(hint["from"]), re.M)
         if found is None:
             return None, f"step {hint['from']} does not print the advice {advice!r}"
-        return _hint_filled(found.group(0), hint), ""
+        # The line is shlex-split later: an unquoted slot value is quoted so it
+        # stays one argv token, native separators included (C:\\...\\AGENTS.md).
+        captured = iter(found.groups())
+        line = "".join(
+            _slot_token(next(captured), "".join(parts[:index])) if part in values else part
+            for index, part in enumerate(parts)
+        )
+        return _hint_filled(line, hint), ""
 
     def _remediate(self, world, actions, text: str) -> list[str]:
         found = []
