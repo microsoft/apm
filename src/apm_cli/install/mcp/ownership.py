@@ -459,7 +459,10 @@ def _pending_retirement(
     client: Any, stored_config: Any, native: object, native_hash: str | None, *, removal: bool
 ) -> bool:
     """Whether a removal judges a claim its declaration no longer targets on *client*."""
-    targets = stored_config.get("targets") if isinstance(stored_config, dict) else None
+    if not isinstance(stored_config, dict):
+        return False
+    # architecture-authority-exempt: dependency-target-subset
+    targets = stored_config.get("targets")
     return (
         removal
         and native_hash is not None

@@ -178,11 +178,17 @@ def retire_unowned_mcp_writes(
     """After a complete install, retire on the claims of the lockfile it just wrote."""
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_write_authority import lockfile_exists
+    from apm_cli.install.mcp.pending_retirement import retire_pending_mcp_rows
 
     written = LockFile.read(lock_path) if lockfile_exists(lock_path) else None
     if written is None:
         return
     claimed = {target: set(names) for target, names in written.mcp_target_servers.items()}
+    # The lock's own pending rows are judged first, on their fingerprint; this
+    # machine's records never judge those entries a second time.
+    pending = retire_pending_mcp_rows(written, lock_path, project_root, user_scope, exclude, logger)
+    for runtime, names in pending.items():
+        claimed.setdefault(runtime, set()).update(names)
     retire_unclaimed_mcp_writes(claimed, configs, project_root, user_scope, exclude, logger)
 
 

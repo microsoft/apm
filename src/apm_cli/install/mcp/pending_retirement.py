@@ -1,0 +1,164 @@
+"""A refused deselection's MCP entry, retired on the lockfile's own fingerprint (#4864).
+
+A refused deselection keeps the fingerprint of what APM last wrote to the
+deselected runtime as a pending-retirement row: a ``deployments`` row outside
+``mcp_target_servers`` (see :func:`apm_cli.core._deployment_legacy.pending_mcp_rows`).
+The committed lock alone then proves the entry on any machine, with or
+without this machine's write receipts. After a complete install,
+:func:`retire_pending_mcp_rows` removes each entry the fingerprint proves and
+drops its row; an entry that differs is kept, reported once, and its row stays
+unchanged. Proof is the fingerprint only, never a render of the current
+declaration (``compare_native_mcp_connection``'s pending-retirement branch).
+"""
+
+from __future__ import annotations
+
+import builtins
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from apm_cli.deps.lockfile import LockFile
+
+
+def retire_pending_mcp_rows(
+    written: LockFile,
+    lock_path: Path,
+    project_root: Path,
+    user_scope: bool,
+    exclude: str | None,
+    logger: Any,
+) -> dict[str, builtins.set]:
+    """Retire each pending row's entry its fingerprint proves; keep and report the rest.
+
+    Returns every pending row as read (runtime -> servers), so no other evidence
+    judges those entries again in this run.
+    """
+    pending = {runtime: set(names) for runtime, names in written._pending_mcp_retirements.items()}
+    if not any(pending.values()):
+        return {}
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
+
+    hashes = DeploymentLedgerCodec.mcp_native_hashes(written)
+    settled: dict[str, builtins.set] = {}
+    for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
+        for name in sorted(pending[runtime]):
+            content_hash = hashes.get(runtime, {}).get(name)
+            if content_hash is None:
+                continue
+            if _retire(name, runtime, content_hash, written, project_root, user_scope, logger):
+                settled.setdefault(runtime, set()).add(name)
+    if settled:
+        _drop_rows(written, lock_path, hashes, settled)
+    return pending
+
+
+def _retire(
+    name: str,
+    runtime: str,
+    content_hash: str,
+    written: LockFile,
+    project_root: Path,
+    user_scope: bool,
+    logger: Any,
+) -> bool:
+    """Remove *name*'s entry on *runtime* when its fingerprint proves it; False when kept."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+    kept: builtins.set = set()
+    try:
+        MCPIntegrator.remove_stale(
+            {name},
+            runtime,
+            None,
+            project_root=project_root,
+            user_scope=user_scope,
+            scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
+            fail_on_write_error=True,
+            stored_configs=written.mcp_configs,
+            native_hashes={runtime: {name: content_hash}},
+            kept=kept,
+        )
+    except RequiredIntegrationError:
+        _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
+        return False
+    if name in kept:
+        return False
+    logger.record_mcp_removed({name})
+    return True
+
+
+def _warn_kept(
+    name: str,
+    runtime: str,
+    content_hash: str,
+    project_root: Path,
+    user_scope: bool,
+    logger: Any,
+) -> None:
+    from apm_cli.core import remediation
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+    reason = (
+        f"{runtime}'s config can hold values APM resolved at install, so APM "
+        "cannot confirm the entry is the one it wrote"
+        if is_masked_fingerprint(content_hash)
+        else f"the entry is not the one APM last wrote for {runtime}"
+    )
+    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+    if user_scope:
+        fix = fix.with_command("apm install -g")
+    logger.warning(
+        kept_note(
+            f"MCP server '{name}' in {_display(runtime, project_root, user_scope)}",
+            f"APM no longer deploys it there and {reason}",
+            fix.sentence(),
+        )
+    )
+
+
+def _display(runtime: str, project_root: Path, user_scope: bool) -> str:
+    """The runtime's config file, relative to the project when inside it."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.utils.paths import portable_relpath
+
+    try:
+        client = ClientFactory.create_client(
+            runtime, project_root=project_root, user_scope=user_scope
+        )
+        path = client.peek_config_path()
+    except (ValueError, OSError):
+        path = None
+    if not path:
+        return f"the {runtime} MCP config"
+    return portable_relpath(Path(path).absolute(), project_root)
+
+
+def _drop_rows(
+    written: LockFile,
+    lock_path: Path,
+    hashes: dict[str, dict[str, str]],
+    settled: dict[str, builtins.set],
+) -> None:
+    """Rewrite the lock without the settled rows, through the one MCP lock writer."""
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+    remaining = {
+        runtime: {
+            name: value for name, value in names.items() if name not in settled.get(runtime, ())
+        }
+        for runtime, names in hashes.items()
+    }
+    MCPIntegrator.update_lockfile(
+        set(written.mcp_servers),
+        lock_path,
+        mcp_target_servers={
+            runtime: set(names) for runtime, names in written.mcp_target_servers.items()
+        },
+        native_hashes=remaining,
+        fail_on_write_error=True,
+    )
