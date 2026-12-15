@@ -222,8 +222,10 @@ def _finite(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def parse_budget(data: dict, source: str = "budget") -> dict:
+def parse_budget(data: object, source: str = "budget") -> dict:
     """A decoded T file; a T that is not a finite number >= 0 (NaN, inf, a bool) is refused."""
+    if not isinstance(data, dict):
+        raise BudgetError(f"{source}: a T file must be a JSON object, not {type(data).__name__}")
     gated = data.get("gated", {})
     reported = data.get("reported", [])
     if not isinstance(gated, dict) or not isinstance(reported, list):

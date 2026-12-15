@@ -187,6 +187,16 @@ def pending(files: list[Path], published: Path) -> list[Path]:
     return todo
 
 
+def published_by(json_path: Path, run_id: str) -> bool:
+    """Whether the validated asset at *json_path* was built by workflow run *run_id*.
+
+    A retried upload job of the same run finds its own files already attached;
+    the run id inside them proves they are this run's, not another run's.
+    """
+    document = json.loads(json_path.read_text(encoding="utf-8"))
+    return str(document.get("run_id")) == str(run_id) and str(run_id).isdigit()
+
+
 # -- the one rerun: refuse before benchmarking, carry settled populations -----------
 
 
@@ -358,6 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--attempt1", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--prior", required=True)
+    o = sub.add_parser("published-by", help="exit 0 when the asset JSON was built by --run-id")
+    o.add_argument("--run-id", required=True)
+    o.add_argument("json_path")
     u = sub.add_parser("pending", help="the validated files a (re-run) upload still sends")
     u.add_argument("--published", required=True, help="dir with this release's copies")
     u.add_argument("files", nargs="+")
@@ -390,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "carry":
             attempt1 = json.loads(Path(args.attempt1).read_text(encoding="utf-8"))
             print(carry(attempt1, args.population, Path(args.out), Path(args.prior)))
+        elif args.command == "published-by":
+            return 0 if published_by(Path(args.json_path), args.run_id) else 1
         elif args.command == "pending":
             for path in pending([Path(f) for f in args.files], Path(args.published)):
                 print(path)

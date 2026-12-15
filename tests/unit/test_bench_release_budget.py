@@ -439,3 +439,9 @@ def test_a_non_finite_measurement_is_void_on_either_attempt(p50) -> None:
 
     assert [c["verdict"] for c in first["cells"]] == ["VOID"]
     assert [c["verdict"] for c in rerun["cells"]] == ["VOID"]
+
+
+@pytest.mark.parametrize("data", [[], None, "pypi"], ids=["list", "null", "string"])
+def test_a_t_file_that_is_not_an_object_is_refused(data) -> None:
+    with pytest.raises(release_engagement.BudgetError, match="JSON object"):
+        release_engagement.parse_budget(data)

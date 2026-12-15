@@ -138,10 +138,11 @@ def test_the_rerun_keeps_attempt1s_baseline_when_a_newer_patch_shipped(tmp_path:
 
 
 def _upload(
-    tmp_path: Path, caller_file: str, job: str
+    tmp_path: Path, caller_file: str, job: str, run_id: str = "77"
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """The upload step and its env; the asset is built by run 77, this step runs in *run_id*."""
     step = workflow_job(load_workflow(WORKFLOWS / caller_file), job)["steps"][2]["run"]
-    env = _workspace(tmp_path, TAG="v0.42.0", ATTEMPT="1")
+    env = _workspace(tmp_path, TAG="v0.42.0", ATTEMPT="1", GITHUB_RUN_ID=run_id)
     results = tmp_path / "results" / "perf-budget-result-linux-pypi"
     results.mkdir(parents=True)
     meta = {"instrument": {"verdict": "VALID"}, "release": {}, "budget": {"cells": []}}
@@ -192,10 +193,10 @@ _SCORECARDS = {
 
 @pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
 def test_a_run_that_published_nothing_writes_no_scorecard_row(caller_file, tmp_path) -> None:
-    # Interleaving: another run for this tag already attached the same two files, so
-    # this run's upload succeeds without publishing anything of its own.
+    # Interleaving: another run (77) for this tag already attached the same two files,
+    # so this run's (78) upload succeeds without publishing anything of its own.
     upload_job = _UPLOADERS[caller_file]
-    env, step = _upload(tmp_path, caller_file, upload_job)
+    env, step = _upload(tmp_path, caller_file, upload_job, run_id="78")
     for name in ("perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"):
         (tmp_path / "published" / name).write_bytes((tmp_path / "asset" / name).read_bytes())
     workflow = load_workflow(WORKFLOWS / caller_file)
@@ -221,3 +222,18 @@ def test_a_run_that_uploads_reports_published(caller_file, tmp_path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "published=true" in (tmp_path / "output").read_text(encoding="utf-8").split()
     assert job["outputs"]["published"] == "${{ steps.upload.outputs.published }}"
+
+
+@pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
+def test_a_retried_upload_of_this_runs_files_keeps_the_scorecard_row(caller_file, tmp_path) -> None:
+    # Both files reached the release, then the job failed before recording the output;
+    # its retry in the same run (77) finds them identical and restores published=true.
+    env, step = _upload(tmp_path, caller_file, _UPLOADERS[caller_file], run_id="77")
+    for name in ("perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"):
+        (tmp_path / "published" / name).write_bytes((tmp_path / "asset" / name).read_bytes())
+
+    result = _run(step, tmp_path, env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "published=true" in (tmp_path / "output").read_text(encoding="utf-8").split()
+    assert "release upload" not in (tmp_path / "gh.log").read_text(encoding="utf-8")
