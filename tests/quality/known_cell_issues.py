@@ -170,10 +170,22 @@ def _known_cells() -> dict[str, str]:
     cells.update({f"rule:{key}": tracking for key, (tracking, _) in RULE_CELL_KNOWN.items()})
     cells.update(static_cells())
     cells.update(forward_law_cells())
+    cells.update(output_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
     cells.update(harness_cells(load_ratchet()))
     return dict(sorted(cells.items()))
+
+
+def output_cells() -> dict[str, str]:
+    """``{output:<id>: "#<issue>"}`` for every strict known output cell (``KNOWN_OUTPUT_CELLS``)."""
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
+
+    ids = [cell.id for cell in KNOWN_OUTPUT_CELLS]
+    duplicates = sorted({cell_id for cell_id in ids if ids.count(cell_id) > 1})
+    if duplicates:
+        raise ValueError(f"known output cells repeat an id: {duplicates}")
+    return {f"output:{cell.id}": cell.issue for cell in KNOWN_OUTPUT_CELLS}
 
 
 def forward_law_cells() -> dict[str, str]:
