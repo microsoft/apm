@@ -6,21 +6,20 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
-from apm_cli.integration.protected_sources import forget_protected_sources, protected_source
+from apm_cli.integration.cleanup import remove_stale_deployed_files
+from apm_cli.integration.protected_sources import protected_source
+from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.models.dependency import DependencyReference
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.diagnostics import DiagnosticCollector
+from tests.utils.deployment_evidence import receipted_evidence
 
 pytestmark = [
     pytest.mark.unit,
     pytest.mark.promise("P-LAW-ownership.preserve_unowned", "P-OWN-file-level-deploy-sync-cleanup"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache():
-    forget_protected_sources()
-    yield
-    forget_protected_sources()
 
 
 def _project(tmp_path: Path, *paths: str) -> Path:
@@ -114,3 +113,61 @@ def test_an_external_user_root_absolute_stale_path(
         encoding="utf-8",
     )
     assert protected_source(home, (external / "SKILL.md").as_posix(), True)
+
+
+def test_a_replacement_the_manifest_introduces_before_any_lock(tmp_path: Path) -> None:
+    """A local replacement declared in this run (no lock row yet) is a source already."""
+    root = _project(tmp_path)
+    (root / "apm.yml").write_text(
+        '$schema: "https://microsoft.github.io/apm/specs/schemas/'
+        'manifest-source-replacements-v1.schema.json"\n'
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/review#v1.0.0\n"
+        "replace:\n  - for: {git: https://github.com/acme/review.git}\n"
+        "    with: {path: ./.claude/skills/review}\n",
+        encoding="utf-8",
+    )
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_each_invocation_reads_the_current_declarations(tmp_path: Path) -> None:
+    """The set lives for one command: the next one sees an added declaration."""
+    root = _project(tmp_path)
+    with invocation_scope():
+        assert not protected_source(root, ".claude/skills/review/SKILL.md")
+    clear_apm_yml_cache()  # each CLI command parses apm.yml afresh
+    (root / "apm.yml").write_text(
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./.claude/skills/review\n",
+        encoding="utf-8",
+    )
+    with invocation_scope():
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+@pytest.mark.parametrize("member", [None, "SKILL.md"], ids=["empty-source", "receipted-member"])
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "control"])
+def test_a_stale_parent_skill_directory_keeps_a_nested_declared_source(
+    tmp_path: Path, member: str | None, declared: bool
+) -> None:
+    """A stale parent skill-directory claim never removes a declared source inside it."""
+    nested = "./.claude/skills/bundle/inner"
+    root = _project(tmp_path, *([nested] if declared else []))
+    parent = root / ".claude" / "skills" / "bundle"
+    (parent / "inner").mkdir(parents=True)
+    (parent / "SKILL.md").write_text("bundle\n", encoding="utf-8")
+    members = [".claude/skills/bundle/SKILL.md"]
+    if member:
+        (parent / "inner" / member).write_text("inner\n", encoding="utf-8")
+        members.append(f".claude/skills/bundle/inner/{member}")
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/bundle/", *members],
+        root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(root),
+        recorded_hashes={rel: compute_file_hash(root / rel) for rel in members},
+    )
+
+    assert (parent / "inner").is_dir() is declared, result
+    assert not (parent / "SKILL.md").exists(), result

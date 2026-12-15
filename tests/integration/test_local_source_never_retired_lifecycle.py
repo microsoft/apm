@@ -228,12 +228,8 @@ _REPLACE_SCHEMA = (
 )
 
 
-def test_a_replaced_remote_with_a_harness_local_source_keeps_it(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """T1: a remote dep replaced by path ./.claude/skills/review keeps its remote lock key;
-    claude -> copilot must still keep the replacement's source."""
-    world = _World(tmp_path, apm_binary_path)
+def _upstream_env(world: _World) -> dict[str, str]:
+    """A local git remote standing in for acme/review, holding skills/review."""
     repositories = LocalGitRepositoryFactory(
         world.isolated.repository_root, env=world.isolated.subprocess_env()
     )
@@ -245,30 +241,87 @@ def test_a_replaced_remote_with_a_harness_local_source_keeps_it(
     )
     upstream = repositories.create("review", source_tree=upstream_source)
     repositories.tag(upstream, "v1.0.0", repositories.commit(upstream, message="v1"))
-    env = repositories.url_rewrite_subprocess_env_many([(upstream, _UPSTREAM)])
+    return repositories.url_rewrite_subprocess_env_many([(upstream, _UPSTREAM)])
 
-    def manifest(target: str) -> None:
-        dump_yaml(
-            {
-                "$schema": _REPLACE_SCHEMA,
-                "name": "consumer",
-                "version": "1.0.0",
-                "targets": [target],
-                "dependencies": {"apm": ["acme/review#v1.0.0"]},
-                "replace": [{"for": {"git": _UPSTREAM}, "with": {"path": f"./{_SOURCE}"}}],
-            },
-            world.root / "apm.yml",
-        )
 
-    manifest("claude")
+def _replace_manifest(world: _World, target: str, *, replaced: bool) -> None:
+    manifest = {
+        "$schema": _REPLACE_SCHEMA,
+        "name": "consumer",
+        "version": "1.0.0",
+        "targets": [target],
+        "dependencies": {"apm": ["acme/review#v1.0.0"]},
+    }
+    if replaced:
+        manifest["replace"] = [{"for": {"git": _UPSTREAM}, "with": {"path": f"./{_SOURCE}"}}]
+    dump_yaml(manifest, world.root / "apm.yml")
+
+
+def test_a_replaced_remote_with_a_harness_local_source_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T1: a remote dep replaced by path ./.claude/skills/review keeps its remote lock key;
+    claude -> copilot must still keep the replacement's source."""
+    world = _World(tmp_path, apm_binary_path)
+    env = _upstream_env(world)
+
+    _replace_manifest(world, "claude", replaced=True)
     world.apm("install", env=env)
     original = world.source()
-    manifest("copilot")
+    _replace_manifest(world, "copilot", replaced=True)
     switched = world.apm("install", env=env)
 
     assert switched.returncode == 0, _evidence(switched)
     assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
     assert world.source() == original, _evidence(switched)
+
+
+def test_a_replacement_introduced_with_the_switch_keeps_its_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """acme/review deploys to .claude/skills/review; the user then replaces it with that
+    folder and switches claude -> copilot in one edit. The old lock has no replacement."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/unused")
+    env = _upstream_env(world)
+    _replace_manifest(world, "claude", replaced=False)
+    world.apm("install", env=env)
+    original = _tree(world.root / _SOURCE)
+    assert original, "the upstream skill must be deployed before the switch"
+
+    _replace_manifest(world, "copilot", replaced=True)
+    switched = world.apm("install", env=env)
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert _tree(world.root / _SOURCE) == original, _evidence(switched)
+
+
+def test_a_source_nested_in_a_stale_skill_directory_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """packages/review ships review/inner; the user declares the deployed inner folder as
+    a local source and switches claude -> copilot: the stale parent claim keeps it."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    (world.root / "packages/review/inner").mkdir()
+    (world.root / "packages/review/inner/SKILL.md").write_bytes(
+        b"---\nname: inner\ndescription: Inner\n---\nInner\n"
+    )
+    world.manifest("claude")
+    world.apm("install")
+    inner = world.root / _SOURCE / "inner"
+    original = _tree(inner)
+    assert original, "the nested skill must be deployed before the switch"
+
+    (world.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+        f"dependencies:\n  apm:\n    - path: ./packages/review\n    - path: ./{_SOURCE}/inner\n",
+        encoding="ascii",
+    )
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (inner / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(switched)
+    assert _tree(inner) == original, _evidence(switched)
 
 
 def test_a_source_that_was_an_earlier_deployment_survives_receipt_orphan_cleanup(
