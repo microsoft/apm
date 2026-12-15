@@ -28,6 +28,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
+    from pathlib import Path
+
     from .discovery import PolicyFetchResult
 
 _LOCK = threading.RLock()
@@ -37,6 +39,33 @@ _active_source: str | None = None
 def is_explicit_policy_source(source: str | None) -> bool:
     """An audit override names a required policy unless it requests discovery."""
     return bool(source) and source != "org"
+
+
+def audit_policy_is_required(source: str | None, project_root: Path) -> bool:
+    """Whether audit ``--policy`` *source* must resolve a policy or fail closed.
+
+    A named source always must. ``org`` must too when it replaces an
+    ``APM_POLICY_SOURCE`` selection that applies at *project_root*: the
+    operator selected a policy, so an ``org`` that resolves none never silently
+    drops enforcement. User scope ignores the selection, so it never applies there.
+    """
+    if is_explicit_policy_source(source):
+        return True
+    from .discovery import _selected_project_source
+
+    return source == "org" and _selected_project_source(project_root) is not None
+
+
+def replaced_selection_reason(fetch_result: PolicyFetchResult) -> str:
+    """Why ``--policy org``, replacing the selection, resolved no policy."""
+    from .outcome_routing import outcome_cause
+    from .selected_source import selected_policy_source, selected_source_label
+
+    cause = outcome_cause(
+        fetch_result.outcome, fetch_result.source, fetch_result.error or fetch_result.fetch_error
+    )
+    label = selected_source_label(selected_policy_source() or "")
+    return f"--policy org replaced {label} and resolved no org policy ({cause})"
 
 
 def normalize_explicit_policy_source(source: str | None) -> str | None:

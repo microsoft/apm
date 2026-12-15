@@ -81,6 +81,10 @@ _RULES: dict[str, tuple[Callable[[ApmPolicy], Any], Any]] = {
         lambda p: p.manifest.require_explicit_includes,
         False,
     ),
+    "manifest.require_explicit_targets": (
+        lambda p: p.manifest.require_explicit_targets,
+        False,
+    ),
     "unmanaged_files.action": (lambda p: p.unmanaged_files.action, None),
     "registry_source.require": (lambda p: p.registry_source.require, ()),
     "registry_source.allow_non_registry": (lambda p: p.registry_source.allow_non_registry, True),

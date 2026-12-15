@@ -397,15 +397,12 @@ def _global_compile_targets(source_root: Path) -> tuple[list[TargetProfile], lis
     manifest fails closed instead of widening to every harness, and singular
     ``target: all`` expands to every target like ``apm install -g`` does.
     """
+    from ...compilation.user_root_context import declared_compile_targets
     from ...core.target_catalog import normalize_target_name
     from ...integration.targets import KNOWN_TARGETS
-    from ...models.manifest_targets import read_manifest_target_declaration
 
-    declaration = read_manifest_target_declaration(manifest_file(source_root))
-    if declaration is None or declaration.spelling is None:
-        return list(KNOWN_TARGETS.values()), None
-    declared = declaration.restriction(strict=True)
-    if not declared:
+    declared = declared_compile_targets(source_root)
+    if declared is None:
         return list(KNOWN_TARGETS.values()), None
     canonical = dict.fromkeys(normalize_target_name(name) for name in declared)
     profiles = (KNOWN_TARGETS.get(name) for name in canonical)

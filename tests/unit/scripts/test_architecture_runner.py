@@ -603,6 +603,8 @@ contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-mutating-command-owner
+contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
 contracts-tooling-apply-to-placement
@@ -632,6 +634,7 @@ contracts-tooling-lockfile-timestamp
 contracts-tooling-lockfile-timestamp-constructor
 contracts-tooling-lockfile-timestamp-fallback
 contracts-tooling-lockfile-write-authority
+contracts-tooling-marketplace-policy-source
 contracts-tooling-native-lifecycle-evidence
 contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
@@ -639,6 +642,7 @@ contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
+contracts-tooling-remediation-part-importers
 contracts-tooling-required-graph-routing
 contracts-tooling-source-replacements
 contracts-tooling-strip-charset
@@ -767,6 +771,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
 install-deployment-local-bundle-hook-retirement
@@ -877,6 +882,7 @@ registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer
 registry_delegation.output_diagnostics
+registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals

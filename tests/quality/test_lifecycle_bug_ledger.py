@@ -41,9 +41,9 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-# ``team.`` (QL ruling on #6601, Refs #5955): each such law must be bounded by a
+# team.*: QL ruling on #6601 (#5955); each such law must be bounded by a
 # live strict known-failure cell (see the bounded-family test below).
-_FORWARD_FAMILIES = ("list.", "team.")
+_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.", "team.")
 _BOUNDED_FORWARD_FAMILIES = ("team.",)
 
 

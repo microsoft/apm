@@ -21,16 +21,15 @@ These three rules apply to every surface below:
   windows still apply.
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
-  and changes harness vendors make on their side. Planned: a check that
-  experimental commands and flags stay behind the opt-in
-  ([#6302](https://github.com/microsoft/apm/issues/6302)).
+  and changes harness vendors make on their side. Experimental targets,
+  configuration keys and options marked `[experimental]` stay behind their
+  opt-in; checked by
+  [`test_experimental_gates_lifecycle.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_experimental_gates_lifecycle.py).
 
 Earlier deprecations keep their [announced removal targets](../#deprecations),
-subject to their release conditions. [Context files](../primitive-types/#migrate-context-files)
-still work. Their [removal](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
-is postponed until a migration preserves relative links, and is not scheduled.
-Removal also requires a decision on reclassifying context files, a reviewed
-scope that supersedes the original and [migration notes](https://github.com/microsoft/apm/issues/6272).
+subject to their release conditions. [Context files](../primitive-types/#reference-files)
+are no longer deprecated: they are reference files linked from instructions, and
+no removal is planned ([#6035](https://github.com/microsoft/apm/issues/6035)).
 
 Current and planned checks:
 

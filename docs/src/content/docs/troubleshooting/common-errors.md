@@ -236,7 +236,7 @@ Fix: run the `apm marketplace add` command the message prints to restore the loc
 github.com/acme/tool and gitlab.example.com/acme/tool are different packages that would both install to apm_modules/acme/tool. Remove one of them, or set 'alias:' on one so it installs to its own directory.
 ```
 
-Cause: the same `owner/repo` is declared from two hosts (or two dependencies share an `alias:`). A transitive declaration is labelled `(required by <pkg>)`. APM stops before downloading either.
+Cause: the same `owner/repo` is declared from two hosts, two dependencies share an `alias:`, or two local paths end in the same directory name (`./a/review`, `./b/review`). A transitive declaration is labelled `(required by <pkg>)`. APM stops before downloading either.
 
 Fix: remove one declaration, or set `alias:` on one.
 
