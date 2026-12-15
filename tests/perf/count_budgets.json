@@ -267,10 +267,10 @@
         "pr": "#5345"
       },
       "fs.lstat_calls": {
-        "budget": 132,
-        "measured": 125,
-        "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 125, Lifecycle Full Suite run 45409372587 observed 109; the job-environment spread is not yet isolated (tracked under #5339)",
-        "pr": "#5345"
+        "budget": 181,
+        "measured": 172,
+        "reason": "125 -> 172: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.open_reads": {
         "budget": 42,
@@ -279,10 +279,10 @@
         "pr": "#6238"
       },
       "fs.realpath_calls": {
-        "budget": 33,
-        "measured": 31,
-        "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 31, Lifecycle Full Suite run 45409372587 observed 28; the job-environment spread is not yet isolated (tracked under #5339)",
-        "pr": "#5345"
+        "budget": 38,
+        "measured": 36,
+        "reason": "31 -> 36: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 6,
@@ -1263,10 +1263,10 @@
         "pr": "#5916"
       },
       "fs.realpath_calls": {
-        "budget": 109,
-        "measured": 103,
-        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
-        "pr": "#5916"
+        "budget": 116,
+        "measured": 110,
+        "reason": "103 -> 110: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 213,
@@ -1307,10 +1307,10 @@
         "pr": "#6346"
       },
       "fs.lstat_calls": {
-        "budget": 2653,
-        "measured": 2526,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 2795,
+        "measured": 2661,
+        "reason": "2526 -> 2661: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.open_reads": {
         "budget": 1195,
@@ -1319,10 +1319,10 @@
         "pr": "#6263"
       },
       "fs.realpath_calls": {
-        "budget": 228,
-        "measured": 217,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 247,
+        "measured": 235,
+        "reason": "217 -> 235: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 775,
@@ -1381,10 +1381,10 @@
         "pr": "#6263"
       },
       "fs.realpath_calls": {
-        "budget": 263,
-        "measured": 250,
-        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 282,
+        "measured": 268,
+        "reason": "250 -> 268: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke Shard 4 run 49511403632 at the merge with main b98c9909",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 791,
