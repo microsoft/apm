@@ -510,8 +510,8 @@
     {
       "id": "pre-install-deferral",
       "decision": "When the pre-install lifecycle script fires: apm update after consent, apm install after the resolver's root declaration checks when every root catalog can be read before the script (#6425, #6448)",
-      "owner": "core/lifecycle_scripts.py (DeferredPreInstall, install_defers_pre_install, release_pre_install_after_root_checks, LifecycleScriptRunner.fire_pre_install) bound by install/service.py and commands/update.py, released by deps/root_declarations.py (root_declarations_refused)",
-      "selectors": ["src/apm_cli/deps/root_declarations.py"],
+      "owner": "core/lifecycle_scripts.py (DeferredPreInstall, install_defers_pre_install, release_pre_install_after_root_checks, LifecycleScriptRunner.fire_pre_install) bound by install/service.py and commands/update.py, released by deps/root_declarations.py (root_declarations_refused); install/root_primitives.py re-checks the source root's .apm/ after a held pre-install fires",
+      "selectors": ["src/apm_cli/deps/root_declarations.py", "src/apm_cli/install/root_primitives.py"],
       "guards": ["install-deployment-pre-install-deferral"]
     },
     {
