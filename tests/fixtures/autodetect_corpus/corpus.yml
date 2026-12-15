@@ -12,7 +12,8 @@
 # ``unreadable`` lists home directories made unreadable (mode 000) after writing.
 # expected.targets are QL's expectation for project-scope ``apm install``, aligned
 # to the #5955 record; ``error`` names the refusal and ``names`` the words its
-# message must carry. ``a_decides: true`` marks rows the record still rules on.
+# message must carry. ``pending_record: true`` marks rows whose cells wait for the
+# posted #5955 record; until then no cell may count them as a pass.
 
 schema: 1
 classes:
@@ -21,7 +22,7 @@ classes:
     modelled_on: {repo: microsoft/playwright, sha: 126d29c8ea93cd0771269d326f54238ba9858e87, markers: [.claude/, .github/ISSUE_TEMPLATE/, .github/copilot-instructions.md, .github/workflows/, AGENTS.md]}
     project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md]
     home: [.claude/, .copilot/]
-    expected: {tier: T3, targets: [claude, copilot]}
+    expected: {pending_record: true, tier: T3, targets: [claude, copilot]}
     note: "#5955 record: 2+ root markers select their union (today: AmbiguousHarnessError)"
 
   - id: C02
@@ -35,7 +36,7 @@ classes:
     modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
     project: [.github/workflows/ci.yml, README.md]
     home: []
-    expected: {tier: T5, targets: [], a_decides: true}
+    expected: {tier: T5, targets: []}
     note: false-positive control; workflows are not a Copilot marker
 
   - id: C04
@@ -43,14 +44,14 @@ classes:
     modelled_on: {repo: Andersbakken/rtags, sha: dcb39935a7a5d83caa5940d9584f8a16d0fe434f, markers: [.github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md]}
     project: [AGENTS.md]
     home: [.claude/, .agents/]
-    expected: {tier: T5, targets: [], error: NoHarnessError, names: [AGENTS.md, --target]}
+    expected: {pending_record: true, tier: T5, targets: [], error: NoHarnessError, names: [AGENTS.md, --target]}
     note: "weak signal (#5955 record): AGENTS.md alone never selects a harness"
 
   - id: C05
     name: .mcp.json-only
     project: [.mcp.json]
     home: [.claude/]
-    expected: {tier: T5, targets: [], error: NoHarnessError, names: [.mcp.json, --target]}
+    expected: {pending_record: true, tier: T5, targets: [], error: NoHarnessError, names: [.mcp.json, --target]}
     note: "weak signal (#5955 record): a root .mcp.json alone never selects a harness"
 
   - id: C06
@@ -92,7 +93,7 @@ classes:
     name: monorepo
     project: [AGENTS.md, packages/a/.claude/settings.json, packages/b/.cursor/rules/style.mdc]
     home: [.claude/]
-    expected: {tier: T5, targets: [], error: NoHarnessError, names: [--target]}
+    expected: {pending_record: true, tier: T5, targets: [], error: NoHarnessError, names: [--target]}
     note: "#5955 record: project markers are read at the project root only; nested markers select nothing"
 
   - id: C12
@@ -111,7 +112,7 @@ classes:
     modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
     project: [README.md]
     home: [.claude/, .copilot/, .agents/]
-    expected: {tier: T4, targets: [claude, copilot, agent-skills], a_decides: true}
+    expected: {pending_record: true, tier: T4, targets: [claude, copilot, agent-skills]}
     note: "#5955 gaps 1-2"
 
   - id: C14
@@ -120,7 +121,7 @@ classes:
     project: [README.md]
     home: []
     env: {CI: "true"}
-    expected: {tier: T5, targets: [], writes: false, a_decides: true}
+    expected: {pending_record: true, tier: T5, targets: [], writes: false}
     note: "unattended CI writes nothing; the remedy names --target and targets:"
 
   - id: C15
@@ -129,7 +130,7 @@ classes:
     project: [README.md]
     home: [.copilot/]
     env: {CI: "true"}
-    expected: {tier: T5, targets: [], writes: false, a_decides: true}
+    expected: {pending_record: true, tier: T5, targets: [], writes: false}
     note: a hosted runner image's harnesses are not the project's
 
   - id: C16
@@ -156,7 +157,7 @@ classes:
           owners: [.]
           active_owner: .
           content_hash: null
-    expected: {tier: T3, targets: [claude, copilot]}
+    expected: {pending_record: true, tier: T3, targets: [claude, copilot]}
     note: "#5955 record: markers win; the lock is read only with no markers (today: AmbiguousHarnessError)"
 
   - id: C17
@@ -177,7 +178,7 @@ classes:
     content:
       .kiro/settings.json: "{not json"
     unreadable: [.pi/agent/]
-    expected: {tier: T3, targets: [claude, copilot]}
+    expected: {pending_record: true, tier: T3, targets: [claude, copilot]}
     note: "#5955 gap 5 + record union: one broken home harness never rolls back the others"
 
   - id: C19
@@ -194,5 +195,5 @@ classes:
     modelled_on: {repo: graphif/project-graph, sha: f42560719c192e3aad6a50033da7743826350e62, markers: [.agents/skills/, .github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md]}
     project: [.agents/skills/review/SKILL.md]
     home: [.agents/]
-    expected: {tier: T5, targets: [], error: NoHarnessError, names: [.agents/skills/, --target]}
+    expected: {pending_record: true, tier: T5, targets: [], error: NoHarnessError, names: [.agents/skills/, --target]}
     note: "weak signal (#5955 record): agent-skills stays explicit-only"

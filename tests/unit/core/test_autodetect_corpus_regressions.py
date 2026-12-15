@@ -15,7 +15,7 @@ import yaml
 
 from apm_cli.core.errors import NoHarnessError
 from apm_cli.core.target_detection import resolve_targets
-from tests.lifecycle.scenarios._autodetect_corpus import load_corpus, materialize
+from tests.lifecycle.scenarios._autodetect_corpus import CORPUS, load_corpus, materialize
 
 pytestmark = [
     pytest.mark.component,
@@ -56,3 +56,13 @@ def test_workflows_and_prose_are_never_harness_markers(tmp_path: Path, entry) ->
         resolve_targets(project, yaml_targets=_declared_targets(project))
 
     assert sorted(os.walk(project)) == before
+
+
+def test_every_class_is_checked_here_or_pending_the_record() -> None:
+    """No row passes silently: a class is a MATCH or CONTROL cell, or waits for the record."""
+    data = yaml.safe_load(CORPUS.read_text(encoding="utf-8"))
+    pending = {row["id"] for row in data["classes"] if row["expected"].get("pending_record")}
+    checked = {entry.id for entry in (*_MATCH, *_CONTROL)}
+
+    assert checked.isdisjoint(pending)
+    assert checked | pending == {row["id"] for row in data["classes"]}

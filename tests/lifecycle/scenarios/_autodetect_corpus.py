@@ -23,7 +23,7 @@ class Expected:
     tier: str
     targets: tuple[str, ...]
     writes: bool = True
-    a_decides: bool = False
+    pending_record: bool = False
     error: str | None = None
     names: tuple[str, ...] = ()
 
@@ -58,7 +58,7 @@ def load_corpus(path: Path = CORPUS) -> tuple[CorpusClass, ...]:
                     tier=expected["tier"],
                     targets=tuple(expected["targets"]),
                     writes=expected.get("writes", True),
-                    a_decides=expected.get("a_decides", False),
+                    pending_record=expected.get("pending_record", False),
                     error=expected.get("error"),
                     names=tuple(expected.get("names") or ()),
                 ),
