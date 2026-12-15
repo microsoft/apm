@@ -32,14 +32,17 @@ _WHEEL = b"the published apm-cli wheel"
 _WHEEL_NAME = "apm_cli-0.40.3-py3-none-any.whl"
 
 
-def _pypi(wheel_bytes: bytes, digest: str | None) -> dict[str, bytes]:
-    entry = {"packagetype": "bdist_wheel", "filename": _WHEEL_NAME, "url": "https://files/w.whl"}
+_WHEEL_URL = "https://files.pythonhosted.org/packages/w.whl"
+
+
+def _pypi(wheel_bytes: bytes, digest: str | None, url: str = _WHEEL_URL) -> dict[str, bytes]:
+    entry = {"packagetype": "bdist_wheel", "filename": _WHEEL_NAME, "url": url}
     entry["digests"] = {"sha256": digest} if digest else {}
     return {
         fetch_release_apm.PYPI_JSON.format(version="0.40.3"): json.dumps(
             {"urls": [entry]}
         ).encode(),
-        "https://files/w.whl": wheel_bytes,
+        url: wheel_bytes,
     }
 
 
@@ -221,3 +224,32 @@ def test_binary_counts_are_not_applicable_and_pip_counts_need_a_counter_log(tmp_
 
     assert binary[0]["counts"].startswith("N/A") and binary[0]["verdict"] == "VALID"
     assert pypi[0]["counts"] == "missing" and pypi[0]["verdict"] == "VOID"
+
+
+def test_a_non_https_url_or_redirect_target_is_refused() -> None:
+    with pytest.raises(fetch_release_apm.ArtifactError):
+        fetch_release_apm.require_https("http://github.com/microsoft/apm/releases/x.tar.gz")
+
+    assert fetch_release_apm.require_https("https://pypi.org/x") == "https://pypi.org/x"
+
+
+def test_a_wheel_outside_files_pythonhosted_is_refused(tmp_path: Path) -> None:
+    urls = _pypi(_WHEEL, hashlib.sha256(_WHEEL).hexdigest(), "https://mirror.example/w.whl")
+
+    code = fetch_release_apm.main(["pypi", "0.40.3", "--dest", str(tmp_path)], urls.__getitem__)
+
+    assert code == 2
+    assert not (tmp_path / "dl").exists()
+
+
+def test_a_version_with_a_trailing_newline_is_refused(tmp_path: Path) -> None:
+    code = fetch_release_apm.main(["pypi", "0.40.3\n", "--dest", str(tmp_path)], {}.__getitem__)
+
+    assert code == 2
+
+
+def test_the_installed_version_must_match_as_a_whole_token() -> None:
+    assert fetch_release_apm.names_version(
+        "Agent Package Manager (APM) CLI version 0.40.3", "0.40.3"
+    )
+    assert not fetch_release_apm.names_version("apm 0.40.30", "0.40.3")

@@ -12,9 +12,14 @@ artifact, never a checkout build:
 
 The digest always comes from the publisher, never from the downloaded file. A
 missing digest or a mismatch exits non-zero before anything is extracted or
-run, and the downloaded file is deleted. The installed ``apm --version`` must
-name VERSION. The last stdout line is the absolute path of the installed
-``apm``.
+run, and the downloaded file is deleted. Every request and every redirect stays
+on https, and the wheel comes only from files.pythonhosted.org. The installed
+``apm --version`` must name VERSION as a whole token. The last stdout line is
+the absolute path of the installed ``apm``.
+
+Limit: the digest and the file come from the same publisher, so this catches
+transport or CDN corruption and a downgrade, not a compromised release. That
+is the right oracle here: the budget measures what users install.
 
 Usage::
 
@@ -40,6 +45,7 @@ from pathlib import Path
 
 PYPI_JSON = "https://pypi.org/pypi/apm-cli/{version}/json"
 RELEASE_ASSET = "https://github.com/microsoft/apm/releases/download/v{version}/{name}"
+WHEEL_HOST = "https://files.pythonhosted.org/"
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?$")
 
 Fetch = Callable[[str], bytes]
@@ -53,8 +59,16 @@ class ArtifactError(Exception):
         self.code = code
 
 
+def require_https(url: str) -> str:
+    """*url*, or an error unless it is https (a redirect must not downgrade it)."""
+    if not url.startswith("https://"):
+        raise ArtifactError(f"refusing a non-https URL: {url}", 2)
+    return url
+
+
 def fetch_url(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - fixed https hosts
+    with urllib.request.urlopen(require_https(url), timeout=120) as response:  # noqa: S310
+        require_https(response.geturl())  # the final URL, after every redirect
         return response.read()
 
 
@@ -74,6 +88,11 @@ def pypi_wheel(metadata: dict) -> tuple[str, str, str]:
     if len(wheels) != 1:
         raise ArtifactError(f"expected one published wheel, found {len(wheels)}", 2)
     wheel = wheels[0]
+    name, url = wheel.get("filename") or "", wheel.get("url") or ""
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        raise ArtifactError(f"refusing the wheel filename {name!r}", 2)
+    if not url.startswith(WHEEL_HOST):
+        raise ArtifactError(f"refusing a wheel outside {WHEEL_HOST}: {url}", 2)
     digest = (wheel.get("digests") or {}).get("sha256")
     if not digest:
         raise ArtifactError(f"PyPI publishes no sha256 for {wheel.get('filename')}", 2)
@@ -151,10 +170,15 @@ def install_binary(version: str, dest: Path, fetch: Fetch = fetch_url, bundle: s
     return exe
 
 
+def names_version(text: str, version: str) -> bool:
+    """Whether *text* names *version* as a whole token (0.40.3 is not 0.40.30)."""
+    return re.search(rf"(?<![\w.]){re.escape(version)}(?![\w.])", text) is not None
+
+
 def check_version(apm: Path, version: str) -> None:
     # The verified artifact's own executable, fixed argv.
     out = subprocess.run([str(apm), "--version"], capture_output=True, text=True, check=False)  # noqa: S603
-    if out.returncode != 0 or version not in out.stdout + out.stderr:
+    if out.returncode != 0 or not names_version(out.stdout + out.stderr, version):
         raise ArtifactError(f"{apm} --version does not name {version}: {out.stdout.strip()}", 4)
 
 
@@ -164,7 +188,7 @@ def main(argv: list[str] | None = None, fetch: Fetch = fetch_url) -> int:
     parser.add_argument("version")
     parser.add_argument("--dest", required=True)
     args = parser.parse_args(argv)
-    if not VERSION_RE.match(args.version):
+    if not VERSION_RE.fullmatch(args.version):
         print(f"[x] bad version '{args.version}'", file=sys.stderr)
         return 2
     dest = Path(args.dest).resolve()
