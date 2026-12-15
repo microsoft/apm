@@ -78,15 +78,6 @@ def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> N
     assert ".claude/skills/review" in lock, args
 
 
-_UNDECLARED = KnownFailure(
-    "#5955",
-    "an install without targets: does not say the team set is undeclared",
-    r"no hint to declare",
-    kind="deferred-design",
-)
-
-
-@_UNDECLARED.mark()
 def test_undeclared_targets_say_how_to_declare_them(tmp_path: Path) -> None:
     ana = _team(TeamWorld(tmp_path), None)
 

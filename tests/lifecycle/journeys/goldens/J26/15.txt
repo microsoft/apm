@@ -6,6 +6,7 @@ $ apm install --frozen
 [>] Resolving acme/bot-kit...
 [>] Resolving acme/live-kit...
 [i] Targets: claude, copilot  (source: apm.lock.yaml recorded targets)
+[i] Team targets are not declared yet. Run 'apm targets add <harness>' to record the team's harnesses in apm.yml.
   [+] acme/bot-kit #v1.1.0 @<SHA8>
   |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
   [+] acme/live-kit #main @<SHA8>
