@@ -48,6 +48,7 @@ from typing import Any
 
 from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
+from apm_cli.install.mcp.selected_config import SelectedMcpConfig
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
 from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
 from apm_cli.utils.paths import portable_relpath
@@ -185,7 +186,7 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
-class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
+class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, SelectedMcpConfig):
     """The MCP write evidence of one installation (project root, scope)."""
 
     def __init__(self, session: Any, project_root: Path, *, user_scope: bool) -> None:
@@ -285,31 +286,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         """*path* in the one root-anchored spelling the evidence records (#5611)."""
         return config_spelling(self._session.root, self.project_root, path)
 
-    def _config(self, runtime: str) -> str | None:
-        """The config *runtime* selects now; None when there is none to look up.
-
-        A lookup containment refuses (a looping config folder, #6472) selects no
-        config, so no record is judged against it and no command stops on it.
-        """
-        from apm_cli.utils.path_security import PathTraversalError
-
-        try:
-            return self._lookup_config(runtime)
-        except PathTraversalError:
-            return None
-
-    def _unchecked_config(self, runtime: str) -> str | None:
-        """The selected config's path as named, for identity only, when the adapter has it."""
-        client = self._client(runtime)
-        unchecked = getattr(client, "unchecked_config_path", None)
-        path = unchecked() if unchecked is not None else None
-        return self._spelled(Path(path).absolute().as_posix()) if path else None
-
-    def _lookup_config(self, runtime: str) -> str | None:
-        client = self._client(runtime)
-        path = client.peek_config_path() if client is not None else None  # never mkdirs
-        return self._spelled(Path(path).absolute().as_posix()) if path else None
-
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""
         if runtime not in self._entries:
@@ -339,10 +315,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return proves_recorded_mcp_write(
             self._client(runtime), self._existing(runtime), key, content_hash
         )
-
-    def _selected(self, write: McpWrite) -> bool:
-        """Whether *write* names the config this install selects (not another profile's)."""
-        return write.config is None or write.config == self._config(write.runtime)
 
     def _presence(self, write: McpWrite) -> bool | None:
         """Whether *write*'s entry is in its config; None when that cannot be established."""
@@ -478,31 +450,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             if write.untargeted and (write.config or "", write.key) in active:
                 self.writes[ident] = replace(write, kept=False, untargeted=False)
                 self._dirty = True
-
-    def written_to_selected(self) -> dict[str, dict[str, str]]:
-        """Servers recorded written to the config each runtime selects now, by runtime,
-        each with its recorded config path.
-
-        A record without a config path, or naming another profile's config
-        (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
-        about the selected file (#4864). A record whose selected config cannot be
-        looked up (containment refuses a looping folder, #6472) stays only when it
-        names that selected config by path: its config is unverifiable, which the
-        caller reports, never a silent drop; another profile's record never stays.
-        """
-        from apm_cli.utils.path_security import PathTraversalError
-
-        written: dict[str, dict[str, str]] = {}
-        for write in self.writes.values():
-            if write.config is None:
-                continue
-            try:
-                selected = write.config == self._lookup_config(write.runtime)
-            except PathTraversalError:
-                selected = write.config == self._unchecked_config(write.runtime)
-            if selected:
-                written.setdefault(write.runtime, {})[write.name] = write.config
-        return written
 
     def forget(self, write: McpWrite) -> None:
         if self.writes.pop(_ident(write), None) is not None:
