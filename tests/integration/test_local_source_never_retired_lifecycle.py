@@ -727,3 +727,62 @@ def test_an_install_root_source_dropped_from_the_manifest_survives(
 
     assert dropped.returncode == 0, _evidence(dropped)
     assert _tree(deployed) == original, _evidence(dropped)
+
+
+def _chain_agents_to(root: Path, skills: Path) -> None:
+    """Replace ``root/.agents`` with ``dotfiles/agents`` whose ``skills`` links to *skills*."""
+    agents = root / ".agents"
+    dotfiles = root / "dotfiles" / "agents"
+    dotfiles.mkdir(parents=True)
+    shutil.rmtree(agents)
+    agents.symlink_to(dotfiles, target_is_directory=True)
+    (dotfiles / "skills").symlink_to(skills, target_is_directory=True)
+
+
+def test_a_user_scope_source_behind_chained_links_survives_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g: ~/.agents -> ~/dotfiles/agents, whose skills -> ~/.claude/skills (the source's
+    home): a link to a link to the source. uninstall -g keeps it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / _SOURCE
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "notes.txt").write_bytes(b"keep me\n")
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot, cursor, opencode]\n"
+        f"dependencies:\n  apm:\n    - path: ~/{_SOURCE}\n",
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = isolated.subprocess_env()
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert (isolated.home / _COPY / "SKILL.md").is_file(), _evidence(installed)
+    _chain_agents_to(isolated.home, isolated.home / ".claude" / "skills")
+    original = _tree(source)
+
+    removed = runner.run(("uninstall", "-g", f"~/{_SOURCE}"), cwd=isolated.work_root, env=env)
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _tree(source) == original, _evidence(removed)
+
+
+def test_a_project_source_behind_chained_links_survives_a_switch_away(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Project: .agents -> dotfiles/agents, whose skills -> .claude/skills (the source's
+    home): a link to a link to the source. Switching copilot away keeps it."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest("claude, copilot")
+    world.apm("install")
+    assert (world.root / _COPY / "SKILL.md").is_file()
+    _chain_agents_to(world.root, world.root / ".claude" / "skills")
+    original = world.source()
+
+    world.manifest("claude")
+    switched = world.runner.run(("install", "--no-policy"), cwd=world.root, env=world.env)
+
+    assert _tree(world.root / _SOURCE) == original, _evidence(switched)
