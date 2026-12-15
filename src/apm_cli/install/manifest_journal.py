@@ -346,11 +346,18 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
     """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
     staged = journal.staged
     if staged is not None:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
         _refuse_if_edited(journal, staged[0])
         journal._publishing = True  # an interrupt from here on may land after the rename
-        try:
-            _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
-        except OSError:
+
+        def still_ours() -> bool:  # checked again with the temp file complete, at the rename
+            _refuse_if_edited(journal, staged[0])
+            return True
+
+        try:  # a failed write keeps the overlay, so a rollback drops it
+            _write_manifest(*staged, before_publish=still_ours)
+        except (OSError, InstallFailureAlreadyRendered):
             journal._publishing = False  # the rename never happened: apm.yml holds its bytes
             raise
         journal.staged = None
@@ -453,16 +460,20 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
     return True
 
 
-def _write_manifest(path: Path, text: str, exact: bool) -> None:
+def _write_manifest(
+    path: Path, text: str, exact: bool, before_publish: Callable[[], bool] | None = None
+) -> None:
     """Replace the manifest (a link's referent) with *text* in one rename."""
     from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
     target = _resolved(path)  # renaming onto a link would replace the link
     atomic_write_text(
-        target, text, new_file_mode=umask_file_mode(target), normalize_line_endings=not exact
+        target,
+        text,
+        new_file_mode=umask_file_mode(target),
+        normalize_line_endings=not exact,
+        before_publish=before_publish,
     )
-    with contextlib.suppress(OSError):
-        _WRITTEN.add(_digest(target.read_bytes()))  # the bytes this command put there
 
 
 def _forget_manifest_reads() -> None:
