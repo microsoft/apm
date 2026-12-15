@@ -1125,9 +1125,6 @@ class HookIntegrator(BaseIntegrator):
                     hooks, event_map, skipped_groups
                 )
                 all_skipped = bool(skipped_groups) and not any(renamed_hooks.values())
-                if all_skipped and not target_path.exists():
-                    announce_copilot_skips(*skips, written=None)
-                    continue
 
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
@@ -1183,8 +1180,8 @@ class HookIntegrator(BaseIntegrator):
                 target_paths,
                 expected_content=json.dumps(rewritten, indent=2) + "\n",
             ):
-                if all_skipped:  # APM wrote it: cleanup retires it and its lock row
-                    announce_copilot_skips(*skips, written=None, retiring=True)
+                if all_skipped:  # none, or APM's: cleanup retires it and its lock row
+                    announce_copilot_skips(*skips, written=None, retiring=target_path.exists())
                     continue
                 # Write rewritten JSON; byte-identical output is unchanged (#4184).
                 if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
