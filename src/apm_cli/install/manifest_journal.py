@@ -107,6 +107,13 @@ def _abandon_in_process(path: Path) -> None:
         _ACTIVE = None
 
 
+def _retire(path: Path, record: dict[str, Any]) -> None:
+    """Drop a record replay settled, and unmark both folders it named (#6649): the
+    workspace it is keyed by and the source folder of the apm.yml it names (--root)."""
+    _remove(path)
+    settle_marker(Path(record["workspace"]), Path(record["manifest"]))
+
+
 def _remove(path: Path) -> None:
     """Delete the record and, like a discarded deploy journal, its parent once empty."""
     from apm_cli.utils.realpath_win import release_held
@@ -696,7 +703,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     ):
         # The killed install's lockfile reached disk, or a later command changed
         # it: nothing is left to restore, whichever source the record names.
-        _remove(path)
+        _retire(path, record)
         return
     if target != Path(os.path.abspath(manifest)):
         # Never trust the record's own path, and never let another source's
@@ -717,7 +724,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     )
     if current == prior:
         # The add staged apm.yml until its commit point (#6383): nothing to put back.
-        _remove(path)
+        _retire(path, record)
         if logger is not None:
             logger.warning(
                 f"An interrupted '{fix}' never locked what it {change} {target.name}, "
@@ -725,7 +732,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             )
         return
     if current is None or _digest(current) not in record["written"]:
-        _remove(path)
+        _retire(path, record)
         kept = INTERRUPTED_ADD_KEPT
         if scope := _scope_prefix(record["options"]):
             kept = kept.with_command(f"apm install {shell_words(scope)}")
@@ -739,7 +746,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         restore_to.unlink()  # the file the install created, never a link to it
     else:
         restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
-    _remove(path)
+    _retire(path, record)
     if logger is not None:
         logger.warning(
             f"An interrupted '{fix}' never locked what it {change} {target.name}; "

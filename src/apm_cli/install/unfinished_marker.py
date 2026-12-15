@@ -70,8 +70,8 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     after the other: the first leaves the marker for the second. An ``apm_modules``
     folder the marker created is removed too, when it is empty.
     """
-    if journals_left():
-        return
+    if journals_left() or not _removals_flushed():
+        return  # a marker kept for nothing costs a reader one APM-home read, no more
     path = marker_path(workspace)
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
@@ -79,6 +79,22 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
         _CREATED.discard(path.parent)
         with contextlib.suppress(OSError):
             path.parent.rmdir()  # only when empty; never a folder this run did not create
+
+
+def _removals_flushed() -> bool:
+    """Flush APM home's journal folder, then its entry, so no journal removed before the
+    marker comes back after a crash: the marker may go only once that is on disk.
+    Cost: two directory flushes per settled install."""
+    from apm_cli.core.scope import get_apm_home
+
+    snapshots = get_apm_home() / "install-snapshots"
+    try:
+        for folder in (snapshots, snapshots.parent):  # a removed snapshots folder: its parent
+            if folder.is_dir():
+                _fsync_dir(folder)
+    except OSError:
+        return False
+    return True
 
 
 # A filesystem that cannot flush a directory says so; any other error is real.
