@@ -142,10 +142,12 @@ def test_unrestricted_multi_harness_project_selects_each(_saved, tmp_path: Path)
     """#5955 T3: several root harnesses select their union."""
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".cursor").mkdir()
+    before = sorted(tmp_path.rglob("*"))
 
     decision = _resolve(tmp_path)
 
     assert decision.canonical_targets == ("claude", "cursor")
+    assert sorted(tmp_path.rglob("*")) == before  # deciding writes nothing
 
 
 @patch("apm_cli.config.get_install_target", return_value=None)

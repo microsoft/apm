@@ -152,11 +152,13 @@ def test_resolution_autodetect_multi_signals_select_their_union(tmp_path):
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".cursor").mkdir()
     (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+    before = sorted(tmp_path.rglob("*"))
 
     resolved = resolve_targets(tmp_path)
 
     assert resolved.targets == ["claude", "cursor"]
     assert resolved.source == "auto-detect from claude (.claude/, CLAUDE.md), cursor (.cursor/)"
+    assert sorted(tmp_path.rglob("*")) == before  # resolving writes nothing
 
 
 _AMBIGUITY = frozenset({"AmbiguousHarnessError", "render_ambiguous_error"})
@@ -211,10 +213,12 @@ def test_resolution_autodetect_home_harnesses_never_add_a_team_target(tmp_path, 
     monkeypatch.setenv("USERPROFILE", str(home))
     project = tmp_path / "project"
     (project / ".claude").mkdir(parents=True)
+    before = sorted(tmp_path.rglob("*"))
 
     resolved = resolve_targets(project)
 
     assert resolved.targets == ["claude"]
+    assert sorted(tmp_path.rglob("*")) == before  # neither HOME nor the project changes
 
 
 # ---------------------------------------------------------------------------
