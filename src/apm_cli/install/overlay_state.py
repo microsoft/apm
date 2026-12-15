@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -83,6 +84,11 @@ def _checkout(project_root: Path):
         return find_checkout(project_root)
     except ProfileError:
         return None
+
+
+def in_git_checkout(project_root: Path) -> bool:
+    """Whether *project_root* is in a git checkout (read from ``.git``, no spawn)."""
+    return _checkout(project_root) is not None
 
 
 def _read_state(project_root: Path) -> dict:
@@ -204,7 +210,13 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         return None
     exclude, worktree = located
     offset = project_root.resolve().relative_to(worktree).as_posix()
-    rooted = [path if offset == "." else f"{offset}/{path}" for path in files]
+    # Every project in this worktree keeps its own lines in the one block.
+    others = [
+        path
+        for path, entry in _receipt_files(project_root).items()
+        if entry.get("project", ".") != offset
+    ]
+    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation: foreign lines and sibling blocks keep every byte
         existing = exclude.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -289,26 +301,78 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     """
     data = _read_state(project_root).get("receipt")
     try:
-        if data.get("root_identity") != _root_identity(project_root):
+        # By identity, not path: a moved clone keeps its receipt, while a new project
+        # at a moved one's old path never inherits it.
+        if _root_identity(project_root) not in data["roots"].values():
             return {}
-        files = data["files"]
+        offset = _offset(project_root)
+        prefix = "" if offset == "." else offset + "/"
         return {
-            path: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
-            for path, entry in files.items()
+            path[len(prefix) :]: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
+            for path, entry in data["files"].items()
+            if entry.get("project", ".") == offset
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
 
 
+def _root_offset(project_root: Path, root: str) -> str | None:
+    try:
+        return Path(root).relative_to(_worktree_root(project_root)).as_posix()
+    except ValueError:
+        return None
+
+
+def _worktree_root(project_root: Path) -> Path:
+    """The working tree holding *project_root*: the nearest folder with a ``.git``."""
+    project = project_root.resolve()
+    for candidate in (project, *project.parents):
+        if os.path.lexists(candidate / ".git"):
+            return candidate
+    return project
+
+
+def _offset(project_root: Path) -> str:
+    """*project_root* relative to its working tree (``.`` at the top)."""
+    return project_root.resolve().relative_to(_worktree_root(project_root)).as_posix()
+
+
+def _receipt_files(project_root: Path) -> dict:
+    """Every project's receipt entries in this checkout, by worktree-relative path."""
+    data = _read_state(project_root).get("receipt")
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, dict) else {}
+
+
 def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
     """Record the personal files and keep the exclude block in step with them."""
+    offset = _offset(project_root)
+    prefix = "" if offset == "." else offset + "/"
+    data = _read_state(project_root).get("receipt")
+    roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
+    merged = {
+        path: entry
+        for path, entry in _receipt_files(project_root).items()
+        if entry.get("project", ".") != offset
+    }
+    for name, entry in files.items():
+        merged[prefix + name] = {
+            "harness": entry.harness,
+            "project": offset,
+            "sha256": entry.sha256,
+        }
+    identity = _root_identity(project_root)
+    roots = {root: ident for root, ident in roots.items() if ident != identity}
+    roots[project_root.resolve().as_posix()] = identity
+    live = {entry.get("project", ".") for entry in merged.values()}
     payload = {
-        "root": project_root.resolve().as_posix(),
-        "root_identity": _root_identity(project_root),
-        "files": {
-            name: {"harness": entry.harness, "sha256": entry.sha256}
-            for name, entry in sorted(files.items())
+        # A project whose receipt is empty leaves the map; the others keep theirs.
+        "roots": {
+            root: identity
+            for root, identity in sorted(roots.items())
+            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
         },
+        "files": dict(sorted(merged.items())),
     }
     path = _write_state(project_root, "receipt", payload)
     if path is not None:

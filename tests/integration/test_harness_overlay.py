@@ -381,13 +381,6 @@ def test_a_second_project_in_the_worktree_never_retires_the_first_projects_files
     assert (first / ".cursor" / "a.mdc").read_text(encoding="utf-8") == "mine\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "one receipt per checkout (thread 12): a second project in the same worktree "
-        "overwrites the first project's receipt and exclude block, orphaning its files"
-    ),
-)
 def test_two_projects_in_one_worktree_each_keep_their_receipt_and_exclusion(
     tmp_path: Path, home: Path
 ) -> None:

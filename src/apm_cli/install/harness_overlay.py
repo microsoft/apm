@@ -249,8 +249,28 @@ def detected_choice(
     # A folder APM itself deployed (the lock records it) is no developer's signal:
     # a harness the team dropped never turns personal through its own outputs.
     recorded = _lock_roots(project_root)
-    untracked = tuple(name for name, folder in present.items() if folder not in tracked | recorded)
+    left = set(_read_state(project_root).get("left_team") or ())
+    untracked = tuple(
+        name
+        for name, folder in present.items()
+        if folder not in tracked | recorded and name not in left
+    )
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
+
+
+def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
+    """Remember harnesses whose outputs the lock holds but the team no longer
+    declares: what APM leaves in their folder is never a personal signal."""
+    recorded = _lock_roots(project_root)
+    team_set = set(team)
+    gone = {
+        name
+        for name in _known_harnesses()
+        if name not in team_set and _project_dir(name) in recorded
+    }
+    known = set(_read_state(project_root).get("left_team") or ())
+    if gone - known:
+        _write_state(project_root, "left_team", sorted(known | gone))
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:
@@ -646,6 +666,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if is_previewing():
         return _preview_personal(ctx, split)
     promote_personal(ctx.project_root, split.team)
+    _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))
     if saved is not None and ctx.logger:
