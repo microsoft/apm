@@ -2474,6 +2474,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-journey-oracle-owner",
+        rule_id="contracts-tests-journey-oracle-owner",
+        path="tests/lifecycle/obligation_space.py",
+        old="for oracle in sorted(obligation_oracles(journey, step))",
+        new='for oracle in step.get("oracles", ())',
+        intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-shipped-entrypoint-launch",
         rule_id="contracts-tests-shipped-entrypoint-launch",
         path="tests/integration/test_tls_input_startup.py",
@@ -3690,6 +3698,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second git-remote origin read appears outside the single canonical reader.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-violation-attribution",
+        rule_id="install-deployment-policy-violation-attribution",
+        path="src/apm_cli/commands/audit.py",
+        old="                            rule_hits=check.rule_hits,\n",
+        new="",
+        intent="The enforcement: warn downgrade drops the rule hits, so warned checks lose attribution.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-violation-subjects",
         rule_id="install-deployment-policy-violation-subjects",
         path="src/apm_cli/install/phases/policy_target_check.py",
@@ -4496,6 +4512,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A rolled-back install keeps its staged ref pins for a later commit.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-shared-source",
+        rule_id="marketplace-integrations-shared-source",
+        path="src/apm_cli/marketplace/catalog_origin.py",
+        old="                    raise MarketplaceProvenanceError(\n                        shared_source_message(",
+        new="                    raise MarketplaceProvenanceError(\n                        str(",
+        intent="Update reports a stuck shared-source project with a message the owner does not render.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-source-admission",
         rule_id="marketplace-integrations-source-admission",
         path="src/apm_cli/marketplace/client.py",
@@ -4661,6 +4685,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        )\n        target_decision = resolve_effective_target_decision(\n",
         new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/deps/cli.py",
+        old='source_free_message("Error listing dependencies", e)',
+        new='f"Error listing dependencies: {e}"',
+        intent="A --format json error repeats exception text that may quote MCP values.",
     ),
     MutationCase(
         guard_id="registry-delegation-lens-observation",
@@ -5314,8 +5346,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-http-session-construction",
         rule_id="transport-platform-http-session-construction",
         path="src/apm_cli/registry/client.py",
-        old="self.session = CredentialScopedSession(ambient_credentials=False)",
-        new="self.session = requests.Session()",
+        old="self._session = CredentialScopedSession(ambient_credentials=False)",
+        new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(

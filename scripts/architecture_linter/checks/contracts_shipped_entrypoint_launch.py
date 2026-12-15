@@ -82,9 +82,15 @@ ALLOWED: dict[str, str] = {
     "tests/integration/test_apm_entry_guard.py": "negative control of the in-child entry guard",
     "tests/integration/test_binary_entry.py": "the entrypoint's own tests",
     "tests/integration/test_cli_startup_import_budget.py": "the entrypoint's own import budget",
+    "tests/integration/test_noop_hit_path_imports.py": (
+        "the entrypoint's no-op fast-path import budget; it runs apm_cli.entrypoint.main itself"
+    ),
     "tests/unit/test_auth_command.py": (
         "auth --export stdout isolation needs a real fd 1 under a patched command; "
         "no verb, verdict or install path runs"
+    ),
+    "tests/quality/test_promise_obligations.py": (
+        "an argv tuple is data for the scope parser; nothing is launched"
     ),
     "tests/unit/test_cli_sigterm.py": (
         "apm_cli.cli.main signal and argv contract (#3676, #4407) with a fake cli; "

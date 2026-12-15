@@ -421,6 +421,44 @@ def test_policy_host_qualified_patterns_match_effective_host(monkeypatch):
 
 
 @pytest.mark.req("req-pl-018")
+def test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path(tmp_path):
+    """Clause (a): a marketplace declaration's match subject is the package path
+    its resolution verified, never its catalog label (#6321)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.pipeline_entry import (
+        declared_policy_subjects,
+        verified_marketplace_sources,
+    )
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.policy.policy_checks import _check_dependency_allowlist
+    from apm_cli.policy.schema import DependencyPolicy
+
+    source = "git.example.invalid/acme/skills/packages/review"
+    resolution = SimpleNamespace(
+        dependency_graph=None,
+        deps_to_install=[DependencyReference.parse(f"{source}#review-v1.0.0")],
+        existing_lockfile=None,
+        marketplace_provenance={
+            source: {"discovered_via": "acme", "marketplace_plugin_name": "review"}
+        },
+    )
+    declared = [DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"})]
+
+    def allowed(pattern: str, sources) -> bool:
+        subjects = declared_policy_subjects(tmp_path, declared, sources)
+        return _check_dependency_allowlist(
+            list(subjects.sources or subjects.deps), DependencyPolicy(allow=(pattern,))
+        ).passed
+
+    verified = verified_marketplace_sources(resolution)
+    assert allowed("git.example.invalid/acme/**", verified)
+    assert not allowed("git.example.invalid/other/**", verified)
+    # Without a verified source the declaration keeps failing closed.
+    assert not allowed("git.example.invalid/acme/**", {})
+
+
+@pytest.mark.req("req-pl-018")
 def test_policy_host_recognition_grammar_and_scope(monkeypatch, tmp_path):
     """Clause (g): leading-dot paths stay hostless, numeric ports and one
     trailing dot are removed on both sides, an exact require entry names its

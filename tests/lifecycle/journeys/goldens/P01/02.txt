@@ -9,4 +9,5 @@ $ apm install --target copilot,claude
 [i] Added apm_modules/ to .gitignore
 
 [*] Updated local content in <DUR>.
+[i] Marked deployed files as generated in .gitattributes. To opt out, add the line '# apm: generated-marking off' to it. See https://microsoft.github.io/apm/consumer/install-packages/#mark-deployed-files-as-generated
 --- stderr

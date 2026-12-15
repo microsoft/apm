@@ -5,8 +5,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-import requests
-
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info
 from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
@@ -278,6 +276,8 @@ class MCPServerOperations:
 
         def _validate_one(server_ref: str) -> tuple[str, bool, dict | None]:
             """Return the reference, validity, and resolved server document."""
+            import requests
+
             try:
                 server_info = self.registry_client.find_server_by_reference(server_ref)
                 return (server_ref, server_info is not None, server_info)

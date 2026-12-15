@@ -65,6 +65,7 @@ from apm_cli.install.finalization import (
     restore_apm_verbose,
 )
 from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
 from apm_cli.install.insecure_policy import (
@@ -390,9 +391,8 @@ def _resolve_package_references(
 
         if dep_ref.is_insecure:
             if not allow_insecure:
-                # The reason string embeds the full URL already, so skip
-                # logger.validation_fail (which prepends "{package} -- ") to
-                # avoid rendering the URL twice. Use logger.error directly.
+                # The reason embeds the full URL; logger.error avoids the URL
+                # rendering twice via logger.validation_fail's "{package} -- ".
                 reason = _format_insecure_dependency_requirements(
                     _get_insecure_dependency_url(dep_ref)
                 )
@@ -684,9 +684,8 @@ def _validate_and_add_packages_to_apm_yml(
 # MCP CLI helpers (W3 --mcp flag)
 # ---------------------------------------------------------------------------
 
-# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py
-# per LOC budget. Re-bind module-level names for back-compat with tests
-# that still patch ``apm_cli.commands.install._warn_*``.
+# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py (LOC
+# budget); names stay re-bound for tests patching ``apm_cli.commands.install._warn_*``.
 
 
 @lockfile_writer(LockfileWriter.INSTALL_MCP)
@@ -1115,6 +1114,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
+@keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
     packages,

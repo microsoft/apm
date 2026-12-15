@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import AuthAttemptFailed
 from ..deps.git_remote_ops import tag_commit_shas
+from ..utils.git_askpass_scope import askpass_scope
 from ..utils.git_env import redact_git_diagnostic, run_git_text
 from ..utils.github_host import (
     build_ado_https_clone_url,
@@ -684,6 +685,7 @@ class RefResolver:
     # Commit reachability (no cache)
     # -----------------------------------------------------------------
 
+    @askpass_scope()  # the probe's own askpass folder goes with it, on every path (#6499)
     def commit_exists(self, owner_repo: str, sha: str) -> bool:
         """Return whether the remote serves commit *sha* to a fetch.
 

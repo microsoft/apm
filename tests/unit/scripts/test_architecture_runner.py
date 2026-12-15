@@ -600,6 +600,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
 contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
@@ -730,6 +731,7 @@ install-deployment-policy-field-types
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
@@ -803,6 +805,7 @@ marketplace-integrations-projection-boundary
 marketplace-integrations-raw-diagnostics
 marketplace-integrations-ref-pin-commit
 marketplace-integrations-removed-plugin-lifecycle
+marketplace-integrations-shared-source
 marketplace-integrations-source-admission
 marketplace-integrations-source-parsing
 marketplace-integrations-tag-pattern
@@ -858,6 +861,7 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority

@@ -45,7 +45,7 @@ def _runner(root: Path, event: str, code: str) -> LifecycleScriptRunner:
 
 def test_a_pre_install_script_drops_memos_so_refreshed_credentials_apply(monkeypatch, tmp_path):
     server = _StatusServer()
-    monkeypatch.setattr("apm_cli.policy._policy_http.unfollowed_redirect_request", server)
+    monkeypatch.setattr("apm_cli.utils.http_credentials.unfollowed_redirect_request", server)
     # An explicit token keeps the auth chain from spawning the gh CLI.
     monkeypatch.setenv("GITHUB_APM_PAT", "test-token")
     monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cache"))

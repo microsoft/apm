@@ -48,7 +48,7 @@ apm policy status [OPTIONS]
 
 | Flag | Description |
 |---|---|
-| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. |
+| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. Overrides `APM_POLICY_SOURCE` for this inspection only; without this flag, status reports the selected source. |
 | `--no-cache` | Force a fresh fetch; skip the policy cache. |
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |

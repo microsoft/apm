@@ -75,7 +75,12 @@ NOT_LAUNCHES = {
     + 'import realpath\n    """)\nrun([sys.executable, "-c", S])\n',
 }
 # Allowlisted probes and how many launches each holds: only the entry exempts them.
-ALLOWED_PROBES = {"tests/unit/test_auth_command.py": 1, "tests/unit/test_cli_sigterm.py": 2}
+ALLOWED_PROBES = {
+    "tests/integration/test_noop_hit_path_imports.py": 1,
+    "tests/quality/test_promise_obligations.py": 1,
+    "tests/unit/test_auth_command.py": 1,
+    "tests/unit/test_cli_sigterm.py": 2,
+}
 
 
 def _lines(path: str, source: str) -> list[int]:
