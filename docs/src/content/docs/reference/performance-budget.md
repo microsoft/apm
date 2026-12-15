@@ -131,19 +131,20 @@ judged release. All six Linux A/A control medians fell between 1.000 and
 The release pipeline calls `.github/workflows/perf-release-budget.yml` after
 the GitHub release exists and the wheel is on PyPI. That workflow is read-only:
 it benches every OS and install pair and judges each cell against
-`scripts/perf/budget/<os>-<install>.json`. A separate job with write access only
-to release contents then attaches `perf-budget-v<version>.md` and
-`perf-budget-v<version>.json` to the release. The check is non-gating: a red check is a budget gap, not a failed
-release, and a release is never re-tagged for it. A red check is also reported
-on [#6272](https://github.com/microsoft/apm/issues/6272). The files hold the
-paired p50, band, T, verdict, traced-sample counts and run ids. The same numbers
-feed criterion 8 of the 1.0 scorecard.
+`scripts/perf/budget/<os>-<install>.json`. Separate jobs then do the writing,
+each with one write scope: one attaches `perf-budget-v<version>.md` and
+`perf-budget-v<version>.json` to the release, and one updates the release's row,
+with the ratios, T, verdicts and run id, in one criterion 8 comment on the 1.0
+scorecard, [#6272](https://github.com/microsoft/apm/issues/6272). The check is
+non-gating: a red check is a budget gap, not a failed release, and a release is
+never re-tagged for it. The files hold the paired p50, band, T, verdict,
+traced-sample counts and run ids.
 
 The one rerun of an INCONCLUSIVE run is a manual dispatch, from `main`, of
 `.github/workflows/perf-release-budget-recovery.yml` with `prior_run_id` set to
-the first run. It uses 30 pairs, judges against the
-first attempt's attached JSON, and is attached as
-`perf-budget-v<version>-rerun.{md,json}` next to the first attempt.
+the first run. It uses 30 pairs, judges against the first attempt's attached
+JSON, and is attached as `perf-budget-v<version>-rerun.{md,json}` next to the
+first attempt.
 
 A published attempt is final: its assets are never replaced. A second rerun,
 or a rerun that names another run or another baseline, is refused before any

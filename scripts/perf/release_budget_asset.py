@@ -197,6 +197,83 @@ def carry(attempt1: dict, population: str, out: Path, prior: Path) -> str:
     return "carry"
 
 
+# -- the #6272 scorecard row (criterion 8) -------------------------------------------
+
+SCORECARD_MARKER = "<!-- apm-perf-budget-scorecard:v1 -->"
+_SCORECARD_HEAD = (
+    f"{SCORECARD_MARKER}\n"
+    "### Criterion 8: release performance budget (#6279)\n\n"
+    "Paired CPU p50 new/previous per gated cell, with T and the verdict. "
+    "Red is a budget gap, not a failed release. Method: "
+    "https://microsoft.github.io/apm/reference/performance-budget/\n\n"
+    "| release | attempt | verdict | cells | run |\n"
+    "|---|---|---|---|---|\n"
+)
+_ROW_RE = re.compile(r"^\| (v[0-9][^ |]*) vs [0-9][^ |]* \| ([12]) \|")
+
+
+_MD_ESCAPES = {"\\": "\\\\", "|": "\\|", "[": "\\[", "]": "\\]", "`": "\\`", "*": "\\*", "_": "\\_"}
+
+
+def _md(text: object) -> str:
+    """*text* as inert table-cell text: one line, no pipes, links, HTML or emphasis."""
+    value = " ".join(str(text).split()).replace("&", "&amp;")
+    value = value.replace("<", "&lt;").replace(">", "&gt;")
+    return "".join(_MD_ESCAPES.get(ch, ch) for ch in value)
+
+
+def _population_verdict(population: dict) -> str:
+    cells = (population.get("budget") or {}).get("cells") or []
+    verdicts = {c.get("verdict") for c in cells}
+    if not cells:
+        return "VOID"
+    for verdict in ("FAIL", "VOID"):
+        if verdict in verdicts:
+            return verdict
+    if (population.get("budget") or {}).get("rerun"):
+        return "INCONCLUSIVE (rerun due)"
+    return "PASS" if verdicts <= {"PASS", "REPORTED"} else "INCONCLUSIVE"
+
+
+def _cell_text(cell: dict) -> str:
+    p50 = "-" if cell.get("p50") is None else f"{cell['p50']:.3f}"
+    t = "no T" if cell.get("t") is None else f"T {cell['t']:.0%}"
+    journey = str(cell.get("cell", "?")).split("/")[1:2] or ["?"]
+    return f"{journey[0]} {p50} ({t}) {cell.get('verdict')}"
+
+
+def scorecard_row(document: dict, run_url: str) -> str:
+    """One table row for a validated asset document."""
+    verdicts, cells = [], []
+    for name, population in sorted(document["populations"].items()):
+        verdicts.append(_md(f"{name} {_population_verdict(population)}"))
+        gated = [
+            _md(_cell_text(c))
+            for c in (population.get("budget") or {}).get("cells") or []
+            if c.get("verdict") != "REPORTED"
+        ]
+        cells.append(f"{_md(name)}: {'; '.join(gated) or '-'}")
+    return (
+        f"| {document['tag']} vs {document['previous']} | {document['attempt']} "
+        f"| {'; '.join(verdicts)} | {'<br>'.join(cells)} | [{document['run_id']}]({run_url}) |"
+    )
+
+
+def scorecard(existing: str, document: dict, run_url: str) -> str:
+    """The comment body: *existing*'s rows with this tag and attempt's row upserted."""
+    rows = {}
+    for line in existing.splitlines() if existing.startswith(SCORECARD_MARKER) else []:
+        if match := _ROW_RE.match(line):
+            rows[(match.group(1), match.group(2))] = line
+    rows[(document["tag"], str(document["attempt"]))] = scorecard_row(document, run_url)
+
+    def order(key: tuple[str, str]) -> tuple:
+        version = re.findall(r"[0-9]+", key[0])[:3]
+        return (*(-int(x) for x in version), key[1])
+
+    return _SCORECARD_HEAD + "\n".join(rows[k] for k in sorted(rows, key=order)) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="release_budget_asset.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -222,6 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--attempt1", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--prior", required=True)
+    sc = sub.add_parser("scorecard", help="the #6272 comment body with this run's row upserted")
+    sc.add_argument("--tag", required=True)
+    sc.add_argument("--attempt", type=int, choices=(1, 2), required=True)
+    sc.add_argument("--run-url", required=True)
+    sc.add_argument("--existing", required=True, help="file with the current comment body")
+    sc.add_argument("directory")
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
@@ -244,6 +327,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "carry":
             attempt1 = json.loads(Path(args.attempt1).read_text(encoding="utf-8"))
             print(carry(attempt1, args.population, Path(args.out), Path(args.prior)))
+        elif args.command == "scorecard":
+            if not re.fullmatch(
+                r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/[0-9]+", args.run_url
+            ):
+                raise AssetError(f"refusing run URL {args.run_url!r}")
+            json_path = validate(Path(args.directory), args.tag, args.attempt)[0]
+            document = json.loads(json_path.read_text(encoding="utf-8"))
+            existing = Path(args.existing).read_text(encoding="utf-8")
+            body = scorecard(existing, document, args.run_url)
+            _scan("scorecard", body.encode("ascii"))
+            sys.stdout.write(body)
         else:
             for path in validate(Path(args.directory), args.tag, args.attempt):
                 print(path)

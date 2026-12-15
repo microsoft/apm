@@ -44,8 +44,15 @@ _RELEASE = "build-release.yml"
 _RECOVERY = "perf-release-budget-recovery.yml"
 # Caller file -> (the read-only budget job, its separate write jobs).
 _CALLERS = {
-    _RELEASE: ("perf-budget", {"perf-budget-upload": "contents", "perf-budget-notify": "issues"}),
-    _RECOVERY: ("budget", {"upload": "contents", "notify": "issues"}),
+    _RELEASE: (
+        "perf-budget",
+        {
+            "perf-budget-upload": "contents",
+            "perf-budget-scorecard": "issues",
+            "perf-budget-notify": "issues",
+        },
+    ),
+    _RECOVERY: ("budget", {"upload": "contents", "scorecard": "issues", "notify": "issues"}),
 }
 
 
@@ -320,3 +327,90 @@ def test_a_partial_rerun_carries_settled_populations_and_judges_only_the_rest(
     assert not (tmp_path / "p1.json").exists() and not again.exists()
     prior = json.loads((tmp_path / "p2.json").read_text(encoding="utf-8"))
     assert prior == {"meta": {"budget": attempt1["populations"]["linux-pypi"]["budget"]}}
+
+
+# -- the #6272 scorecard row ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_the_scorecard_job_only_updates_its_own_comment_from_the_validated_asset(
+    caller_file,
+) -> None:
+    budget_job, write_jobs = _CALLERS[caller_file]
+    name = next(n for n in write_jobs if n.endswith("scorecard"))
+    job = workflow_job(_load(caller_file), name)
+    script = job["steps"][2]["run"]
+
+    assert job["steps"][1]["with"] == {"name": "perf-budget-asset", "path": "asset"}
+    assert job["steps"][0]["with"]["sparse-checkout"] == "scripts/perf/release_budget_asset.py"
+    assert job["concurrency"]["group"] == "perf-budget-scorecard"
+    assert release_budget_asset.SCORECARD_MARKER in script
+    assert '.user.login == \\"github-actions[bot]\\"' in script
+    assert "release_budget_asset.py scorecard" in script and "ci_bench" not in script
+    assert f"needs.{budget_job}.outputs.asset == 'true'" in job["if"]
+
+
+def _document(tag: str = "v0.42.0", attempt: int = 1, p50: float = 1.01) -> dict:
+    cell = {"cell": "tree-10/install-cold/30", "t": 0.03, "p50": p50, "verdict": "PASS"}
+    reported = {"cell": "tree-10/install-noop/30", "t": None, "p50": 1.0, "verdict": "REPORTED"}
+    population = {"exit": 0, "instrument": {}, "release": {}, "budget": {"cells": [cell, reported]}}
+    return {
+        "schema": release_budget_asset.SCHEMA,
+        "tag": tag,
+        "previous": "0.41.0",
+        "attempt": attempt,
+        "run_id": "77",
+        "populations": {"linux-pypi": population},
+    }
+
+
+_RUN = "https://github.com/microsoft/apm/actions/runs/77"
+
+
+def test_the_scorecard_upserts_one_row_per_release_and_attempt() -> None:
+    first = release_budget_asset.scorecard("", _document(), _RUN)
+    again = release_budget_asset.scorecard(first, _document(p50=1.02), _RUN)
+    both = release_budget_asset.scorecard(again, _document("v0.43.0"), _RUN)
+    rerun = release_budget_asset.scorecard(both, _document("v0.43.0", 2), _RUN)
+    rows = [line for line in rerun.splitlines() if line.startswith("| v")]
+
+    assert first.startswith(release_budget_asset.SCORECARD_MARKER)
+    assert again.count("| v0.42.0 vs 0.41.0 |") == 1 and "1.020" in again and "1.010" not in again
+    assert [r.split(" | ")[0:2] for r in rows] == [
+        ["| v0.43.0 vs 0.41.0", "1"],
+        ["| v0.43.0 vs 0.41.0", "2"],
+        ["| v0.42.0 vs 0.41.0", "1"],
+    ]
+    assert "linux-pypi PASS" in rows[2] and "install-cold 1.010 (T 3%) PASS" in first
+    assert "install-noop" not in rows[2]
+
+
+def test_the_scorecard_ignores_a_body_it_does_not_own() -> None:
+    body = release_budget_asset.scorecard("| v9.9.9 vs 9.9.8 | 1 | forged |", _document(), _RUN)
+
+    assert "v9.9.9" not in body
+
+
+def test_the_scorecard_command_refuses_a_foreign_run_url(tmp_path: Path) -> None:
+    asset = _asset(tmp_path)
+    existing = tmp_path / "existing.md"
+    existing.write_text("", encoding="utf-8")
+    argv = ["scorecard", "--tag", "v0.42.0", "--attempt", "1", "--existing", str(existing)]
+
+    assert (
+        release_budget_asset.main([*argv, "--run-url", "https://evil.example/x", str(asset)]) == 1
+    )
+    assert release_budget_asset.main([*argv, "--run-url", _RUN, str(asset)]) == 0
+
+
+def test_scorecard_cell_text_cannot_break_the_table_or_inject_markdown() -> None:
+    document = _document()
+    cell = document["populations"]["linux-pypi"]["budget"]["cells"][0]
+    cell["verdict"] = "PASS | x | [y](https://evil.example) <img>\n| v9.9.9 vs 9.9.8 | 1 |"
+
+    body = release_budget_asset.scorecard("", document, _RUN)
+    row = next(line for line in body.splitlines() if line.startswith("| v0.42.0"))
+
+    assert row.count(" | ") == 4
+    assert "PASS \\| x \\| \\[y\\](https://evil.example) &lt;img&gt;" in row
+    assert "v9.9.9" not in [line[:8] for line in body.splitlines()]
