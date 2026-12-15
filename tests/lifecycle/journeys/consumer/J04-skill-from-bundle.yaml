@@ -49,7 +49,11 @@ steps:
       - "Available: composition-patterns, deploy-to-vercel, preview, react-best-practices, web-design-guidelines."
       - "No install transaction changes were committed."
     remediate:
-      - {advice: apm install vercel-labs/agent-skills --skill composition-patterns}
+      - advice: apm install vercel-labs/agent-skills --skill composition-patterns
+        outcome:
+          has:
+            apm.yml: [composition-patterns]
+            .agents/skills/composition-patterns/SKILL.md: [composition-patterns]
     rerun: [apm install vercel-labs/agent-skills --skill preview]
   - n: 4
     run: ["apm install vercel-labs/agent-skills --skill '*'"]
