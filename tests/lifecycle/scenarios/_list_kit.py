@@ -65,6 +65,28 @@ def receipt_files(world: World) -> dict:
     return (data.get("receipt") or {}).get("files") or {}
 
 
+_FOLDER_PRIMITIVES = ("skills", "canvas")
+
+
+def listed_paths(recorded) -> list[str]:
+    """What list shows for *recorded* paths: a folder primitive once, as its folder.
+
+    The lock records a skill folder and its members; the overlay receipt records
+    only the member files. Both collapse to the folder here, so a personal skill
+    lists exactly like a team one, and every other path (an instruction, a
+    command) stays the file it is.
+    """
+    paths = set()
+    for rel in recorded:
+        parts = rel.rstrip("/").split("/")
+        for index, part in enumerate(parts[:-1]):
+            if part in _FOLDER_PRIMITIVES:
+                parts = parts[: index + 2]
+                break
+        paths.add("/".join(parts))
+    return sorted(rel for rel in paths if not any(rel.startswith(f"{other}/") for other in paths))
+
+
 def as_git_checkout(world: World, target: str, scope: str) -> None:
     """A personal row needs the project to be a git checkout: the overlay receipt lives in
     its git dir (outside git there is no personal state, #5955 I5)."""
@@ -136,7 +158,7 @@ class Scene:
         row's, or for a personal harness the clone's overlay receipt (never the lock)."""
         if self.personal:
             files = receipt_files(self.world)
-            mine = sorted(
+            mine = listed_paths(
                 rel for rel, entry in files.items() if entry.get("harness") == self.target
             )
             assert mine, f"[{self.target}/{self.scope}] the overlay receipt records no path"
@@ -145,11 +167,7 @@ class Scene:
         rows = [] if lock is None else lock.get_package_dependencies()
         rows = [r for r in rows if PACKAGE in f"{r.repo_url} {r.local_path or ''}"]
         assert rows, f"[{self.target}/{self.scope}] no lock row for {PACKAGE}"
-        paths = {rel.rstrip("/") for rel in rows[0].deployed_files or []}
-        # The lock records a folder and its members; list shows the folder once.
-        recorded = sorted(
-            rel for rel in paths if not any(rel.startswith(f"{other}/") for other in paths)
-        )
+        recorded = listed_paths(rows[0].deployed_files or [])
         assert recorded, f"[{self.target}/{self.scope}] the lock row records no path"
         return recorded
 
