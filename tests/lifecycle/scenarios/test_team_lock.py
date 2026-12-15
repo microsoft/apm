@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -83,16 +82,9 @@ def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> N
     assert ".claude/skills/review" in lock, args
 
 
-_EMPTY = KnownFailure(
-    "#6615",
-    "targets: [] is not a team that commits no harness files",
-    r"empty team set",
-    kind="deferred-design",
-)
-
-
-@_EMPTY.mark()
-def test_an_empty_target_list_deploys_nothing_and_says_so(tmp_path: Path) -> None:
+def test_an_empty_target_list_deploys_for_the_team_nothing_and_says_so(tmp_path: Path) -> None:
+    """targets: [] (req-mf-030): no team harness; ana's own claude is personal output,
+    named as hers and kept out of apm.lock.yaml."""
     ana = _team(TeamWorld(tmp_path), "[]")
     before = ana.snapshot()
 
@@ -100,5 +92,7 @@ def test_an_empty_target_list_deploys_nothing_and_says_so(tmp_path: Path) -> Non
 
     args = _evidence("ana", result)
     assert result.returncode == 0, f"empty team set refused: {args}"
-    oracles.no_foreign_harness_writes(before, ana.snapshot(), own=[], team=[], args=args)
-    assert "no harness" in (result.stdout + result.stderr), f"empty team set not named: {args}"
+    oracles.no_foreign_harness_writes(before, ana.snapshot(), own=["claude"], team=[], args=args)
+    output = result.stdout + result.stderr
+    assert "none from apm.yml targets: []" in output, f"empty team set not named: {args}"
+    assert ".claude/" not in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8"), args

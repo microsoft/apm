@@ -1464,6 +1464,33 @@
       ]
     },
     {
+      "behavioral_tests": [
+        "tests/spec_conformance/test_dependency_schema_reqs.py::test_the_0_1_89_resource_negotiates_the_openapm_contract",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-mf-030",
+      "keyword": "MUST",
+      "section": "4.2.1",
+      "status": "active",
+      "test_count": 13,
+      "tests": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_claude_team_natively_activates_the_same_plugin",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_absent_target_list_is_not_an_empty_team",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_deploys_a_personal_harness_and_locks_the_graph_only",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_locks_the_graph_and_no_harness_output",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_natively_activates_nothing",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_keeps_an_edited_native_plugin",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_native_plugin",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_unchanged_files",
+        "tests/spec_conformance/test_dependency_schema_reqs.py::test_the_0_1_89_resource_negotiates_the_openapm_contract",
+        "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
+      ]
+    },
+    {
       "behavioral_tests": [],
       "conformance_class": "consumer",
       "id": "req-na-001",
@@ -3369,8 +3396,9 @@
       "keyword": "MUST",
       "section": "8.5.3",
       "status": "active",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
@@ -3604,7 +3632,7 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
+      "active": 111,
       "partial": 3,
       "skipped": 2,
       "text-only": 3,
@@ -3636,5 +3664,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 153
+  "total_requirements": 154
 }

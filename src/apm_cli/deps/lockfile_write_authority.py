@@ -64,7 +64,8 @@ class LockfileWriter(StrEnum):
     ``apm mcp install`` forwards to ``apm install --mcp`` (``INSTALL_MCP``);
     ``apm deps update`` is an ``UPDATE``; ``apm lock`` runs the install
     service in lockfile-only mode under ``LOCK``; ``apm unpack`` records the
-    files it wrote under ``UNPACK``.
+    files it wrote under ``UNPACK``; ``apm targets remove`` of the last team
+    harness migrates the lockfile to the empty team under ``TARGETS``.
     """
 
     INSTALL = "install"
@@ -76,6 +77,7 @@ class LockfileWriter(StrEnum):
     PRUNE = "prune"
     COMPILE = "compile"
     UNPACK = "unpack"
+    TARGETS = "targets"
 
 
 class _Removed:

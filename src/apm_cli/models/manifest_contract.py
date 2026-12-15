@@ -11,6 +11,10 @@ OPENAPM_V0141_SCHEMA_URI = (
 OPENAPM_V0148_SCHEMA_URI = (
     "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json"
 )
+# Proposed amendment 0.1.89: the 0.1.48 contract that also admits `targets: []` (req-mf-030).
+OPENAPM_V0189_SCHEMA_URI = (
+    "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json"
+)
 # Candidate working-draft contract for source replacements (issue #3180).
 # Unpublished until doc/schema/spec/release deliverables; do not claim ratified.
 SOURCE_REPLACEMENTS_V1_SCHEMA_URI = (
@@ -35,7 +39,12 @@ def negotiate_manifest_contract(data: dict) -> ManifestContract:
     schema_uri = data.get("$schema")
     if schema_uri is None:
         return ManifestContract.WORKING_DRAFT
-    if schema_uri in (OPENAPM_V01_SCHEMA_URI, OPENAPM_V0141_SCHEMA_URI, OPENAPM_V0148_SCHEMA_URI):
+    if schema_uri in (
+        OPENAPM_V01_SCHEMA_URI,
+        OPENAPM_V0141_SCHEMA_URI,
+        OPENAPM_V0148_SCHEMA_URI,
+        OPENAPM_V0189_SCHEMA_URI,
+    ):
         return ManifestContract.OPENAPM_V01
     if schema_uri == SOURCE_REPLACEMENTS_V1_SCHEMA_URI:
         return ManifestContract.SOURCE_REPLACEMENTS_V1
@@ -45,5 +54,6 @@ def negotiate_manifest_contract(data: dict) -> ManifestContract:
         f"  {OPENAPM_V01_SCHEMA_URI}\n"
         f"  {OPENAPM_V0141_SCHEMA_URI}\n"
         f"  {OPENAPM_V0148_SCHEMA_URI}\n"
+        f"  {OPENAPM_V0189_SCHEMA_URI}\n"
         f"  {SOURCE_REPLACEMENTS_V1_SCHEMA_URI}"
     )
