@@ -1,0 +1,282 @@
+"""An org policy may name the OpenAPM policy schema it targets in ``$schema`` (#6626).
+
+PROMISE: P-DOC-policy-schema-pin -- ``apm-policy.yml`` may carry ``$schema``
+naming the published policy schema it targets. With no ``$schema``, or a known
+one, a policy enforces exactly as before; a later minor of the supported major
+enforces under this APM's rules with one notice naming the newer minor; an
+unknown major blocks every policy-reading command, whatever
+``policy.fetch_failure_default`` says, with a message naming the supported
+major; ``apm policy status`` shows the pin
+(source: docs/src/content/docs/reference/policy-schema.md).
+PROMISE: P-INV-I4 -- a policy pin never widens what install deploys.
+PROMISE: P-INV-I7 -- a refused install names its cause and preserves state.
+
+Each cell serves its own ``apm-policy.yml`` from its own org, so the shared
+world policy variants stay untouched. Every refusal cell is paired with a
+control that proves the fixture deploys what the refusal keeps out.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from urllib.parse import urlparse
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-DOC-policy-schema-pin", "P-INV-I4", "P-INV-I7"),
+]
+
+_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
+KNOWN = f"{_SCHEMAS}policy-v0.1.schema.json"
+LATER_MINOR = f"{_SCHEMAS}policy-v0.9.schema.json"
+UNKNOWN_MAJOR = f"{_SCHEMAS}policy-1.0.0.schema.json"
+
+# Restricts content types: an install of a skill + instruction package is refused.
+_RESTRICTIVE = {
+    "name": "pin",
+    "version": "1.0",
+    "enforcement": "block",
+    "manifest": {"content_types": {"allow": ["skill"]}},
+}
+# An active policy (outcome found) whose one rule the package never meets:
+# the same install deploys everything.
+_PERMISSIVE = {
+    "name": "pin",
+    "version": "1.0",
+    "enforcement": "block",
+    "dependencies": {"deny": ["nobody/nothing"]},
+}
+_STATE_FILES = ("apm.yml", "apm.lock.yaml")
+
+
+def _serve_policy(world, org: str, document: dict) -> None:
+    """Serve *document* as ``<org>/.github/apm-policy.yml``; point the project at *org*."""
+    tree = world.root / f"policy-src-{org}"
+    tree.mkdir()
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    world.services.publish(f"{org}/.github", tree, tag=None)
+    git = ("git", "-C", str(world.project))
+    if not (world.project / ".git").exists():
+        subprocess.run((*git, "init", "-q", "--initial-branch=main"), env=world.env, check=True)
+    remotes = subprocess.run(
+        (*git, "remote"), env=world.env, capture_output=True, text=True, check=True
+    ).stdout.split()
+    verb = "set-url" if "origin" in remotes else "add"
+    url = f"https://github.com/{org}/consumer.git"
+    subprocess.run((*git, "remote", verb, "origin", url), env=world.env, check=True)
+
+
+def _pinned(document: dict, schema: str | None) -> dict:
+    return document if schema is None else {"$schema": schema, **document}
+
+
+def _package(world) -> str:
+    """One package carrying a skill and an instruction."""
+    factory = LocalPackageFactory(world.root / "pin-pkg")
+    package = factory.create("t-pinned", version="1.0.0")
+    factory.add_skill(
+        package, "t-pinned", "---\nname: t-pinned\ndescription: t-pinned.\n---\n\nUse it.\n"
+    )
+    factory.add_instruction(
+        package, "t-pinned", '---\napplyTo: "**"\n---\n\nKeep the pinned instruction.\n'
+    )
+    return str(package.root)
+
+
+def _deployed(world) -> list[str]:
+    """Every deployed file of the package, outside ``apm_modules``."""
+    return sorted(
+        path.relative_to(world.project).as_posix()
+        for path in world.project.rglob("t-pinned*")
+        if path.is_file() and "apm_modules" not in path.parts
+    )
+
+
+def _state(world) -> dict[str, bytes | None]:
+    project = world.project
+    return {
+        name: (project / name).read_bytes() if (project / name).exists() else None
+        for name in _STATE_FILES
+    }
+
+
+def _set_fetch_failure_default(world, value: str) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["policy"] = {**(data.get("policy") or {}), "fetch_failure_default": value}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _text(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _lines(result, org: str) -> list[str]:
+    """Output lines with the serving org's name and elapsed times normalized."""
+    text = (result.stdout + "\n" + result.stderr).replace(org, "<org>")
+    text = re.sub(r"\b\d+(\.\d+)?s\b", "<t>s", text)
+    return [re.sub(r"\s+", " ", line).strip() for line in text.splitlines() if line.strip()]
+
+
+def _urls(text: str) -> list[str]:
+    return [token.strip("()'\".,;") for token in text.split() if "://" in token]
+
+
+def _assert_ascii(result) -> None:
+    for stream in (result.stdout, result.stderr):
+        assert all(" " <= ch <= "~" or ch in "\n\r\t" for ch in stream), stream
+
+
+def _install(world, org: str, document: dict, spec: str):
+    _serve_policy(world, org, document)
+    before = _state(world)
+    result = driver.run(world, ["install", spec])
+    _assert_ascii(result)
+    return result, before
+
+
+# -- no $schema and a known $schema: verdicts identical ---------------------------
+
+
+def test_a_known_pin_refuses_exactly_as_the_unpinned_policy(lifecycle_world) -> None:
+    """The same restrictive policy, unpinned then pinned to v0.1: same exit, state, output."""
+    world = lifecycle_world
+    spec = _package(world)
+    unpinned, before = _install(world, "policy-pin-none", _RESTRICTIVE, spec)
+    assert unpinned.returncode == 1, _text(unpinned)
+    assert _deployed(world) == [], _text(unpinned)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+
+    pinned, before = _install(world, "policy-pin-known", _pinned(_RESTRICTIVE, KNOWN), spec)
+    assert pinned.returncode == unpinned.returncode, _text(pinned)
+    assert _deployed(world) == [], _text(pinned)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+    assert _lines(pinned, "policy-pin-known") == _lines(unpinned, "policy-pin-none")
+    assert "$schema" not in _text(pinned), _text(pinned)
+
+
+def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> None:
+    """Control: a permissive policy pinned to v0.1 deploys what the unpinned one does."""
+    world = lifecycle_world
+    spec = _package(world)
+    pinned, _ = _install(world, "policy-pin-known-ok", _pinned(_PERMISSIVE, KNOWN), spec)
+    assert pinned.returncode == 0, _text(pinned)
+    deployed = _deployed(world)
+    assert any(path.endswith(".instructions.md") for path in deployed), deployed
+    assert "$schema" not in _text(pinned), _text(pinned)
+
+
+# -- a later minor of the supported major: enforced, one notice --------------------
+
+
+def test_a_later_minor_pin_is_enforced_with_one_notice(lifecycle_world) -> None:
+    """A policy pinned to v0.9 is enforced under this APM's v0.1 rules, and says so once."""
+    world = lifecycle_world
+    spec = _package(world)
+    result, before = _install(world, "policy-pin-minor", _pinned(_RESTRICTIVE, LATER_MINOR), spec)
+    assert result.returncode == 1, _text(result)
+    assert _deployed(world) == [], _text(result)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+    text = _text(result)
+    assert "content_types" in text, text
+    notices = [line for line in _lines(result, "policy-pin-minor") if "0.9" in line]
+    assert len(notices) == 1, notices
+    assert "0.1" in notices[0], notices
+    assert "Unknown top-level policy key" not in text, text
+
+
+def test_a_later_minor_pin_still_deploys_what_it_allows(lifecycle_world) -> None:
+    """Control: a permissive v0.9 policy is applied, not refused."""
+    world = lifecycle_world
+    spec = _package(world)
+    result, _ = _install(world, "policy-pin-minor-ok", _pinned(_PERMISSIVE, LATER_MINOR), spec)
+    assert result.returncode == 0, _text(result)
+    assert any(path.endswith(".instructions.md") for path in _deployed(world)), _text(result)
+
+
+# -- an unknown major: fails closed whatever fetch_failure_default says ------------
+
+
+@pytest.mark.parametrize("fetch_failure_default", [None, "warn", "block"])
+def test_an_unknown_major_pin_blocks_the_install(lifecycle_world, fetch_failure_default) -> None:
+    """A permissive policy pinned to 1.0.0 blocks: this APM cannot read that contract."""
+    world = lifecycle_world
+    if fetch_failure_default is not None:
+        _set_fetch_failure_default(world, fetch_failure_default)
+    spec = _package(world)
+    result, before = _install(world, "policy-pin-major", _pinned(_PERMISSIVE, UNKNOWN_MAJOR), spec)
+    assert result.returncode == 1, _text(result)
+    assert _deployed(world) == [], _text(result)
+    assert _state(world) == before, "a blocked install changed apm.yml or the lock"
+    text = _text(result)
+    assert "major 0" in text and "major 1" in text, text
+    assert "upgrade apm" in text.lower(), text
+    named = [urlparse(url) for url in _urls(text)]
+    assert any(url.path.endswith("/policy-1.0.0.schema.json") for url in named), text
+
+
+def test_an_unknown_major_pin_is_skipped_by_no_policy(lifecycle_world) -> None:
+    """``--no-policy`` still skips org policy, so the unreadable pin does not apply."""
+    world = lifecycle_world
+    spec = _package(world)
+    _serve_policy(world, "policy-pin-major-off", _pinned(_PERMISSIVE, UNKNOWN_MAJOR))
+    result = driver.run(world, ["install", spec, "--no-policy"])
+    assert result.returncode == 0, _text(result)
+    assert any(path.endswith(".instructions.md") for path in _deployed(world)), _text(result)
+
+
+# -- apm policy status shows the pin -----------------------------------------------
+
+
+def _status_json(world) -> dict:
+    result = driver.run(world, ["policy", "status", "--json"])
+    assert result.returncode == 0, _text(result)
+    _assert_ascii(result)
+    return json.loads(result.stdout)
+
+
+def test_policy_status_shows_the_pinned_contract(lifecycle_world) -> None:
+    """Table and JSON name the pin, fresh and again when served from the policy cache."""
+    world = lifecycle_world
+    _serve_policy(world, "policy-pin-status", _pinned(_PERMISSIVE, KNOWN))
+    table = driver.run(world, ["policy", "status"])
+    assert table.returncode == 0, _text(table)
+    _assert_ascii(table)
+    rows = [line for line in table.stdout.splitlines() if "Schema pin" in line]
+    assert len(rows) == 1, table.stdout
+    assert [urlparse(url).path for url in _urls(rows[0])] == [urlparse(KNOWN).path], rows
+    for report in (_status_json(world), _status_json(world)):
+        assert report["outcome"] == "found", report
+        assert report["schema_pin"] == KNOWN, report
+
+
+def test_policy_status_of_an_unpinned_policy_has_no_pin(lifecycle_world) -> None:
+    """Control: an unpinned policy's status carries no pin row or key."""
+    world = lifecycle_world
+    _serve_policy(world, "policy-pin-status-none", _PERMISSIVE)
+    table = driver.run(world, ["policy", "status"])
+    assert table.returncode == 0, _text(table)
+    assert "Schema pin" not in table.stdout, table.stdout
+    report = _status_json(world)
+    assert report["outcome"] == "found", report
+    assert "schema_pin" not in report, report
+
+
+def test_policy_status_reports_an_unknown_major(lifecycle_world) -> None:
+    """``policy status --check`` fails on an unreadable pin and names the supported major."""
+    world = lifecycle_world
+    _serve_policy(world, "policy-pin-status-major", _pinned(_PERMISSIVE, UNKNOWN_MAJOR))
+    result = driver.run(world, ["policy", "status", "--json", "--check"])
+    assert result.returncode == 1, _text(result)
+    report = json.loads(result.stdout)
+    assert report["outcome"] == "unsupported_schema", report
+    assert "major 0" in report["error"], report
