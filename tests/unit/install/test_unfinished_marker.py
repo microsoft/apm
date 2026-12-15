@@ -419,3 +419,116 @@ def test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets
     assert not killed.path.exists()
     assert not _marker(source).exists()
     assert unfinished_install_advice(InstallScope.PROJECT, source, stops=True) is None
+
+
+def _killed_root_add(tmp_path: Path, monkeypatch) -> tuple[Path, Path, ManifestJournal]:
+    """A bootstrap `apm install --root D ./x` from S killed before its lock: S is marked
+    and its marker lists D's record."""
+    from apm_cli.install.manifest_journal import forget_invocation_state
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    source.mkdir()
+    deploy.mkdir()
+    killed = ManifestJournal(source / "apm.yml", deploy, None, ["./x"])
+    killed.publish("name: s\nversion: 1.0.0\ndependencies:\n  apm: [./x]\n")
+    forget_invocation_state()
+    return source, deploy, killed
+
+
+def test_a_marker_listing_a_file_outside_the_record_store_never_touches_it(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (manifest_journal.py:734): the marker is project-local, so what it lists
+    is read or set aside only inside APM home's record store; any other file is ignored."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    killed.discard()
+    victim = tmp_path / "notes.txt"
+    victim.write_bytes(b"{not json\n")
+    (tmp_path / "notes.txt.owner").write_bytes(b"keep\n")
+    _marker(source).parent.mkdir(parents=True, exist_ok=True)
+    with open(_marker(source), "a", encoding="utf-8") as handle:
+        handle.write(f"{victim}\n")
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+
+    assert advice is None or str(victim) not in advice
+    assert victim.read_bytes() == b"{not json\n"
+    assert (tmp_path / "notes.txt.owner").read_bytes() == b"keep\n"
+    assert not (tmp_path / "notes.txt.unreadable").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_marker_that_is_a_link_is_refused_and_its_target_untouched(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:66): a marker path that is a link is never written
+    through; the install stops before any journal, and the linked file keeps its bytes."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    (source / "apm_modules").mkdir(parents=True)
+    deploy.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"mine\n")
+    _marker(source).symlink_to(victim)
+
+    with pytest.raises(OSError):
+        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+
+    assert victim.read_bytes() == b"mine\n"
+    assert _marker(source).is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (manifest_journal.py:80): an install published through S/apm.yml -> T and
+    died before its lock; S is then relinked to U. T's reader still stops on that record."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import forget_invocation_state, publish_staged_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, target, later = tmp_path / "S", tmp_path / "T", tmp_path / "U"
+    for folder in (source, target, later):
+        folder.mkdir()
+    (target / "apm.yml").write_bytes(_PRIOR)
+    (later / "apm.yml").write_bytes(_PRIOR)
+    (source / "apm.yml").symlink_to(target / "apm.yml")
+    killed = ManifestJournal(source / "apm.yml", source, _PRIOR, ["./x"])
+    killed.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    publish_staged_manifest(killed)  # apm.yml reached T; the lock never did
+    forget_invocation_state()
+    (source / "apm.yml").unlink()
+    (source / "apm.yml").symlink_to(later / "apm.yml")
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, target, stops=True)
+
+    assert advice is not None and "./x" in advice, advice
+
+
+def test_a_deeply_nested_root_record_stops_its_source_and_keeps_its_marker(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (unfinished_marker.py:93): a listed record that cannot be inspected is
+    refusal evidence: S's readers stop with the installer's words, and S stays marked."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import settle_marker
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    killed.path.write_bytes(b"[" * 200_000)
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    settle_marker(source, source / "apm.yml")
+
+    assert advice is not None and f"delete {killed.path}" in advice, advice
+    assert _marker(source).is_file()
+    assert killed.path.read_bytes() == b"[" * 200_000
