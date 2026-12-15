@@ -22,7 +22,7 @@ import pytest
 
 from apm_cli.core.apm_yml import is_manifest_target
 from apm_cli.core.target_catalog import DEPRECATED_TARGET_ALIASES, TARGET_CAPABILITIES
-from tests.spec_conformance._manifest import REPO_ROOT, SPEC_PATH
+from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, REPO_ROOT, SPEC_PATH
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("req-mf-005", "req-tg-001")]
 
@@ -70,10 +70,17 @@ def _section_84(spec: str) -> str:
     return _between(spec, "### 8.4 Target detection signals", "### 8.5 ")
 
 
-def _canonical_block(spec: str) -> list[str]:
-    """The literal tokens of the Section 4.2.1 fenced canonical-set block."""
-    block = re.search(r"```\n(.*?)\n```", _section_421(spec), re.DOTALL)
-    assert block is not None, "Section 4.2.1 has no fenced canonical-set block"
+def _canonical_block() -> list[str]:
+    """Tokens of the Section 4.2.1 canonical-set block as proposed amendment 0.1.87 reads.
+
+    OpenAPM v0.1 keeps its bytes (#6299), so the block the catalog must match
+    is the one the editor's draft proposes.
+    """
+    draft = EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
+    head = draft.index("### 0.1.87 ")
+    section = draft[head : draft.find("\n## ", head)]
+    block = re.search(r"```\n(.*?)\n```", section, re.DOTALL)
+    assert block is not None, "the 0.1.87 entry has no fenced canonical-set block"
     return [token.strip() for token in block.group(1).split(",") if token.strip()]
 
 
@@ -148,7 +155,7 @@ def _check_catalog_census() -> None:
 def test_section_421_block_names_exactly_the_stable_targets() -> None:
     """The 4.2.1 block minus one `all` equals the stable catalog and the matrix rows."""
     _check_catalog_census()
-    tokens = _canonical_block(SPEC_PATH.read_text(encoding="utf-8"))
+    tokens = _canonical_block()
     assert tokens.count("all") == 1, f"4.2.1 block must name `all` exactly once: {tokens}"
     names = [token for token in tokens if token != "all"]
     assert len(names) == len(set(names)), f"4.2.1 block repeats a target: {names}"
@@ -163,7 +170,7 @@ def test_section_421_block_names_exactly_the_stable_targets() -> None:
 
 def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None:
     """Aliases, `intellij` and the experimental targets are not canonical names."""
-    tokens = set(_canonical_block(SPEC_PATH.read_text(encoding="utf-8")))
+    tokens = set(_canonical_block())
     assert tokens.isdisjoint(_ALIASES), sorted(tokens & _ALIASES)
     assert tokens.isdisjoint(_MCP_ONLY), sorted(tokens & _MCP_ONLY)
     assert tokens.isdisjoint(_GATED), sorted(tokens & _GATED)

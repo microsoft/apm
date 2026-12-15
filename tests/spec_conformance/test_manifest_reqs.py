@@ -48,6 +48,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH
 from tests.utils.apm_launcher import apm_command
 from tests.utils.config_cache import config_cache_for
 
@@ -93,8 +94,8 @@ def test_manifest_version_is_semver_2_0_0():
 def test_manifest_target_enum_is_pinned():
     """req-mf-005 says producer MUST reject unknown target values."""
     assert_spec_contains(
-        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, kiro, "
-        "grok-build, pi, agent-skills, hermes, grok-bot, all"
+        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, agent-skills, "
+        "hermes, grok-bot, all"
     )
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
 
@@ -1232,7 +1233,7 @@ def test_proposed_canonical_targets_are_accepted_and_restrict(
         f"owner/{name}-pkg",
     )
     assert tuple(target.name for target in effective.targets) == (name,)
-    assert_spec_contains(f", {name}, ")
+    assert f", {name}, " in EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-mf-005")
@@ -1245,7 +1246,7 @@ def test_proposed_canonical_targets_are_accepted_under_target(name: str) -> None
     assert tuple(declaration.canonical) == (name,)
     with pytest.raises(UnknownTargetValueError, match=rf"'{name}-unregistered'"):
         _ = ManifestTargetDeclaration.from_mapping({"target": [f"{name}-unregistered"]}).canonical
-    assert_spec_contains(f", {name}, ")
+    assert f", {name}, " in EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-tg-008")
