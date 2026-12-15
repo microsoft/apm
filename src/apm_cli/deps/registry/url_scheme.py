@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ...utils.credential_rendering import redact_url_userinfo
+from ...utils.credential_rendering import authority_problem, redact_url_userinfo
 from ...utils.net import is_local_network_host
 
 
@@ -36,6 +36,9 @@ def registry_url_error(name: str, url: object, *, insecure: object = False) -> s
             f"Registry {name!r} URL must start with https:// or http:// "
             f"(got {redact_url_userinfo(url)!r})"
         )
+    problem = authority_problem(f"Registry {name!r}", url.strip())
+    if problem is not None:
+        return problem
     try:
         parts = urlsplit(url.strip())
         host = parts.hostname

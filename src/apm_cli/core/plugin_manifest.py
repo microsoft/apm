@@ -35,6 +35,7 @@ from apm_cli.core.scope import manifest_file
 
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_info, _rich_success, _rich_warning
+from ..utils.credential_rendering import mask_text_userinfo
 from ..utils.path_security import ensure_path_within
 from .remediation import PLUGIN_MCP_OWNERSHIP_UNKNOWN
 
@@ -147,7 +148,6 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
-_URL_USERINFO_RE = re.compile(r"\b([a-zA-Z][\w+.-]*://)([^/?#\s@]+)@")
 _INLINE_SECRET_ARG_RE = re.compile(
     r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)(\S+)",
     re.IGNORECASE,
@@ -213,7 +213,7 @@ def _is_sensitive_mcp_key(key: str) -> bool:
 
 def _redact_secret_values(text: str) -> tuple[str, bool]:
     """Return (*scrubbed text*, *changed?*) with embedded secrets redacted."""
-    scrubbed = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}@", text)
+    scrubbed = mask_text_userinfo(text, _REDACTED)
     scrubbed = _INLINE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
     scrubbed = _SPACE_SECRET_ARG_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
     scrubbed = _ENV_ASSIGN_SECRET_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}", scrubbed)
