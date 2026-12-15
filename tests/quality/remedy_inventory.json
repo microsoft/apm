@@ -4142,14 +4142,18 @@
       "command": "apm targets add {name} --local",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J15:11",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
       "id": "src/apm_cli/install/overlay_withhold.py::share_remedy | apm targets add {name}",
       "command": "apm targets add {name}",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/install/package_resolution.py::apply_cli_skill_pin | apm install",
