@@ -43,6 +43,7 @@ Journey YAML schema (``schema: 1``)
         fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
         promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         seam: <name>             # a named fault (_SEAMS) its apm commands run under, on the engine
+        user_writes: [<path>]    # with seam: exact paths whose seam-written bytes are the user's
         chdir: ../teammate       # after run the project is this directory ("cd")
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
@@ -115,6 +116,7 @@ import difflib
 import fnmatch
 import hashlib
 import importlib
+import itertools
 import json
 import os
 import re
@@ -184,12 +186,12 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam",
+    "promises", "hint", "seam", "user_writes",
 }  # fmt: skip
 # Named faults a step's apm commands run under (``seam: <name>``), as Python the
 # engine child runs first (driver.run preload): a race no input can produce. A
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
-# are the user's writes, not the command's (I1-X2, I7-X3).
+# the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
     # The first planned destination gets the profile's bytes after planning
     # judged it absent, so apply_plan's own identity check refuses (#6617).
@@ -318,6 +320,10 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
                 for line in omitted_commands(entry, spec, list(step.get("run") or ()))
             ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _hint_problems(step)]
+        if step.get("user_writes") and not step.get("seam"):
+            problems.append(
+                f"{jid} step {step.get('n')}: user_writes needs a seam that writes them"
+            )
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
             problems.append(f"{jid}: known cell {cell.get('id')} needs tracking '#<n>'")
@@ -558,13 +564,35 @@ class _JourneyModel:
         self.seen.add(cell_id)
 
 
-def _json_error(stdout: str) -> bool:
-    """A --format json refusal announces its error in the envelope: ok false, errors listed."""
+def _json_error(line: str, code: int, stdout: str) -> bool:
+    """A JSON-mode failure announced in its envelope: nonzero exit, ok false, errors listed."""
+    args = driver.command_args(line)
+    if code == 0 or not ("--json" in args or "json" in _option_values(args, "--format")):
+        return False
     try:
         body = json.loads(stdout)
     except ValueError:
         return False
     return isinstance(body, dict) and body.get("ok") is False and bool(body.get("errors"))
+
+
+def _option_values(args: tuple[str, ...], option: str) -> set[str]:
+    return {b for a, b in itertools.pairwise(args) if a == option} | {
+        a.split("=", 1)[1] for a in args if a.startswith(option + "=")
+    }
+
+
+def _seam_user_bytes(step: dict, log: Path) -> dict[str, str]:
+    """I1-X2/I7-X3 user bytes: what this step's seam wrote, at paths the step declares.
+
+    Keyed to the exact path and the exact step (``user_writes``): a path the
+    seam did not write, or did not declare, stays the command's (#6617).
+    """
+    declared = set(step.get("user_writes") or ())
+    if not declared or not log.is_file():
+        return {}
+    logged = json.loads(log.read_text(encoding="utf-8"))
+    return {path: digest for path, digest in logged.items() if path in declared}
 
 
 def _personal_copies(project: Path) -> set[str]:
@@ -903,8 +931,7 @@ class JourneyRun:
                     if p.is_file()
                 )
         managed -= _personal_copies(project)
-        seam_log = self.world.root / "seam-writes.json"
-        user_bytes = json.loads(seam_log.read_text(encoding="utf-8")) if seam_log.is_file() else {}
+        user_bytes = _seam_user_bytes(step, self.world.root / "seam-writes.json")
         cache = Path(self.world.env["APM_CACHE_DIR"])
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -1142,7 +1169,9 @@ class JourneyRun:
             if errors and code == 0:
                 found.append(f"{command.line!r} printed {errors[0].strip()!r} but exited 0")
             announced = (
-                errors or any("Error" in line for line in lines) or _json_error(command.stdout)
+                errors
+                or any("Error" in line for line in lines)
+                or _json_error(command.line, code, command.stdout)
             )
             verb = driver.command_args(command.line)[0]
             warned = audit_warning_exit(verb, code, f"{command.stdout}\n{command.stderr}")

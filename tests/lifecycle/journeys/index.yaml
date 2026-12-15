@@ -3542,3 +3542,44 @@ journeys:
     - O3
     - O6
     - O9
+- id: J31
+  persona: consumer
+  title: MCP argument variable at user scope
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-mcp-servers.md
+  fixtures:
+  - registry server io.github.apm-fixture/argsrv with a secret argument variable
+  steps:
+  - n: 1
+    cmd: 'apm install --mcp io.github.apm-fixture/argsrv (codex project)'
+    argv:
+    - - apm
+      - install
+      - --mcp
+      - io.github.apm-fixture/argsrv
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm install -g (step 1''s printed user-scope install)'
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9

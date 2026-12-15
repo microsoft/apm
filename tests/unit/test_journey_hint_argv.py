@@ -87,3 +87,24 @@ def test_an_unproven_personal_copy_stays_a_lock_finding(tmp_path, state, digest)
 
     _applied(tmp_path, state, digest or "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest())
     assert _personal_copies(tmp_path) == set()
+
+
+_ENVELOPE = '{"ok": false, "errors": [{"code": "x", "message": "refused"}]}'
+
+
+@pytest.mark.parametrize(
+    ("line", "code", "stdout", "announced"),
+    [
+        ("apm update --check --format json", 1, _ENVELOPE, True),
+        ("apm deps why x --json", 1, _ENVELOPE, True),
+        ("apm update --check --format json", 0, _ENVELOPE, False),
+        ("apm update --check --format json", 1, '{"ok": false, "errors": []}', False),
+        ("apm update --check", 1, _ENVELOPE, False),
+    ],
+    ids=["format-json", "json-flag", "exit-0", "no-errors", "text-mode"],
+)
+def test_only_a_json_mode_failure_envelope_announces_it(line, code, stdout, announced) -> None:
+    """O5 (#6617, QL): JSON mode, nonzero exit and listed errors, or it stays silent."""
+    from tests.lifecycle.journeys.test_journeys import _json_error
+
+    assert _json_error(line, code, stdout) is announced

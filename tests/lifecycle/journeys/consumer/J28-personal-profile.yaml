@@ -141,6 +141,7 @@ steps:
   # input reaches); apply keeps the file, writes nothing and names the rerun.
   - n: 12
     seam: profile-destination-changed
+    user_writes: [.claude/skills/my-other/SKILL.md]
     run: [apm profile reset mine, apm profile apply mine]
     exit: [0, 1]
     files: []

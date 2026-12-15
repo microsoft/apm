@@ -911,15 +911,17 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
-def _i7_x3_user_write(path: str, after: Observation) -> bool:
-    """I7-X3: *path* ("project:<rel>") holds, or is a folder above, a declared user write."""
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
     root, _, relative = path.partition(":")
     if root != "project":
         return False
-    return any(
-        (held == relative or held.startswith(relative + "/")) and _holds_user_bytes(after, held)
-        for held in after.user_bytes
-    )
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    if relative in held:
+        return True
+    created = relative not in before.artifacts.snapshot("project").paths
+    return created and any(rel.startswith(relative + "/") for rel in held)
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
@@ -1074,7 +1076,7 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
-        and not _i7_x3_user_write(path, after)
+        and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))

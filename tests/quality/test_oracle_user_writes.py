@@ -336,9 +336,23 @@ def test_a_listed_write_never_covers_the_same_path_in_another_root(tmp_path: Pat
     ]
 
 
-def _i7_user_write(root: Path, declared: bytes) -> list[str]:
-    """I7 after a failed command while a racer wrote a new file in a new folder."""
+def _i7_user_write(
+    root: Path,
+    declared: bytes,
+    user: dict[str, str] | None = None,
+    *,
+    also: str | None = None,
+    folder_existed: bool = False,
+) -> list[str]:
+    """I7 after a failed command while a new file appeared in a (new) folder.
+
+    *user* overrides the declared user bytes (default: *declared* at that path);
+    *also* is another file the command wrote into the same folder.
+    """
     copy = ".claude/skills/my-other/SKILL.md"
+    root.mkdir(exist_ok=True)
+    if folder_existed:
+        (root / copy).parent.mkdir(parents=True)
 
     def observe(user: dict[str, str]) -> object:
         return oracles.Observation(
@@ -351,9 +365,11 @@ def _i7_user_write(root: Path, declared: bytes) -> list[str]:
         )
 
     before = observe({})
-    (root / copy).parent.mkdir(parents=True)
+    (root / copy).parent.mkdir(parents=True, exist_ok=True)
     (root / copy).write_bytes(b"My other.\n")
-    after = observe({copy: hashlib.sha256(declared).hexdigest()})
+    if also is not None:
+        (root / copy).with_name(also).write_bytes(b"command\n")
+    after = observe(user if user is not None else {copy: hashlib.sha256(declared).hexdigest()})
     result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
     op = oracles.operation_for(("install",))
     return [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
@@ -369,3 +385,39 @@ def test_other_bytes_at_a_declared_user_path_still_fail_i7(tmp_path: Path) -> No
     violations = _i7_user_write(tmp_path, b"something else\n")
     assert len(violations) == 1
     assert violations[0].startswith("failed install changed durable files: ")
+
+
+def test_only_a_declared_seam_write_is_the_users(tmp_path: Path) -> None:
+    """I7-X3 is keyed to the exact path the exact step declares (#6617 QL ruling)."""
+    from tests.lifecycle.journeys.test_journeys import _seam_user_bytes
+
+    log = tmp_path / "seam-writes.json"
+    log.write_text('{"a/SKILL.md": "d1", "b/SKILL.md": "d2"}', encoding="ascii")
+    step = {"seam": "s", "user_writes": ["a/SKILL.md"]}
+    assert _seam_user_bytes(step, log) == {"a/SKILL.md": "d1"}
+    assert _seam_user_bytes({"seam": "s"}, log) == {}
+
+
+def test_a_declared_path_the_command_wrote_still_fails_i7(tmp_path: Path) -> None:
+    """Negative control: the step declares the path, but no seam wrote it; the command did."""
+    from tests.lifecycle.journeys.test_journeys import _seam_user_bytes
+
+    step = {"seam": "s", "user_writes": [".claude/skills/my-other/SKILL.md"]}
+    user = _seam_user_bytes(step, tmp_path / "seam-writes.json")
+    assert user == {}
+    violations = _i7_user_write(tmp_path / "p", b"My other.\n", user=user)
+    assert len(violations) == 1
+    assert violations[0].startswith("failed install changed durable files: ")
+
+
+def test_another_file_the_command_wrote_into_the_new_folder_still_fails_i7(tmp_path: Path) -> None:
+    """Negative control: I7-X3 covers the declared file and its folders' creation only."""
+    violations = _i7_user_write(tmp_path, b"My other.\n", also="notes.md")
+    assert violations == [
+        "failed install changed durable files: ['project:.claude/skills/my-other/notes.md']"
+    ]
+
+
+def test_a_folder_that_existed_is_not_exempt_as_a_creation(tmp_path: Path) -> None:
+    """The declared file is exempt; an existing folder earns no creation exemption."""
+    assert _i7_user_write(tmp_path, b"My other.\n", folder_existed=True) == []
