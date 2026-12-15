@@ -1078,7 +1078,8 @@ def _audit_ci_gate(
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and (audit_policy_is_required(policy_source) or additive_sources):
+    required = audit_policy_is_required(policy_source, cfg.project_root)
+    if fetch_result is not None and (required or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
         if fetch_result.outcome == "disabled":
@@ -1091,7 +1092,7 @@ def _audit_ci_gate(
                 err=True,
             )
             fetch_result = None
-        elif audit_policy_is_required(policy_source) and not fetch_result.found:
+        elif required and not fetch_result.found:
             display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(
