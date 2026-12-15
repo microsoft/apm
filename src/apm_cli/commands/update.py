@@ -1309,9 +1309,13 @@ def _run_dep_update_locked(
         clear_apm_yml_cache()
         plan_state.revision_pins_applied = True
 
+    from apm_cli.core.lifecycle_scripts import DeferredPreInstall, deferring_pre_install
+
+    pre_install_gate = DeferredPreInstall()
     _fire_pre_update = functools.partial(
         _fire_pre_update_once,
         plan_state,
+        pre_install_gate,
         apm_package=staged_apm_package,
         scope=scope,
         logger=logger,
@@ -1466,29 +1470,31 @@ def _run_dep_update_locked(
 
     with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
-            # pre-update fires at the consent gate in _plan_callback, never before it (#6410).
-            result = _install_apm_dependencies(
-                staged_apm_package,
-                update_refs=True,
-                verbose=verbose,
-                scope=scope,
-                only_packages=only_packages,
-                force=force,
-                parallel_downloads=parallel_downloads,
-                logger=logger,
-                plan_callback=_plan_callback,
-                marketplace_provenance=_restored_provenance or None,
-                retired_dep_keys=_retired_roots,
-                target=target,
-                legacy_skill_paths=legacy_skill_paths,
-                lsp_preflight=LspPreflight(),
-                trust_transitive_mcp=trust_transitive_mcp,
-                post_install_after_services=True,
-                preview_plan=dry_run,
-            )
-            # Nothing reached the plan gate (nothing to resolve): no change was
-            # proposed, so pre-update runs as it always has.
-            _fire_pre_update(unplanned_only=True)
+            # pre-update, then pre-install, fire at the consent gate in
+            # _plan_callback, never before it (#6410, #6425).
+            with deferring_pre_install(pre_install_gate):
+                result = _install_apm_dependencies(
+                    staged_apm_package,
+                    update_refs=True,
+                    verbose=verbose,
+                    scope=scope,
+                    only_packages=only_packages,
+                    force=force,
+                    parallel_downloads=parallel_downloads,
+                    logger=logger,
+                    plan_callback=_plan_callback,
+                    marketplace_provenance=_restored_provenance or None,
+                    retired_dep_keys=_retired_roots,
+                    target=target,
+                    legacy_skill_paths=legacy_skill_paths,
+                    lsp_preflight=LspPreflight(),
+                    trust_transitive_mcp=trust_transitive_mcp,
+                    post_install_after_services=True,
+                    preview_plan=dry_run,
+                )
+                # Nothing reached the plan gate (nothing to resolve): no change
+                # was proposed, so the pre scripts run as they always have.
+                _fire_pre_update(unplanned_only=True)
         except FrozenInstallError as e:
             _rich_error(str(e))
             for reason in e.reasons:
@@ -1628,18 +1634,24 @@ def _run_dep_update_locked(
 
 
 def _fire_pre_update_once(
-    state: _UpdateRunState, *, unplanned_only: bool = False, **script_options: Any
+    state: _UpdateRunState,
+    pre_install: Any,
+    *,
+    unplanned_only: bool = False,
+    **script_options: Any,
 ) -> None:
-    """Run ``pre-update`` at most once, only once the update may apply (#6410).
+    """Run ``pre-update`` then the held ``pre-install`` once the update may apply.
 
     The consent gate calls this after approval, and a run with no change to
-    apply calls it as before; a run refused or declined at the gate never does.
+    apply calls it as before; a run refused or declined at the gate never does
+    (#6410, #6425). ``pre_install`` is the update's ``DeferredPreInstall``.
     ``unplanned_only`` fires only when the plan gate was never reached.
     """
     if state.pre_update_fired or (unplanned_only and state.plan is not None):
         return
     state.pre_update_fired = True
     _fire_update_scripts("pre-update", **script_options)
+    pre_install.fire()
 
 
 def _fire_update_scripts(

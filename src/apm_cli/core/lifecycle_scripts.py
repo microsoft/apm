@@ -37,6 +37,8 @@ import logging
 import os
 import platform
 import threading
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
@@ -827,3 +829,47 @@ def build_runner_from_context(
         # unrelated event or a trust-filtered script never prints it (#4913).
         policy_unenforced=unresolved_warn,
     )
+
+
+class DeferredPreInstall:
+    """Holds ``pre-install`` back until ``apm update`` reaches consent (#6425).
+
+    ``apm update`` binds one with :func:`deferring_pre_install`. The install
+    service then arms it instead of firing ``pre-install`` before resolution,
+    and the update's consent point fires it right after ``pre-update``, so an
+    approved update runs ``pre-update`` then ``pre-install`` and a refused one
+    runs neither. ``apm install`` binds none and fires as before.
+    """
+
+    def __init__(self) -> None:
+        self._fire: Callable[[], None] | None = None
+        self._fired = False
+
+    def arm(self, fire: Callable[[], None]) -> None:
+        self._fire = fire
+
+    def fire(self) -> None:
+        if self._fire is None or self._fired:
+            return
+        self._fired = True
+        self._fire()
+
+
+_DEFERRED_PRE_INSTALL: ContextVar[DeferredPreInstall | None] = ContextVar(
+    "apm_deferred_pre_install", default=None
+)
+
+
+def deferred_pre_install() -> DeferredPreInstall | None:
+    """The gate bound by the running ``apm update``, or None (fire as usual)."""
+    return _DEFERRED_PRE_INSTALL.get()
+
+
+@contextlib.contextmanager
+def deferring_pre_install(gate: DeferredPreInstall) -> Iterator[DeferredPreInstall]:
+    """Bind *gate* for one update run."""
+    token = _DEFERRED_PRE_INSTALL.set(gate)
+    try:
+        yield gate
+    finally:
+        _DEFERRED_PRE_INSTALL.reset(token)

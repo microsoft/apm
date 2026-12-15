@@ -401,19 +401,18 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     applied = driver.run(world, ["update", "--yes"])
 
     _assert_ok(applied, "update --yes")
-    # The real update runs every script once each, and never the dependency's
-    # own. pre-update fires at the consent gate (#6410), after resolution, so it
-    # follows pre-install, which the install service fires before resolving.
+    # The real update runs every script exactly as before: all four events, in
+    # order, once each, and never the dependency's own.
     fired = marker.read_text(encoding="utf-8").split()
-    assert fired == ["pre-install", "pre-update", "post-install", "post-update"], _text(applied)
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
 
 
-def test_update_runs_pre_update_only_after_consent(lifecycle_world: World) -> None:
-    """A run refused at the consent gate runs no pre-update script (#6410).
+def test_update_runs_pre_scripts_only_after_consent(lifecycle_world: World) -> None:
+    """A run refused at the consent gate runs no pre-update or pre-install script (#6410, #6425).
 
     Without a terminal and without ``--yes`` the update stops at consent with
-    today's exit code and message, and changes nothing. ``--yes`` runs the
-    trusted ``pre-update`` script exactly once before applying.
+    today's exit code and message, and changes nothing. ``--yes`` runs
+    ``pre-update`` then ``pre-install``, each exactly once, before applying.
     """
     world = lifecycle_world
     _vendor(world, "a")
@@ -423,11 +422,12 @@ def test_update_runs_pre_update_only_after_consent(lifecycle_world: World) -> No
     data["dependencies"] = {"apm": ["./vendor/a"]}
     data["lifecycle"] = {
         event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
-        for event in ("pre-update", "post-update")
+        for event in ("pre-update", "pre-install", "post-install", "post-update")
     }
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
     _assert_ok(driver.run(world, ["install"]), "install")
+    marker.unlink(missing_ok=True)
     _bump(world, "a")
     before = _snapshot(world)
     project_tree = ArtifactSnapshot.capture(world.project)
@@ -443,5 +443,6 @@ def test_update_runs_pre_update_only_after_consent(lifecycle_world: World) -> No
     applied = driver.run(world, ["update", "--yes"])
 
     _assert_ok(applied, "update --yes")
-    assert marker.read_text(encoding="utf-8").split() == ["pre-update", "post-update"]
+    fired = marker.read_text(encoding="utf-8").split()
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
     assert "Use a v1.1.0." in _deployed(world, "a")

@@ -315,6 +315,7 @@ class InstallService:
             # rewrite or keep them, so every primitive type answers alike.
             self._enforce_frozen_deployed_hashes(request, deployed=False)
 
+        from apm_cli.core.lifecycle_scripts import deferred_pre_install
         from apm_cli.core.scope import InstallScope
         from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
@@ -337,7 +338,12 @@ class InstallService:
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)
-            runner.fire("pre-install", event)
+            gate = deferred_pre_install() if request.plan_callback is not None else None
+            if gate is None:
+                runner.fire("pre-install", event)
+            else:
+                # apm update fires it at consent, after pre-update (#6425).
+                gate.arm(lambda: runner.fire("pre-install", event))
             if request.frozen:
                 # req-lk-006: the lockfile is never written in frozen mode.
                 # Suppress at the chokepoint, then decide from what was
