@@ -190,8 +190,10 @@ class CIAuditResult:
     def to_json(self) -> dict:
         """Serialize to JSON-compatible dict."""
         from apm_cli.security.audit_report import finding_to_json
+        from apm_cli.utils.json_output import JSON_SCHEMA_VERSION
 
         return {
+            "schema_version": JSON_SCHEMA_VERSION,
             "passed": self.passed,
             "checks": [
                 {
