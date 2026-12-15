@@ -100,26 +100,39 @@ class UnownedMcpWrites:
         return removed
 
     def warn_unclaimed(self: McpWriteReceipts, write: McpWrite, logger: Any) -> None:
-        from apm_cli.core import remediation
-        from apm_cli.core.remediation import kept_note
-        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
-
-        reason = (
-            f"{write.runtime}'s config can hold values APM resolved at install, so APM "
-            "cannot confirm the entry is the one it wrote"
-            if is_masked_fingerprint(write.content_hash)
-            else f"the entry is not the one APM last wrote for {write.runtime}"
-        )
-        fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
-        if self.user_scope:
-            fix = fix.with_command("apm install -g")
         logger.warning(
-            kept_note(
+            unclaimed_kept_note(
                 f"MCP server '{write.name}' in {self.display(write)}",
-                f"APM no longer deploys it there and {reason}",
-                fix.sentence(),  # the remedy frozen install and audit print (#4864 R)
+                write.runtime,
+                write.content_hash,
+                user_scope=self.user_scope,
             )
         )
+
+
+def unclaimed_kept_note(
+    subject: str, runtime: str, content_hash: str | None, *, user_scope: bool
+) -> str:
+    """The one kept line for an entry APM no longer deploys and cannot prove is its write,
+    whether this machine's record or the lockfile's pending row speaks for it (#4864)."""
+    from apm_cli.core import remediation
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+    reason = (
+        f"{runtime}'s config can hold values APM resolved at install, so APM "
+        "cannot confirm the entry is the one it wrote"
+        if is_masked_fingerprint(content_hash)
+        else f"the entry is not the one APM last wrote for {runtime}"
+    )
+    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+    if user_scope:
+        fix = fix.with_command("apm install -g")
+    return kept_note(
+        subject,
+        f"APM no longer deploys it there and {reason}",
+        fix.sentence(),  # the remedy frozen install and audit print (#4864 R)
+    )
 
 
 def _open_for_install(project_root: Path, user_scope: bool, logger: Any) -> McpWriteReceipts | None:

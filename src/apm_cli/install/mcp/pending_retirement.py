@@ -135,26 +135,10 @@ def _warn_kept(
     user_scope: bool,
     logger: Any,
 ) -> None:
-    from apm_cli.core import remediation
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+    from apm_cli.install.mcp.unowned_writes import unclaimed_kept_note
 
-    reason = (
-        f"{runtime}'s config can hold values APM resolved at install, so APM "
-        "cannot confirm the entry is the one it wrote"
-        if is_masked_fingerprint(content_hash)
-        else f"the entry is not the one APM last wrote for {runtime}"
-    )
-    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
-    if user_scope:
-        fix = fix.with_command("apm install -g")
-    logger.warning(
-        kept_note(
-            f"MCP server '{name}' in {_display(runtime, project_root, user_scope)}",
-            f"APM no longer deploys it there and {reason}",
-            fix.sentence(),
-        )
-    )
+    subject = f"MCP server '{name}' in {_display(runtime, project_root, user_scope)}"
+    logger.warning(unclaimed_kept_note(subject, runtime, content_hash, user_scope=user_scope))
 
 
 def _display(runtime: str, project_root: Path, user_scope: bool) -> str:

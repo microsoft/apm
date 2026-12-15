@@ -4049,7 +4049,7 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4057,7 +4057,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install -g",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
@@ -5725,14 +5725,24 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::argument_variable_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g --target {target}",
+      "command": "apm install -g --target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "catalog": [
+        "mcp-user-scope-declared"
+      ]
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::no_reference_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g {flags}",
+      "command": "apm install -g {flags}",
+      "placeholders": [
+        "{flags}"
+      ],
+      "catalog": [
+        "mcp-user-scope-install"
+      ]
     },
     {
       "id": "src/apm_cli/models/apm_package.py::_parse_registries_block | apm config set registry.{name}.token <value>",
@@ -6116,6 +6126,14 @@
       "placeholders": [],
       "catalog": [
         "kept-mcp-entries"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/kept_mcp_audit.py::pending_mcp_retirements.checked | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-row-unclaimed"
       ]
     },
     {
