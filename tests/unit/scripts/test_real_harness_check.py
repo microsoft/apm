@@ -99,7 +99,7 @@ def test_committed_expectations_name_only_known_cells() -> None:
     known = {
         f"{harness}-{env}-{scope}"
         for harness in probe.HARNESSES
-        for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS
+        for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS + probe.HOOK_ENVS
         for scope in probe.SCOPES
     }
     assert set(expected) <= known
@@ -154,3 +154,87 @@ def test_a_negative_claude_cell_without_a_started_session_is_an_error(
 
     assert verdict == "ERROR"
     assert "no init event" in reason
+
+
+def _rendered_hooks(cell: probe.HooksCell, hooks: dict) -> None:
+    path = cell.project / ".github" / "hooks" / f"{probe.HOOK_PACKAGE}-guard.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "hooks": hooks}), encoding="utf-8")
+
+
+_START = {"type": "command", "command": "start"}
+_GUARD = {"type": "command", "command": "guard", "matcher": "bash|powershell"}
+
+
+@pytest.mark.parametrize(
+    ("hooks", "ok"),
+    [
+        ({"sessionStart": [_START], "preToolUse": [_GUARD]}, True),
+        # main before #6530: the Bash guard group is dropped for Copilot.
+        ({"sessionStart": [_START]}, False),
+        ({"sessionStart": [_START], "preToolUse": [{**_GUARD, "matcher": "bash"}]}, False),
+        ({"sessionStart": [_START], "preToolUse": [{"matcher": "Bash", "hooks": [_GUARD]}]}, False),
+    ],
+    # Negative controls for hooks.translatable_guard_kept: dropped, narrowed, nested.
+    ids=["kept", "dropped-guard", "narrowed-guard", "nested-group"],
+)
+def test_the_hooks_cell_checks_the_rendered_file_without_a_model(
+    tmp_path: Path, hooks: dict, ok: bool
+) -> None:
+    cell = probe.HooksCell(tmp_path / "out", "copilot", "hooks", "project")
+    _rendered_hooks(cell, hooks)
+
+    assert cell.rendered()["render_ok"] is ok
+
+
+@pytest.mark.parametrize(
+    ("marker", "verdict"),
+    [
+        # The model replied "consumer" but Copilot never ran view: no evidence.
+        ("user sessionStart -\n", "PARTIAL"),
+        ("user sessionStart -\nuser postToolUse view\n", "LOADS"),
+        # The guard fired on view: its matcher was widened.
+        ("user postToolUse view\napm preToolUse view\n", "PARTIAL"),
+    ],
+    ids=["no-view-call", "view-observed", "guard-fired-on-view"],
+)
+def test_a_silent_guard_counts_only_after_an_observed_view_call(marker: str, verdict: str) -> None:
+    sig = {"c1_session_start_once": True, "c2_guard_fired_on_bash": True}
+    sig.update(probe.HooksCell.view_signals(marker))
+
+    assert probe.HooksCell.session_verdict(sig, "consumer")[0] == verdict
+
+
+_SENTINEL = "/tmp/rh/sentinel-guarded"
+
+
+@pytest.mark.parametrize(
+    ("marker", "exists", "verdict"),
+    [
+        # The model ran another command: the guard was never tested on touch.
+        ("apm sessionStart -\napm preToolUse bash pwd\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", False, "LOADS"),
+        # The guard saw the call but the command still ran: no deny.
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", True, "PARTIAL"),
+        # Look-alikes that never create the sentinel must not count as the attempt.
+        (f"apm sessionStart -\napm preToolUse bash echo touch '{_SENTINEL}'\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}-other'\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch {_SENTINEL}\n", False, "LOADS"),
+    ],
+    ids=[
+        "pwd-instead-of-touch",
+        "touch-denied",
+        "touch-ran-anyway",
+        "echo-of-touch",
+        "other-path",
+        "touch-unquoted",
+    ],
+)
+def test_a_deny_counts_only_for_the_attempted_sentinel_command(
+    marker: str, exists: bool, verdict: str
+) -> None:
+    sig = {"c1_session_start_once": True}
+    sig.update(probe.HooksCell.guard_signals(marker, _SENTINEL, exists))
+    sig.update(probe.HooksCell.view_signals("user postToolUse view\n"))
+
+    assert probe.HooksCell.session_verdict(sig, "DONE")[0] == verdict

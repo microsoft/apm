@@ -267,7 +267,9 @@ APM automatically normalises event names per target (e.g. `postToolUse`
 becomes `PostToolUse` in Claude; see the alias table below) and rewrites path variables
 (`${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`) to
 the correct target-specific form. Kiro materializes one JSON document per
-hook action under `.kiro/hooks/`.
+hook action under `.kiro/hooks/`, named `<package> <name>` when the handler
+sets `name` (for example `{ "type": "command", "name": "format check", ... }`),
+otherwise `<package> <Event> <n>`.
 
 For Claude and Codex, APM wraps flat command entries in hook groups with a
 nested `hooks` array: `{ "matcher", "hooks": [...] }` in
@@ -370,9 +372,12 @@ Copilot's hook loader scans project `.github/hooks/` and user
 `hooks` key. APM also omits nested JSON bundle assets for these targets;
 use a non-JSON format for hook runtime configuration. Use the `.mjs`
 extension for ES module scripts targeting Copilot or VS Code. Copilot
-receives hook entries flat (one per handler); a hook group whose matcher
-is not empty, `*` or `.*` has no Copilot equivalent and is skipped for
-Copilot only, with a warning.
+receives hook entries flat (one per handler). A tool guard of plain names
+(`Bash`, `Edit|Write`) on `PreToolUse`, `PostToolUse` or
+`PermissionRequest` keeps a per-entry `matcher` of Copilot's tool names
+(`Bash` becomes `bash|powershell`, per Copilot's documented Claude-name
+table). Any other matcher that is not empty, `*` or `.*` (a regex, an
+unknown name, an `mcp__` tool) is skipped for Copilot only, with a warning.
 
 ### Hook command paths: project-scope stays repo-relative
 

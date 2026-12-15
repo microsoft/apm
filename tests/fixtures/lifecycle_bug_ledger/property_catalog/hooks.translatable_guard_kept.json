@@ -1,0 +1,6 @@
+{
+  "id": "hooks.translatable_guard_kept",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A hook guard with a documented native rendering runs on the target for exactly the documented tools. It is never dropped, narrowed or widened."
+}

@@ -357,6 +357,74 @@ def test_kiro_hooks_convert_prompt_actions_to_v1_agent(tmp_path: Path) -> None:
         assert target.stat().st_mode & 0o777 == 0o600
 
 
+def _integrate_kiro_handlers(tmp_path: Path, handlers: list[dict]) -> list[dict]:
+    """Deploy one PreToolUse group of *handlers* for Kiro; return each hook entry written."""
+    (tmp_path / ".kiro").mkdir()
+    hooks_dir = tmp_path / "named" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    (hooks_dir / "check.py").write_text("# check\n", encoding="utf-8")
+    hook_data = {"hooks": {"PreToolUse": [{"matcher": "shell", "hooks": handlers}]}}
+    (hooks_dir / "hooks.json").write_text(json.dumps(hook_data), encoding="utf-8")
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["kiro"],
+        _make_package_info(tmp_path / "named", "named"),
+        tmp_path,
+    )
+
+    deployed = tmp_path / ".kiro" / "hooks"
+    documents = [
+        json.loads((deployed / f"named-hooks-pretooluse-{index}.json").read_text(encoding="utf-8"))
+        for index in range(1, len(handlers) + 1)
+    ]
+    return [document["hooks"][0] for document in documents]
+
+
+def test_kiro_hooks_take_their_name_from_the_handler(tmp_path: Path) -> None:
+    command = "python ${PLUGIN_ROOT}/hooks/check.py"
+    named, unnamed = _integrate_kiro_handlers(
+        tmp_path,
+        [
+            {"type": "command", "name": "gate guard", "command": command, "timeout": 30},
+            {"type": "command", "command": command},
+        ],
+    )
+
+    assert named == {
+        "name": "named gate guard",
+        "trigger": "PreToolUse",
+        "action": {
+            "type": "command",
+            "command": "python .kiro/hooks/named/hooks/check.py",
+            "timeout": 30,
+        },
+        "matcher": "shell",
+    }
+    assert unnamed["name"] == "named PreToolUse 2"
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        (" gate \n\t guard ", "named gate guard"),
+        ("gate\x07guard\u202e", "named gate guard"),
+        ("caf\u00e9 check", "named caf\u00e9 check"),
+        ("", "named PreToolUse 1"),
+        ("\n\t", "named PreToolUse 1"),
+        (7, "named PreToolUse 1"),
+    ],
+)
+def test_kiro_hook_name_is_one_printable_line_or_the_generated_name(
+    tmp_path: Path, label: object, expected: str
+) -> None:
+    (hook,) = _integrate_kiro_handlers(
+        tmp_path,
+        [{"type": "command", "name": label, "command": "python ${PLUGIN_ROOT}/hooks/check.py"}],
+    )
+
+    assert hook["name"] == expected
+
+
 def test_kiro_hooks_skip_when_project_has_no_kiro_dir(tmp_path: Path) -> None:
     package_dir = tmp_path / "hookify"
     hooks_dir = package_dir / "hooks"

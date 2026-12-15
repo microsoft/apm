@@ -29,6 +29,7 @@
     "copilot-normal-project": {"verdict": "LOADS"},
     "copilot-worktree-project": {"verdict": "LOADS"},
     "copilot-headless-project": {"verdict": "LOADS"},
+    "copilot-hooks-project": {"verdict": "LOADS", "note": "#6530: .github/hooks sessionStart fires once (C1); the Bash deny guard renders as bash|powershell, fires on bash and blocks it, silent on view (C2); after apm uninstall nothing of APM's fires and the user's sibling hook does (C5). Pull requests check the rendered file only and report BLOCKED."},
     "pi-normal-project": {"verdict": "LOADS"},
     "pi-normal-user": {"verdict": "LOADS"},
     "pi-worktree-project": {"verdict": "LOADS"},

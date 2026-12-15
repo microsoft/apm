@@ -145,13 +145,16 @@ def test_in_process_fetch_trusts_the_windows_store_under_schannel(
     apm_binary_path: Path, tmp_path: Path
 ) -> None:
     tree = build_tree(TREE_RECIPES["tree-10-sha"], tmp_path / "fixture")
-    # Negative control: git's OpenSSL backend with no CA file named, before the
-    # test CA enters the store.
+    # Negative control under the positive phase's backend (#6259): schannel with
+    # no CA file named, before the test CA enters the store, so a bypass in the
+    # schannel trust path turns this phase red.
     with serve_offline(tree, tmp_path / "cold-world") as world:
         _announce(world)
+        cold_env = dict(world.env)
+        _git_config(cold_env, "http.sslBackend", "schannel")
         cold = tmp_path / "cold"
         shutil.copytree(tree.project, cold)
-        _negative_control(apm_binary_path, cold, dict(world.env))
+        _negative_control(apm_binary_path, cold, cold_env)
 
     with serve_offline(tree, tmp_path / "store-world", tls_mode="system") as world:
         _announce(world)
