@@ -1,6 +1,7 @@
 """Tests for active_targets() resolution in targets.py."""
 
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -57,8 +58,10 @@ class TestActiveTargets:
         except OSError:
             pytest.skip("directory symlinks are unavailable")
 
+        pointer = os.readlink(self.root / ".claude")
         with pytest.raises(
-            PathTraversalError, match=r"symlinked path component: \.claude\. Replace"
+            PathTraversalError,
+            match=re.escape(f"symlinked path component: .claude -> {pointer}. Replace"),
         ):
             resolve_targets(self.root, explicit_target="claude")
 
