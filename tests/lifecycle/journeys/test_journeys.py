@@ -1703,8 +1703,6 @@ _UNCHECKED: dict[str, str] = {
     "J|P01|1|O2": "#6511",
     "J|P01|6|O2": "#6511",
     "J|P03|8|O2": "#6511",
-    # #6512: O10 twin fidelity runs only in the nightly live node.
-    "J|J01|4|O10": "#6512",
     # #6513: O11 on a manual harness-check step with no CLI result.
     "J|J05|4|O11": "#6513",
 }

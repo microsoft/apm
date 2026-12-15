@@ -29,6 +29,7 @@ from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -229,7 +230,14 @@ def mutates(args: Sequence[str]) -> bool:
     The one owner: ``operation_for``, the journey runner and the journey oracle
     predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
     """
-    return bool(args) and args[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(args)
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:

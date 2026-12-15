@@ -192,7 +192,6 @@ journeys:
     - O5
     - O6
     - O9
-    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell

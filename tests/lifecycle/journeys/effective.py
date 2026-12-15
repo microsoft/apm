@@ -81,11 +81,17 @@ def command_step(journey: Journey, step: Step) -> bool:
 
 
 def mutating_step(journey: Journey, step: Step) -> bool:
-    """The step runs an ``apm`` command that may write (``oracles.mutates``, the one owner)."""
-    from tests.lifecycle.oracles import mutates
+    """A project-scope step that runs an ``apm`` command that may write (``oracles.mutates``).
+
+    O6 and O9 compare the project snapshots only, so a user-scope step (``-g``)
+    earns neither: its writes land under HOME, where neither oracle looks.
+    """
+    from tests.lifecycle.oracles import mutates, user_scope
 
     del journey
-    return any(argv[0] == "apm" and mutates(argv[1:]) for argv in _argvs(step))
+    return any(
+        argv[0] == "apm" and mutates(argv[1:]) and not user_scope(argv[1:]) for argv in _argvs(step)
+    )
 
 
 def golden_step(journey: Journey, step: Step) -> bool:

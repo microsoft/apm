@@ -316,10 +316,18 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
         (["apm", "deny", "acme/p"], True),
         (["apm", "install", "--dry-run"], False),
         (["apm", "update", "--help"], False),
+        # A forwarded --help or --version belongs to the server command; install writes.
+        (["apm", "install", "--mcp", "demo", "--", "server", "--help"], True),
+        (["apm", "install", "--mcp", "demo", "--", "server", "--version"], True),
+        # O6/O9 compare project snapshots only: a user-scope install earns neither.
+        (["apm", "install", "-g", "--frozen"], False),
         (["apm", "audit", "--ci"], False),
         (["git", "add", "."], False),
     ):
         step = {"n": 1, "argv": [argv]}
         assert effective.mutating_step(journey, step) is writes, argv
         assert ("O6" in effective.effective_oracles(journey, step)) is writes, argv
-        assert oracles.operation_for(tuple(argv[1:])).mutating is writes or argv[0] != "apm"
+        global_ = "-g" in argv
+        assert oracles.operation_for(tuple(argv[1:])).mutating is (writes or global_) or (
+            argv[0] != "apm"
+        )
