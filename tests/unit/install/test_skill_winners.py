@@ -528,3 +528,60 @@ def test_a_departed_prior_owner_is_still_named_once() -> None:
         "Skill 'review' now deploys from 'acme/alpha' (declared first at the same depth), "
         "replacing 'acme/gamma'"
     ]
+
+
+def test_an_upgraded_install_ranks_ties_like_a_fresh_one() -> None:
+    """#6662 review: the winner is a function of the current graph, not install history.
+
+    z was direct in the prior lock (depth 1) and is now transitive beside a (depth 2).
+    """
+    from apm_cli.install.skill_winners import declaration_order
+
+    a, z = _locked("acme/a", 2), _locked("acme/z", 1)
+    resolved = [
+        (a.get_unique_key(), 2, "acme/a", None),
+        (z.get_unique_key(), 2, "acme/z", None),
+    ]
+
+    fresh = declaration_order([], None, resolved)
+    upgraded = declaration_order([], _lock(a, z), resolved)
+
+    assert fresh[a.get_unique_key()] < fresh[z.get_unique_key()]
+    assert upgraded[a.get_unique_key()] < upgraded[z.get_unique_key()]
+
+
+@pytest.mark.parametrize(
+    ("beta_files", "announced"),
+    [((".agents/skills/review/beta.md",), False), ((".agents/skills/review/SKILL.md",), True)],
+    ids=["asset-only", "skill-md"],
+)
+def test_only_the_skill_folder_or_its_skill_md_makes_a_prior_owner(
+    beta_files: tuple[str, ...], announced: bool
+) -> None:
+    """#6662 review: a preserved asset beneath the skill is no ownership of the skill."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    lock = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, *beta_files))
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(_tied("acme/alpha", "acme/beta"), lock, diagnostics)
+
+    assert bool(diagnostics.lines) is announced
+
+
+def test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records() -> None:
+    """#6662 review: a prior-release lock recording beta keeps beta as the one writer
+    in a frozen install or replay, so the skill is never deployed from neither."""
+    from apm_cli.install.skill_winners import honor_recorded_winners
+
+    alpha = replace(_claim("acme/alpha", 1, "review"), order=0)
+    beta = replace(_claim("acme/beta", 1, "review"), order=1)
+    decided = select_skill_winners([alpha, beta])
+    lock = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, ".agents/skills/review/"))
+
+    kept = honor_recorded_winners(decided, lock)
+
+    assert decided.winner_of("review") == "acme/alpha"
+    assert kept.winner_of("review") == "acme/beta"
+    assert kept.loses("acme/alpha", "review") and not kept.loses("acme/beta", "review")
+    assert honor_recorded_winners(decided, _lock(_locked("acme/alpha", 1))) is decided
