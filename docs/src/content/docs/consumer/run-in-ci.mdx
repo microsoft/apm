@@ -156,8 +156,9 @@ To see it fail, commit an edit to a deployed `SKILL.md`. `apm install
 - **Lockfile missing or out of sync.** Run `apm install` locally and commit
   `apm.lock.yaml` with the `apm.yml` change.
 - **Hashes do not match, `hash-drift` or `Drift detected`.** Someone edited a
-  managed file. Revert it, or send the change upstream with
-  `apm export-patch`, then run `apm install` and commit.
+  managed file. Revert it, or keep the edit with `apm export-patch`, then move
+  the edited file aside, run `apm install` locally to restore the locked file,
+  and commit.
 - **A stale notice after upgrading APM.** Files that still match
   `apm.lock.yaml` but that this APM renders differently are reported once as
   stale, without failing CI. To refresh them, run `apm install` locally and
