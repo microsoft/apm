@@ -340,3 +340,21 @@ def test_the_orphaned_store_leaves_no_listener_at_the_write_seam(tmp_path, monke
 
     assert later.read_text(encoding="utf-8") == "later\n"
     assert contents() == before
+
+
+def test_a_root_through_a_link_names_the_folder_the_command_writes(tmp_path) -> None:
+    """#6467 review: ``--root link/..`` with S/link -> T/child is T for the command (Click
+    resolves it), so the gate checks T, not S."""
+    import os
+
+    from apm_cli.install.unfinished_install import candidate_workspaces
+
+    source, target = tmp_path / "S", tmp_path / "T"
+    (target / "child").mkdir(parents=True)
+    source.mkdir()
+    (source / "link").symlink_to(target / "child")
+
+    [(_, workspace, deploys)] = candidate_workspaces(("compile",), {"root": "link/.."}, source)[:1]
+
+    assert deploys
+    assert workspace == Path(os.path.realpath(target))

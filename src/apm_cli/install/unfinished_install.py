@@ -114,7 +114,8 @@ def candidate_workspaces(
     global_scope, root = scope_and_root(params)
     if root:
         source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
-        return [(InstallScope.PROJECT, cwd / root, True), *source]
+        deploy = Path(os.path.realpath(cwd / root))  # as Click resolves it (resolve_path)
+        return [(InstallScope.PROJECT, deploy, True), *source]
     if command[:2] == ("deps", "list") and params.get("show_all"):
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if global_scope:
