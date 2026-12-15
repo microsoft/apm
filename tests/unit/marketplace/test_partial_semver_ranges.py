@@ -22,7 +22,7 @@ from apm_cli.models.dependency.identity import InvalidSemverRangeError
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.policy._constraint_pinning import UnboundedReason, _classify_range
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-git-semver-preflight-resolution")]
 
 # (range, versions it admits, versions it excludes), bounds per Section 7.3.1.
 SPEC_BOUNDS = [
@@ -148,7 +148,7 @@ def test_marketplace_unreadable_range_is_refused_when_the_manifest_is_read(spec)
     assert "^2.0" in message
 
 
-@pytest.mark.parametrize(("spec", "exact"), [("1.4", "=1.4.0"), ("2", "=2.0.0")])
+@pytest.mark.parametrize(("spec", "exact"), [("1.4", "=1.4.0"), ("0.12", "=0.12.0")])
 def test_marketplace_bare_partial_version_is_refused_naming_its_ranges(spec, exact):
     with pytest.raises(ValueError, match="Invalid semver range") as excinfo:
         DependencyReference.parse_from_dict(
@@ -176,6 +176,17 @@ def test_marketplace_readable_version_is_accepted(spec):
         ("1.2 - 2.3", None),
         ("^1 || >=2.0.0", UnboundedReason.OPEN_UPPER),
         (">=1.4", UnboundedReason.OPEN_UPPER),
+        # Any wildcard or open alternative or conjunct unpins the whole constraint.
+        ("^1 || *", UnboundedReason.WILDCARD),
+        ("^*", UnboundedReason.WILDCARD),
+        ("~*", UnboundedReason.WILDCARD),
+        ("=*", UnboundedReason.WILDCARD),
+        (">=1.0,*", UnboundedReason.WILDCARD),
+        ("^1.x || >1.0.0", UnboundedReason.GREATER_THAN_ONLY),
+        # Controls stay pinned.
+        ("^1.2.0", None),
+        (">=1.0 <2", None),
+        ("1.x", None),
     ],
 )
 def test_pinned_constraint_judges_every_alternative(spec, reason):
@@ -185,3 +196,49 @@ def test_pinned_constraint_judges_every_alternative(spec, reason):
 @pytest.mark.parametrize("spec", ["^2.0", "~1.4", "1.5.x", "*", "^1 || ^2", "1.2 - 2.3"])
 def test_marketplace_range_routes_to_tag_resolution(spec):
     assert is_version_constraint(spec)
+
+
+@pytest.mark.parametrize(
+    ("spec", "prerelease"),
+    [
+        (">1.4", "1.5.0-rc.1"),
+        (">1", "2.0.0-rc.1"),
+        ("1.4.x", "1.4.0-rc.1"),
+        ("=1.4", "1.4.0-rc.1"),
+        ("1.x", "1.0.0-rc.1"),
+        ("~1.4", "1.5.0-rc.1"),
+        ("^2.0", "3.0.0-rc.1"),
+        ("1.2 - 2.3", "1.2.0-rc.1"),
+    ],
+)
+def test_a_partial_bound_never_admits_a_prerelease_it_does_not_name(spec, prerelease):
+    assert not satisfies_range(parse_semver(prerelease), spec)
+
+
+def test_a_prerelease_the_range_names_stays_admitted():
+    assert satisfies_range(parse_semver("1.5.0-rc.2"), ">=1.5.0-rc.1 <1.6")
+
+
+@pytest.mark.parametrize("spec", ["1" * 40, "2", "20241231"])
+def test_a_bare_number_stays_a_literal_ref_on_every_path(spec):
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
+    assert dep.ref_kind == "literal"
+    market = DependencyReference.parse_from_dict(
+        {"name": "secrets-vault", "marketplace": "acme", "version": spec}
+    )
+    assert market.marketplace_version_spec == spec
+
+
+@pytest.mark.parametrize("spec", ["1.x ||", "1.2 -", "1.x.3", "|| 1.x", "1.2 - 2.3 -"])
+def test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path(spec):
+    with pytest.raises(ValueError, match="Invalid semver range"):
+        DependencyReference.parse_from_dict(
+            {"name": "secrets-vault", "marketplace": "acme", "version": spec}
+        )
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
+    with pytest.raises(InvalidSemverRangeError):
+        dep.ref_kind  # noqa: B018

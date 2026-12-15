@@ -14,7 +14,7 @@ import pytest
 from apm_cli.deps.registry.semver import is_semver_range
 from apm_cli.models.dependency.reference import DependencyReference
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-git-semver-preflight-resolution")]
 
 _DOCS = Path(__file__).resolve().parents[3] / "docs" / "src" / "content" / "docs"
 
