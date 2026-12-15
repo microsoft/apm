@@ -593,3 +593,29 @@ def test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records() -> None:
     assert kept.winner_of("review") == "acme/beta"
     assert kept.tie_loser("acme/alpha", "review") and not kept.tie_loser("acme/beta", "review")
     assert honor_recorded_winners(decided, _lock(_locked("acme/alpha", 1))) is decided
+
+
+@pytest.mark.parametrize("alternate", [True, False], ids=["replayed-lock", "default"])
+def test_a_replay_ranks_and_keeps_owners_from_the_lock_it_replays(tmp_path, alternate) -> None:
+    """#6662 review: a replay against another lock (frozen, re-anchor) ranks by THAT lock."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.drift_replay_support import replay_rank_inputs
+
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    live = _lock(_locked("acme/z", 2), _locked("acme/alpha", 2, ".agents/skills/review/"))
+    live.write(get_lockfile_path(tmp_path))
+    other = tmp_path / "replayed.lock.yaml"
+    _lock(_locked("acme/a", 2), _locked("acme/beta", 2, ".agents/skills/review/")).write(other)
+    config = SimpleNamespace(
+        project_root=tmp_path,
+        user_scope=False,
+        on_package=None,
+        lockfile_path=other if alternate else get_lockfile_path(tmp_path),
+    )
+
+    attributing, declared, recorded = replay_rank_inputs(config)
+
+    expected = ("acme/a", "acme/beta") if alternate else ("acme/alpha", "acme/z")
+    assert attributing is False
+    assert sorted(recorded.dependencies) == sorted(expected)
+    assert sorted(declared, key=declared.__getitem__) == list(expected)
