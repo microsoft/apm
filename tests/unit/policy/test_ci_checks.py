@@ -2474,3 +2474,31 @@ def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
     grouped = [finding.path for finding in _group_vcs_findings(findings)]
 
     assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]
+
+
+def test_sarif_reports_a_warned_check_at_warning_level() -> None:
+    """A warned check keeps passed=True and still reaches SARIF, as a warning (#6431)."""
+    from apm_cli.policy.models import CheckResult, CIAuditResult
+
+    result = CIAuditResult()
+    result.checks.append(
+        CheckResult(
+            name="claude-shared-marketplace",
+            passed=True,
+            warned=True,
+            message="summary",
+            details=["Sessions that resolve 'apm-p-1' by name load /other. Run 'x'."],
+        )
+    )
+    result.checks.append(CheckResult(name="lockfile-exists", passed=True, message="ok"))
+
+    runs = result.to_sarif()["runs"][0]["results"]
+
+    assert result.passed
+    assert [(r["ruleId"], r["level"], r["message"]["text"]) for r in runs] == [
+        (
+            "claude-shared-marketplace",
+            "warning",
+            "Sessions that resolve 'apm-p-1' by name load /other. Run 'x'.",
+        )
+    ]

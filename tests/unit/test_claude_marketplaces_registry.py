@@ -656,3 +656,31 @@ def test_after_the_remedy_an_install_here_registers_this_checkout(
     assert known[_NAME]["source"]["path"] == str(env)
     (record,) = json.loads(_receipt(tmp_path).read_text("utf-8"))["entries"].values()
     assert record["root"] == str(env)
+
+
+@pytest.mark.parametrize("profile", ["claud\u00e9", "{profile}"], ids=["non-ascii", "braces"])
+def test_the_remedy_names_the_exact_registry_file(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """Without claude on PATH the key and the exact file are named, losslessly (#6431)."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    config = tmp_path / profile
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
+    registry = config / "plugins" / "known_marketplaces.json"
+    other = tmp_path / "other-clone" / ".agents" / "plugins"
+    _plugin(other, "kit", "v1\n")
+    _plugin(env, "kit", "v2\n")
+    entry = {"source": {"source": "directory", "path": str(other)}}
+    before = _seed(registry, json.dumps({_NAME: entry}) + "\n")
+
+    report = shared_marketplace_report(_NAME, env, _fingerprints(env))
+
+    assert report is not None and report.level == "warning"
+    assert report.message.isascii()
+    shown = json.dumps(str(registry)) if not str(registry).isascii() else str(registry)
+    assert f"Delete the key '{_NAME}' from {shown}, then run 'apm install'" in report.message
+    assert report.message.startswith(f"{shown} lists marketplace '{_NAME}' at ")
+    assert report.remedy.to_json()["before"] == f"delete the key '{_NAME}' from {registry}"
+    assert registry.read_bytes() == before

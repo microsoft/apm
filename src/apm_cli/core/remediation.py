@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 
@@ -38,10 +38,13 @@ class Remediation:
     fixes_promise: str
     before: str | None = None
     then: str | None = None
+    # Set by bind(): every placeholder was filled, so a "{" left in the text is a
+    # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
+    _bound: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
         """Return this remediation run through *command* (e.g. its ``-g`` scope form)."""
-        return replace(self, command=command)
+        return replace(self, command=command, _bound=self._bound and "{" not in command)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -52,9 +55,12 @@ class Remediation:
             fixes_promise=self.fixes_promise.format(**text),
             before=self.before.format(**text) if self.before else None,
             then=self.then.format(**text) if self.then else None,
+            _bound=True,
         )
 
     def _require_bound(self) -> None:
+        if self._bound:
+            return
         for field_text in (self.command, self.fixes_promise, self.before, self.then):
             if field_text and "{" in field_text:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")

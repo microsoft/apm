@@ -242,7 +242,9 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if not check.passed:
+            # A warned check keeps its gate meaning (passed) and reports as a warning.
+            if not check.passed or check.warned:
+                level = "error" if not check.passed else "warning"
                 artifact = _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
                 content_details = {
                     f"unicode: {finding.location}" for finding in check.content_findings
@@ -264,7 +266,7 @@ class CIAuditResult:
                     results.append(
                         {
                             "ruleId": check.name,
-                            "level": "error",
+                            "level": level,
                             "message": {"text": text},
                             "locations": [
                                 {

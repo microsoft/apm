@@ -344,16 +344,33 @@ def _same_plugins(other: Path, fingerprints: Mapping[str, str]) -> bool:
         return False
 
 
-def shared_marketplace_remedy(name: str, registry: Path) -> Any:
-    """Claude Code's own removal command when its CLI is installed, else the exact key."""
+def _shown_path(path: Path) -> str:
+    """*path* for ASCII output without losing it: a JSON string when it is not ASCII."""
+    text = str(path)
+    return text if text.isascii() and text.isprintable() else json.dumps(text)
+
+
+def shared_marketplace_remedy(name: str, registry: Path) -> tuple[Any, str]:
+    """``(remediation, display sentence)``: Claude Code's own removal, else the exact key.
+
+    The remediation keeps the real registry path for structured output; the
+    sentence shows it ASCII-safe (a JSON string when it is not plain ASCII).
+    """
     from apm_cli.core.remediation import CLAUDE_SHARED_MARKETPLACE
     from apm_cli.utils.git_env import trusted_executable
 
     if trusted_executable("claude"):
-        remove = f"run 'claude plugin marketplace remove {_text(name)}'"
-    else:
-        remove = f"delete the key '{_text(name)}' from {_text(registry)}"
-    return CLAUDE_SHARED_MARKETPLACE.bind(remove=remove)
+        remedy = CLAUDE_SHARED_MARKETPLACE.bind(
+            remove=f"run 'claude plugin marketplace remove {_text(name)}'"
+        )
+        return remedy, remedy.sentence()
+    remedy = CLAUDE_SHARED_MARKETPLACE.bind(
+        remove=f"delete the key '{_text(name)}' from {registry}"
+    )
+    shown = CLAUDE_SHARED_MARKETPLACE.bind(
+        remove=f"delete the key '{_text(name)}' from {_shown_path(registry)}"
+    )
+    return remedy, shown.sentence()
 
 
 @dataclass(frozen=True)
@@ -388,21 +405,22 @@ def shared_marketplace_report(
         return None
     if not isinstance(existing, str) or existing == location:
         return None
-    where = f"{_text(registry)} lists marketplace '{_text(name)}' at {_text(existing)}"
+    other = _shown_path(Path(existing))
+    where = f"{_shown_path(registry)} lists marketplace '{_text(name)}' at {other}"
     if _same_plugins(Path(existing), fingerprints):
         return SharedMarketplace(
             "info",
             f"{where}, another checkout of this project with the same plugins, so "
             "Claude Code loads the same plugin bytes from either checkout.",
         )
-    remedy = shared_marketplace_remedy(name, registry)
+    remedy, sentence = shared_marketplace_remedy(name, registry)
     return SharedMarketplace(
         "warning",
         f"{where}, another checkout of this project with different plugins. Sessions "
         f"started in this checkout load its own plugins. Sessions that resolve "
         f"'{_text(name)}' by name (a user-scope enable, a session outside the checkout, "
-        f"or 'claude plugin marketplace update') load {_text(existing)}, the last "
-        f"checkout a Claude Code session ran in. {remedy.sentence()}",
+        f"or 'claude plugin marketplace update') load {other}, the last "
+        f"checkout a Claude Code session ran in. {sentence}",
         remedy,
     )
 
