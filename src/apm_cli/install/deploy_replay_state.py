@@ -342,9 +342,13 @@ def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
 
 
 def lock_stat(workspace: Any) -> list[int] | None:
-    """The lockfile's ``[size, mtime_ns, inode]`` as a deploy journal opens: one stat, no read.
+    """The lockfile's ``[dev, inode, size, mtime_ns, ctime_ns]``: one stat, no read (#6383).
 
-    A commit replaces the file (a new inode), so replay can tell it changed (#6383).
+    A commit replaces the file (a new inode), so replay can tell it changed. On
+    POSIX ``utime`` cannot set ctime, so an in-place rewrite that keeps size,
+    mtime and inode still changes the signature. Windows residual: there
+    ``st_ctime_ns`` is the creation time, so such a rewrite keeps it; the
+    ledger vouching that follows (and the racy guard) still applies.
     """
     from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -352,7 +356,11 @@ def lock_stat(workspace: Any) -> list[int] | None:
         found = os.stat(get_lockfile_path(Path(workspace)))
     except (OSError, TypeError, ValueError):
         return None
-    return [found.st_size, found.st_mtime_ns, found.st_ino]
+    return [found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns]
+
+
+class LockUnknown(Exception):
+    """The lockfile's signature matches, but it may have changed in the same instant."""
 
 
 def committed_unmarked(
@@ -364,21 +372,38 @@ def committed_unmarked(
 ) -> bool:
     """Whether a journal was killed after its lockfile reached disk, before naming it (#6383).
 
-    The lockfile is written before the journal's commit mark. True only when the
-    lockfile on disk is not the one the journal opened with (its stat signature
-    changed) and records, with its hash, the bytes now at every journaled
-    deploy-root file it claims (and at least one): that lockfile then committed
-    this deployment, so replay settles it.
+    The lockfile is written before the journal's commit mark. ``False`` (roll
+    back) only while the lockfile is exactly the one the journal opened with.
+    ``True`` (settle) when it changed and records, with its hash, the bytes now
+    at every journaled deploy-root file it claims (and at least one): that
+    lockfile committed this deployment. Anything else raises
+    :class:`LockUnknown`: replay then puts nothing back.
     """
+    if "lock_stat" not in header:
+        return False  # a journal from before #6383: replay as it did
+    now = lock_stat(header.get("workspace"))
+    if now == header["lock_stat"]:
+        opened = header.get("opened_ns")
+        # Racy stat (git's racy-index rule): a lockfile written in the same tick
+        # the journal opened may have changed without its signature moving.
+        if now is not None and (not isinstance(opened, int) or now[3] >= opened):
+            raise LockUnknown("the lockfile may have changed as the interrupted install began")
+        return False  # the lockfile the journal opened with: this install never committed
+    if committed() is not None and _vouches(units, root, ledger):
+        return True
+    raise LockUnknown(
+        "the lockfile changed after the interrupted install began and does not record what it "
+        "deployed"
+    )
+
+
+def _vouches(units: Sequence[Any], root: Path, ledger: Mapping[str, str | None]) -> bool:
+    """The ledger records the bytes now at every journaled deploy-root file it claims (>= 1)."""
     from apm_cli.install.deploy_snapshot import _inside
     from apm_cli.install.deploy_state import tree_hashes
     from apm_cli.utils.content_hash import compute_file_hash
     from apm_cli.utils.path_security import has_symlink_component
 
-    if "lock_stat" not in header or committed() is None:
-        return False  # an older journal, or no lockfile on disk
-    if lock_stat(header.get("workspace")) == header["lock_stat"]:
-        return False  # the lockfile the journal opened with: this install never committed
     vouched = False
     for line in units:
         rel = line.get("path") if isinstance(line, dict) and line.get("base") == "root" else None
