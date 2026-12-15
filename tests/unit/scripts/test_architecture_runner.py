@@ -600,6 +600,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
