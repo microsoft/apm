@@ -123,6 +123,8 @@ Refuse unless the issue already has `status/accepted` or the
 parent recorded a bounded accept. That is the queue signal,
 not permission. `triage/recommended` and `status/triaged` are
 not authorization. Escalate; do not implement.
+Refuse an issue carrying `status/blocked` or `status/deferred`
+unless the parent named it.
 
 Selector `bugs` also requires `type/bug`. Selector `all` accepts
 any type.

@@ -129,7 +129,8 @@ already carry `status/accepted` or that the caller named.
 Human accept is the gate; author type is not.
 
 Skip `status/needs-design` unless the caller named the issue.
-Skip `status/needs-triage` and `status/deferred` unless named.
+Skip `status/needs-triage`, `status/deferred` and `status/blocked`
+unless named.
 Skip `status/shepherding` and `status/in-flight` unless named
 (those belong to PR review or an in-flight owner). Skip issues
 assigned to another user unless the caller named them; do not
