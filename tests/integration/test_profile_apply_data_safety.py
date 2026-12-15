@@ -117,11 +117,24 @@ def test_an_unlistable_destination_folder_refuses_instead_of_overwriting(
     assert deployed.read_text(encoding="ascii") == "my own edit\n"
 
 
+def _case_insensitive_volume(folder: Path) -> bool:
+    """Probe *folder*'s volume: does a case-swapped name reach the same entry?"""
+    probe = folder / "CaseProbe.tmp"
+    probe.write_text("probe\n", encoding="ascii")
+    try:
+        return os.path.lexists(folder / "caseprobe.TMP")
+    finally:
+        probe.unlink()
+
+
 @pytest.mark.windows_compat
-def test_a_case_only_rename_keeps_the_member(
-    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_case_only_rename_keeps_the_member(applied: tuple[Path, Path]) -> None:
     project, source = applied
+    if not _case_insensitive_volume(project):
+        pytest.skip(
+            "case-sensitive volume: a case-only rename cannot alias two spellings here "
+            "(runs on macOS APFS and the NTFS Windows gate)"
+        )
     (source / "refs" / "notes.md").rename(source / "refs" / "Notes.md")
     result = _apm("profile", "apply", "mine-a")
     assert result.exit_code == 0
