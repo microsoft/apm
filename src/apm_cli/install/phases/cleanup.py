@@ -443,7 +443,11 @@ def _keep_linked_user_legacy(
         path
         for path in stale
         if legacy_skill_split(path, roots) is not None
-        and any(path == folder or path.startswith(f"{folder}/") for folder in linked)
+        # The verdict keys folders by their POSIX spelling; a claim keeps its own.
+        and any(
+            (posix := path.replace("\\", "/")) == folder or posix.startswith(f"{folder}/")
+            for folder in linked
+        )
     }
     if kept:
         new_deployed.extend(path for path in sorted(kept) if path not in new_deployed)
