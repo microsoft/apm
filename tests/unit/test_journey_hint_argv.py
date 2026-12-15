@@ -51,16 +51,16 @@ def test_a_hint_takes_a_quoted_printed_path_without_its_quotes(printed: str, pat
 
 
 def _applied(tmp_path, state: str, digest: str) -> None:
-    import json
+    """A valid personal record for the checkout at *tmp_path*, written by its owner."""
+    from apm_cli.personal.store import AppliedProfile, Record, find_checkout, write_record
 
     copy = tmp_path / ".claude/skills/my-notes/SKILL.md"
-    copy.parent.mkdir(parents=True)
+    copy.parent.mkdir(parents=True, exist_ok=True)
     copy.write_bytes(b"My notes.\n")
-    record = tmp_path / ".git/apm/personal-skills.json"
-    record.parent.mkdir(parents=True)
+    (tmp_path / ".git").mkdir(exist_ok=True)
     files = {".claude/skills/my-notes/SKILL.md": digest}
-    body = {"profiles": {"mine": {"state": state, "files": files}}}
-    record.write_text(json.dumps(body), encoding="utf-8")
+    record = Record(profiles={"mine": AppliedProfile(state=state, files=files)})
+    write_record(find_checkout(tmp_path), record)
 
 
 def test_a_recorded_personal_copy_is_not_a_lock_finding(tmp_path) -> None:
@@ -174,3 +174,58 @@ def test_a_delta_law_still_records_on_a_killed_only_step() -> None:
     facts = _killed_step_facts()
     facts.record("O9", Evidence(expected=[], observed=[]), facts.commands[0].result)
     assert "O9" in facts.evidence
+
+
+@pytest.mark.parametrize(
+    ("args", "declared"),
+    [
+        (("profile", "apply", "mine", "--dry-run"), False),
+        (("profile", "apply", "mine"), False),
+        (("profile", "reset", "mine"), False),
+        (("profile", "save", "mine", "/src"), True),
+        (("profile", "delete", "mine"), True),
+    ],
+    ids=["apply-preview", "apply", "reset", "save-control", "delete-control"],
+)
+def test_only_profile_save_and_delete_may_write_saved_selections(tmp_path, args, declared):
+    """#6668 review: a preview or an apply stays read-only under APM_HOME (I5)."""
+    home = tmp_path / "home"
+    world = SimpleNamespace(home=home, apm_home=home / ".apm")
+    writes = JourneyRun._user_writes(SimpleNamespace(world=world), args)
+    assert writes == ((".apm/profiles",) if declared else ())
+
+
+def test_a_personal_copy_reached_through_a_link_is_not_exempt(tmp_path) -> None:
+    """#6668 review: a copy swapped for a link to identical bytes stays a lock finding."""
+    import hashlib
+
+    from tests.lifecycle.journeys.test_journeys import _personal_copies
+
+    digest = "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest()
+    _applied(tmp_path, "applied", digest)
+    copy = tmp_path / ".claude/skills/my-notes/SKILL.md"
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(b"My notes.\n")
+    copy.unlink()
+    try:
+        copy.symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    assert _personal_copies(tmp_path) == set()
+
+
+def test_a_record_copied_from_another_checkout_exempts_nothing(tmp_path) -> None:
+    """#6668 review: the owner rejects a foreign record, so its paths stay lock findings."""
+    import hashlib
+    import shutil
+
+    from tests.lifecycle.journeys.test_journeys import _personal_copies
+
+    digest = "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest()
+    other, here = tmp_path / "other", tmp_path / "here"
+    _applied(other, "applied", digest)
+    _applied(here, "applied", digest)
+    assert _personal_copies(here) == {".claude/skills/my-notes/SKILL.md"}
+    record = ".git/apm/personal-skills.json"
+    shutil.copyfile(other / record, here / record)
+    assert _personal_copies(here) == set()
