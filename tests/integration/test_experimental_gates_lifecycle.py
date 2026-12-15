@@ -259,8 +259,9 @@ def test_an_experimental_surface_is_gated_until_its_flag_is_enabled(
         value = json.loads((world.home / ".apm" / "config.json").read_text(encoding="utf-8"))
         for key in keys:
             value = value[key]
-        if isinstance(expected, str):
-            expected = expected.replace("{root}", world.isolated.root.as_posix())
+        if isinstance(expected, str) and "{root}" in expected:
+            # A filesystem path: config stores it os.path-normalized (backslashes on Windows).
+            expected = os.path.normpath(expected.replace("{root}", world.isolated.root.as_posix()))
         assert value == expected, _evidence(allowed)
     elif row.surface.startswith("option:"):
         assert _SCANNED in allowed.stdout + allowed.stderr, _evidence(allowed)
@@ -331,3 +332,23 @@ def test_the_state_oracle_reports_a_deleted_native_config(
 
     assert not database.exists()
     assert ".copilot/data.db" in world.changed(before)
+
+
+def test_an_inherited_copilot_app_db_never_receives_a_test_workflow(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A developer's APM_COPILOT_APP_DB (the resolver prefers it over HOME) is stripped
+    by the isolation owner: the enabled copilot-app row writes only the sandbox DB."""
+    outside = seed_copilot_app_db(tmp_path / "machine" / "data.db")
+    before = outside.read_bytes()
+    monkeypatch.setenv("APM_COPILOT_APP_DB", str(outside))
+    world = _World(tmp_path, apm_binary_path)
+    # .get, not "in": a failure must never print the whole child environment.
+    assert world.env.get("APM_COPILOT_APP_DB") is None
+    world.flag("enable", "copilot_app")
+
+    installed = world.apm("install", "--target", "copilot-app")
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert outside.read_bytes() == before, _evidence(installed)
+    assert _workflow_prompts(world.home / ".copilot" / "data.db") == [_PROMPT_BODY]
