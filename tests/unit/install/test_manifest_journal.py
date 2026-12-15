@@ -736,6 +736,18 @@ def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
     if point in ("before-stage", "after-stage"):
         user_acts()
         return journal, link
+    if point == "edit-after-rename":  # the publish completes; the user saves right after
+        replace = os.replace
+
+        def edited_after(source, destination):
+            replace(source, destination)
+            if Path(destination).name in ("apm.yml", "shared.yml"):
+                user_acts()
+
+        monkeypatch.setattr(os, "replace", edited_after)
+        publish_staged_manifest(journal)
+        monkeypatch.setattr(os, "replace", replace)
+        return journal, link
     if point == "after-rename":
         user_acts()
         replace = os.replace
@@ -783,7 +795,8 @@ def _recover(workspace: Path, journal, link, path: str, committed: bool, prior: 
 @pytest.mark.parametrize("shape", ["plain", "edited", "symlinked", "relinked", "crlf"])
 @pytest.mark.parametrize("path", ["replay", "update", "rollback"])
 @pytest.mark.parametrize(
-    "point", ["before-stage", "after-stage", "after-rename", "after-lock-commit"]
+    "point",
+    ["before-stage", "after-stage", "after-rename", "edit-after-rename", "after-lock-commit"],
 )
 def test_the_users_apm_yml_survives_every_interruption_and_recovery(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, point: str, path: str, shape: str
@@ -809,3 +822,33 @@ def test_the_users_apm_yml_survives_every_interruption_and_recovery(
         assert manifest.read_bytes() == (new if committed else prior)
     if shape == "symlinked":
         assert os.readlink(manifest) == "shared.yml"
+
+
+def test_an_edit_while_the_publish_prepares_its_temp_file_is_kept(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6467 review: the user saves apm.yml after the edit check but before the rename,
+    while the temp file is written. The rename is refused and the edit stays."""
+    import tempfile
+
+    manifest = workspace / "apm.yml"
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    mkstemp = tempfile.mkstemp
+
+    def user_saves_meanwhile(*args, **kwargs):
+        handle = mkstemp(*args, **kwargs)
+        manifest.write_bytes(_USERS)
+        return handle
+
+    monkeypatch.setattr(tempfile, "mkstemp", user_saves_meanwhile)
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_staged_manifest(journal)
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    kept = drop_staged_manifest(journal, None)
+
+    assert manifest.read_bytes() == _USERS
+    assert kept is True
+    assert not list(workspace.glob("*.tmp")) and sorted(p.name for p in workspace.iterdir()) == [
+        "apm.yml"
+    ]
