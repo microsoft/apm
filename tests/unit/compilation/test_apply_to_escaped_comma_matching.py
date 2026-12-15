@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ntpath
+import os
 from pathlib import Path
 
 import pytest
@@ -27,3 +29,52 @@ _ROOT = Path("/apm-5939-no-such-root")
 def test_a_pattern_matches_alone_as_in_a_list(pattern: str, matches: bool) -> None:
     optimizer = ContextOptimizer(str(_ROOT))
     assert optimizer._file_matches_pattern(_ROOT / "data" / "q1,q2.csv", pattern) is matches
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "matches"),
+    [
+        pytest.param("src/*.py", "src/a.py", True, id="star-same-folder"),
+        pytest.param("src/*.py", "src/api/b.py", False, id="star-not-into-subfolder"),
+        pytest.param("*/*.py", "src/api/b.py", False, id="two-segments-not-three"),
+        pytest.param("src/*/*.py", "src/api/b.py", True, id="star-per-segment"),
+        pytest.param("src/*/*.py", "src/a.py", False, id="segment-count-differs"),
+        pytest.param("*.py", "src/api/b.py", True, id="bare-name-matches-anywhere"),
+    ],
+)
+def test_a_single_star_stays_within_one_folder(pattern: str, path: str, matches: bool) -> None:
+    """#6304: ``*`` matches inside one path segment; only ``**`` crosses folders."""
+    optimizer = ContextOptimizer(str(_ROOT))
+    assert optimizer._file_matches_pattern(_ROOT / path, pattern) is matches
+
+
+def test_slash_free_patterns_keep_relative_path_and_basename_matching() -> None:
+    optimizer = ContextOptimizer(str(_ROOT))
+    assert optimizer._file_matches_pattern(_ROOT / "src/api/b.py", "src*.py")
+    assert optimizer._file_matches_pattern(_ROOT / "lib/src_helper.py", "src*.py")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "matches"),
+    [
+        (r"src\*.py", "src/a.py", True),
+        (r"src\api/*.py", "src/api/b.py", True),
+        (r"src\api/*.py", "src/api/sub/c.py", False),
+    ],
+)
+def test_windows_separators_in_apply_to(
+    monkeypatch: pytest.MonkeyPatch, pattern: str, path: str, matches: bool
+) -> None:
+    """Use Windows fnmatch normalization even when running on POSIX."""
+    optimizer = ContextOptimizer(str(_ROOT))
+    with monkeypatch.context() as windows:
+        windows.setattr(os.path, "normcase", ntpath.normcase)
+        windows.setattr(os, "sep", ntpath.sep)
+        assert optimizer._file_matches_pattern(_ROOT / path, pattern) is matches
+
+
+@pytest.mark.skipif(os.sep != "/", reason="Backslashes are literal filename characters on POSIX")
+def test_posix_backslash_is_not_a_directory_separator() -> None:
+    optimizer = ContextOptimizer(str(_ROOT))
+    assert optimizer._file_matches_pattern(_ROOT / "lib" / r"src\a.py", r"src\*.py")
+    assert not optimizer._file_matches_pattern(_ROOT / "src/a.py", r"src\*.py")

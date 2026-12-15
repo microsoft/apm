@@ -133,6 +133,9 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 | `--format`, `-f text\|json\|sarif\|markdown` | `text` | Output format. `sarif` targets GitHub Code Scanning. `markdown` is for GitHub step summaries and is not allowed with `--ci`. |
 | `--output`, `-o PATH` | stdout | Write the report to a file. Format is auto-detected from extension (`.sarif`, `.sarif.json`, `.json`, `.md`) when `--format` is omitted. |
 
+Every JSON document, in default and `--ci` mode and for an unexpected error,
+carries a top-level `schema_version` (`1`); the scan report keeps its
+`"version": "1"` field.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
@@ -453,7 +456,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 
-With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
+With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
 

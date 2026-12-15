@@ -478,6 +478,11 @@ in subdirectories, this is the distributed default in effect; see
 for the rationale, or pass `--single-agents` for a single-file
 output.
 
+For placement, `applyTo: "src/*.py"` matches `src/a.py` but not
+`src/api/b.py`. Use `src/**/*.py` for both. Patterns without `/`
+still match against the relative path or the filename, so `*.py`
+matches Python files at any depth.
+
 Placement counts only authored files. `AGENTS.md`, `CLAUDE.md` and
 `GEMINI.md` files that carry the APM-generated marker header (that is,
 output from an earlier compile) do not count as `applyTo` matches, so
