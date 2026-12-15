@@ -50,11 +50,6 @@ _BUNDLE = b"---\nname: bundle\ndescription: APM's bundle\n---\n"
 _CALLERS = ("install", "bundle", "update", "prune")
 _AUTHORITIES = ("receipt", "locked-render", "plan")
 _STATES = ("declared", "held", "released", "user-edited")
-# The receipt-state tombstone (#6571 step 2) is what keeps a released source from
-# the locked-render fallback across commands; until it lands these cells are red.
-_PENDING_TOMBSTONE = {
-    (caller, "locked-render", "released") for caller in ("install", "bundle", "update", "prune")
-}
 
 
 class _Lock:
@@ -125,18 +120,7 @@ def _run(caller: str, root: Path, base: str, evidence: DeploymentEvidence) -> No
 
 
 _CELLS = [
-    pytest.param(
-        caller,
-        authority,
-        state,
-        id=f"{caller}-{authority}-{state}",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="released source vs locked render: receipt-state tombstone, #6571 step 2",
-        )
-        if (caller, authority, state) in _PENDING_TOMBSTONE
-        else (),
-    )
+    pytest.param(caller, authority, state, id=f"{caller}-{authority}-{state}")
     for caller in _CALLERS
     for authority in _AUTHORITIES
     for state in _STATES

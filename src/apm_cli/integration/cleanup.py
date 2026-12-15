@@ -183,6 +183,7 @@ class DeploymentEvidence(DisprovedClaims):
         self._receipt_spellings: SpellingAliasIndex | None = None
         self._consent_refused: dict[str, None] = {}
         self._reported: set[str] = set()
+        self._released: frozenset[str] | None | bool = False  # loaded on first render use
 
     @classmethod
     def none(cls, deploy_root: Path) -> DeploymentEvidence:
@@ -685,6 +686,8 @@ class DeploymentEvidence(DisprovedClaims):
         from apm_cli.install.retired_renders import retired_render_owned
         from apm_cli.utils.content_hash import compute_file_hash
 
+        if self._released_source(physical):
+            return UNPROVEN  # a released local source: no render proves it APM's (#6553)
         try:
             if self._rendered_now_match(physical, (claim, rendered_as)):
                 return AUTHORIZED
@@ -705,6 +708,14 @@ class DeploymentEvidence(DisprovedClaims):
         except OSError:
             return UNREADABLE
         return AUTHORIZED if same else EDITED
+
+    def _released_source(self, physical: Path) -> bool:
+        """Whether *physical* lies in a local source a kept folder released (#6553)."""
+        from apm_cli.core.released_sources import is_released, load_released
+
+        if self._released is False:
+            self._released = load_released(self._deploy_root, user_scope=self.user_scope)
+        return is_released(self._released, physical)
 
     def _legacy_claude_rule_verdict(self, claim: str, physical: Path) -> str:
         """Prove a ``.claude/rules/`` file a pre-#3939 install deployed.
@@ -1688,14 +1699,21 @@ def remove_stale_deployed_files(
         )
     else:
         receipt_retirements.extend(retired)
+    if absent_targets:  # kept local sources: no later render proves them APM's (#6553)
+        from apm_cli.core.released_sources import record_released
+
+        record_released(project_root, absent_targets, user_scope=user_scope)
     return result
 
 
 def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
-    """Retire the receipts of kept declared sources through the evidence owner (#6553)."""
+    """Retire the receipts of kept declared sources through the evidence owner, and record
+    them released so no render proves them APM's in a later command (#6553)."""
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.released_sources import record_released
 
     DeploymentMaterializationSession.retire_removed(project_root, sources, user_scope=user_scope)
+    record_released(project_root, sources, user_scope=user_scope)
 
 
 def remove_synced_files(
