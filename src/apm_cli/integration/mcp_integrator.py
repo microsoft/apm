@@ -36,18 +36,19 @@ from apm_cli.deps.lockfile import (
     installed_apm_version,
 )
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
-from apm_cli.integration.mcp_config_cleanup import (
-    _cleanup_failure_message,
-    _reject_symlink_config,
-    _shown,
-)
 from apm_cli.integration.mcp_config_view import (
     _collect_transitive_compat,
     _deduplicate,
     _get_server_configs,
     _get_server_provenance,
 )
-from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
+from apm_cli.integration.user_config_reader import (
+    _cleanup_failure_message,
+    _reject_symlink_config,
+    _shown,
+    parse_user_json,
+    parse_user_toml,
+)
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
 from apm_cli.mcp_env_reference import (
     DECLARED_BY_INFO_KEY,
