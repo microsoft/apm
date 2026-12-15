@@ -307,17 +307,21 @@ def outcome_cause(outcome: str, source: str | None, err_text: str | None) -> str
 
 
 def _announce_schema_notice(fetch_result: PolicyFetchResult, logger) -> None:
-    """Say once that the enforced policy pins a newer schema minor (#6626).
+    """Say once that the enforced policy pins a newer schema minor, or names a key
+    this APM does not read inside a known block (#6626, #6638).
 
     Non-blocking: the policy is enforced under this APM's rules, and unknown
     fields are ignored, so a user must see that enforcement may be partial.
     """
-    from .parser import schema_notice
+    from .parser import nested_key_warnings, schema_notice
 
-    notice = schema_notice(list(getattr(fetch_result, "warnings", None) or ()))
+    warnings = list(getattr(fetch_result, "warnings", None) or ())
+    notice = schema_notice(warnings)
     announce = getattr(logger, "policy_schema_notice", None)
-    if notice is not None and announce is not None:
-        announce(notice)
+    if announce is None:
+        return
+    for line in ([notice] if notice is not None else []) + nested_key_warnings(warnings):
+        announce(line)
 
 
 def route_discovery_outcome(

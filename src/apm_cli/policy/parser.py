@@ -107,9 +107,9 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> tuple[int, int] | None
 
     Returns the pinned ``(major, minor)``, or ``None`` when the policy is unpinned.
     """
-    pin = data.get("$schema")
-    if pin is None:
+    if "$schema" not in data:
         return None
+    pin = data["$schema"]
     supported = _READER_SCHEMA_VERSION[0]
     remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
     match = _POLICY_SCHEMA_RE.fullmatch(pin) if isinstance(pin, str) else None
@@ -181,6 +181,11 @@ def normalize_schema_notices(warnings: list[str]) -> list[str]:
         elif notice not in kept:
             kept.append(notice)
     return kept
+
+
+def nested_key_warnings(warnings: list[str]) -> list[str]:
+    """The unknown nested-key warnings every policy-enforcing command prints (#6638)."""
+    return [w for w in warnings if w.startswith("Unknown policy key: ")]
 
 
 def schema_notice(warnings: list[str]) -> str | None:
@@ -378,7 +383,7 @@ def _unknown_nested_keys(data: dict) -> list[str]:
     scanners = _field(data, ("security", "audit", "scanners"))
     if isinstance(scanners, dict):
         for name, block in scanners.items():
-            if not isinstance(block, dict):
+            if not isinstance(block, dict) or is_extension_key(name):
                 continue
             for key in block:
                 if key != "allow_args" and not is_extension_key(key):
@@ -507,6 +512,8 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
 
     if "schema_required" in data and data.get("$schema") is None:
         errors.append("schema_required needs $schema naming the policy schema it requires")
+    if "schema_required" in data and data["schema_required"] is None:
+        errors.append("schema_required must be a boolean, got None")
     _check_mappings(data, errors)
     _check_enums(data, errors)
     _check_scalars(data, errors)
@@ -800,9 +807,10 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
     pinned = _check_schema_pin(data, pin_warnings)
     errors, warnings = validate_policy(data)
     warnings.extend(pin_warnings)
+    # Strict reading first: an unknown key under a required minor always blocks.
+    _check_required_reading(data, pinned)
     if errors:
         raise PolicyValidationError(errors, warnings)
-    _check_required_reading(data, pinned)
 
     try:
         policy = _build_policy(data)

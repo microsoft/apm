@@ -63,6 +63,7 @@ from .discovery_support import (
     _policy_fingerprint,
     _redact_policy_ref,
     _strip_source_prefix,
+    _unsupported_schema,
 )
 from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
@@ -917,7 +918,15 @@ def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
     return _attribution.single_origins(policy)
 
 
-def discover_policy(
+def discover_policy(project_root: Path, **kwargs) -> PolicyFetchResult:
+    """:func:`_discover_policy`; an unreadable cached contract blocks, never a miss (#6626)."""
+    try:
+        return _discover_policy(project_root, **kwargs)
+    except UnsupportedPolicySchemaError as exc:
+        return _unsupported_schema(f"Cached policy: {exc}", "cache", exc)
+
+
+def _discover_policy(
     project_root: Path,
     *,
     policy_override: str | None = None,
@@ -1859,15 +1868,6 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
     return serialized
 
 
-def _cache_document(policy: ApmPolicy) -> str:
-    """The cached policy document: its contract lines, then the canonical policy.
-
-    A reload parses it through the policy load owner, so a contract this
-    reader cannot honour is refused offline instead of served (#6626).
-    """
-    return contract_header(policy) + _serialize_policy(policy)
-
-
 def _serialize_policy(policy: ApmPolicy) -> str:
     """Serialize an ApmPolicy to deterministic YAML for caching."""
     return yaml.dump(
@@ -1894,16 +1894,6 @@ def _malformed_refresh(
         return _stale_fallback_or_error(cache_entry, error, source_label, "malformed")
     return PolicyFetchResult(
         error=error, source=source_label, outcome="malformed", warnings=exc.warnings
-    )
-
-
-def _unsupported_schema(
-    error: str, source_label: str, exc: UnsupportedPolicySchemaError
-) -> PolicyFetchResult:
-    from .outcome_routing import UNSUPPORTED_SCHEMA_OUTCOME
-
-    return PolicyFetchResult(
-        error=error, source=source_label, outcome=UNSUPPORTED_SCHEMA_OUTCOME, warnings=exc.warnings
     )
 
 
@@ -1989,6 +1979,8 @@ def _read_cache_entry(
                 chain_refs=[str(ref) for ref in meta.get("chain_refs", [repo_ref])],
             ),
         )
+    except UnsupportedPolicySchemaError:
+        raise  # a contract this reader cannot honour blocks; never a cache miss
     except Exception:
         return None
 
@@ -2053,7 +2045,7 @@ def _write_cache(
     meta_file = cache_dir / f"{key}.meta.json"
 
     serialized = _serialize_policy(policy)
-    # The contract lines lead the cached document (_cache_document, #6626).
+    # The contract lines lead the cached document, so a reload re-validates it (#6626).
     serialized = contract_header(policy) + serialized
     fingerprint = _policy_fingerprint(serialized)
 

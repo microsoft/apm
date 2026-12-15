@@ -422,7 +422,7 @@ def test_an_unrequired_nested_non_string_key_warns() -> None:
 def _required_cache_document(schema: str) -> str:
     """The canonical cache document a reader writes for a required policy."""
     policy, _warnings = load_policy(_yaml({"$schema": schema, "schema_required": True, **_PLAIN}))
-    return discovery._cache_document(policy)
+    return discovery.contract_header(policy) + discovery._serialize_policy(policy)
 
 
 def test_the_cache_document_keeps_a_required_contract(cache_root: Path) -> None:
@@ -451,7 +451,8 @@ def test_a_cached_contract_this_reader_cannot_read_is_never_served(cache_root: P
     meta = json.loads(meta_path.read_text("utf-8"))
     meta["fingerprint"] = discovery._policy_fingerprint(document)
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
-    assert _read_cache_entry("contoso/.github", cache_root) is None
+    with pytest.raises(UnsupportedPolicySchemaError):
+        _read_cache_entry("contoso/.github", cache_root)
 
 
 def test_the_effective_fingerprint_ignores_the_contract() -> None:
@@ -481,7 +482,7 @@ def test_a_required_ancestor_contract_survives_the_merge(tmp_path: Path, cache_r
     leaf.write_text(f"name: leaf\nextends: '{parent}'\n", encoding="utf-8")
     result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
     assert result.outcome == "found", result
-    assert "schema_required: true" in discovery._cache_document(result.policy)
+    assert "schema_required: true" in discovery.contract_header(result.policy)
 
 
 def test_status_shows_one_newest_notice_across_extends(tmp_path: Path, cache_root: Path) -> None:
@@ -526,3 +527,80 @@ def test_a_trust_reader_announces_the_newer_minor_once(
         "unknown fields are ignored. Upgrade APM to a release that reads "
         "OpenAPM policy schema 0.9."
     ], out
+
+
+# -- second review round on 62ae2800 ----------------------------------------------
+
+
+def test_an_explicit_null_schema_is_refused() -> None:
+    """(1) Only an absent $schema is unpinned; a supplied null is not a schema URL."""
+    with pytest.raises(UnsupportedPolicySchemaError):
+        load_policy("$schema: null\nname: plain\n")
+
+
+def test_a_null_schema_required_is_invalid() -> None:
+    """(6) A malformed strictness declaration never silently disables strict reading."""
+    with pytest.raises(PolicyValidationError) as caught:
+        load_policy(f"$schema: '{KNOWN}'\nschema_required: null\nname: plain\n")
+    assert "schema_required" in str(caught.value)
+
+
+def test_a_vendor_scanner_entry_is_opaque_under_strict_reading() -> None:
+    """(4) Extension payloads are never inspected, at any level."""
+    extra = {"security": {"audit": {"scanners": {"x-acme": {"setting": True}}}}}
+    _policy, warnings = load_policy(_required(KNOWN, extra))
+    # Loads (no refusal); the payload key is never named. The scanner registry's
+    # own unknown-name warning is unchanged.
+    assert not [w for w in warnings if "x-acme.setting" in w], warnings
+
+
+def test_an_integer_scanner_key_refuses_as_unsupported_when_required() -> None:
+    """(7) Strict reading runs before generic validation errors are raised."""
+    document = (
+        f"$schema: '{KNOWN}'\nschema_required: true\nname: strict\n"
+        "security:\n  audit:\n    scanners:\n      7:\n        allow_args: false\n"
+    )
+    with pytest.raises(UnsupportedPolicySchemaError):
+        load_policy(document)
+
+
+def test_an_unreadable_cached_contract_blocks_discovery(tmp_path: Path, cache_root: Path) -> None:
+    """(3) A cached required 0.9 contract is never a cache miss: discovery blocks."""
+    policy, warnings = load_policy(_required(KNOWN))
+    ref = "https://policies.example.test/apm-policy.yml"
+    _write_cache(ref, policy, cache_root, warnings=warnings)
+    key = discovery._cache_key(ref)
+    cache_dir = discovery._get_cache_dir(cache_root)
+    newer = f"{_SCHEMAS}policy-v0.9.schema.json"
+    document = (cache_dir / f"{key}.yml").read_text("utf-8").replace(KNOWN, newer)
+    (cache_dir / f"{key}.yml").write_text(document, encoding="utf-8")
+    meta_path = cache_dir / f"{key}.meta.json"
+    meta = json.loads(meta_path.read_text("utf-8"))
+    meta["fingerprint"] = discovery._policy_fingerprint(document)
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    result = discovery.discover_policy(cache_root, policy_override=ref, cache_only=True)
+
+    assert result.outcome == "unsupported_schema", result
+    assert result.policy is None
+    assert "requires OpenAPM policy schema 0.9" in (result.error or "")
+    route = classify_discovery_outcome(result, fetch_failure_default="warn")
+    assert route.blocks
+
+
+def test_install_routing_names_a_nested_unknown_key_once(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """(5) The nested-key warning is printed by every policy-enforcing command."""
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(
+        "name: leaf\ndependencies:\n  deny: [x/*]\nmcp:\n  transpot:\n    allow: [stdio]\n",
+        encoding="utf-8",
+    )
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    logger = InstallLogger()
+    for _phase in ("packages", "mcp"):
+        route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
+    out = capsys.readouterr()
+    lines = [line for line in (out.out + out.err).splitlines() if "mcp.transpot" in line]
+    assert lines == ["[!] Unknown policy key: 'mcp.transpot'"], out

@@ -400,3 +400,17 @@ def test_a_user_scope_install_ignores_a_required_newer_minor(lifecycle_world) ->
     result = driver.run(world, ["install", world.packages["p-skill"].spec], scope="user")
     assert result.returncode == 0, _text(result)
     assert "requires OpenAPM policy schema" not in _text(result), _text(result)
+
+
+def test_audit_ci_announces_a_newer_minor_once_on_stderr(lifecycle_world) -> None:
+    """(2) audit --ci enforces a later-minor policy and says so once, off stdout."""
+    world = lifecycle_world
+    _serve_policy(world, "policy-pin-audit", _pinned(_PERMISSIVE, LATER_MINOR))
+    result = driver.run(world, ["audit", "--ci", "-f", "json"])
+    _assert_ascii(result)
+    assert result.returncode == 0, _text(result)
+    report = json.loads(result.stdout)
+    assert report["policy"]["enforced"] is True, report
+    notices = [line for line in result.stderr.splitlines() if _NOTICE in line]
+    assert notices == [f"[!] {_NOTICE}"], result.stderr
+    assert _NOTICE not in result.stdout
