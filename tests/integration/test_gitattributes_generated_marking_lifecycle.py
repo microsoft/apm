@@ -777,3 +777,26 @@ def test_a_dotfiles_repository_at_home_is_never_marked(
     assert not (home / ".gitattributes").exists()
     assert not world.attributes.exists()
     assert "generated" not in installed.stdout, _evidence(installed)
+
+
+def test_a_monorepo_subproject_under_home_is_still_marked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the dotfiles cell: only a repository AT home or above is skipped.
+
+    ~/work is the monorepo (its own .git) and ~/work/consumer has no .git, so
+    the block lands in ~/work/.gitattributes and no other file under ~ appears.
+    """
+    world = _World(tmp_path, apm_binary_path, repo_at_project=False)
+    home = world.repo.parent
+    assert not (world.root / ".git").exists()
+    env = {**world.env, "HOME": str(home)}
+    world.depend(world.alpha)
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    assert installed.returncode == 0, _evidence(installed)
+    sub = "/" + world.root.relative_to(world.repo).as_posix()
+    lines = tuple(f"{sub}{line}" for line in _ALPHA_LINES)
+    assert world.attributes.read_bytes() == _block(sub, lines).encode()
+    assert sorted(home.rglob(".gitattributes")) == [world.attributes]
