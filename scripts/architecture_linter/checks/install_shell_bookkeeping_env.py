@@ -1,13 +1,15 @@
 """Guard the one list of shell bookkeeping variables a no-op replay ignores (#6339, #6409).
 
-``install/verdict_record.py`` owns ``SHELL_BOOKKEEPING_ENV``: the variables a
-shell rewrites on every nesting level or ``cd`` (``SHLVL``, ``_``, ...). The
-local re-pass record ignores the same variables, plus ``PWD``. A second copy of
-the list would drift, and the replay would miss again in some shells. The guard:
+``install/verdict_env_log.py`` owns ``SHELL_BOOKKEEPING_ENV`` (``verdict_record``
+re-exports it, #6491): the variables a shell rewrites on every nesting level or
+``cd`` (``SHLVL``, ``_``, ...). The local re-pass record ignores the same
+variables, plus ``PWD``. A second copy of the list would drift, and the replay
+would miss again in some shells. The guard:
 
 - the owner assigns ``SHELL_BOOKKEEPING_ENV`` a tuple of string literals;
 - ``install/local_repass_record.py`` derives ``_VOLATILE_ENV`` from
-  ``verdict_record.SHELL_BOOKKEEPING_ENV``, and restates none of its names;
+  ``SHELL_BOOKKEEPING_ENV`` (through ``verdict_record``), and restates none of its
+  names;
 - no other module under ``src/apm_cli`` restates ``SHLVL``.
 """
 
@@ -24,7 +26,7 @@ from scripts.architecture_linter.facts import FactsProvider
 from scripts.architecture_linter.models import Violation
 
 GUARD_SHELL_BOOKKEEPING_ENV = "install-deployment-shell-bookkeeping-env"
-OWNER = "src/apm_cli/install/verdict_record.py"
+OWNER = "src/apm_cli/install/verdict_env_log.py"
 OWNER_NAME = "SHELL_BOOKKEEPING_ENV"
 DERIVER = "src/apm_cli/install/local_repass_record.py"
 DERIVED_NAME = "_VOLATILE_ENV"
