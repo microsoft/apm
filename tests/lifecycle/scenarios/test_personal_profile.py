@@ -1135,3 +1135,51 @@ def test_a_backslash_skill_file_refuses_at_planning(lifecycle_world: World) -> N
     assert "notes\\extra.md has a backslash in its name" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == state
     assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+
+
+def test_a_backslash_skill_folder_refuses_at_planning(lifecycle_world: World) -> None:
+    """A folder name with a backslash is refused like a file name; the record stays readable."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    good = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(good))
+    _run(a, "profile", "apply", "mine-a")
+    bad = _package(personal, "pb", {"my-b": "MINE-B"})
+    folder = bad / ".apm" / "skills" / "my-b" / "refs\\extra"
+    folder.mkdir()
+    (folder / "notes.md").write_text("x\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-b", str(bad))
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(a, "profile", "apply", "mine-b", ok=False)
+    assert refused.returncode != 0
+    assert "refs\\extra has a backslash in its name" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+
+
+@pytest.mark.parametrize("skill_under", ["first", "second"])
+def test_a_content_types_policy_judges_every_root_that_shares_a_label(
+    lifecycle_world: World, skill_under: str
+) -> None:
+    """Two parents naming ../common resolve to two roots; each root meets the policy."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, f"ct-personal-shared-{skill_under}", "block")
+    first, second = personal / "first", personal / "second"
+    skilled, plain = (first, second) if skill_under == "first" else (second, first)
+    _package(skilled, "common", {"my-shared": "SKILL"})
+    instructions = plain / "common" / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    (plain / "common" / "apm.yml").write_text("name: common\nversion: 1.0.0\n", encoding="ascii")
+    (instructions / "only.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\nx\n", encoding="ascii"
+    )
+    for parent in (first, second):
+        manifest = {"name": f"p-{parent.name}", "version": "1.0.0"}
+        manifest["dependencies"] = {"apm": ["../common"]}
+        (parent / "pkg").mkdir()
+        (parent / "pkg" / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(a, "profile", "save", "shared", str(first / "pkg"), str(second / "pkg"))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "shared", ok=False)
+    assert refused.returncode != 0
+    assert "ships skill" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}

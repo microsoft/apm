@@ -233,7 +233,10 @@ def _content_type_denials(policy: _Policy, packages: list[_Package]) -> list[str
 
     if policy.policy is None or policy.policy.enforcement not in ("block", "warn"):
         return []
-    roots = {pkg.label: (pkg.root,) for pkg in packages if pkg.root is not None}
+    roots: dict[str, tuple[Path, ...]] = {}
+    for pkg in packages:  # two packages can share a label: judge every root
+        if pkg.root is not None:
+            roots[pkg.label] = (*roots.get(pkg.label, ()), pkg.root)
     check = check_content_types(roots, policy.policy.manifest)
     if check.passed:
         return []
@@ -408,7 +411,11 @@ def _source_files(
         if here == folder and bin_skip and "bin" in dirnames:
             skipped.add("bin")
             notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
-        dirnames[:] = [d for d in dirnames if d not in skipped]
+        for entry in dirnames:
+            if entry not in skipped and "\\" in entry:
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': {rel} has a backslash in its name; refused")
+        dirnames[:] = [d for d in dirnames if d not in skipped and "\\" not in d]
         for entry in filenames:
             if entry in skipped:
                 continue
