@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from ..install.audit_replay import PreparedCiAuditReplay
 
 CHECK_NAME = "shared-mcp-entries"
+# (runtime, detail, whether it names an entry this project only adopted)
+_Finding = tuple[str, str, bool]
 
 
 def _shared_config(client: Any, project_root: Path) -> Path | None:
@@ -42,9 +44,9 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     return None if inside else config
 
 
-def _written_here(project_root: Path) -> tuple[dict[str, set[str]], set[str]]:
+def _written_here(project_root: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Servers this machine's install of the project recorded writing, or adopting, in the
-    config each runtime selects now, by runtime, and the runtimes with an adoption only.
+    config each runtime selects now, by runtime, and those it only adopted.
     A record of another profile's config proves nothing. An adopted entry is the
     identical one another project wrote, found already there (#6408): this project
     relies on it, so its removal is reported too, though no lock row claims it.
@@ -56,10 +58,14 @@ def _written_here(project_root: Path) -> tuple[dict[str, set[str]], set[str]]:
     try:
         store = McpWriteReceipts.open(project_root, user_scope=False)
     except (OSError, ValueError):
-        return {}, set()
+        return {}, {}
     relied = store.written_to_selected(adopted=True)
     written = store.written_to_selected()
-    adopted = {runtime for runtime, names in relied.items() if names - written.get(runtime, set())}
+    adopted = {
+        runtime: only
+        for runtime, names in relied.items()
+        if (only := names - written.get(runtime, set()))
+    }
     return relied, adopted
 
 
@@ -87,9 +93,10 @@ def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
 
 def _shared_entry_findings(
     project_root: Path, view: Any, lock: LockFile, targets: Sequence[str]
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """``(missing, unusable)`` as ``(runtime, detail)``: this project's servers absent
-    from, or unverifiable in, a shared user-wide config.
+) -> tuple[list[_Finding], list[_Finding]]:
+    """``(missing, unusable)`` as ``(runtime, detail, adopted)``: this project's servers
+    absent from, or unverifiable in, a shared user-wide config; *adopted* when one of
+    them is an entry this project only adopted (no lock claim, #6408).
     A server counts only when the current declarations select and admit it for that
     runtime and this machine recorded this project's install writing it there. A lock
     claim alone never makes a server a candidate (it can be stale), a deliberate
@@ -102,8 +109,8 @@ def _shared_entry_findings(
     stored = lock.mcp_configs or {}
     omitted = set(lock.mcp_omissions or {})
     written, adopted = _written_here(project_root)
-    missing: list[tuple[str, str]] = []
-    unusable: list[tuple[str, str]] = []
+    missing: list[_Finding] = []
+    unusable: list[_Finding] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so a lock
     # claim, or an entry this project only adopted there (no lock claim, #6408),
     # discovers it alongside the profiles. Neither re-adds an ordinary runtime the
@@ -113,7 +120,7 @@ def _shared_entry_findings(
         runtime
         for runtime, servers in (lock.mcp_target_servers or {}).items()
         if servers and runtime in MCP_ONLY_TARGETS
-    } | (adopted & MCP_ONLY_TARGETS)
+    } | (set(adopted) & MCP_ONLY_TARGETS)
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
@@ -133,6 +140,7 @@ def _shared_entry_findings(
                     runtime,
                     f"{runtime} MCP config {shown} cannot be read, so the "
                     f"{len(names)} MCP server(s) this project declares there cannot be verified",
+                    bool(names & adopted.get(runtime, set())),
                 )
             )
             continue
@@ -141,6 +149,7 @@ def _shared_entry_findings(
                 runtime,
                 f"MCP server {name!a} ({runtime}): this project declares it, but it is "
                 f"missing from {shown}",
+                name in adopted.get(runtime, set()),
             )
             for name in sorted(names)
             if _native_config_key(client, name, stored_config=stored.get(name)) not in entries
@@ -149,14 +158,19 @@ def _shared_entry_findings(
 
 
 def _remedy(
-    fix: remediation.Remediation, findings: list[tuple[str, str]], targets: Sequence[str]
+    fix: remediation.Remediation, findings: list[_Finding], targets: Sequence[str]
 ) -> remediation.Remediation:
     """*fix*, run for the findings' runtimes: plain install redeploys the project's own
-    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it."""
-    runtimes = {runtime for runtime, _ in findings}
-    if runtimes <= set(targets):
-        return fix
-    return fix.with_command(f"apm install --target {','.join(sorted(runtimes))}")
+    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it.
+    An adopted entry has no lock claim, so a frozen install (the default with CI set and
+    a lockfile) cannot write it: the remedy then names ``--no-frozen`` (#6408)."""
+    runtimes = {runtime for runtime, _, _ in findings}
+    command = "apm install"
+    if any(adopted for *_, adopted in findings):
+        command += " --no-frozen"
+    if not runtimes <= set(targets):
+        command += f" --target {','.join(sorted(runtimes))}"
+    return fix if command == "apm install" else fix.with_command(command)
 
 
 def check_shared_mcp_entries(
@@ -197,7 +211,7 @@ def check_shared_mcp_entries(
                 warned=True,
                 message=(f"{len(unusable)} shared MCP config(s) cannot be read -- {fix.clause()}"),
                 remediations=(fix,),
-                details=[detail for _, detail in unusable],
+                details=[detail for _, detail, _ in unusable],
             )
         )
     if missing:
@@ -212,7 +226,7 @@ def check_shared_mcp_entries(
                     f"shared user-wide config -- {fix.clause()}"
                 ),
                 remediations=(fix,),
-                details=[detail for _, detail in missing],
+                details=[detail for _, detail, _ in missing],
             )
         )
     return tuple(results)

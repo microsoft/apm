@@ -953,3 +953,19 @@ def test_each_shared_runtime_warns_once_on_an_adopted_entry_removed(
     assert audit.returncode == 0, output
     assert len(_detail_lines(output, runtime)) == 1, output
     assert _SERVER["url"] not in output, output
+    # The printed remedy restores the entry even with CI set, where a plain install
+    # with a lockfile is frozen and cannot write an entry no lock row claims.
+    report = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    command = shlex.split(shared[0]["remediation"]["command"])
+    assert command[:3] == ["apm", "install", "--no-frozen"], command
+    restored = runner.run(
+        (*command[1:], "--no-policy"),
+        cwd=isolated.work_root / "beta",
+        env=isolated.subprocess_env(overrides={**_WIDE, "CI": "true"}),
+        scenario_id=f"shared-mcp-adopted-{runtime}-ci",
+    )
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert _read_servers(config, key)["notes"]
+    clean = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert "shared-mcp-entries" not in clean.stdout + clean.stderr, clean.stdout

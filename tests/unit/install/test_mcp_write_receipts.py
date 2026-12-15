@@ -1687,3 +1687,20 @@ def test_an_adoption_this_project_then_writes_becomes_its_write(project: Path) -
     data = json.loads(store.path.read_text(encoding="utf-8"))
     assert "adopted" not in data
     assert [row["name"] for row in data["writes"]] == [SERVER]
+
+
+def test_a_looping_shared_config_link_adopts_nothing_and_never_raises(project: Path) -> None:
+    """A symlink loop in place of the shared config makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13: the install records no adoption and goes on."""
+    config = _shared(project)
+    config.parent.mkdir(parents=True)
+    try:
+        config.symlink_to(config)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    store = _adopt(project)
+
+    assert store.adopted == {} and store.writes == {}
+    assert not store.path.exists()
+    assert config.is_symlink()

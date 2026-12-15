@@ -100,5 +100,5 @@ class AdoptedMcpEntries:
     def _inside(self: McpWriteReceipts, config: str) -> bool:
         try:
             return Path(config).resolve().is_relative_to(self.project_root.resolve())
-        except OSError:
+        except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
             return True
