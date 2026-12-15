@@ -639,10 +639,16 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         return False
     if install_path.is_symlink() or not install_path.is_dir():
         return False
+    from apm_cli.utils.content_hash import compute_package_hash
+
     framed = locked.content_hash_framed
     try:
+        # The image is the copier's own output, so it is hashed in place; a link
+        # in it (the copier dereferences every link) means it is not that output.
+        if any(entry.is_symlink() for entry in install_path.rglob("*")):
+            return False
         unchanged = compute_local_package_hash(source, framed=framed) == (
-            compute_local_package_hash(install_path, framed=framed)
+            compute_package_hash(install_path, framed=framed)
         )
     except (OSError, ValueError, PathTraversalError):
         return False
