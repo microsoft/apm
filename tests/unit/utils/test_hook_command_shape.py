@@ -974,3 +974,31 @@ def test_a_token_shaped_host_label_is_masked_and_a_plain_host_stays(url: str, sh
     assert printed == shown
     assert _HOST_TOKEN not in printed and "a1b2c3d4e5f6g7h8i9j0k" not in printed
     assert display_hook_command(url) == shown  # an http hook's lone url
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (f"cat {_HOST_TOKEN}.txt", f"cat {R}"),
+        (f"bash ${{CLAUDE_PROJECT_DIR}}/hooks/{_HOST_TOKEN}.sh", f"bash {R}"),
+        ("cat docs/a1b2c3d4e5f6g7h8i9j0k.md", f"cat {R}"),
+        ("cat notes.txt", "cat notes.txt"),
+        ("bash ${CLAUDE_PROJECT_DIR}/hooks/check.sh", "bash ${CLAUDE_PROJECT_DIR}/hooks/check.sh"),
+        ("cat review.prompt.md", "cat review.prompt.md"),
+    ],
+    ids=[
+        "token-basename-ext",
+        "project-root-token",
+        "token-in-dir",
+        "plain",
+        "project-root-plain",
+        "dotted-plain",
+    ],
+)
+def test_a_token_shaped_basename_with_an_extension_is_masked(command: str, shown: str) -> None:
+    """#6444 review: each dot-separated part of a path segment is judged by the token-shape
+    owner, so an extension never hides a token; a plain file name stays literal."""
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert _HOST_TOKEN not in printed and "a1b2c3d4e5f6g7h8i9j0k" not in printed
