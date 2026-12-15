@@ -363,7 +363,7 @@ jobs:
   # only, read-only token, session cells report BLOCKED. Same steps as `probe`.
   probe-copilot-list:
     needs: plan
-    if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
+    if: ${{ !(github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event_name != 'pull_request') }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     permissions:
@@ -382,7 +382,8 @@ jobs:
   # this run's GITHUB_TOKEN. Same steps as `probe`.
   probe-copilot:
     needs: plan
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    # A branch run of main only: a tag-triggered workflow_call (release-proof) never matches.
+    if: ${{ github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.event_name != 'pull_request' }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
