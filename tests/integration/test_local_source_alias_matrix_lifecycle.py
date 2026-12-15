@@ -89,8 +89,8 @@ class _World:
         return _tree(self.root / _SOURCE)
 
 
-def _claims(world: _World) -> list[str]:
-    lock = load_yaml(world.root / "apm.lock.yaml")
+def _claims(world: _World, deploy_root: Path | None = None) -> list[str]:
+    lock = load_yaml((deploy_root or world.root) / "apm.lock.yaml")
     return [c for row in lock.get("dependencies", []) for c in row.get("deployed_files", [])]
 
 
@@ -299,3 +299,137 @@ def test_a_source_whose_locked_parent_is_missing_survives_switch_uninstall_and_p
     assert any(c.startswith(_SOURCE) for c in _claims(world)), _claims(world)
 
     _assert_kept(world, _release(world, op, parent, _drop_resolved_by_parent), original)
+
+
+# -- Owner-boundary classes (QL ruling on #6600 review): each cell reproduces one
+# possible data-loss class against the protection owner, and asserts the user's
+# source bytes survive.
+
+
+def _skill_package(root: Path, rel: str, name: str) -> str:
+    package = root / rel
+    (package / ".apm" / "skills" / name).mkdir(parents=True)
+    dump_yaml({"name": name, "version": "1.0.0"}, package / "apm.yml")
+    (package / ".apm" / "skills" / name / "SKILL.md").write_bytes(
+        f"---\nname: {name}\ndescription: {name}\n---\nPackaged\n".encode()
+    )
+    return f"./{rel}"
+
+
+def test_a_source_nested_in_a_stale_skill_folder_survives_switch_then_undeclare_and_prune(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """nested-receipts (cleanup.py deferred walk): a package deploys skill ``bundle``;
+    the user declares their own skill folder nested inside it. A target switch makes only
+    the parent folder stale; the walk keeps the nested source. Undeclaring it and
+    pruning must still leave its bytes. Today they survive whether or not the owner
+    matches (protected_source() -> False stays green): the cell guards the outcome."""
+    world = _World(tmp_path, apm_binary_path, "project")
+    package = _skill_package(world.root, "pkgs/bundle", "bundle")
+    world.manifest("claude", package)
+    world.apm("install")
+    nested = world.root / ".claude" / "skills" / "bundle" / "review"
+    nested.mkdir()
+    (nested / "SKILL.md").write_bytes(_SKILL)
+    world.manifest("claude", package, "./.claude/skills/bundle/review")
+    world.apm("install")
+    original = _tree(nested)
+    assert ".claude/skills/bundle" in _claims(world), _claims(world)
+
+    world.manifest("copilot", package, "./.claude/skills/bundle/review")
+    switch = world.apm("install")
+    assert _tree(nested) == original, _evidence(switch)
+    world.manifest("copilot", package)
+    reinstall = world.apm("install")
+    assert _tree(nested) == original, _evidence(reinstall)
+    prune = world.apm("prune")
+    assert _tree(nested) == original, _evidence(prune)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="DATA LOSS, 0.42 must-fold in #6571: cleanup deletes the adopted SKILL.md",
+)
+def test_an_adopted_folder_reached_through_a_new_parent_survives_a_target_switch(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """new-parent-transitive (protected_sources seed): ``pkgs/x`` deployed skill
+    ``review`` for claude; the user adopts that folder as a source through a NEW parent
+    ``pkgs/a`` and switches to copilot in one install. The adopted folder is in neither
+    the old lockfile nor the root declarations when cleanup runs. Today the switch
+    deletes the adopted, unedited SKILL.md (an edited one is kept by its hash)."""
+    world = _World(tmp_path, apm_binary_path, "project")
+    for child in sorted((world.root / _SOURCE).rglob("*"), reverse=True):
+        child.unlink() if child.is_file() else child.rmdir()
+    (world.root / _SOURCE).rmdir()
+    old = _skill_package(world.root, "pkgs/x", "review")
+    world.manifest("claude", old)
+    world.apm("install")
+    adopted = world.root / _SOURCE
+    assert (adopted / "SKILL.md").is_file(), "pkgs/x must deploy the folder the user adopts"
+    (adopted / "notes.txt").write_bytes(b"the user's own file\n")
+    original = _tree(adopted)
+
+    parent = _parent_package(world)
+    world.manifest("copilot", parent)
+    switch = world.apm("install")
+    assert _tree(adopted) == original, _evidence(switch)
+
+
+def test_a_source_inside_the_root_dir_survives_a_target_switch_under_install_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """root-anchor (``install --root DIR``): the source lives inside the deploy root
+    (``out/.claude/skills/review``) and is declared from the project as
+    ``./out/.claude/skills/review``, so it deploys onto itself under DIR. Today it
+    survives whether or not the owner matches: the cell guards the outcome."""
+    world = _World(tmp_path, apm_binary_path, "project")
+    source = world.root / "out" / _SOURCE
+    source.parent.mkdir(parents=True)
+    (world.root / _SOURCE).rename(source)
+    world.manifest("claude", f"./out/{_SOURCE}")
+    world.apm("install", "--root", "out")
+    original = _tree(source)
+    assert original.get("SKILL.md") == _SKILL
+    claims = _claims(world, world.root / "out")
+    assert any(c.startswith(_SOURCE) for c in claims), claims
+
+    world.manifest("copilot", f"./out/{_SOURCE}")
+    switch = world.apm("install", "--root", "out")
+    assert _tree(source) == original, _evidence(switch)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="DATA LOSS, 0.42 must-fold in #6571: uninstall deletes the source through the link",
+)
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege on Windows")
+def test_a_user_scope_source_reached_through_a_linked_skills_dir_survives_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """user-scope-link: ``~/.agents/skills`` links to ``~/.claude/skills`` and the user
+    manifest declares ``~/.claude/skills/review``; agent-skills deploys it through the
+    link onto itself. Uninstall at user scope must keep the source; today it deletes
+    the whole source through the link."""
+    world = _World(tmp_path, apm_binary_path, "project")
+    home = world.isolated.home
+    source = home / _SOURCE
+    source.parent.mkdir(parents=True)
+    (world.root / _SOURCE).rename(source)
+    (home / ".agents").mkdir()
+    (home / ".agents" / "skills").symlink_to(home / ".claude" / "skills")
+    original = _tree(source)
+    spelling = source.as_posix()
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["agent-skills"],
+            "dependencies": {"apm": [{"path": spelling}]},
+        },
+        home / ".apm" / "apm.yml",
+    )
+    world.apm("install", "-g")
+    assert _tree(source) == original
+    uninstall = world.apm("uninstall", "-g", spelling)
+    assert _tree(source) == original, _evidence(uninstall)
