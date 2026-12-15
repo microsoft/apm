@@ -505,16 +505,17 @@ def _scope_of(args: tuple[str, ...]) -> str:
     from apm_cli.cli import cli
 
     command: click.Command | None = cli
-    name, rest, parent, scoped = "apm", list(args), None, False
+    name, rest, parent = "apm", list(args), None
+    # The innermost command with a scope option decides: a group's -g is not
+    # forwarded to its subcommand (``apm lock -g export`` reads the project lock).
+    scope = ""
     try:
         while command is not None:
             # make_context consumes its argument list; keep rest for _rejected_option.
             ctx = command.make_context(name, list(rest), parent=parent, resilient_parsing=True)
-            for param in command.params:
-                if _USER_SCOPE_OPTS & set(param.opts):
-                    scoped = True
-                    if ctx.params.get(param.name):
-                        return "user"
+            options = [p for p in command.params if _USER_SCOPE_OPTS & set(p.opts)]
+            if options:
+                scope = "user" if any(ctx.params.get(p.name) for p in options) else "project"
             # Click 8.2 keeps a group's subcommand in _protected_args (args in Click 9).
             remaining = [*getattr(ctx, "_protected_args", ()), *ctx.args]
             if not isinstance(command, click.Group) or not remaining:
@@ -527,8 +528,8 @@ def _scope_of(args: tuple[str, ...]) -> str:
             command = resolved() if callable(resolved) else command
     except click.ClickException as exc:
         return "user" if _rejects_scope(exc) else "project"
-    if scoped:
-        return "project"
+    if scope:
+        return scope
     # A command with no scope option refuses one (``audit -g``: no such option); a
     # refusal cell then exercised the user scope it asked for. Only the option Click
     # rejects counts, never a value it consumed (``pack --output -g``).

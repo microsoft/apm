@@ -704,7 +704,10 @@ def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
         (("apm", "install", "-gv"), "user"),  # grouped short switches, as Click reads them
         (("apm", "install", "-vg"), "user"),
         (("apm", "install", "--mcp", "x", "--", "-g"), "project"),  # forwarded after --
-        (("apm", "lock", "-g", "export"), "user"),  # a group's own scope option
+        (("apm", "lock", "-g"), "user"),  # the bare group runs at its own scope
+        # A group's -g is not forwarded: export has its own --global (lock.py).
+        (("apm", "lock", "-g", "export"), "project"),
+        (("apm", "lock", "export", "-g"), "user"),
         (("apm", "approve", "--user", "p"), "user"),
         (("python", "-m", "apm_cli.cli", "deps", "list", "--global"), "user"),
         (("apm", "deps", "list"), "project"),
