@@ -175,7 +175,16 @@ def test_a_script_warning_forwarded_by_run_is_not_judged() -> None:
     warning = "[!] No cache configured"
 
     for command in ("run checks", "--verbose run checks"):
-        assert _i9(f"[>] Running script: checks\n{warning}", warning, command=command) == []
+        assert _i9(f"[>] Running script: checks\n{warning}", warning, command=command) is None
+
+
+def test_forwarded_script_output_is_never_judged_but_a_traceback_is() -> None:
+    stdout = "\n".join(["Cache not integrated", "Checking API", "Cache not integrated", "x", "x"])
+
+    assert _i9(stdout, command="run checks") is None
+    assert _i9(stdout, "Traceback (most recent call last):", command="run checks") == [
+        "stderr has a Python traceback"
+    ]
 
 
 @pytest.mark.parametrize(

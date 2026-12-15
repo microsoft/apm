@@ -1219,6 +1219,16 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     del before, after, model, op
     if result is None:
         return None
+    # apm run forwards a script's own output: its repeats are not APM's, so no
+    # repeat is judged and no receipt is earned; a traceback still fails.
+    subcommand = next((arg for arg in _apm_argv(result.command) if not arg.startswith("-")), "")
+    if subcommand == "run":
+        tracebacks = [
+            Violation("I9", f"{stream} has a Python traceback")
+            for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+            if "Traceback (most recent call last)" in text
+        ]
+        return tracebacks or None
     lines = [line.rstrip() for line in result.stdout.splitlines() if line.strip()]
     found = []
     consecutive = dict.fromkeys(
@@ -1243,12 +1253,9 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # line stay distinct.
     from tests.utils.lifecycle_evidence import _logical_lines
 
-    # apm run forwards a script's own output, so its warnings are not APM's.
-    subcommand = next((arg for arg in _apm_argv(result.command) if not arg.startswith("-")), "")
-    texts = () if subcommand == "run" else (result.stdout, result.stderr)
     warnings = [
         line.strip()
-        for text in texts
+        for text in (result.stdout, result.stderr)
         for line in _logical_lines(text)
         if line.lstrip().startswith("[!]")
     ]
