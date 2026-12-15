@@ -4,9 +4,9 @@
   "lanes": {
     "T-7a": {"ceiling": 31, "burn_down": "1.0.0"},
     "T-7c": {"ceiling": 28, "burn_down": "1.0.0"},
-    "T-8a": {"ceiling": 15, "burn_down": "1.0.0"},
-    "T-8b": {"ceiling": 6, "burn_down": "1.0.0"},
-    "T-8c": {"ceiling": 6, "burn_down": "1.0.0"},
+    "T-8a": {"ceiling": 0, "burn_down": "1.0.0"},
+    "T-8b": {"ceiling": 1, "burn_down": "1.0.0"},
+    "T-8c": {"ceiling": 3, "burn_down": "1.0.0"},
     "harness": {"ceiling": 443, "burn_down": "1.0.0"}
   },
   "bumps": [
@@ -21,6 +21,10 @@
   "burn_downs": [
     {"lane": "T-8a", "from": 47, "to": 15, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 32 ids leave the baseline"},
     {"lane": "T-8b", "from": 20, "to": 6, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 14 ids leave the baseline"},
-    {"lane": "T-8c", "from": 34, "to": 6, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 28 ids leave the baseline"}
+    {"lane": "T-8c", "from": 34, "to": 6, "reason": "#5510 wave 2 step 2: O6 and O9 derived on every mutating step (oracles.mutates) and credited; 28 ids leave the baseline"},
+    {"lane": "T-8a", "from": 15, "to": 13, "reason": "#5510 close-out: J|J03|6|O8a and J|J12|3|O8a follow a red step's remedy (remediate_from); O8a is witnessed on that red step (J|J03|4|O8a, J|J12|1|O8a), named removals"},
+    {"lane": "T-8a", "from": 13, "to": 0, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 13 ids"},
+    {"lane": "T-8b", "from": 6, "to": 1, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 5 ids; J|P04|5|I4 stays until #6372"},
+    {"lane": "T-8c", "from": 6, "to": 3, "reason": "#5510 close-out: journey cells the runner cannot check yet become known_failing rows citing their open issues (#6510 O8a on warning steps, #6511 O2 docs output, #6512 O10 live node, #6513 O11 manual step); 3 ids; the 3 E0x I4 ids stay until #6372"}
   ]
 }

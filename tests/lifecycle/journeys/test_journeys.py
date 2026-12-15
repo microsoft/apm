@@ -1677,6 +1677,37 @@ _NEVER_CREDITED = frozenset({"O10"})
 _UNKILLABLE_IN_JOURNEYS = frozenset({"I4"})
 _ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
+# Journey oracle cells the runner cannot check yet (#5510 close-out). Each is a
+# known-failing id citing the open issue that makes it checkable. journey_witnesses
+# refuses a row the runner now credits (drop the row when its issue lands) and a
+# row that names no catalogue cell.
+_UNCHECKED: dict[str, str] = {
+    # #6510: O8a on a step that follows advice printed by an exit-0 (warning) step.
+    "J|E02|3|O8a": "#6510",
+    "J|E03|2|O8a": "#6510",
+    "J|J12|4|O8a": "#6510",
+    "J|J12|5|O8a": "#6510",
+    "J|P04|3|O8a": "#6510",
+    "J|P04|4|O8a": "#6510",
+    # #6511: O2 on a step whose docs output block is not transcribed.
+    "J|E05|2|O2": "#6511",
+    "J|J01|3|O2": "#6511",
+    "J|J01|4|O2": "#6511",
+    "J|J04|1|O2": "#6511",
+    "J|J05|1|O2": "#6511",
+    "J|J05|3|O2": "#6511",
+    "J|J06|1|O2": "#6511",
+    "J|J09|1|O2": "#6511",
+    "J|J09|2|O2": "#6511",
+    "J|J11|1|O2": "#6511",
+    "J|P01|1|O2": "#6511",
+    "J|P01|6|O2": "#6511",
+    "J|P03|8|O2": "#6511",
+    # #6512: O10 twin fidelity runs only in the nightly live node.
+    "J|J01|4|O10": "#6512",
+    # #6513: O11 on a manual harness-check step with no CLI result.
+    "J|J05|4|O11": "#6513",
+}
 
 
 def _credited(step: dict, law: str) -> bool:
@@ -1718,6 +1749,10 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
             cell_laws = {c["law"] for c in cells if c["step"] == n}
             for law in sorted(effective_oracles(index[jid], spec)):
                 key = f"J|{jid}|{n}|{law}"
+                if key in _UNCHECKED:
+                    assert not _credited(step, law), f"{key} is credited now; drop its row"
+                    known[key] = _UNCHECKED[key]
+                    continue
                 owners = [c for c in cells if c["step"] == n and c["law"] == law]
                 public = [
                     c["tracking"] for c in owners if re.fullmatch(r"#[1-9]\d*", c["tracking"])
@@ -1726,6 +1761,8 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
                     known[key] = public[0]
                 elif law not in cell_laws and _credited(step, law):
                     required[key] = _NODE.format(jid)
+    stale = sorted(set(_UNCHECKED) - set(known))
+    assert not stale, f"_UNCHECKED rows name no catalogue cell: {stale}"
     return dict(sorted(required.items())), dict(sorted(known.items()))
 
 

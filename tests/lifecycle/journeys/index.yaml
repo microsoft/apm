@@ -461,7 +461,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
     - O5
   - n: 7
     cmd: edit apm.yml to add a dep without re-locking; apm install --frozen
@@ -1355,8 +1354,7 @@ journeys:
     key_lines: []
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 4
     cmd: apm audit; apm list p-skill
     argv:
