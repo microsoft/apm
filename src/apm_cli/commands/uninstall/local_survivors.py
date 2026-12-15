@@ -112,3 +112,50 @@ def _reintegration_error_detail(
     if dependency.is_local:
         return error_type
     return f"{error_type}: {error}"
+
+
+def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
+    """The one same-name skill decision the survivor rebuild consumes (#5832).
+
+    *survivors* are ``(dep_ref, package_info, targets)`` for every surviving
+    package, rebuilt or not: each claims the skill names it would deploy at
+    its locked depth, so a name goes to the shallowest declaration (equal
+    depths keep last-writer), as install decides. *default_targets* stand in for a survivor whose
+    own targets are not known (``None``); an empty target list deploys, and claims, nothing.
+    """
+    from ...install.package_resolution import effective_dependency_selection
+    from ...install.skill_winners import (
+        SkillClaim,
+        effective_skill_names,
+        locked_depth,
+        node_id,
+        select_skill_winners,
+        selected_route_sources,
+        skill_target_names,
+    )
+    from ...integration.skill_preflight import selected_skill_sources
+
+    claims = []
+    for dep_ref, package_info, targets in survivors:
+        target_names = skill_target_names(default_targets if targets is None else targets)
+        if not target_names:
+            continue  # rebuilds no skill, so shadows nothing
+        key = dep_ref.get_unique_key()
+        selection = effective_dependency_selection(dep_ref)
+        claims.append(
+            SkillClaim(
+                dep_key=key,
+                depth=locked_depth(lockfile, key),
+                node_id=node_id(dep_ref),
+                names=effective_skill_names(
+                    package_info,
+                    selected=selection.skill_subset,
+                    skill_pairing=selection.skill_pairing,
+                    target_names=target_names,
+                    source_selection=selected_route_sources(
+                        selected_skill_sources(package_info), package_info, selection.skill_subset
+                    ),
+                ),
+            )
+        )
+    return select_skill_winners(claims)

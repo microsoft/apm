@@ -156,13 +156,60 @@ approve them: see [Approve hooks and MCP servers](../approve-executables/).
 
 ## What to commit
 
-Commit `apm.yml` and `apm.lock.yaml`. APM adds its download folder,
-`apm_modules/`, to `.gitignore`. Committing the deployed harness files is
-optional, since any clone rebuilds them from the lockfile
-([should I commit them?](../../concepts/how-apm-works/#common-questions)).
-Native plugins are the exception: commit `.agents/plugins/`,
-`.claude/settings.json` and `.github/copilot/settings.json` so a fresh clone
-loads them without APM ([Native plugins](../install-plugins/#commit-native-plugins)).
+Commit `apm.yml`, `apm.lock.yaml` and every file APM deployed: harnesses and
+cloud agents read them from the repository without running APM. APM adds its
+download folder, `apm_modules/`, to `.gitignore`; never commit it. See
+[What to commit](../../concepts/how-apm-works/#what-to-commit) for each file
+class.
+
+### Mark deployed files as generated
+
+In a git repository, `apm install`, `apm update`, `apm uninstall` and
+`apm prune` keep one block at the top of the repository-root
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+
+```text frame="none"
+# BEGIN apm generated files: /
+/.claude/skills/review/SKILL.md linguist-generated
+# END apm generated files: /
+```
+
+GitHub then collapses those files in pull request diffs. This is
+presentation only: it is not a trust signal, and committed files do not
+replace `apm install`.
+
+- APM owns the block. Edits inside it are replaced, and a deleted block comes
+  back on the next install. Every line outside the block is left as you wrote
+  it.
+- The block sits at the top, so your own lines win. For example,
+  `/.claude/rules/style.md -linguist-generated` below the block keeps that
+  file in review.
+- A path with a space or a non-ASCII character can't be written as an exact
+  pattern, so APM skips it with a warning rather than widen the pattern.
+- A project in a subdirectory writes to the repository-root file, with paths
+  from the root (`/packages/app/.claude/...`). Each project in a monorepo
+  keeps its own block, named after its path; a new project's block is added at
+  the top and the other blocks do not move. `apm install -g` and
+  `apm install --frozen` (the default in CI) never write it and never fail on
+  it, so a CI checkout stays clean; commit the block from a normal install.
+- When a project's last deployed file goes, its block goes too. A
+  `.gitattributes` that then holds nothing (it held only APM's block, or was
+  empty before the first install) is deleted. A file with any other content,
+  even one blank line or one comment, is never deleted.
+- The first install that creates a block prints how to opt out.
+- `apm audit` reports a missing or stale block as one `generated-marking`
+  warning; it never changes the exit code.
+- If a block marker is damaged or the file has merge conflict markers, a
+  normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
+  either block and run `apm install` to regenerate it.
+
+To opt out, commit this line anywhere outside the block:
+
+```text frame="none"
+# apm: generated-marking off
+```
+
+APM then never writes `.gitattributes`; an existing block stays as it is.
 
 ## Remove a package
 

@@ -42,6 +42,7 @@ from .local_bundle_renderings import normalized_bundle_text as _normalized_bundl
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
 from .project_package import build_project_local_package_info
+from .skill_winners import memoized_skill_sources
 from .target_filter import announced_reconcile, retired_hook_lines
 from .target_filter import warn_target_reconcile_failure as _warn_target_reconcile_failure
 from .target_warnings import log_canvas_skip as _log_canvas_skip
@@ -375,6 +376,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
             diagnostics=diagnostics,
             logger=logger,
+            source_selection=memoized_skill_sources(integrators.skill, package_info),
         )
     ):
         return result

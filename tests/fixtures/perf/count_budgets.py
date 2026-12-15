@@ -76,7 +76,8 @@ _PR = re.compile(r"#[1-9]\d*")
 
 # The largest move of each jittering counter between two runs of one build on one
 # runner: v0.40.2 Linux A/A, perf-bench run 49122724995 (regent 16:34, step 3).
-# Every other counter was exact there and keeps the standard slack.
+# Every other work counter was exact there and keeps the standard slack; hashed_bytes
+# also moved, but with the length of the checkout path, not with the work done.
 AA_JITTER: dict[str, int] = {
     "fs.stat_calls": 5,
     "fs.open_reads": 3,

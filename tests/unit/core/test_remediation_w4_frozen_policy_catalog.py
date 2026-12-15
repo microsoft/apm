@@ -69,6 +69,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "frozen local content unit tests",
     "frozen-hook-pins-stale": "covered by the hook approval pin parity lifecycle test, "
     "which retires the stale hook with a plain install",
+    "frozen-rendering-changed": "executed by test_copilot_flat_hook_lifecycle::"
+    "test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote",
     "frozen-lockfile-withheld": "covered by the frozen deployed-hash lifecycle test, which "
     "re-renders a locked file with an older APM rendering",
     "frozen-operation-rejected": "usage refusal; the reported state is the flag combination, "
@@ -81,6 +83,12 @@ COMPONENT_ONLY: dict[str, str] = {
     "check tests in tests/unit/policy/test_ci_checks.py",
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
+    "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
+    "test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config "
+    "(runs the remedy)",
+    "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
+    "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
+    "pins the unusable row",
     "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
     "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
     "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"

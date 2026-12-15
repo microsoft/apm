@@ -10,6 +10,10 @@ purely to keep that catalog well under the module size budget.
 
 from __future__ import annotations
 
+from scripts.architecture_linter.checks.install_policy_attribution import (
+    RULE_POLICY_VIOLATION_ATTRIBUTION,
+    check_policy_violation_attribution,
+)
 from scripts.architecture_linter.checks.install_policy_deployment_and_ref import (
     RULE_DEPLOYMENT_FRAME,
     RULE_LOCAL_ANCHOR,
@@ -155,6 +159,13 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "::emit_check_violations."
         ),
         check=check_policy_violation_subjects,
+    ),
+    Rule(
+        id=RULE_POLICY_VIOLATION_ATTRIBUTION,
+        group=GROUP,
+        guard_ids=(RULE_POLICY_VIOLATION_ATTRIBUTION,),
+        description=("audit --ci policy_attribution rows are built only by policy/attribution.py."),
+        check=check_policy_violation_attribution,
     ),
     Rule(
         id=RULE_POLICY_DISABLE_SWITCH,

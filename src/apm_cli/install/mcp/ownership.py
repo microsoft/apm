@@ -437,7 +437,7 @@ def compare_native_mcp_connection(
         return NativeMcpConnectionState.CONFLICT
     if retired_shape:
         return NativeMcpConnectionState.UPDATE_MANAGED
-    if not declaration_changed and not client.refreshes_environment_renders:
+    if not declaration_changed and not client.refreshes_render(native, requested):
         return NativeMcpConnectionState.MATCHING_MANAGED
     return NativeMcpConnectionState.UPDATE_MANAGED
 

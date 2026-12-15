@@ -1,5 +1,6 @@
 """Tests for the ``apm audit`` command."""
 
+import os
 import textwrap
 from pathlib import Path  # noqa: F401
 from unittest.mock import patch
@@ -233,6 +234,15 @@ class TestFileMode:
         result = runner.invoke(audit, ["--file", str(tmp_path)])
         assert result.exit_code == 1
         assert "directory" in result.output.lower()
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_fifo_is_refused_by_name_without_blocking(self, runner, tmp_path):
+        """A FIFO is never opened for a blocking read (#6397)."""
+        fifo = tmp_path / "pipe.md"
+        os.mkfifo(fifo)
+        result = runner.invoke(audit, ["--file", str(fifo)])
+        assert result.exit_code == 1
+        assert f"Not a regular file: {fifo}" in " ".join(result.output.split())
 
     def test_verbose_shows_info(self, runner, tmp_path):
         """--verbose includes info-level findings."""

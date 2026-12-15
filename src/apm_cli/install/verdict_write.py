@@ -315,6 +315,11 @@ def _write(
             record["argv"], record["disposition"] = list(argv), vr.run_disposition()
         vr._body(digest, record)
         record["mac"] = digest.hexdigest()
+        from apm_cli.install import lock_projection
+
+        lock_tag = dict(digest.tags).get("lock", "")
+        if (projection := _lock_projection(key, lock_tag, lock_text)) is not None:
+            record[lock_projection.FIELD] = projection  # keyed on its own, outside the MAC
         record["tags"] = digest.tags
         import tempfile
 
@@ -332,3 +337,17 @@ def _write(
     except (OSError, ValueError, TypeError) as exc:
         vr._trace(f"no record ({type(exc).__name__})")
         return
+
+
+def _lock_projection(key: bytes, lock_tag: str, lock_text: bytes) -> str | None:
+    """The replay's byte-bound lock fields (#6338); best effort: without them a
+    hit parses the YAML lock."""
+    from apm_cli.install import lock_projection
+
+    if (verified := lock_projection.verified(key, lock_tag)) is not None:
+        return verified  # this run's hit proved it for these exact lock bytes
+    try:
+        return lock_projection.encode(key, lock_tag, vr.load_lock(lock_text))
+    except Exception as exc:
+        vr._trace(f"no lock projection ({type(exc).__name__})")
+        return None

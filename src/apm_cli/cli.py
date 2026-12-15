@@ -33,6 +33,11 @@ except TLSConfigurationError as exc:
     _TLS_BOOTSTRAP_ERROR = exc
 
 from apm_cli.update_notice import check_and_notify_updates as _check_and_notify_updates
+
+# Commands report through the diagnostics owner (and its remediation texts): it
+# loads with the CLI, so only the no-op replay hit, which never imports the CLI,
+# skips it (apm_cli.utils re-exports it lazily, #6379).
+from apm_cli.utils import diagnostics as _diagnostics  # noqa: F401
 from apm_cli.version_output import print_version
 
 _CLI_EPILOG = (
@@ -844,8 +849,10 @@ def main():
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
         from apm_cli.commands._helpers import ERROR, RESET
+        from apm_cli.utils.credential_rendering import redact_embedded_urls
 
-        click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
+        # Failure path only: the message renders through the shared redactor.
+        click.echo(f"{ERROR}Error: {redact_embedded_urls(str(e))}{RESET}", err=True)
         sys.exit(1)
 
 

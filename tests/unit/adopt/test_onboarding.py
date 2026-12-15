@@ -167,7 +167,15 @@ def test_root_context_guidance_agrees_across_formats_without_adoption(workspace:
         assert result.exit_code == 0, result.output
         assert "PRIVATE-" not in result.output
     report = json.loads(outputs["json"].output)
-    assert set(report) == {"scope", "root", "manifest", "findings", "additions", "applied"}
+    assert set(report) == {
+        "schema_version",
+        "scope",
+        "root",
+        "manifest",
+        "findings",
+        "additions",
+        "applied",
+    }
     findings = {item["path"]: item for item in report["findings"]}
     assert set(findings) == {
         ".claude/CLAUDE.md",

@@ -744,6 +744,7 @@ def test_json_format_renders_an_unexpected_error_as_a_json_document(
 
     assert result.exit_code == 1, result.output
     assert json.loads(result.stdout) == {
+        "schema_version": 1,
         "ok": False,
         "errors": [{"code": "RuntimeError", "message": "boom: link"}],
     }
