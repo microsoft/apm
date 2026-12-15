@@ -121,6 +121,24 @@ def _semver_tag_candidates(tag_refs, pattern: str, package_name: str = ""):
     return candidates
 
 
+def _comparable_tags(candidates, current_version: str):
+    """``(candidates, newer)``: the tags a pin compares against, and whether one is newer.
+
+    SemVer 2.0.0 precedence (``marketplace.semver``, the one parser): a STABLE
+    pin compares against stable tags only, so a newer pre-release never hides
+    a newer stable one; a PRE-RELEASE pin compares against every tag, so
+    ``rc.2`` and the final release are both newer than ``rc.1``. A pin that is
+    not SemVer compares against stable tags and is never reported outdated.
+    """
+    from ..marketplace.semver import parse_semver
+
+    current = parse_semver(current_version)
+    if current is None or not current.is_prerelease:
+        candidates = [pair for pair in candidates if not pair[0].is_prerelease]
+    newer = current is not None and bool(candidates) and candidates[0][0] > current
+    return candidates, newer
+
+
 def _find_remote_tip(ref_name, remote_refs):
     """Find the tip SHA for a branch ref from remote refs.
 
@@ -372,7 +390,6 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
         return marketplace_result
 
     from ..models.dependency.types import GitReferenceType
-    from ..utils.version_checker import is_newer_version
 
     current_ref = dep.resolved_ref or ""
     locked_sha = dep.resolved_commit or ""
@@ -429,6 +446,10 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
         from ..marketplace.tag_pattern import parse_tag_version
 
         candidates = _semver_tag_candidates(tag_refs, tag_pattern, package_basename)
+        current_ver = parse_tag_version(
+            current_ref, tag_pattern, name=package_basename
+        ) or _strip_v(current_ref)
+        candidates, newer = _comparable_tags(candidates, current_ver)
         if not candidates:
             return OutdatedRow(
                 package=package_name,
@@ -437,16 +458,9 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 status="unknown",
                 source="git tags",
             )
-
         _, latest_tag = candidates[0]
-        current_ver = parse_tag_version(
-            current_ref, tag_pattern, name=package_basename
-        ) or _strip_v(current_ref)
-        latest_ver = parse_tag_version(latest_tag, tag_pattern, name=package_basename) or _strip_v(
-            latest_tag
-        )
 
-        if is_newer_version(current_ver, latest_ver):
+        if newer:
             extra = [name for _, name in candidates[:10]] if verbose else []
             return OutdatedRow(
                 package=package_name,
