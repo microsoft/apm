@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 890,
+  "unmapped_ceiling": 889,
   "ceiling_history": [
     {
       "from": 848,
@@ -4193,8 +4193,11 @@
       "command": "apm compile -g",
       "placeholders": [],
       "catalog": [
-        "user-root-context-compile"
-      ]
+        "user-root-context-compile",
+        "user-root-context-declare"
+      ],
+      "step": "J10:7",
+      "outcome": "after the printed declaration (codex added to targets: in ~/.apm/apm.yml), the printed 'apm compile -g' writes ~/.codex/AGENTS.md with the installed instruction"
     },
     {
       "id": "src/apm_cli/install/phases/finalize.py::_project_compile_hint | apm compile",
