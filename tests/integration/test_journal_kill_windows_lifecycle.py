@@ -835,3 +835,71 @@ def test_a_reader_during_a_running_install_reads_as_it_always_did(
     assert listed.returncode == 0, evidence(listed)
     assert "interrupted" not in output.lower(), evidence(listed)
     assert "delta" in output, evidence(listed)
+
+
+# -- QL (a)/(b): a deploy store's owner lock lives inside the store (#6383) --------
+
+
+def _hold_owner(world: FaultWorld, owner: Path, cwd: Path) -> subprocess.Popen:
+    """Another live process holding *owner*'s lock, as a running install would."""
+    holder = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import fcntl, os, sys\n"
+            f"fd = os.open({str(owner)!r}, os.O_RDWR)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n",
+        ),
+        cwd=cwd,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+    return holder
+
+
+@pytest.mark.parametrize("owner_lock", ["absent", "orphaned", "live"])
+def test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_it(
+    tmp_path: Path, apm_binary_path: Path, owner_lock: str
+) -> None:
+    """QL (a)/(b): the owner lock is ``journal.owner`` inside the store, so APM home lists
+    exactly the store and replay takes it whatever the lock's state. Only readers ask
+    the lock: an orphaned or absent one stops them, a live one is a running install."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    assert control.install().returncode == 0
+    converged = _state(control)
+    world = _world(tmp_path / "killed", apm_binary_path)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    snapshots = world.isolated.config_root / "install-snapshots"
+    (store,) = _stores(world)
+    assert sorted(path.name for path in snapshots.glob("deploy-*")) == [store.name]
+    assert all(path.is_dir() for path in snapshots.iterdir()), sorted(snapshots.iterdir())
+    owner = store / "journal.owner"
+    assert owner.is_file(), "the killed install left its owner lock inside its store"
+    if owner_lock == "absent":
+        owner.unlink()
+    half = _state(world)
+
+    holder = _hold_owner(world, owner, tmp_path) if owner_lock == "live" else None
+    try:
+        read = world.apm("deps", "list")
+        assert _state(world) == half, "a reader changed the half-applied project"
+        replayed = world.install()
+    finally:
+        if holder is not None:
+            holder.communicate(input="", timeout=60)
+
+    stopped = _INTERRUPTED in read.stdout + read.stderr
+    assert stopped is (owner_lock != "live"), evidence(read)
+    assert replayed.returncode == 0, evidence(replayed)
+    assert "left by an interrupted install" in replayed.stdout + replayed.stderr, evidence(replayed)
+    assert _state(world) == converged
+    assert list(snapshots.glob("deploy-*")) == [], sorted(snapshots.iterdir())
