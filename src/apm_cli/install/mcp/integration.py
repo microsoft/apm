@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
+from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes, retire_unowned_mcp_writes
+from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -566,7 +568,7 @@ def run_mcp_integration(  # noqa: PLR0913
 
         enforce_mcp_policy(
             mcp_deps,
-            require_deps=mcp_gate_apm_deps(manifest=apm_package),
+            require_deps=lambda: mcp_gate_apm_deps(manifest=apm_package, lock=previous_lock),
             brought_in_by=current_view.brought_in_by if current_view is not None else None,
             runtime=runtime,
             target_decision=target_decision,
@@ -877,7 +879,7 @@ def run_mcp_integration(  # noqa: PLR0913
             # A preserved (edited) entry stopped retirement after this run's
             # writes: record what reached disk, keep every claim not removed (#4792).
             _keep_unhealed(healed)
-            record_refused_retirement(
+            dropped = record_refused_retirement(
                 lock_path,
                 logger,
                 managed_target_servers=managed_target_servers,
@@ -891,6 +893,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 native_hashes=(native_hashes, old_native_hashes),
                 stamp_version=translated,
             )
+            mark_unowned_mcp_writes(project_root, user_scope, dropped, logger)
 
         retire_mcp_claims(
             retired_by_target, (stale_servers, cleanup_owners, exclude), _remove, _record_refusal
@@ -925,22 +928,18 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
+            from apm_cli.install.mcp.retirement import stale_claim_remover
+
+            # The one install retirement path, so a refusal names the kept remedy (#4864 R).
+            remove = stale_claim_remover(
+                logger,
+                (project_root, user_scope, scope),
+                (old_mcp_configs, old_native_hashes),
+            )
             for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
                 scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                if not scoped_stale:
-                    continue
-                MCPIntegrator.remove_stale(
-                    scoped_stale,
-                    cleanup_runtime,
-                    exclude,
-                    project_root=project_root,
-                    user_scope=user_scope,
-                    scope=scope,
-                    fail_on_write_error=True,
-                    stored_configs=old_mcp_configs,
-                    native_hashes=old_native_hashes,
-                )
-                logger.record_mcp_removed(scoped_stale)
+                if scoped_stale:
+                    remove(scoped_stale, cleanup_runtime, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,
@@ -966,14 +965,12 @@ def run_mcp_integration(  # noqa: PLR0913
         )
 
     if should_install:
-        from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
-
         # No prior lockfile names APM's servers: this installation's write
         # evidence retires the entries APM wrote and no longer deploys (#4737).
         # Otherwise the entries it kept are announced again.
         retire_undeclared_mcp_writes(
             new_mcp_servers | builtins.set(deferred),
-            declared_configs={**new_mcp_configs, **deferred},
+            declared_configs=(configs := {**new_mcp_configs, **deferred}),
             project_root=project_root,
             user_scope=user_scope,
             exclude=exclude,
@@ -984,6 +981,8 @@ def run_mcp_integration(  # noqa: PLR0913
             runtime=runtime,
             target_decision=target_decision,
         )
+        if pre_install_lock is not None and not frozen and runtime is None and not targeted:
+            retire_unowned_mcp_writes(lock_path, configs, project_root, user_scope, exclude, logger)
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
         lockfile = LockFile.read(lock_path)

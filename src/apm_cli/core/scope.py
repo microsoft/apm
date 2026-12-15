@@ -41,6 +41,9 @@ from pathlib import Path
 USER_APM_DIR = ".apm"
 """Directory under ``$HOME`` for user-scope metadata."""
 
+_IS_USER_SCOPE_ROOT_MEMO = "is-user-scope-root"
+"""Invocation memo of :func:`is_user_scope_root` verdicts, per (root, APM_HOME)."""
+
 
 def _startup_cwd() -> Path | None:
     try:
@@ -173,11 +176,60 @@ def get_source_root(scope: InstallScope) -> Path:
     references.
     """
     if scope is InstallScope.USER:
-        return Path.home()
+        home = Path.home()
+        _record_user_scope_source_root(home)
+        return home
     override = _SOURCE_ROOT_OVERRIDE.get()
     if override is not None:
         return override
     return Path.cwd()
+
+
+_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"
+
+
+def _record_user_scope_source_root(home: Path) -> None:
+    """Remember, for this command, that the user scope reads its sources from *home*."""
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if roots is None:
+        return
+    lexical = os.path.normcase(os.path.abspath(home))
+    if lexical in roots:
+        return
+    from ..utils.realpath import resolve_path
+
+    try:
+        roots[lexical] = os.path.normcase(os.fspath(resolve_path(home)))
+    except (OSError, RuntimeError):
+        roots[lexical] = None
+
+
+def is_user_scope_source_root(path: Path) -> bool:
+    """Whether *path* is the source root of this command's user scope (HOME at ``-g``).
+
+    The user scope's synthetic local package is rooted at HOME, but only its
+    APM source subdirectories (``~/.apm/...``) are content (#830, #6054): HOME's
+    own top level never is. A project whose root is HOME is project scope and
+    never asks :func:`get_source_root` for the user scope, so its top level
+    stays content. The one predicate every local-content scanner asks.
+    Compared lexically first, so a resolve error can never re-admit HOME.
+    """
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if not roots:
+        return False
+    if os.path.normcase(os.path.abspath(path)) in roots:
+        return True
+    from ..utils.realpath import resolve_path
+
+    try:
+        resolved = os.path.normcase(os.fspath(resolve_path(path)))
+    except (OSError, RuntimeError):
+        return False
+    return resolved in roots.values()
 
 
 def get_deploy_root(scope: InstallScope) -> Path:
@@ -276,7 +328,7 @@ def is_user_scope_root(root: Path) -> bool:
 
     # A classification, never a write decision: answered once per command per
     # (root, APM_HOME) spelling (R-198u; uninstall -g asked it 11 times).
-    memo = invocation_memo("is-user-scope-root")
+    memo = invocation_memo(_IS_USER_SCOPE_ROOT_MEMO)
     key = (os.fspath(root), os.fspath(home))
     if memo is not None and key in memo:
         return memo[key]
@@ -342,15 +394,14 @@ def get_lockfile_dir(scope: InstallScope) -> Path:
 
 
 def ensure_user_dirs() -> Path:
-    """Create the user APM root and its ``apm_modules/`` directory.
+    """Create the user APM root.
 
+    ``apm_modules/`` is created by the first dependency download, as in
+    project scope, so an install that refuses leaves none behind (#6328).
     Returns ``$APM_HOME`` when configured, otherwise ``~/.apm/``.
     """
-    from ..constants import APM_MODULES_DIR
-
     user_root = get_apm_home()
     user_root.mkdir(parents=True, exist_ok=True)
-    (user_root / APM_MODULES_DIR).mkdir(exist_ok=True)
     return user_root
 
 

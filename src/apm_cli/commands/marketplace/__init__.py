@@ -27,7 +27,7 @@ from apm_cli.core.remediation import (
 )
 
 from ...core.command_logger import CommandLogger
-from ...core.json_envelope import error_envelope, safe_source, safe_text, success_envelope
+from ...core.marketplace_view_json import error_envelope, safe_source, safe_text, success_envelope
 from ...install.locking import serialized_lifecycle
 from ...marketplace.builder import BuildOptions, BuildReport, MarketplaceBuilder, ResolvedPackage
 from ...marketplace.errors import (
@@ -435,6 +435,7 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         fragment_ref = parsed.fragment_ref
         effective_ref = parsed.ref
         is_direct_url = parsed.is_direct_url
+        _note_git_routed_json(logger, parsed.git_routed_json)
         # Without a #ref fragment the source is the argument itself.
         source_arg = source.strip()
         _confirm_alias_replacement(logger, name, url, yes)
@@ -631,6 +632,16 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         if verbose:
             logger.progress(traceback.format_exc(), symbol="info")
         sys.exit(1)
+
+
+def _note_git_routed_json(logger: CommandLogger, git_routed_json: bool) -> None:
+    """Say which URLs are hosted catalogs when a ``.json`` URL routes as git (#5950)."""
+    if git_routed_json:
+        logger.progress(
+            "Only HTTPS URLs whose file name ends in 'marketplace.json' are fetched "
+            "as hosted catalogs; this URL is treated as a git repository.",
+            symbol="info",
+        )
 
 
 def _should_warn_unpinned_git_url(

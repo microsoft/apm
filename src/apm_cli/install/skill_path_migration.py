@@ -78,6 +78,24 @@ COLLISION_HEADER_TEMPLATE = (
 COLLISION_DETAIL_TEMPLATE = "  {dst_path} conflicts with {src_path} (from {dep_name})"
 COLLISION_HINT = either_sentence(SKILL_PATH_MIGRATION_CONFLICT, SKILL_PATH_MIGRATION_LEGACY)
 LINKED_REASON = "a folder on its path is a link APM did not create"
+# The user-scope reach of legacy retirement keeps a folder for these (#6254).
+EXTRA_FILES_REASON = "it holds files APM did not write there"
+OUTSIDE_ROOT_REASON = "it is not inside its legacy skill folder"
+UNVERIFIED_REASON = "it is not byte-identical to the copy APM wrote to {dst}"
+
+
+def _warn_kept_user_folder(path: str, reason: str) -> None:
+    """Name a user-scope legacy folder kept by :func:`gate_user_legacy_plans` (#6254)."""
+    from apm_cli.core.remediation import KEPT_LINK_REMOVE_YOURSELF, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    linked = " is a link to " in reason
+    next_step = KEPT_LINK_REMOVE_YOURSELF if linked else None
+    if next_step is None:
+        _warn_kept(path, reason)
+        return
+    _rich_warning(kept_note(printable_ascii_text(path), reason, next_step), symbol="warning")
 
 
 def _warn_kept(path: str, reason: str) -> None:
@@ -278,12 +296,43 @@ def check_collisions(
     return collisions
 
 
+def _canonical_verified(project_root: Path, plan: MigrationPlan) -> bool:
+    """The new copy exists, is no link, and every legacy file hash-equals its twin."""
+
+    try:
+        return _canonical_matches(project_root, plan)
+    except OSError:
+        return False
+
+
+def _canonical_matches(project_root: Path, plan: MigrationPlan) -> bool:
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    src, dst = project_root / plan.src_path, project_root / plan.dst_path
+    if linked_below(project_root, dst) or not os.path.lexists(dst):
+        return False
+    if src.is_file():
+        return dst.is_file() and compute_file_hash(src) == compute_file_hash(dst)
+    pairs = [
+        (Path(current, name), dst / Path(current, name).relative_to(src))
+        for current, _dirs, files in os.walk(src, followlinks=False)
+        for name in files
+    ]
+    return dst.is_dir() and all(
+        not twin.is_symlink()
+        and twin.is_file()
+        and compute_file_hash(old) == compute_file_hash(twin)
+        for old, twin in pairs
+    )
+
+
 def execute_migration(
     plans: list[MigrationPlan],
     lockfile: LockFile,
     project_root: Path,
     *,
     evidence: DeploymentEvidence,
+    verify_canonical: bool = False,
 ) -> MigrationResult:
     """Delete legacy files and update lockfile ``deployed_files`` in place.
 
@@ -332,6 +381,14 @@ def execute_migration(
                 )
                 # An unrecorded folder is re-examined each install, not retried.
                 (result.failed if plan.recorded else result.kept).append(plan.src_path)
+                continue
+            if verify_canonical and not _canonical_verified(project_root, plan):
+                # Immediately before removal (#6254): the new copy, not the plan, decides.
+                _warn_kept(
+                    str(abs_path),
+                    UNVERIFIED_REASON.format(dst=project_root / plan.dst_path),
+                )
+                result.kept.append(plan.src_path)
                 continue
             record_before_write(abs_path, expected="absent")
             if abs_path.is_file():
@@ -465,7 +522,15 @@ def run_skill_path_migration(ctx: Any) -> None:
     unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
     # A recorded legacy directory still on disk is stale for the cleanup phase,
     # which already removed or kept it member by member: never decide it twice.
-    recorded_plans = [p for p in detected if not (ctx.project_root / p.src_path).is_dir()]
+    # A recorded file the cleanup phase kept (edited, or not proven APM's) was
+    # already named there, so it is not a migration collision either (#5831).
+    retained = getattr(ctx, "package_cleanup_retained", None) or {}
+    recorded_plans = [
+        p
+        for p in detected
+        if not (ctx.project_root / p.src_path).is_dir()
+        and p.src_path not in retained.get(p.dep_name, {})
+    ]
     plans = recorded_plans + unrecorded
     if not plans:
         return
@@ -504,3 +569,246 @@ def run_skill_path_migration(ctx: Any) -> None:
             f"  {len(result.failed)} file(s) could not be deleted (will retry next install)",
             symbol="warning",
         )
+
+
+def _link_target(path: Path) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return "a target APM cannot read"
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _link_in(home: Path, folder: Path) -> tuple[Path, str] | None:
+    """The first link on the way to or inside *folder*, and its target.
+
+    Each component, above and below *folder*, is judged by the path-security
+    owner's ``is_link_stat`` (a symlink or a name-surrogate reparse point such
+    as a Windows junction), one ``lstat`` each; the walk never follows one.
+    Unlike #5830's path, the user-scope reach never deletes through it (#6254).
+    """
+    from itertools import chain
+
+    from apm_cli.utils.path_security import is_link_stat
+
+    ancestors = [
+        home.joinpath(*folder.relative_to(home).parts[: n + 1])
+        for n in range(len(folder.relative_to(home).parts))
+    ]
+    below = (
+        Path(here, name)
+        for here, dirs, files in os.walk(folder, followlinks=False, onerror=_raise)
+        for name in (*dirs, *files)
+    )
+    for path in chain(ancestors, below):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if is_link_stat(info):
+            return path, _link_target(path)
+    return None
+
+
+def _files_below(folder: Path, home: Path) -> set[str]:
+    return {
+        Path(current, name).relative_to(home).as_posix()
+        for current, _dirs, files in os.walk(folder, followlinks=False, onerror=_raise)
+        for name in files
+    }
+
+
+def _folder_kept_reason(
+    folder: str,
+    members: list[MigrationPlan],
+    home: Path,
+    roots: tuple[tuple[str, str], ...],
+    rendered: Mapping[str, str],
+    *,
+    written: bool,
+) -> str | None:
+    """Why the legacy *folder* must stay, or None when every condition holds."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    folder_abs = home / folder
+    if not os.path.lexists(folder_abs):
+        return None  # nothing on disk: only the lockfile row moves
+    link = _link_in(home, folder_abs)
+    if link is not None:
+        where = "it" if link[0] == folder_abs else str(link[0])
+        return f"{where} is a link to {link[1]}"
+    legacy_root = next((old for old, _new in roots if folder.startswith(f"{old}/")), None)
+    try:
+        if legacy_root is None:
+            raise PathTraversalError(folder)
+        ensure_path_within(folder_abs, home / legacy_root)
+    except PathTraversalError:
+        return OUTSIDE_ROOT_REASON
+    recorded = {plan.src_path for plan in members}
+    if any(
+        path not in recorded and not any(path.startswith(f"{r}/") for r in recorded)
+        for path in _files_below(folder_abs, home)
+    ):
+        return EXTRA_FILES_REASON
+    for plan in members:
+        src = home / plan.src_path
+        pairs = (
+            [(src, plan.dst_path)]
+            if src.is_file()
+            else [
+                (home / path, f"{plan.dst_path}/{path[len(plan.src_path) + 1 :]}")
+                for path in sorted(_files_below(src, home))
+            ]
+        )
+        for legacy, dst in pairs:
+            digest = compute_file_hash(legacy)
+            canonical = home / dst
+            if rendered.get(dst) != digest or (
+                written
+                and (
+                    canonical.is_symlink()
+                    or not canonical.is_file()
+                    or compute_file_hash(canonical) != digest
+                )
+            ):
+                return UNVERIFIED_REASON.format(dst=canonical)
+    return None
+
+
+def gate_user_legacy_plans(
+    plans: list[MigrationPlan],
+    home: Path,
+    rendered: Mapping[str, str],
+    *,
+    written: bool,
+) -> tuple[list[MigrationPlan], dict[str, str]]:
+    """The user-scope reach of legacy skill retirement (#6254), folder by folder.
+
+    A legacy folder (``<legacy root>/<skill>`` under *home*) may go only when it
+    is no link and holds none, sits inside its legacy root, holds only files
+    the lockfile records, and each one is byte-identical to its canonical copy:
+    the *rendered* hash this run writes (``claim -> sha256:``) and, once
+    *written*, the file on disk. Returns the plans that may proceed to the
+    evidence-gated :func:`execute_migration`, and each kept folder with its reason.
+    """
+    roots = legacy_skill_roots(user_scope=True)
+    by_folder: dict[str, list[MigrationPlan]] = {}
+    for plan in plans:
+        by_folder.setdefault(_legacy_folder(plan.src_path, roots), []).append(plan)
+    allowed: list[MigrationPlan] = []
+    kept: dict[str, str] = {}
+    for folder, members in by_folder.items():
+        try:
+            reason = _folder_kept_reason(folder, members, home, roots, rendered, written=written)
+        except OSError as exc:  # unreadable: keep and name it, never fail the install
+            reason = f"APM could not read it ({exc.strerror or type(exc).__name__})"
+        if reason is None:
+            allowed.extend(members)
+        else:
+            kept[folder] = reason
+    return allowed, kept
+
+
+def preview_bundle_legacy_skills(
+    home: Path, rendered: Mapping[str, str], logger: Any, *, enabled: bool
+) -> None:
+    """``apm install -g <bundle> --dry-run``: name each legacy path the real run removes."""
+    from apm_cli.core.remediation import KEPT_DELETE_MANUALLY, would_keep_note
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    lockfile = LockFile.read(get_lockfile_path(get_apm_dir(InstallScope.USER))) if enabled else None
+    if lockfile is None:
+        return
+    plans = detect_legacy_skill_deployments(lockfile, home, legacy_skill_roots(user_scope=True))
+    allowed, kept = gate_user_legacy_plans(plans, home, rendered, written=False)
+    for plan in allowed:
+        if (home / plan.src_path).exists():
+            logger.dry_run_notice(f"Would remove {home / plan.src_path}")
+    for folder, reason in sorted(kept.items()):
+        logger.dry_run_notice(would_keep_note(str(home / folder), reason, KEPT_DELETE_MANUALLY))
+
+
+def migrate_bundle_legacy_skills(
+    lockfile,
+    project_root: Path,
+    migration_evidence,
+    migration_diagnostics,
+    logger,
+    *,
+    user_scope: bool,
+    rendered: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Auto-migrate legacy per-client skill paths (#737); return the kept ones (#4360).
+
+    After deploying new .agents/skills/ files, detect and clean up any legacy
+    paths (e.g. .github/skills/, or ~/.config/opencode/skills/ at user scope,
+    #6254) still recorded in the lockfile from a previous --legacy-skill-paths
+    install, through the scope's legacy roots.
+    """
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    _plans = detect_legacy_skill_deployments(
+        lockfile, project_root, legacy_skill_roots(user_scope=user_scope)
+    )
+    if user_scope:
+        # The user-scope reach runs only under -g, folder by folder (#6254).
+        _plans, _kept = gate_user_legacy_plans(_plans, project_root, rendered or {}, written=True)
+        for _folder, _reason in sorted(_kept.items()):
+            _warn_kept_user_folder(str(project_root / _folder), _reason)
+    if _plans:
+        _colls = check_collisions(_plans, project_root)
+        if _colls:
+            # H2: collision is an error.
+            _rich_error(
+                COLLISION_HEADER_TEMPLATE.format(count=len(_colls)),
+                symbol="error",
+            )
+            # M2: enumerate each collision (parity with pipeline).
+            for _plan in _plans:
+                for _cd in _colls:
+                    if _plan.dst_path in _cd:
+                        _rich_error(
+                            COLLISION_DETAIL_TEMPLATE.format(
+                                dst_path=_plan.dst_path,
+                                src_path=_plan.src_path,
+                                dep_name=_plan.dep_name,
+                            ),
+                            symbol="error",
+                        )
+                        break
+            _rich_info(COLLISION_HINT, symbol="info")
+            # A legacy copy unlike this bundle's render may hold edits (#4360).
+            return [
+                _plan.src_path
+                for _plan in _plans
+                if any(_plan.dst_path in _cd for _cd in _colls)
+                and not migration_evidence.authorizes(_plan.src_path, project_root / _plan.src_path)
+            ]
+        else:
+            _mig_result = execute_migration(
+                _plans,
+                lockfile,
+                project_root,
+                evidence=migration_evidence,
+                verify_canonical=user_scope,
+            )
+            migration_diagnostics.render_summary()
+            _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)
+            if _total:
+                _rich_info(
+                    MIGRATION_SUMMARY_TEMPLATE.format(count=_total),
+                    symbol="info",
+                )
+            if (user_scope or getattr(logger, "verbose", False)) and _mig_result.deleted:
+                for _dp in _mig_result.deleted:
+                    # A removal under $HOME is always named, by absolute path (#6254).
+                    _rich_info(
+                        f"  removed {project_root / _dp if user_scope else _dp}", symbol="info"
+                    )
+            return _mig_result.failed
+
+    return []

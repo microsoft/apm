@@ -24,7 +24,7 @@ See also: [`apm init` reference](../../reference/cli/init/)
 ### `[!] apm.yml uses the deprecated 'target:' key`
 
 ```
-[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in a future release in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
+[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
 ```
 
 Cause: the project `apm.yml` (or `~/.apm/apm.yml`) declares the singular `target:` key. It still works, prints once per run on stderr, and does not change the exit code.
@@ -139,6 +139,12 @@ choose a valid existing skill/target selection, first. Audit does not adopt,
 overwrite, or delete the local file.
 
 See also: [Install failures](../install-failures/)
+
+### `<path> could not be read` or `<path> could not be listed`
+
+APM could not read a file or list a directory while verifying a package. It stops rather than skipping the path. This does not mean the bytes differ from the commit.
+
+Check the operating system error next to the path, restore access and retry the install. On Windows, verification uses extended-length paths even when staging takes the path past 260 characters.
 
 ### `Content hash mismatch for <pkg>: expected <a>, got <b>`
 

@@ -72,6 +72,7 @@ apm deps list [OPTIONS]
 | `-g, --global` | List user-scope dependencies under `$APM_HOME` (default `~/.apm`) instead of the project. |
 | `--all` | Show both project and user-scope dependencies. |
 | `--insecure` | Show only dependencies locked to `http://` sources. Adds an `Origin` column distinguishing `direct` declarations from `via <parent>` transitive pulls. |
+| `-f, --format [text\|json]` | Output format. Default `text`. `json` writes one versioned document to stdout; see [JSON output](#json-output). |
 
 The listing also reports what each package declares and where it was deployed.
 It never fetches registries, connects to servers or runs package content, and
@@ -101,6 +102,45 @@ by several targets, such as `.agents/skills` (Codex, agent-skills and
 Antigravity), is never read as a target: a row counts only for the target
 recorded on it, and a shared-directory row recorded without a target stays
 unattributed.
+
+#### JSON output
+
+`apm deps list --format json` writes one document to stdout, with the same
+envelope as `apm list -f json` (`schema_version` `1`, `command` `deps list`,
+`apm_version`, `ok`) and the inventory under `data`. Warnings stay on stderr.
+`--all` reports both scopes in one document, each under its own `scope`.
+
+```json
+{
+  "schema_version": 1, "command": "deps list", "apm_version": "0.41.0", "ok": true,
+  "data": {
+    "filters": {"insecure": false},
+    "complete": true,
+    "scopes": [{
+      "scope": "project",
+      "installed": true,
+      "packages": [{
+        "name": "acme/tools", "version": "1.0.0", "source": "github",
+        "orphaned": false, "insecure": false, "insecure_via": null,
+        "primitives": {"prompts": 0, "instructions": 1, "agents": 0, "skills": 2, "hooks": 0},
+        "mcp_servers": 0,
+        "targets": {"evidence": "known", "names": ["claude"], "notes": []}
+      }],
+      "orphaned": [],
+      "uninspected": []
+    }]
+  }
+}
+```
+
+`name` is the key `apm uninstall` accepts. `version` is `null` when the package
+manifest declares none. `installed` is `false` when `apm_modules/` does not
+exist. `mcp_servers` is `null` where the table shows `?`. `targets.evidence`
+is `known`, `partial` (the `*` cells, with `notes` naming the causes),
+`ambiguous` or `unavailable` (`unknown` in the table). `uninspected` lists
+packages that could not be read, and `complete` is `false` when any scope has
+one. Installed paths are not reported. A handled failure prints a document with
+`ok: false` and an `errors` list, and exits `1`.
 
 ### `apm deps tree`
 
@@ -150,7 +190,7 @@ apm deps why PACKAGE [OPTIONS]
 | Option | Description |
 |---|---|
 | `-g, --global` | Read `$APM_HOME/apm.lock.yaml` (default `~/.apm/apm.lock.yaml`) instead of the project lockfile. |
-| `--json` | Emit a machine-readable JSON document to stdout. All logs and error payloads are routed to stderr so `apm deps why pkg --json \| jq` is safe. |
+| `--json` | Emit a machine-readable JSON document to stdout. All logs and error payloads are routed to stderr so `apm deps why pkg --json \| jq` is safe. The document and each error payload carry `schema_version` (`1`). `version` is the package version, else the lockfile ref (a credential-shaped `key=value` ref prints as `key=********`; read `apm.lock.yaml` for the exact ref), else the commit. |
 
 Exit codes: `0` on success, `1` when the package is not installed or the query matches multiple packages, `2` when no lockfile exists.
 

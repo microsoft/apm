@@ -1,161 +1,193 @@
-"""Versioned JSON envelope for marketplace and view command results."""
+"""The one owner of the versioned JSON envelope that ``--format json`` emits.
+
+Every machine document starts with the same fields ``apm list -f json``
+established: ``schema_version``, ``command``, ``apm_version`` and ``ok``.
+A constructed report carries its typed payload under ``data``; a handled
+failure lists ``errors`` (``code`` and a sanitized ``message``). Exactly one
+document is written to stdout per handled outcome, success or failure.
+"""
 
 from __future__ import annotations
 
-import os
+import json
 import re
-from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import unquote, urlsplit, urlunsplit
+import sys
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, redirect_stdout
+from pathlib import PurePath
+
+import click
 
 SCHEMA_VERSION = 1
-_SOURCE_TOKEN = re.compile(
-    r"""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>"]+|[^\s/@]+@[^\s/:]+:[^\s<>"]+"""
-    r"""|(?<!\w)(?:/|~/|[A-Za-z]:[\\/])[^\s<>"]+"""
+
+# An absolute local path (POSIX, home-relative, drive or UNC) embedded in text.
+_ABSOLUTE_PATH_RE = re.compile(
+    r"""(?<![\w.:/\\~-])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<>,;]+"""
 )
+LOCAL_PATH_PLACEHOLDER = "[local-path]"
+# A canonical local dependency key holding an absolute path (local:/..., local:C:/...).
+_LOCAL_KEY_RE = re.compile(r"""\blocal:(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<>,;]*""")
+# A file: URI, whatever follows the scheme.
+_FILE_URI_RE = re.compile(r"""\bfile:[^\s'"<>]*""", re.IGNORECASE)
+# A whole quoted absolute path, spaces included (POSIX, home-relative, drive or UNC).
+_QUOTED_PATH_RE = re.compile(r"""(['"])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^'"\r\n]*\1""")
+# The start of an absolute local path (POSIX, home-relative, drive or UNC).
+_ABSOLUTE_START_RE = re.compile(r"""(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)""")
+_LOCAL_KEY_PREFIX = "local:"
 
 
-def success_envelope(data: object) -> dict[str, object]:
-    """Wrap a JSON-compatible result without changing its data."""
-    return {"schema_version": SCHEMA_VERSION, "data": data}
+def envelope(
+    command: str,
+    *,
+    ok: bool,
+    schema_version: int = SCHEMA_VERSION,
+    apm_version: str | None = None,
+) -> dict:
+    """The common header of every machine document, in its canonical key order."""
+    if apm_version is None:
+        from ..version import get_version
+
+        apm_version = get_version()
+    return {
+        "schema_version": schema_version,
+        "command": command,
+        "apm_version": apm_version,
+        "ok": ok,
+    }
 
 
-def error_envelope(code: str) -> dict[str, object]:
-    """Wrap a stable machine-readable error code, not exception text."""
-    return {"schema_version": SCHEMA_VERSION, "error": code}
+def error_entry(code: str, message: str, **fields: str | None) -> dict:
+    """One ``errors`` item: a stable code and a sanitized human message."""
+    entry: dict = {"code": code, "message": safe_text(message) or code}
+    for key, value in fields.items():
+        entry[key] = safe_text(value)
+    return entry
 
 
-def safe_text(value: object) -> str | None:
-    """Project optional metadata without URL credentials, queries, or fragments."""
-    if not isinstance(value, str) or not value:
-        return None
-
-    from apm_cli.cache.paths import cache_roots_for_display
-    from apm_cli.config import CONFIG_DIR
-
-    text = value
-    try:
-        roots = (*cache_roots_for_display(), Path(CONFIG_DIR) / "cache")
-        for root in roots:
-            root_str = root.resolve().as_posix()
-            if text == root_str or text.startswith(root_str + "/"):
-                return "[internal-cache]"
-            # The root can contain spaces; only extend past it through
-            # contiguous path segments so following prose remains untouched.
-            root_pattern = re.escape(root_str) + r"(?:/[^\s<>\"']*)?"
-            matches = list(re.finditer(root_pattern, text))
-            for match in reversed(matches):
-                path_str = match.group()
-                try:
-                    path_obj = Path(path_str).resolve()
-                    if any(path_obj.is_relative_to(r.resolve()) for r in roots):
-                        text = text[: match.start()] + "[internal-cache]" + text[match.end() :]
-                except (OSError, ValueError, RuntimeError):
-                    pass
-    except (OSError, ValueError, RuntimeError):
-        pass
-
-    def clean(match: re.Match[str]) -> str:
-        token = match.group()
-        if (
-            token.startswith(("/", "~/"))
-            or token[:7].lower() == "file://"
-            or re.match(r"^[A-Za-z]:[\\/]", token)
-        ):
-            return safe_source(token) or "[internal-cache]"
-        if "://" not in token:
-            # SCP-style source (user@host:org/repo): drop credentials, keep host and path.
-            host_part = token[token.rfind("@") + 1 :].replace(":", "/", 1)
-            token = "ssh://" + host_part
-        try:
-            parsed = urlsplit(token)
-            return urlunsplit(
-                (parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", "")
-            )
-        except ValueError:
-            return "[redacted-url]"
-
-    result = _SOURCE_TOKEN.sub(clean, text)
-    return None if result in {"[internal-cache]", "[redacted-url]"} else result
+def report(
+    command: str,
+    *,
+    ok: bool,
+    data: object | None = None,
+    errors: list[dict] | None = None,
+    schema_version: int = SCHEMA_VERSION,
+) -> dict:
+    """A complete document: the envelope, then ``data`` and/or ``errors``."""
+    doc = envelope(command, ok=ok, schema_version=schema_version)
+    if data is not None:
+        doc["data"] = data
+    if errors:
+        doc["errors"] = errors
+    return doc
 
 
-def safe_install_path(value: object) -> str | None:
-    """Retain an actual installation path; cache or unresolvable paths are unavailable."""
-    if not isinstance(value, str) or not value:
-        return None
-    from apm_cli.cache.paths import cache_roots_for_display
-    from apm_cli.config import CONFIG_DIR
+def source_free_message(prefix: str, exc: BaseException) -> str:
+    """*prefix* with the exception class and, when known, file name and line only.
 
-    if os.name != "nt" and re.match(r"^[A-Za-z]:[\\/]", value):
-        # A Windows path cannot be resolved here; resolving would anchor it to the cwd.
-        return PureWindowsPath(value).as_posix()
-    try:
-        path = Path(value).expanduser().resolve()
-        roots = (*cache_roots_for_display(), Path(CONFIG_DIR) / "cache")
-        if any(path.is_relative_to(root.resolve()) for root in roots):
-            return None
-        return path.as_posix()
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-
-def safe_plugin_source(value: object) -> str | None:
-    """Project a marketplace plugin source without anchoring it to the working directory.
-
-    Relative locators are relative to the marketplace, so they are normalized
-    textually instead of resolved against the invoking directory.
+    The one way a handled ``--format json`` failure names its exception:
+    exception text (a parser excerpt, a URL, a value) is never repeated, since
+    it may hold MCP environment values or credentials.
     """
-    if not isinstance(value, str) or not value:
-        return None
-    is_relative = not (
-        value.startswith(("/", "~", "\\"))
-        or "://" in value
-        or re.match(r"^[A-Za-z]:[\\/]", value)
-        or re.match(r"^[^\s/@]+@[^\s/:]+:", value)
-    )
-    if not is_relative:
-        return safe_source(value)
-    if not value.isprintable():
-        return None
-    parts = [part for part in value.replace("\\", "/").split("/") if part not in {"", "."}]
-    if ".." in parts:
-        return None
-    return "/".join(parts) or "."
+    where = ""
+    seen: BaseException | None = exc
+    while seen is not None and not where:
+        mark = getattr(seen, "problem_mark", None) or getattr(seen, "context_mark", None)
+        if mark is not None and getattr(mark, "line", None) is not None:
+            raw = str(getattr(mark, "name", "") or "")
+            # A mark from parsed text is named "<unicode string>"; the file is apm.yml.
+            name = "apm.yml" if not raw or raw.startswith("<") else PurePath(raw).name
+            where = f" at {name}:{mark.line + 1}"
+        seen = seen.__cause__ or seen.__context__
+    return f"{prefix} ({type(exc).__name__}{where})"
 
 
-def _file_uri_to_path(uri: str) -> str | None:
-    """Convert a file URI to a path; Windows drive and UNC forms stay recognizable."""
-    try:
-        parts = urlsplit(uri)
-        path = unquote(parts.path)
-        host = parts.hostname
-    except ValueError:
+def safe_text(value: object, *, known: Iterable[object] = ()) -> str | None:
+    """Printable ASCII with credentials, URL userinfo/queries and local paths removed.
+
+    *known* lists the path-valued fields (local paths, dependency keys) this
+    text may embed: each absolute one is replaced whole first, spaces and all,
+    so the shape regexes below are only a backstop for unknown paths.
+    Redaction runs on the original text, before ASCII conversion can break a
+    credential apart (a non-ASCII password would otherwise survive as a
+    prefix), and again afterwards so conversion cannot create a new shape.
+    """
+    if value is None:
         return None
-    if re.match(r"^/[A-Za-z]:(?:/|$)", path):
-        return path[1:]
-    if host and host != "localhost":
-        return f"//{host}{path}"
-    return path
+    from ..utils.diagnostics import printable_ascii_text
+
+    text = _replace_known(str(value), known)
+    return _redact(printable_ascii_text(_redact(text)))
 
 
-def safe_source(value: object) -> str | None:
-    """Sanitize a source URL or show a safe local source with home abbreviation."""
-    if not isinstance(value, str) or not value:
+def _is_local_absolute(path: str) -> bool:
+    """An absolute local path (POSIX, drive or UNC) or any ``~`` home path."""
+    return path.startswith("~") or _ABSOLUTE_START_RE.match(path) is not None
+
+
+def local_path_field(path: object) -> str | None:
+    """A path-valued field: an absolute local path is replaced whole."""
+    if path is None:
         return None
-    if value[:7].lower() == "file://":
-        value = _file_uri_to_path(value)
-        if value is None:
-            return None
-    if re.match(r"^//[^/]", value):
-        # Network share: keep the host; resolving would collapse the leading slashes.
-        return PurePosixPath(value).as_posix()
-    if value.startswith(("/", "./", "../", "~", "\\")) or re.match(r"^[A-Za-z]:[\\/]", value):
-        local = safe_install_path(value)
-        if local is None:
-            return None
-        path = Path(local)
-        home = Path.home().resolve()
-        if path.is_relative_to(home):
-            relative = path.relative_to(home).as_posix()
-            return "~" if relative == "." else f"~/{relative}"
-        return local
-    return safe_text(value)
+    text = str(path)
+    return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
+
+
+def dependency_key_field(key: object) -> str | None:
+    """A dependency key: one that is, or holds after ``local:``, an absolute local path
+    (a locked local dependency is keyed by its bare path) is replaced whole."""
+    if key is None:
+        return None
+    text = str(key)
+    if text.startswith(_LOCAL_KEY_PREFIX):
+        if _is_local_absolute(text[len(_LOCAL_KEY_PREFIX) :]):
+            return f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
+        return safe_text(text)
+    return local_path_field(text)
+
+
+def _replace_known(text: str, known: Iterable[object]) -> str:
+    """*text* with each absolute path-valued field in *known* replaced whole."""
+    whole: dict[str, str] = {}
+    for raw in known:
+        if not raw:
+            continue
+        raw = str(raw)
+        path = raw[len(_LOCAL_KEY_PREFIX) :] if raw.startswith(_LOCAL_KEY_PREFIX) else raw
+        if _is_local_absolute(path):
+            whole[path] = LOCAL_PATH_PLACEHOLDER
+            if path != raw:
+                whole[raw] = f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
+    for raw in sorted(whole, key=len, reverse=True):
+        text = text.replace(raw, whole[raw])
+    return text
+
+
+def _redact(text: str) -> str:
+    """Remove every credential and local-path shape, each through its owner."""
+    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
+    from ..utils.git_env import redact_git_diagnostic
+
+    # URL userinfo, query secrets, auth headers and tokens: the diagnostic owner.
+    text = redact_git_diagnostic(text)
+    # Reports drop every query string, not only secret-looking ones.
+    text = redact_secrets(redact_embedded_urls(text, drop_query=True))
+    text = _LOCAL_KEY_RE.sub(f"local:{LOCAL_PATH_PLACEHOLDER}", text)
+    text = _FILE_URI_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
+    text = _QUOTED_PATH_RE.sub(lambda m: f"{m.group(1)}{LOCAL_PATH_PLACEHOLDER}{m.group(1)}", text)
+    return _ABSOLUTE_PATH_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
+
+
+@contextmanager
+def reserved_stdout() -> Iterator[None]:
+    """Send everything written to stdout inside the block to stderr instead.
+
+    Wrap report construction so a stray notice can never precede or corrupt
+    the one JSON document written afterwards with :func:`emit`.
+    """
+    with redirect_stdout(sys.stderr):
+        yield
+
+
+def emit(doc: dict) -> None:
+    """Write *doc* to stdout as one ASCII-only JSON document."""
+    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))

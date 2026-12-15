@@ -731,8 +731,8 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     # Directory-signal opt-in runtimes: name -> required dir under the scope
-    # root.  OpenCode's user root (~/.config/opencode) differs from its
-    # project marker, so its signal comes from the target profile.
+    # root.  OpenCode's user root differs from its project marker; at user
+    # scope its signal is the root the user-root owner selects.
     dir_signal = {
         "cursor": ".cursor",
         "opencode": KNOWN_TARGETS["opencode"].effective_root(user_scope),
@@ -799,6 +799,16 @@ def _registry_user_mcp_roots() -> dict[str, Path]:
     return roots
 
 
+def _dir_signal_present(name, project_root_path, signal, *, user_scope: bool) -> bool:
+    """Whether *name*'s directory signal exists; a configured user root replaces it."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, configured_user_root
+
+    configured = configured_user_root(name) if user_scope and name in USER_ROOT_VARIABLES else None
+    if configured is not None:
+        return configured.is_dir()
+    return (project_root_path / signal).is_dir()
+
+
 def _runtime_is_present(
     runtime_name, project_root_path, manager, dir_signal, *, user_scope: bool
 ) -> bool:
@@ -813,7 +823,9 @@ def _runtime_is_present(
     if runtime_name == "kiro" and user_scope:
         return True
     if runtime_name in dir_signal:
-        return (project_root_path / dir_signal[runtime_name]).is_dir()
+        return _dir_signal_present(
+            runtime_name, project_root_path, dir_signal[runtime_name], user_scope=user_scope
+        )
     if runtime_name == "claude":
         # .claude/ (project-scope) OR `claude` on PATH (user-scope). The PATH
         # gate prevents writing ~/.claude.json on hosts without Claude Code.
@@ -847,7 +859,9 @@ def _discover_installed_runtimes_fallback(
         ("windsurf", ".windsurf"),
         ("kiro", ".kiro"),
     ):
-        if (name == "kiro" and user_scope) or (project_root_path / signal).is_dir():
+        if (name == "kiro" and user_scope) or _dir_signal_present(
+            name, project_root_path, signal, user_scope=user_scope
+        ):
             installed_runtimes.append(name)
     if user_scope:
         installed_runtimes.extend(
@@ -1775,6 +1789,8 @@ def run_mcp_install(  # noqa: PLR0913
         project_root=project_root,
         user_scope=user_scope,
         logger=logger,
+        stored_configs=stored_mcp_configs,
+        native_hashes=native_hashes,
     )
 
     if managed_target_servers is not None:

@@ -6,6 +6,7 @@
   },
   "generator": "gen_statement.py v2",
   "optional_features": {
+    "additive-audit-policy": "APM implements the proposed audit extension to req-pl-022. Each --policy-add tightens the discovered or explicitly selected base in order. A named source that cannot load fails the audit. This extension is not adopted.",
     "deployed-prompt-audit": "APM claims the proposed deployed-prompt-audit capability (req-pl-019, req-pl-020), subject to the pending Section 9.3 amendment process, not adopted-spec approval. APM's own Consumer deployment implementation supplies the definitions: project and user scopes follow TargetProfile deployment roots and PrimitiveMapping formats, including shared native hook settings via native_hook_config. The target-by-target locations, supported formats, prompt applicability and exclusions are published in docs/src/content/docs/reference/cli/audit.md. ContentScanner checks hidden or suspicious Unicode code points that may conceal instructions, not semantic prompt-injection detection; a clean result is not a guarantee that prompt text is safe. App SQLite state and unrelated transcripts are excluded. Detection does not grant execution, ownership or remediation authority.",
     "staged-replacement-recovery": "APM implements the proposed staged-replacement recovery capability (req-lk-023). Section 9.3 review and public comment remain pending; this source statement does not establish specification adoption or released CLI support. The conformance oracles exercise real filesystem state with injected operation denials. Actual non-admin Windows acceptance is established separately by the native lifecycle job, not inferred from collection or portable tests."
   },
@@ -577,13 +578,14 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 5,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_lockfile_reqs.py::TestFinalLockfileTargetContraction::test_removes_dropped_target_instruction_file",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
+        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof"
       ]
     },
     {
@@ -659,6 +661,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[False]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[True]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_checks_the_enclosing_directory_owner_too",
@@ -706,10 +710,13 @@
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_tries_an_owner_only_the_canonical_rows_name",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_file_differing_from_its_evidence_is_kept",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_forged_lockfile_hash_keeps_the_file_and_names_it",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_receipt_or_locked_render_authorizes_deletion[locked-render]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_receipt_or_locked_render_authorizes_deletion[receipt]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selected_cleanup_keeps_an_unchanged_consent_kept_link_without_failing",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selected_cleanup_never_releases_a_path_a_safety_gate_rejected",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_uninstall_waives_a_consent_kept_dot_segment_claim",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
@@ -719,8 +726,10 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 56,
+      "test_count": 62,
       "tests": [
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[False]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[True]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_checks_the_enclosing_directory_owner_too",
@@ -768,15 +777,38 @@
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_tries_an_owner_only_the_canonical_rows_name",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_file_differing_from_its_evidence_is_kept",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_forged_lockfile_hash_keeps_the_file_and_names_it",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_receipt_or_locked_render_authorizes_deletion[locked-render]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_receipt_or_locked_render_authorizes_deletion[receipt]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selected_cleanup_keeps_an_unchanged_consent_kept_link_without_failing",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selected_cleanup_never_releases_a_path_a_safety_gate_rejected",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_spec_states_hash_alone_never_authorizes_deletion",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_spec_states_receipt_bound_deletion_of_unclaimed_files",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_spec_states_the_per_invocation_consent_exception",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_uninstall_waives_a_consent_kept_dot_segment_claim",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
+      ]
+    },
+    {
+      "behavioral_tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-lk-025",
+      "keyword": "MUST",
+      "section": "5.2",
+      "status": "active",
+      "test_count": 4,
+      "tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_spec_states_the_recorded_set_is_replayed",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
       ]
     },
     {
@@ -1570,6 +1602,8 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins"
       ],
       "conformance_class": "governance",
@@ -1577,10 +1611,12 @@
       "keyword": "MUST",
       "section": "6.1",
       "status": "active",
-      "test_count": 4,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_valid_extends_passes_schema"
       ]
@@ -1646,6 +1682,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ],
       "conformance_class": "governance",
@@ -1653,13 +1691,18 @@
       "keyword": "MUST",
       "section": "6.5",
       "status": "active",
-      "test_count": 1,
+      "test_count": 3,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ]
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[warn-block-block]",
@@ -1670,8 +1713,11 @@
       "keyword": "MUST",
       "section": "6.4",
       "status": "active",
-      "test_count": 5,
+      "test_count": 8,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_extends_resolves_relative_to_policy_root",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
@@ -1764,6 +1810,7 @@
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_no_policy_install_bypasses_the_remote_ambiguity",
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_several_remotes_without_origin_fail_closed",
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_single_non_origin_remote_is_used_for_discovery",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_remote_git_cannot_read_is_never_treated_as_no_remote",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_several_non_origin_remotes_fail_closed_naming_candidates",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_single_non_origin_remote_identifies_the_project"
       ],
@@ -1772,12 +1819,13 @@
       "keyword": "MUST",
       "section": "6.1.1",
       "status": "active",
-      "test_count": 7,
+      "test_count": 8,
       "tests": [
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_explicit_policy_source_bypasses_the_remote_ambiguity",
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_no_policy_install_bypasses_the_remote_ambiguity",
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_several_remotes_without_origin_fail_closed",
         "tests/integration/test_policy_remote_selection_lifecycle.py::test_single_non_origin_remote_is_used_for_discovery",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_remote_git_cannot_read_is_never_treated_as_no_remote",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_several_non_origin_remotes_fail_closed_naming_candidates",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_single_non_origin_remote_identifies_the_project",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_provides_default_deny_list_shape"
@@ -1872,6 +1920,7 @@
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
+        "tests/spec_conformance/test_policy_reqs.py::test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path",
         "tests/spec_conformance/test_policy_reqs.py::test_require_entry_is_one_host_bound_identity_on_manifest_and_lockfile",
         "tests/spec_conformance/test_policy_reqs.py::test_require_reads_the_lock_row_written_for_an_explicit_proxy_url",
         "tests/spec_conformance/test_policy_reqs.py::test_required_package_matching_follows_source_replacement"
@@ -1881,11 +1930,12 @@
       "keyword": "MUST",
       "section": "6.3.1",
       "status": "active",
-      "test_count": 6,
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
+        "tests/spec_conformance/test_policy_reqs.py::test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path",
         "tests/spec_conformance/test_policy_reqs.py::test_require_entry_is_one_host_bound_identity_on_manifest_and_lockfile",
         "tests/spec_conformance/test_policy_reqs.py::test_require_reads_the_lock_row_written_for_an_explicit_proxy_url",
         "tests/spec_conformance/test_policy_reqs.py::test_required_package_matching_follows_source_replacement"
@@ -1973,6 +2023,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_audit_additions_without_discovery_tighten_in_order",
+        "tests/spec_conformance/test_policy_reqs.py::test_audit_missing_addition_blocks_even_without_discovery",
         "tests/spec_conformance/test_policy_reqs.py::test_explicit_install_source_alone_when_nothing_discovered",
         "tests/spec_conformance/test_policy_reqs.py::test_explicit_install_source_composes_tighten_only",
         "tests/spec_conformance/test_policy_reqs.py::test_unloadable_explicit_install_source_fails_closed[block]",
@@ -1983,8 +2035,10 @@
       "keyword": "MUST",
       "section": "6.1",
       "status": "active",
-      "test_count": 5,
+      "test_count": 7,
       "tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_audit_additions_without_discovery_tighten_in_order",
+        "tests/spec_conformance/test_policy_reqs.py::test_audit_missing_addition_blocks_even_without_discovery",
         "tests/spec_conformance/test_policy_reqs.py::test_explicit_install_source_alone_when_nothing_discovered",
         "tests/spec_conformance/test_policy_reqs.py::test_explicit_install_source_composes_tighten_only",
         "tests/spec_conformance/test_policy_reqs.py::test_spec_scopes_replacement_rules_and_names_composition",
@@ -2422,6 +2476,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
@@ -2431,7 +2486,7 @@
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 11,
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2440,6 +2495,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
@@ -2587,6 +2643,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
@@ -2596,7 +2653,7 @@
       "keyword": "MUST",
       "section": "7.3.1",
       "status": "active",
-      "test_count": 11,
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2605,6 +2662,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
@@ -3544,7 +3602,7 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 109,
+      "active": 110,
       "partial": 3,
       "skipped": 2,
       "text-only": 3,
@@ -3576,5 +3634,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 152
+  "total_requirements": 153
 }

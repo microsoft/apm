@@ -1,105 +1,129 @@
-"""Contract tests for marketplace and view JSON envelopes."""
+"""The shared ``--format json`` envelope owner (#2070)."""
+
+from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-marketplace-view-json-envelope")]
+from apm_cli.core import json_envelope
+from apm_cli.lens import render
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-DOC-json-output-shapes"),
+    pytest.mark.promise("P-LAW-auth.credentials_isolated"),
+]
+
+
+def test_apm_list_envelope_is_unchanged_by_delegation() -> None:
+    doc = render.envelope(ok=True, apm_version="9.9.9")
+    assert json.dumps(doc) == (
+        '{"schema_version": 1, "command": "list", "apm_version": "9.9.9", "ok": true}'
+    )
+
+
+def test_report_puts_payload_under_data_and_omits_empty_errors() -> None:
+    doc = json_envelope.report("outdated", ok=True, data={"x": 1}, errors=[])
+    assert list(doc) == ["schema_version", "command", "apm_version", "ok", "data"]
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("raw", "leak"),
     [
-        [],
-        [{"name": "example", "description": None}],
-        {"name": "example", "tags": []},
+        ("fetch https://user:s3cret@host.example/org/repo.git failed", "s3cret"),
+        ("https://host.example/org/repo?token=abc123", "abc123"),
+        ("https://reader:password@host.example/repo?auth=private", "private"),
+        ("Failed to parse /home/alice/proj/apm.yml: bad", "/home/alice"),
+        (r"Failed to parse C:\Users\alice\apm.yml", "alice"),
+        ("~/secret/dir/file", "secret"),
     ],
 )
-def test_success_envelope_preserves_json_data(data: object) -> None:
-    from apm_cli.core.json_envelope import success_envelope
-
-    document = json.loads(json.dumps(success_envelope(data)))
-
-    assert document == {"schema_version": 1, "data": data}
+def test_safe_text_strips_credentials_queries_and_absolute_paths(raw: str, leak: str) -> None:
+    shown = json_envelope.safe_text(raw)
+    assert leak not in shown
+    assert shown.isascii()
 
 
-def test_error_envelope_contains_only_version_and_code() -> None:
-    from apm_cli.core.json_envelope import error_envelope
+def test_safe_text_keeps_relative_paths_and_hosts() -> None:
+    assert json_envelope.safe_text("replacement: ../fork (git tags)") == (
+        "replacement: ../fork (git tags)"
+    )
+    assert json_envelope.safe_text("https://github.com/acme/tool") == (
+        "https://github.com/acme/tool"
+    )
 
-    document = json.loads(json.dumps(error_envelope("not_found")))
 
-    assert document == {"schema_version": 1, "error": "not_found"}
+def test_error_entry_message_is_sanitized() -> None:
+    entry = json_envelope.error_entry("manifest-invalid", "bad /root/x/apm.yml\x1b[31m")
+    assert entry["code"] == "manifest-invalid"
+    assert "/root" not in entry["message"] and "\x1b" not in entry["message"]
 
 
 @pytest.mark.parametrize(
-    ("url", "expected"),
+    ("raw", "secret"),
     [
-        ("user:PASS'WORD@host:path", "ssh://host/path"),
-        ("user:PASS@host:path", "ssh://host/path"),
-        ("git@github.com:user/repo.git", "ssh://github.com/user/repo.git"),
-        ("https://user:PASS'WORD@github.com/repo", "https://github.com/repo"),
+        ("clone https://reader:canary\u00e9xyz@host.example/repo failed", "canary"),
+        ("clone https://us\u00e9rsecret:pw@host.example/repo failed", "rsecret"),
+        ("clone https://reader:hostpw@h\u00f6st.example/repo failed", "hostpw"),
+        ("clone https://reader:p%40sssecret@host.example/repo failed", "sssecret"),
+        ("fetch https://host.example/r?token=t\u00f6kensecret failed", "kensecret"),
     ],
+    ids=["non-ascii-password", "non-ascii-user", "non-ascii-host", "percent-password", "query"],
 )
-def test_safe_text_handles_special_chars_in_credentials(url: str, expected: str) -> None:
-    """Credentials with special chars like apostrophes must be fully redacted."""
-    from apm_cli.core.json_envelope import safe_text
-
-    result = safe_text(url)
-
-    assert result == expected
-
-
-def test_safe_text_redacts_cache_root_prefixes_with_spaces(tmp_path: Path) -> None:
-    """Complete cache-root prefixes with spaces must be redacted before tokenizing."""
-    old_cache_dir = os.environ.get("APM_CACHE_DIR")
-    cache_dir = tmp_path / "apm cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["APM_CACHE_DIR"] = str(cache_dir)
-
-    try:
-        from apm_cli.core.json_envelope import safe_text
-
-        # Test that cache paths with spaces are redacted, not left visible
-        description = f"See {cache_dir}/checkout for details"
-        result = safe_text(description)
-
-        assert result == "See [internal-cache] for details"
-    finally:
-        if old_cache_dir is None:
-            os.environ.pop("APM_CACHE_DIR", None)
-        else:
-            os.environ["APM_CACHE_DIR"] = old_cache_dir
+def test_safe_text_redacts_before_ascii_conversion(raw: str, secret: str) -> None:
+    """#2070: no fragment of a credential survives, whatever its encoding."""
+    shown = json_envelope.safe_text(raw)
+    assert secret not in shown
+    assert "@" not in shown
+    assert shown.isascii()
 
 
-@pytest.mark.parametrize("scheme", ["file", "FILE", "File"])
-def test_file_uri_scheme_is_case_insensitive_for_cache_paths(
-    scheme: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Internal-cache file URIs must be hidden regardless of scheme case."""
-    from apm_cli.core.json_envelope import safe_source, safe_text
-
-    cache_dir = tmp_path / "apm-cache"
-    cache_dir.mkdir()
-    monkeypatch.setenv("APM_CACHE_DIR", str(cache_dir))
-    uri = f"{scheme}://{cache_dir.resolve().as_posix()}/checkout"
-
-    assert safe_source(uri) is None
-    assert safe_text(f"See {uri} now") == "See [internal-cache] now"
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX behavior for foreign Windows paths")
 @pytest.mark.parametrize(
-    ("uri", "expected"),
+    ("raw", "leak"),
     [
-        ("file:///C:/Users/me/proj", "C:/Users/me/proj"),
-        ("FILE:///c%3A/Users/me/my%20proj", "c:/Users/me/my proj"),
-        ("file://server/share/x", "//server/share/x"),
-        ("file://user:secret@server/share/x", "//server/share/x"),
+        ("read file:///home/alice/private/apm.yml failed", "alice"),
+        ('read "C:\\Users\\Alice Smith\\private\\apm.yml" failed', "private"),
+        ("read 'C:\\Users\\Alice Smith\\private\\apm.yml' failed", "Smith"),
+        ("read \\\\server\\share\\alice\\apm.yml failed", "alice"),
     ],
+    ids=["file-uri", "double-quoted-windows", "single-quoted-windows", "unc"],
 )
-def test_safe_source_normalizes_windows_file_uris(uri: str, expected: str) -> None:
-    from apm_cli.core.json_envelope import safe_source
+def test_safe_text_removes_whole_local_paths(raw: str, leak: str) -> None:
+    shown = json_envelope.safe_text(raw)
+    assert leak not in shown
+    assert shown.startswith("read ") and shown.endswith(" failed")
 
-    assert safe_source(uri) == expected
+
+def test_outdated_json_error_never_echoes_a_credential(tmp_path, monkeypatch) -> None:
+    """The secret is absent from every JSON field and from stderr."""
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    raw = "bad source https://reader:canary\u00e9xyz@host.example/repo?token=t\u00f6kensecret"
+    with patch("apm_cli.deps.lockfile.LockFile.read", side_effect=ValueError(raw)):
+        result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["errors"][0]["code"] == "outdated-failed"
+    for fragment in ("canary", "kensecret"):
+        assert fragment not in result.stdout and fragment not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("raw", "leak"),
+    [
+        ("local:/home/alice/private/tool", "alice"),
+        ("local:C:/Users/alice/private/tool", "alice"),
+        ("local:C:\\Users\\alice\\private\\tool", "alice"),
+    ],
+    ids=["posix", "windows-forward", "windows-back"],
+)
+def test_safe_text_redacts_canonical_local_keys(raw: str, leak: str) -> None:
+    shown = json_envelope.safe_text(raw)
+    assert leak not in shown
+    assert shown.startswith("local:")

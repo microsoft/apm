@@ -48,6 +48,13 @@ _GUARD_UNINSTALL_REACHABILITY = "install-deployment-uninstall-reachability"
 
 
 _GUARD_AUDIT_REPLAY = "install-deployment-audit-replay"
+# The replay selects through the owner with the locked dependency's ref only,
+# never the install ctx (its CLI --skill overlay, #3760); the package root that
+# translates selectors is the one extra argument allowed (#5990).
+_AUDIT_REPLAY_SELECTION = re.compile(
+    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*"
+    r"(?:,\s*package_root\s*=\s*install_path\s*)?\)"
+)
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
 _GUARD_LIFECYCLE_SERIALIZATION = "install-deployment-lifecycle-serialization"
@@ -661,11 +668,21 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
         (
             _MCP_OWNERSHIP_OWNER,
             "require_removable_mcp_connections",
+            "mcp_removal_conflicts",
+        ),
+        (
+            "src/apm_cli/install/mcp/removal_proof.py",
+            "mcp_removal_conflicts",
             "compare_native_mcp_connection",
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
             "remove_stale",
+            "require_removable_mcp_connections",
+        ),
+        (
+            "src/apm_cli/integration/mcp_integrator.py",
+            "verify",
             "require_removable_mcp_connections",
         ),
         (
@@ -790,43 +807,8 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
                     line=number,
                 )
             )
-    index = cleanup.tree_index
-    if index is not None:
-        for node in index.nodes:
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in {"_clean_toml_mcp_config", "_clean_claude_config"}
-                and (
-                    len(node.args) < 2
-                    or not isinstance(node.args[1], ast.Name)
-                    or node.args[1].id != "verified_keys"
-                )
-            ):
-                findings.append(
-                    violation(
-                        rule_id,
-                        cleanup.path,
-                        "Claude/Codex cleanup must consume exact keys returned by the MCP owner",
-                        line=node.lineno,
-                    )
-                )
-    if (
-        sum(
-            call.scope == "remove_stale"
-            and call.qualname.rsplit(".", 1)[-1] == "require_removable_mcp_connections"
-            for call in getattr(cleanup, "calls", ())
-        )
-        != 4
-    ):
-        findings.append(
-            _summary(
-                rule_id,
-                "src/apm_cli/integration/mcp_integrator.py",
-                "Codex, both Claude cleanup scopes and the shared Copilot project .mcp.json "
-                "must verify their managed baseline",
-            )
-        )
+    # Every stale-removal cleaner's keys come from the owner through its verify
+    # callback (#4792); contracts-tooling-mcp-removal-ownership polices each call.
     if not _present_re(
         owner, re.compile(r"^def migrate_legacy_project_target_servers\(")
     ) or not _present(consumer, "migrate_legacy_project_target_servers("):
@@ -1123,9 +1105,7 @@ def check_audit_replay(provider: FactsProvider) -> tuple[Violation, ...]:
     if not (
         _body_has(run_replay_body, "integrate_package_primitives(")
         and _body_has(run_replay_body, "skill_subset=")
-        and _body_has(
-            run_replay_body, "effective_dependency_selection(package_info.dependency_ref)"
-        )
+        and _AUDIT_REPLAY_SELECTION.search("\n".join(run_replay_body)) is not None
     ):
         findings.append(
             _summary(

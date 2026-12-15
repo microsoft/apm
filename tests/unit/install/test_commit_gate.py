@@ -37,14 +37,15 @@ def _server(name: str, native: set[str] | None = None) -> SimpleNamespace:
     ("declared", "expected"),
     [
         ([], ["acme/named"]),
-        (["acme/required", "acme/named"], ["acme/named", "acme/required"]),
+        (["acme/required", "acme/named"], ["acme/required", "acme/named"]),
     ],
     ids=["nothing-declared", "declared-beyond-the-named-subtree"],
 )
 def test_require_judges_the_resolved_set_plus_every_declared_dependency(
     declared: list[str], expected: list[str]
 ) -> None:
-    """A named install resolves only its subtree; the declared rest still counts, once."""
+    """A named install resolves only its subtree; the declared rest still counts, once,
+    and declared roots come first (req-pl-018 evaluation order, #5991)."""
     manifest = SimpleNamespace(
         get_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared],
         get_dev_apm_dependencies=list,
@@ -103,7 +104,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -123,7 +124,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
-        require_deps=declared,
+        require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -134,7 +135,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         dry_run=True,
     )
     # Only require judges the APM packages at this gate (#5964).
-    assert preflight.call_args.kwargs["apm_deps"].deps == tuple(declared)
+    assert tuple(preflight.call_args.kwargs["apm_deps"].graph()) == tuple(declared)
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
         apm_deps=preflight.call_args.kwargs["apm_deps"],
@@ -153,7 +154,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -341,6 +342,10 @@ def hashes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Mock]:
     )
     monkeypatch.setattr("apm_cli.install.integrity.enforce_policy_hashes", mocks["policy"])
     monkeypatch.setattr("apm_cli.policy.outcome_routing.resolve_trust_policy", mocks["trust"])
+    # The frozen leftover refusal reads a real project (#3188); lifecycle cells cover it.
+    monkeypatch.setattr(
+        "apm_cli.install.local_edits.frozen_leftover_refusal", Mock(return_value=None)
+    )
     return mocks
 
 
@@ -553,7 +558,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     assert enforced["mcp_deps"] == [servers[judged]]
     # require is judged against the declared set, not only what this run resolved (#5964).
     # Only require judges the APM packages here; allow, deny and pin stay at the package gate.
-    assert [dep.repo_url for dep in enforced["apm_deps"].deps] == ["acme/required"]
+    assert [dep.repo_url for dep in enforced["apm_deps"].graph()] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False
@@ -580,7 +585,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,
@@ -641,3 +646,207 @@ def test_a_manifest_without_scripts_never_looks_up_policy(
     monkeypatch.setattr("apm_cli.policy.outcome_routing.resolve_trust_policy", trust)
     check_before_resolve(_ctx(apm_package=SimpleNamespace(scripts=None)), None)
     trust.assert_not_called()
+
+
+def test_user_scope_judges_require_on_the_resolved_graph(tmp_path: Path) -> None:
+    """``apm install -g`` (#5991 cell k, owner level): the $APM_HOME manifest declares
+    only the carrier, and its transitive required package satisfies require, as in a
+    project install; without the carrier's edge it does not."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+    apm_home = tmp_path / "apm-home"
+    apm_home.mkdir()
+    (apm_home / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/carrier\n",
+        encoding="utf-8",
+    )
+    manifest = APMPackage.from_apm_yml(apm_home / "apm.yml")
+    policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(require=["acme/base"]))
+
+    def verdict(nodes: list[tuple[str, int]]) -> bool:
+        tree = SimpleNamespace(
+            nodes={
+                name: SimpleNamespace(dependency_ref=DependencyReference.parse(name), depth=depth)
+                for name, depth in nodes
+            }
+        )
+        ctx = SimpleNamespace(
+            scope=InstallScope.USER,
+            apm_package=manifest,
+            dependency_graph=SimpleNamespace(dependency_tree=tree),
+            existing_lockfile=None,
+        )
+        judged = commit_gate.pipeline_require_deps(ctx)
+        result = run_dependency_policy_checks(
+            [], policy=policy, require_deps=judged, installing=True
+        )
+        return result.passed
+
+    assert verdict([("acme/carrier", 1), ("acme/base", 2)]) is True
+    assert verdict([("acme/carrier", 1)]) is False
+
+
+def test_install_judges_require_in_the_breadth_first_order_audit_uses() -> None:
+    """Two transitive packages one require entry identifies (same host and path, other
+    port): install picks the shallower one first, as audit's lock walk does, whatever
+    order the resolver listed them in (I3)."""
+    deep = DependencyReference.parse("acme/base#v1.0.0")
+    shallow = DependencyReference.parse("acme/base#v2.0.0")
+    shallow.port = 7999
+    nodes = {
+        "acme/tier": SimpleNamespace(
+            dependency_ref=DependencyReference.parse("acme/tier"), depth=1
+        ),
+        "deep": SimpleNamespace(dependency_ref=deep, depth=3),
+        "shallow": SimpleNamespace(dependency_ref=shallow, depth=2),
+    }
+    ctx = SimpleNamespace(
+        apm_package=None,
+        dependency_graph=SimpleNamespace(dependency_tree=SimpleNamespace(nodes=nodes)),
+        deps_to_install=[deep, shallow],
+        existing_lockfile=None,
+    )
+    judged = commit_gate.pipeline_require_deps(ctx)
+    assert [(dep.port, dep.reference) for dep in judged][1:] == [(7999, "v2.0.0"), (None, "v1.0.0")]
+
+
+# -- what the deploy check previews, refuses and reports (#5787) --------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_dry_run_previews_each_transitive_server_policy_would_block(
+    prepared: Mock, preflight: Mock, dry_run: bool
+) -> None:
+    from apm_cli.security.trust import REASON_POLICY_TRANSITIVE
+
+    view = SimpleNamespace(
+        brought_in_by={},
+        kept_root_names=(),
+        omissions={
+            "t2": {"reason": REASON_POLICY_TRANSITIVE},
+            "t1": {"reason": REASON_POLICY_TRANSITIVE},
+            "other": {"reason": "self-defined"},
+        },
+    )
+    prepared.return_value = SimpleNamespace(dependencies=[], current_view=view)
+    logger = Mock()
+    ctx = _mcp_ctx(apm_package=_mcp_package(), logger=logger, dry_run=dry_run)
+
+    commit_gate._check_merged_mcp_policy(ctx, _lockfile())
+
+    previews = [c.args for c in logger.warning.call_args_list]
+    expected = [
+        (
+            f"Would be blocked by policy: {name} -- transitive server not in "
+            "mcp.allow (mcp.trust_transitive: false)",
+        )
+        for name in ("t1", "t2")
+    ]
+    assert previews == (expected if dry_run else [])
+
+
+class _Collision(Exception):
+    """The refusal a projected native MCP collision raises."""
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
+    hashes: dict[str, Mock],
+    acquired: list,
+    prepared: Mock,
+    preflight: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    """A package the plan routes to Claude natively re-collects the merged set with that
+    key, against the same prospective lockfile, and the refusal judges that set."""
+    collected, recollected = [_server("c")], [_server("c"), _server("n")]
+    prepared.side_effect = [
+        SimpleNamespace(dependencies=collected, current_view=None),
+        SimpleNamespace(dependencies=recollected, current_view=None),
+    ]
+    judged: list[object] = []
+
+    def refuse(dependencies: object, **_kwargs: object) -> None:
+        judged.append(list(dependencies))
+        raise _Collision
+
+    monkeypatch.setattr(
+        "apm_cli.install.mcp.collision_preflight.refuse_projected_mcp_collisions", refuse
+    )
+    monkeypatch.setattr("apm_cli.install.lsp.integration.lsp_target_config", lambda pkg: {})
+    native = SimpleNamespace(dependency_ref=DependencyReference.parse("acme/native"))
+    write_plan = [(native, SimpleNamespace(claude_native=object()), None)]
+    ctx = _mcp_ctx(
+        install_mcp=True,
+        apm_package=_mcp_package(),
+        dry_run=dry_run,
+        mcp_runtime="copilot",
+        lsp_preflight=SimpleNamespace(runtime=None, exclude=()),
+        target_decision=Mock(value="claude"),
+        integrators={},
+        diagnostics=None,
+        force=False,
+    )
+
+    if dry_run:
+        check_before_deploy(ctx, write_plan)
+        assert judged == []
+        return
+    with pytest.raises(_Collision):
+        check_before_deploy(ctx, write_plan)
+    assert judged == [recollected]
+    first, second = (c.kwargs for c in prepared.call_args_list)
+    assert second["prospective_lock"] is first["prospective_lock"]
+    assert second["claude_native_keys"] == frozenset({"acme/native"})
+
+
+@pytest.mark.parametrize(
+    ("fields", "judged"),
+    [({}, True), ({"dry_run": True}, False), ({"force": True}, False)],
+)
+def test_only_a_real_unforced_install_judges_its_write_plan_for_unproven_overwrites(
+    hashes: dict[str, Mock], acquired: list, tmp_path: Path, fields: dict, judged: bool
+) -> None:
+    """With every gated directory empty no planned write can replace a file: the
+    verdict is "not refused". A dry run or ``--force`` never judges the plan."""
+    plan = SimpleNamespace(target_selection=SimpleNamespace(targets=[]))
+    ctx = _ctx(
+        **{
+            "project_root": tmp_path,
+            "integrators": {"skill": SimpleNamespace(_materialization_session=object())},
+            "diagnostics": Mock(),
+            "force": False,
+            "overwrite_preflight_refused": None,
+            **fields,
+        }
+    )
+    check_before_deploy(ctx, [(SimpleNamespace(), plan, None)])
+    assert ctx.overwrite_preflight_refused is (False if judged else None)
+    ctx.diagnostics.error.assert_not_called()
+
+
+def test_the_deploy_check_reports_manifest_scripts_policy_as_a_warning(
+    hashes: dict[str, Mock], acquired: list
+) -> None:
+    policy = SimpleNamespace(
+        enforcement="warn",
+        manifest=SimpleNamespace(scripts="deny"),
+        unmanaged_files=SimpleNamespace(effective_action="ignore"),
+    )
+    logger = Mock()
+    ctx = _ctx(
+        logger=logger,
+        apm_package=SimpleNamespace(scripts={"hello": "echo hi"}),
+        policy_enforcement_active=True,
+        policy_fetch=SimpleNamespace(policy=policy, source="org:acme/.github"),
+    )
+
+    check_before_deploy(ctx)
+
+    violation = logger.policy_violation.call_args.kwargs
+    assert violation["dep_ref"] == "manifest.scripts: deny"
+    assert "hello" in violation["reason"]
+    assert (violation["severity"], violation["source"]) == ("warn", "org:acme/.github")

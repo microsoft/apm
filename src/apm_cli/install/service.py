@@ -31,7 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from apm_cli.install import verdict_record
+from apm_cli.install import local_edits, verdict_record
+from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
@@ -164,10 +165,10 @@ class InstallService:
 
     @staticmethod
     def frozen_writes(frozen: bool) -> AbstractContextManager[list[str] | None]:
-        """Protect the complete caller lifetime with the canonical write chokepoint."""
+        """The canonical write chokepoint; notes the disposition before any branch writes."""
         from apm_cli.deps.lockfile import suppress_lockfile_writes
 
-        return suppress_lockfile_writes() if frozen else nullcontext()
+        return suppress_lockfile_writes() if verdict_record.note_frozen(frozen) else nullcontext()
 
     @staticmethod
     def catalog_freshness(
@@ -323,7 +324,7 @@ class InstallService:
             getattr(request.apm_package, "marketplaces", None),
             user_scope=request.scope is InstallScope.USER,
         )
-        if request.dry_run:
+        if request.dry_run or request.preview_plan:
             # A preview runs no lifecycle scripts and commits nothing.
             with marketplace_scope:
                 return self._run_pipeline(request)
@@ -332,10 +333,11 @@ class InstallService:
         event = self._build_event("pre-install", request)
 
         with marketplace_scope:
+            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)
-            runner.fire("pre-install", event)
+            runner.fire_pre_install(event, deferrable=request.plan_callback is not None)
             if request.frozen:
                 # req-lk-006: the lockfile is never written in frozen mode.
                 # Suppress at the chokepoint, then decide from what was
@@ -455,6 +457,12 @@ class InstallService:
             scope=scope_name,
             working_directory=str(pkg_path) if pkg_path is not None else None,
         )
+
+    @staticmethod
+    def enforce_frozen_leftovers(ctx: Any) -> None:
+        """Refuse a frozen install over receipted leftovers, before any write (#3188)."""
+        if (refusal := local_edits.frozen_leftover_refusal(ctx)) is not None:
+            raise refusal
 
     @staticmethod
     def enforce_frozen_restored(failures: Iterable[tuple[str, str]]) -> None:
@@ -645,9 +653,9 @@ class InstallService:
                 reasons=reasons,
             )
         # A deny of a local bundle refuses before its LSP server is retired (RA-041).
-        from apm_cli.install.frozen_retirement import refuse_withdrawn_bundle_lsp
+        from apm_cli.install.frozen_retirement import refuse_frozen_retirements
 
-        refuse_withdrawn_bundle_lsp(request, lockfile, lockfile_path.parent)
+        refuse_frozen_retirements(request, lockfile, lockfile_path.parent)
         InstallService._refuse_frozen_dropped_targets(request, lockfile, lockfile_path)
         InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)
 
@@ -804,7 +812,7 @@ class InstallService:
         )
         pending = current.pending_servers(lockfile) if allow_pending else frozenset()
         diff = current.diff(lockfile.mcp_configs)
-        return frozen_mcp_drift_reasons(current, lockfile, diff, pending)
+        return frozen_mcp_drift_reasons(current, lockfile, diff, pending, package)
 
     @staticmethod
     def enforce_hydrated_mcp(
@@ -957,10 +965,9 @@ class InstallService:
         if not drifted and not unresolved:
             return
         if deployed:
-            tip = (
-                f"{_FROZEN_REPAIR_TIP} To keep local edits, first "
-                f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
-            )
+            from apm_cli.install.local_edits import frozen_deployed_tip
+
+            tip = frozen_deployed_tip(drifted, unresolved, repair=_FROZEN_REPAIR_TIP)
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)

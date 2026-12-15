@@ -2,14 +2,14 @@
 
 const { MARKER, RESET, evidence, requireValue } = require('./authority.cjs');
 const { references, listAll, trustedPolicy, evaluatePull, errorEvidence, positiveNumber,
-  boundedClient, BudgetError, LIMITS } = require('./eligibility.cjs');
+  boundedClient, BudgetError, LIMITS, failureSummary } = require('./eligibility.cjs');
 
 const CHECK_NAME = 'PR eligibility (advisory only)';
 const QUEUE_SIGNAL = 'PR eligibility queue signal';
 
 function boundedTargets(numbers) {
   const unique = [...new Set(numbers)];
-  if (unique.length > LIMITS.targets) throw new BudgetError('PR target limit exceeded');
+  if (unique.length > LIMITS.targets) throw new BudgetError('PR target limit exceeded', 'targets');
   return unique;
 }
 
@@ -103,7 +103,8 @@ async function run({ github, context, core, trustedSha }) {
     const sha = payload.merge_group?.head_sha || payload.pull_request?.head?.sha;
     if (sha) await publish(sha, result);
     await core.summary.addHeading(CHECK_NAME).addRaw(render(result)).write();
-    core.setFailed('Eligibility evidence unavailable. No approval granted. Check API permissions, pagination and trusted base configuration.');
+    core.setFailed(failureSummary(result,
+      'Eligibility evidence unavailable. No approval granted. Check API permissions, pagination and trusted base configuration.'));
     return results;
   }
   const changedIssue = ['issues', 'issue_comment'].includes(eventName)
@@ -126,14 +127,14 @@ async function run({ github, context, core, trustedSha }) {
       }
       if (result.state === 'error') {
         assessmentFailed = true;
-        core.setFailed('One or more metadata reads failed; evidence is unknown.');
+        core.setFailed(failureSummary(result, 'One or more metadata reads failed; evidence is unknown.'));
       }
     } catch (error) {
       assessmentFailed = true;
       const result = errorEvidence(error);
       if (pr?.head?.sha) await publish(pr.head.sha, result);
       else await core.summary.addRaw(`PR #${number}: ${result.reason}\n`).write();
-      core.setFailed('PR eligibility could not be assessed or published; no approval granted.');
+      core.setFailed(failureSummary(result, 'PR eligibility could not be assessed or published; no approval granted.'));
     }
   }
   if (eventName === 'merge_group') {

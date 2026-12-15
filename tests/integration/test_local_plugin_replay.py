@@ -576,7 +576,7 @@ def test_a_user_linked_skill_directory_is_never_replayed(
     """
 
     def link_the_skill(home: Path, work: Path) -> None:
-        skill = home / ".config" / "opencode" / "skills" / "alpha-s0"
+        skill = home / ".agents" / "skills" / "alpha-s0"
         dotfiles = work / "dotfiles"
         dotfiles.mkdir()
         shutil.move(str(skill), dotfiles / "alpha-s0")

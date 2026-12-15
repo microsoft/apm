@@ -360,3 +360,72 @@ def test_opencode_user_config_ignores_an_undocumented_xdg_override(tmp_path: Pat
         "~/.config/opencode/opencode.json",
         "~/.config/opencode/opencode.jsonc",
     ]
+
+
+# -- YAML goes through the shared bounded loader (#5994) ---------------------------
+
+
+def _wide_yaml(levels: int = 8) -> str:
+    """Anchored lists of ten aliases per level: small on disk, over the loader's limits."""
+    rows = ["l0: &l0 [" + ",".join(['"xxxxxxxxxx"'] * 10) + "]"]
+    rows += [f"l{i}: &l{i} [" + ",".join([f"*l{i - 1}"] * 10) + "]" for i in range(1, levels)]
+    return "\n".join(rows) + "\n"
+
+
+def _nested_yaml(depth: int = 5000) -> str:
+    return "a: " + "[" * depth + "]" * depth + "\n"
+
+
+@pytest.mark.parametrize(
+    "text", [_wide_yaml(), _nested_yaml()], ids=["alias-expansion", "deep-nesting"]
+)
+def test_yaml_over_the_shared_loader_limits_is_invalid(text: str) -> None:
+    with pytest.raises(ValueError, match="invalid YAML"):
+        parse_document(text.encode("utf-8"), "yaml")
+
+
+def _yaml_settings(tmp_path: Path, body: bytes):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "config.yaml").write_bytes(body)
+    source = _source(path_template="config.yaml", format="yaml", keys=("mcp_servers",))
+    return _read(tmp_path, source)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (_wide_yaml().encode("utf-8"), "invalid YAML"),
+        (_nested_yaml().encode("utf-8"), "invalid YAML"),
+        (b"mcp_servers:\n  a: \xff\xfe\n", "not UTF-8"),
+    ],
+    ids=["alias-expansion", "deep-nesting", "not-utf8"],
+)
+def test_a_yaml_settings_file_over_limits_is_unreadable(
+    tmp_path: Path, body: bytes, reason: str
+) -> None:
+    read = _yaml_settings(tmp_path, body)
+    assert (read.status, read.reason, read.observations) == ("unreadable", reason, [])
+
+
+def test_a_well_formed_yaml_settings_file_reads_as_before(tmp_path: Path) -> None:
+    body = b"mcp_servers:\n  base: &base {url: https://a.example/p}\n  copy: *base\n"
+    read = _yaml_settings(tmp_path, body)
+    assert read.status == "read"
+    assert sorted(obs.name for obs in read.observations) == ["base", "copy"]
+
+
+def test_a_skill_whose_frontmatter_is_over_limits_is_listed_without_metadata(
+    tmp_path: Path,
+) -> None:
+    skills = tmp_path / "proj" / ".agents" / "skills"
+    for name, extra in (("plain", ""), ("wide", _wide_yaml())):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(
+            f"---\nname: {name}\n{extra}description: {name} skill\n---\n", encoding="utf-8"
+        )
+    source = _source(kind="skills", path_template=".agents/skills", format="skill-dirs")
+    read = _read(tmp_path, source)
+    assert sorted((obs.name, obs.description) for obs in read.observations) == [
+        ("plain", "plain skill"),
+        ("wide", None),
+    ]

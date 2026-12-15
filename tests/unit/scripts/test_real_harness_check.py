@@ -13,10 +13,10 @@ from scripts.real_harness import probe
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
 
-def _cell(out: Path, cell: str, verdict: str) -> None:
+def _cell(out: Path, cell: str, verdict: str, **extra: dict) -> None:
     root = out / cell
     root.mkdir(parents=True)
-    payload = {"cell": cell, "verdict": verdict, "reason": "fixture"}
+    payload = {"cell": cell, "verdict": verdict, "reason": "fixture", **extra}
     (root / "cell.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -35,6 +35,40 @@ def test_matching_and_blocked_cells_pass(tmp_path: Path) -> None:
     _cell(out, "claude-headless-user", "LOADS")
     _cell(out, "claude-headless-project", "BLOCKED")
     assert probe.check(out, _expected(tmp_path)) == []
+
+
+def test_blocked_cell_fails_when_a_token_was_provided(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _cell(out, "claude-headless-user", "LOADS")
+    _cell(out, "claude-headless-project", "BLOCKED")
+    (problem,) = probe.check(out, _expected(tmp_path), fail_blocked=True)
+    assert problem.startswith("claude-headless-project: BLOCKED although a token was provided")
+
+
+def test_startup_only_copilot_session_fails_when_a_token_was_provided(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cells = {
+        "copilot-normal-user": {"verdict": "LOADS"},
+        "copilot-headless-user": {"verdict": "LOADS"},
+    }
+    expected.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    _cell(
+        out,
+        "copilot-normal-user",
+        "LOADS",
+        signals={"mcp_initialized": True, "model_reply_tool_ok": False},
+        evidence={"screen_tail": "Error: No authentication information found."},
+    )
+    _cell(out, "copilot-headless-user", "LOADS", signals={"model_reply_tool_ok": False})
+    assert probe.check(out, expected) == []
+    problems = probe.check(out, expected, fail_blocked=True)
+    assert problems == [
+        "copilot-headless-user: LOADS, but no authenticated model reply (RH_PROBE_TOOL_OK)"
+        " although a token was provided",
+        "copilot-normal-user: LOADS, but harness auth failed (No authentication)"
+        " although a token was provided",
+    ]
 
 
 def test_known_bug_cell_that_starts_loading_fails_until_flipped(tmp_path: Path) -> None:
@@ -107,3 +141,16 @@ def test_scan_finds_the_token_and_its_base64_forms(tmp_path: Path, leak: str) ->
 def test_scan_without_a_token_finds_nothing(tmp_path: Path) -> None:
     (tmp_path / "a.log").write_text("anything", encoding="utf-8")
     assert probe.scan([tmp_path], "") == []
+
+
+@pytest.mark.parametrize("env", ["headless-untrusted", "headless-subdir"])
+def test_a_negative_claude_cell_without_a_started_session_is_an_error(
+    tmp_path: Path, env: str
+) -> None:
+    """No init event means the session never started: that proves no loading rule (#6443)."""
+    cell = probe.Cell(tmp_path, "claude", env, "project")
+
+    verdict, reason = cell.verdict({})
+
+    assert verdict == "ERROR"
+    assert "no init event" in reason

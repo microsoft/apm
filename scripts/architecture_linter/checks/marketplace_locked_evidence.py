@@ -7,6 +7,22 @@ from scripts.architecture_linter.groups.common import checked_facts, violation
 from scripts.architecture_linter.models import Rule, Violation
 
 RULE_ID = "marketplace-integrations-locked-evidence"
+SHARED_SOURCE_RULE_ID = "marketplace-integrations-shared-source"
+# One Git source per root marketplace declaration (#6406): the refusal and the
+# update guidance render through marketplace/shared_source.py.
+_SHARED_SOURCE_ROUTES = (
+    (
+        "src/apm_cli/deps/apm_resolver.py",
+        "_resolve_marketplace_or_record_error",
+        "tree.claim_marketplace_source",
+    ),
+    ("src/apm_cli/deps/dependency_graph.py", "claim_marketplace_source", "shared_source_message"),
+    (
+        "src/apm_cli/marketplace/catalog_origin.py",
+        "_declared_row_keeps_provenance",
+        "shared_source_message",
+    ),
+)
 ORIGIN_RULE_ID = "marketplace-integrations-catalog-origin"
 ENVELOPE_RULE_ID = "marketplace-integrations-json-envelope"
 PROJECTION_RULE_ID = "marketplace-integrations-json-projection"
@@ -19,6 +35,13 @@ _ROUTES = (
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "marketplace_ref_mismatch"),
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "dep_ref.get_display_name"),
     ("src/apm_cli/install/orphans.py", "_intent_keys", "lockfile.get_dependency"),
+    # Declaration labels associate through one rule (#6321).
+    ("src/apm_cli/deps/lockfile.py", "marketplace_index", "index_marketplace_labels"),
+    (
+        "src/apm_cli/install/pipeline_entry.py",
+        "verified_marketplace_sources",
+        "index_marketplace_labels",
+    ),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "lockfile.get_dependency"),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "dep.get_display_name"),
     ("src/apm_cli/drift.py", "detect_ref_change", "marketplace_ref_mismatch"),
@@ -249,11 +272,11 @@ def _check_origin(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
-def _check(provider: FactsProvider) -> tuple[Violation, ...]:
-    """Require actual scoped AST calls, not imports, comments, or dead strings."""
+def _route_findings(provider: FactsProvider, rule_id: str, routes) -> list[Violation]:
+    """Each ``(path, function, callee)`` route must make that scoped AST call."""
     findings: list[Violation] = []
-    for path, function, callee in _ROUTES:
-        facts, failures = checked_facts(provider, path, RULE_ID, require_python=True)
+    for path, function, callee in routes:
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
         if failures:
             findings.extend(failures)
             continue
@@ -265,8 +288,19 @@ def _check(provider: FactsProvider) -> tuple[Violation, ...]:
             for call in facts.calls
         ):
             findings.append(
-                violation(RULE_ID, path, f"{function} must call canonical owner {callee}")
+                violation(rule_id, path, f"{function} must call canonical owner {callee}")
             )
+    return findings
+
+
+def _check_shared_source(provider: FactsProvider) -> tuple[Violation, ...]:
+    """The shared-source refusal routes through its one owner (#6406)."""
+    return tuple(_route_findings(provider, SHARED_SOURCE_RULE_ID, _SHARED_SOURCE_ROUTES))
+
+
+def _check(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Require actual scoped AST calls, not imports, comments, or dead strings."""
+    findings: list[Violation] = _route_findings(provider, RULE_ID, _ROUTES)
     for path, function, first, then in _ORDERED:
         facts, failures = checked_facts(provider, path, RULE_ID, require_python=True)
         if failures:
@@ -341,7 +375,7 @@ def check_json_envelope(provider: FactsProvider) -> tuple[Violation, ...]:
                     violation(
                         ENVELOPE_RULE_ID,
                         path,
-                        "Marketplace and view envelopes must use core/json_envelope.py",
+                        "Marketplace and view envelopes must use core/marketplace_view_json.py",
                         line=node.lineno,
                     )
                 )
@@ -363,7 +397,7 @@ def check_json_projection(provider: FactsProvider) -> tuple[Violation, ...]:
                 violation(
                     PROJECTION_RULE_ID,
                     path,
-                    "Marketplace and view safe_* projection belongs in core/json_envelope.py",
+                    "Marketplace and view safe_* projection belongs in core/marketplace_view_json.py",
                     line=node.lineno,
                 )
             )
@@ -392,6 +426,13 @@ def check_json_projection(provider: FactsProvider) -> tuple[Violation, ...]:
 
 
 RULES = (
+    Rule(
+        id=SHARED_SOURCE_RULE_ID,
+        group="marketplace_integrations",
+        guard_ids=(SHARED_SOURCE_RULE_ID,),
+        description="Two root marketplace declarations of one Git source refuse through one owner.",
+        check=_check_shared_source,
+    ),
     Rule(
         id=RULE_ID,
         group="marketplace_integrations",

@@ -14,6 +14,7 @@ from apm_cli.commands.audit import audit
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.policy.discovery import PolicyFetchResult
 from apm_cli.policy.schema import ApmPolicy
+from apm_cli.utils.content_hash import compute_package_hash
 
 # -- Fixtures -------------------------------------------------------
 
@@ -191,6 +192,54 @@ class TestCiWithPolicyFlag:
             check for check in payload["checks"] if check["name"] == "dependency-content-hashes"
         )
         assert hash_check["passed"] is False
+
+    @pytest.mark.parametrize(
+        ("enforcement", "hashed", "expected_exit"),
+        [("warn", False, 1), ("block", False, 1), ("warn", True, 0)],
+    )
+    def test_fail_fast_still_evaluates_fail_closed_checks(
+        self,
+        runner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        enforcement: str,
+        hashed: bool,
+        expected_exit: int,
+    ) -> None:
+        """An earlier policy violation must not skip the integrity check under fail-fast."""
+        monkeypatch.chdir(tmp_path)
+        _setup_clean_project(tmp_path)
+        if hashed:
+            # Lockfile version 1 records the legacy (unframed) package stream.
+            digest = compute_package_hash(tmp_path / "apm_modules" / "owner" / "repo", framed=False)
+            lock_path = tmp_path / "apm.lock.yaml"
+            lock_path.write_text(
+                lock_path.read_text(encoding="utf-8").replace(
+                    "    resolved_ref: v1.0.0\n",
+                    f"    resolved_ref: v1.0.0\n    content_hash: {digest}\n",
+                ),
+                encoding="utf-8",
+            )
+        policy_path = _write_policy_file(
+            tmp_path,
+            enforcement=enforcement,
+            dependencies={"deny": ["owner/*"]},
+            security={"integrity": {"require_hashes": True}},
+        )
+
+        result = runner.invoke(
+            audit,
+            ["--ci", "--no-drift", "--policy", str(policy_path), "--format", "json"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == expected_exit, result.stdout + result.stderr
+        checks = {check["name"]: check for check in json.loads(result.stdout)["checks"]}
+        assert checks["dependency-denylist"]["passed"] is (enforcement == "warn")
+        if hashed:
+            assert "dependency-content-hashes" not in checks
+        elif enforcement == "warn":
+            assert checks["dependency-content-hashes"]["passed"] is False
 
 
 class TestCiWithPolicyOrg:
@@ -637,3 +686,125 @@ class TestPolicyEnforcementReport:
 
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["policy"]["enforced"] is False
+
+
+# -- --sarif-include-warnings (#6463) --------------------------------
+
+
+def _warn_mode_project(project: Path, enforcement: str) -> Path:
+    """A hashed project whose one dependency the policy denies under *enforcement*."""
+    _setup_clean_project(project)
+    digest = compute_package_hash(project / "apm_modules" / "owner" / "repo", framed=False)
+    lock_path = project / "apm.lock.yaml"
+    lock_path.write_text(
+        lock_path.read_text(encoding="utf-8").replace(
+            "    resolved_ref: v1.0.0\n",
+            f"    resolved_ref: v1.0.0\n    content_hash: {digest}\n",
+        ),
+        encoding="utf-8",
+    )
+    return _write_policy_file(project, enforcement=enforcement, dependencies={"deny": ["owner/*"]})
+
+
+def _sarif_ci(runner, policy_path: Path, *extra: str):
+    return runner.invoke(
+        audit,
+        ["--ci", "--no-drift", "--policy", str(policy_path), "-f", "sarif", *extra],
+        catch_exceptions=False,
+    )
+
+
+class TestSarifIncludeWarnings:
+    def test_default_sarif_omits_warned_checks(self, runner, tmp_path, monkeypatch):
+        """Without the flag a warn-mode violation is not a SARIF result (unchanged)."""
+        monkeypatch.chdir(tmp_path)
+        policy_path = _warn_mode_project(tmp_path, "warn")
+
+        result = _sarif_ci(runner, policy_path)
+
+        assert result.exit_code == 0, result.stdout + result.stderr
+        results = json.loads(result.stdout)["runs"][0]["results"]
+        assert [r for r in results if r["ruleId"] == "dependency-denylist"] == []
+
+    def test_the_flag_adds_one_warning_per_warned_check_with_its_failing_rule_id(
+        self, runner, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        policy_path = _warn_mode_project(tmp_path, "warn")
+        plain = _sarif_ci(runner, policy_path)
+
+        flagged = _sarif_ci(runner, policy_path, "--sarif-include-warnings")
+
+        assert flagged.exit_code == plain.exit_code == 0, flagged.stdout + flagged.stderr
+        plain_results = json.loads(plain.stdout)["runs"][0]["results"]
+        results = json.loads(flagged.stdout)["runs"][0]["results"]
+        warned = [r for r in results if r not in plain_results]
+        assert [(r["ruleId"], r["level"]) for r in warned] == [("dependency-denylist", "warning")]
+        assert "owner/repo" in warned[0]["message"]["text"]
+        # The same rule identity (and artifact) the check reports when it fails.
+        blocked = tmp_path / "blocked"
+        blocked.mkdir()
+        monkeypatch.chdir(blocked)
+        block_policy = _warn_mode_project(blocked, "block")
+        failing = _sarif_ci(runner, block_policy)
+        assert failing.exit_code == 1, failing.stdout + failing.stderr
+        (error,) = [
+            r
+            for r in json.loads(failing.stdout)["runs"][0]["results"]
+            if r["ruleId"] == "dependency-denylist"
+        ]
+        assert error["level"] == "error"
+        assert error["locations"] == warned[0]["locations"]
+
+    def test_the_flag_never_changes_the_verdict_or_exit_code(self, runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        policy_path = _warn_mode_project(tmp_path, "block")
+
+        plain = _sarif_ci(runner, policy_path)
+        flagged = _sarif_ci(runner, policy_path, "--sarif-include-warnings")
+
+        assert flagged.exit_code == plain.exit_code == 1, flagged.stdout + flagged.stderr
+        assert json.loads(flagged.stdout) == json.loads(plain.stdout)
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["--ci", "--no-drift"],
+            ["--ci", "--no-drift", "-f", "json"],
+            ["-f", "sarif"],
+        ],
+        ids=["ci-text", "ci-json", "no-ci"],
+    )
+    def test_the_flag_without_ci_sarif_is_a_usage_error(self, runner, tmp_path, monkeypatch, argv):
+        monkeypatch.chdir(tmp_path)
+        _setup_clean_project(tmp_path)
+
+        result = runner.invoke(audit, [*argv, "--sarif-include-warnings"], catch_exceptions=False)
+
+        assert result.exit_code == 2, result.stdout + result.stderr
+        assert "--sarif-include-warnings requires --ci with --format sarif" in result.stderr
+        assert not (tmp_path / "report.sarif").exists()
+
+    def test_the_flag_accepts_a_sarif_output_file(self, runner, tmp_path, monkeypatch):
+        """-o report.sarif selects SARIF the same way --format sarif does."""
+        monkeypatch.chdir(tmp_path)
+        policy_path = _warn_mode_project(tmp_path, "warn")
+        report = tmp_path / "report.sarif"
+
+        result = runner.invoke(
+            audit,
+            [
+                "--ci",
+                "--no-drift",
+                "--policy",
+                str(policy_path),
+                "-o",
+                str(report),
+                "--sarif-include-warnings",
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.stdout + result.stderr
+        results = json.loads(report.read_text(encoding="utf-8"))["runs"][0]["results"]
+        assert [r["level"] for r in results if r["ruleId"] == "dependency-denylist"] == ["warning"]

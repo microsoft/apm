@@ -131,3 +131,218 @@ def test_cross_section_moves_keep_the_declared_pin(tmp_path: Path, apm_binary_pa
     assert world.lock_bytes() == lock_dev
     assert lock_dev != lock_before
     world.cross_check(present={"test/c"})
+
+
+def _local_skill_package(world: World) -> None:
+    skill = world.project / "vendor" / "a" / ".apm" / "skills" / "a-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: a-skill\ndescription: a\n---\nbody\n", encoding="ascii"
+    )
+    (world.project / "vendor" / "a" / "apm.yml").write_text(
+        "name: a\nversion: 1.0.0\n", encoding="ascii"
+    )
+
+
+def _deployed_skills(world: World) -> set[str]:
+    return {
+        p.relative_to(world.project).as_posix()
+        for root in (".github/skills", ".agents/skills")
+        for p in (world.project / root).rglob("*")
+        if p.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    "second_spelling",
+    ["./vendor/a/", "./vendor/./a"],
+    ids=["trailing-slash", "dot"],
+)
+def test_one_directory_spelled_two_ways_is_one_package(
+    tmp_path: Path, apm_binary_path: Path, second_spelling: str
+) -> None:
+    """#5455: trailing-slash and '.' spellings of one local directory are refused before any write.
+
+    A refused install leaves a legacy ``apm.lock`` unmigrated.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a", second_spelling])
+    manifest_before = (world.project / "apm.yml").read_bytes()
+    legacy_lock = world.project / "apm.lock"
+    legacy_lock.write_text("lockfile_version: '1'\ndependencies: []\n", encoding="ascii")
+
+    install_result = world.apm("install", NO_POLICY, expect=1)
+
+    expected = (
+        "[x] apm.yml declares the same local dependency directory twice: "
+        f"'./vendor/a' and '{second_spelling}'. Remove the duplicate entry and re-run."
+    )
+    assert expected in install_result.stderr.replace("\r\n", "\n").splitlines()
+    assert (world.project / "apm.yml").read_bytes() == manifest_before
+    assert legacy_lock.read_text(encoding="ascii") == "lockfile_version: '1'\ndependencies: []\n"
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _deployed_skills(world) == set()
+    assert not (world.project / "apm_modules").exists()
+
+
+def test_one_directory_spelled_once_installs_one_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455 control: a manifest that names the directory once installs it unchanged."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a"])
+
+    result = world.apm("install", NO_POLICY)
+
+    assert result.returncode == 0
+    rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
+    assert [row.get("local_path") for row in rows] == ["./vendor/a"]
+    skills = [p for p in _deployed_skills(world) if p.endswith("/a-skill/SKILL.md")]
+    assert skills, _deployed_skills(world)
+    assert (world.project / skills[0]).read_text(encoding="ascii").endswith("body\n")
+
+
+def _project_files(world: World) -> dict[str, bytes]:
+    return {
+        p.relative_to(world.project).as_posix(): p.read_bytes()
+        for p in world.project.rglob("*")
+        if p.is_file()
+    }
+
+
+def _refusal(first: str, second: str) -> str:
+    return (
+        "[x] apm.yml declares the same local dependency directory twice: "
+        f"'{first}' and '{second}'. Remove the duplicate entry and re-run."
+    )
+
+
+@pytest.mark.parametrize(
+    "second_spelling",
+    ["./vendor//a", "././vendor/a", "./vendor/a//"],
+    ids=["double-separator", "leading-dot-segments", "trailing-double-separator"],
+)
+def test_trivially_equivalent_spellings_are_refused_and_the_remedy_installs(
+    tmp_path: Path, apm_binary_path: Path, second_spelling: str
+) -> None:
+    """#5455: empty and '.' segments fold lexically; the refusal comes before any write.
+
+    Following the printed remedy (remove the duplicate entry, re-run) installs one package.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a", second_spelling])
+    before = _project_files(world)
+
+    for args in (("install", NO_POLICY), ("install", "--dry-run", NO_POLICY)):
+        result = world.apm(*args, expect=1)
+        lines = result.stderr.replace("\r\n", "\n").splitlines()
+        assert _refusal("./vendor/a", second_spelling) in lines, (args, result.stderr)
+        assert _project_files(world) == before, args
+
+    world.manifest(["./vendor/a"])
+    world.apm("install", NO_POLICY)
+    rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
+    assert [row.get("local_path") for row in rows] == ["./vendor/a"]
+
+
+@pytest.mark.parametrize("shape", ["dot-dot", "symlink", "case", "absolute"])
+def test_spellings_that_differ_beyond_empty_and_dot_segments_install_as_before(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """#5455 parity with v0.40.2: the check is lexical, so these manifests still install.
+
+    ``..`` is not resolved, links are not followed, case is not folded and an
+    absolute path is not compared with a relative one.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    (world.project / "vendor" / "b").mkdir()
+    (world.project / "vendor" / "link").symlink_to("a", target_is_directory=True)
+    second = {
+        "dot-dot": "./vendor/b/../a",
+        "symlink": "./vendor/link",
+        "case": "./Vendor/A",
+        "absolute": (world.project / "vendor" / "a").as_posix(),
+    }[shape]
+    if shape == "case" and not (world.project / "Vendor" / "A").is_dir():
+        pytest.skip("case-sensitive volume: ./Vendor/A is not a directory")
+    world.manifest(["./vendor/a", second])
+
+    result = world.apm("install", NO_POLICY)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "declares the same local dependency directory twice" not in result.stderr
+    assert (world.project / "apm.lock.yaml").is_file()
+
+
+def test_a_spelling_in_dev_dependencies_collides_with_one_in_dependencies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455 E10: the check spans dependencies and devDependencies."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {"apm": ["./vendor/a"]},
+            "devDependencies": {"apm": ["./vendor/a/"]},
+        },
+        world.project / "apm.yml",
+    )
+    before = _project_files(world)
+
+    for args in (("install", NO_POLICY), ("install", "--dry-run", NO_POLICY)):
+        result = world.apm(*args, expect=1)
+        lines = result.stderr.replace("\r\n", "\n").splitlines()
+        assert _refusal("./vendor/a", "./vendor/a/") in lines, (args, result.stderr)
+        assert _project_files(world) == before, args
+
+
+def test_a_dry_run_that_adds_a_second_spelling_is_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455: `install --dry-run ./vendor/a/` over a manifest naming ./vendor/a refuses, rc 1."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a"])
+    before = _project_files(world)
+
+    result = world.apm("install", "--dry-run", "./vendor/a/", NO_POLICY, expect=1)
+
+    lines = result.stderr.replace("\r\n", "\n").splitlines()
+    assert _refusal("./vendor/a", "./vendor/a/") in lines, result.stdout + result.stderr
+    assert _project_files(world) == before
+
+
+def test_a_manifest_without_version_fails_as_v0_40_2_did(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455: the duplicate check never pre-empts the manifest error the normal flow owns.
+
+    A manifest missing ``version`` (with a duplicate entry too) exits 1 with
+    v0.40.2's single parse error, written nowhere else.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    dump_yaml(
+        {
+            "name": "proj",
+            "targets": ["copilot"],
+            "dependencies": {"apm": ["./vendor/a", "./vendor/a/"]},
+        },
+        world.project / "apm.yml",
+    )
+    before = _project_files(world)
+
+    result = world.apm("install", NO_POLICY, expect=1)
+
+    lines = (result.stdout + result.stderr).replace("\r\n", "\n").splitlines()
+    error = "[x] Failed to parse apm.yml: Missing required field 'version' in apm.yml"
+    assert lines.count(error) == 1, lines
+    assert not [line for line in lines if "declares the same local dependency" in line]
+    assert _project_files(world) == before

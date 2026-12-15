@@ -66,6 +66,7 @@ from .lockfile_support import (  # noqa: F401
     _normalize_exec_allowed_types,
     _normalized_mcp_provenance,
     _replay_pairing,
+    index_marketplace_labels,
     recorded_generator,
 )
 from .lockfile_version_remedy import with_version_remedy
@@ -331,6 +332,24 @@ def _recorded_package_targets(raw: object) -> list[str]:
     return sorted(raw)
 
 
+def _recorded_skill_paths(data: dict[str, Any]) -> dict[str, str]:
+    """Read a row's ``skill_paths``; an invalid map is invalid lock state (#5990)."""
+    if "skill_paths" not in data:
+        return {}
+    from apm_cli.integration.skill_discovery import SkillReplayError, check_recorded_skill_paths
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        return check_recorded_skill_paths(data["skill_paths"])
+    except SkillReplayError as exc:
+        raise LockfileFormatError(
+            printable_ascii_text(
+                f"Invalid skill_paths for dependency {data.get('repo_url')!s}: {exc} "
+                "Restore apm.lock.yaml from version control or correct this entry's skill_paths."
+            )
+        ) from exc
+
+
 @dataclass
 class LockedDependency:
     """A resolved dependency with exact commit/version information."""
@@ -371,6 +390,10 @@ class LockedDependency:
     # Exact per-edge skills x targets pairing (req-rs-018), recorded only when
     # skill_subset x target_subset would over-select. Decode via ``selection()``.
     subset_pairings: list[dict[str, list[str]]] | None = None
+    # ``{deployed skill name: package-relative folder}``, recorded only when the
+    # discovered skills differ from the legacy lookup (#5990); replay reads
+    # exactly these folders. Validated on read (name bound to folder).
+    skill_paths: dict[str, str] = field(default_factory=dict)
     # The package's own ``targets:`` restriction, recorded at install so pack can
     # tell a self-excluded dependency from a missing cache (#4850).
     package_targets: list[str] = field(default_factory=list)
@@ -605,6 +628,8 @@ class LockedDependency:
             result["target_subset"] = sorted(self.target_subset)
         if self.subset_pairings:
             result["subset_pairings"] = copy_subset_pairings(self.subset_pairings)
+        if self.skill_paths:
+            result["skill_paths"] = dict(sorted(self.skill_paths.items()))
         if self.package_targets:
             result["package_targets"] = sorted(self.package_targets)
         if self.resolved_url:
@@ -713,6 +738,7 @@ class LockedDependency:
             # Locks written before canonical recording may hold ``vscode``.
             target_subset=canonical_target_subset(data.get("target_subset")),
             subset_pairings=copy_subset_pairings(data.get("subset_pairings")),
+            skill_paths=_recorded_skill_paths(data),
             package_targets=_recorded_package_targets(data.get("package_targets")),
             resolved_url=data.get("resolved_url"),
             resolved_hash=data.get("resolved_hash"),
@@ -1150,12 +1176,10 @@ class LockFile:
         These labels associate declarations with locked coordinates; they are
         not a catalog trust identity and never authorize a catalog refresh.
         """
-        index: dict[tuple[str, str], LockedDependency | None] = {}
-        for dep in self.dependencies.values():
-            if dep.discovered_via and dep.marketplace_plugin_name:
-                pair = (dep.discovered_via, dep.marketplace_plugin_name)
-                index[pair] = None if pair in index else dep
-        return index
+        return index_marketplace_labels(
+            ((dep.discovered_via, dep.marketplace_plugin_name), dep)
+            for dep in self.dependencies.values()
+        )
 
     def get_dependency_by_marketplace(
         self, marketplace_name: str, plugin_name: str

@@ -279,6 +279,22 @@ class TestExplicitFreshness:
         assert read.name == "Fetched"
         assert resolver.try_with_fallback.call_count == 1
 
+    def test_cached_catalog_answers_offline_from_the_scope_or_the_cache(self):
+        """The shared-source check reads catalogs with no request (#6406)."""
+        source = _make_source()
+        uncached = _make_source("uncached")
+        client_mod._write_cache(source.name, {"name": "Cached", "plugins": []})
+        fresh = _api_resolver(data={"name": "Fresh", "plugins": []})
+
+        assert client_mod.cached_catalog(source).name == "Cached"
+        with pytest.raises(MarketplaceNotCachedError):
+            client_mod.cached_catalog(uncached)
+        with client_mod.catalog_freshness_scope(require_fresh=True):
+            read = client_mod.fetch_or_cache(source, auth_resolver=fresh)
+            reused = client_mod.cached_catalog(source)
+        assert (read.name, reused.name) == ("Fresh", "Fresh")
+        assert fresh.try_with_fallback.call_count == 1  # the reuse made no request
+
     def test_required_refresh_rejects_malformed_entries(self):
         source = _make_source()
         client_mod._write_cache(source.name, {"name": "Cached", "plugins": []})
@@ -558,6 +574,7 @@ class TestProxyAwareFetch:
     def _make_cfg(self, enforce_only=False):
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = enforce_only
@@ -907,6 +924,7 @@ class TestDirectFetchHostRouting:
         source = _make_source()
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = False
@@ -944,6 +962,7 @@ class TestDirectFetchHostRouting:
         )
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/gitlab"
         cfg.scheme = "https"
         cfg.enforce_only = True
@@ -967,6 +986,7 @@ class TestDirectFetchHostRouting:
         source = _make_source()
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = True
@@ -1186,7 +1206,12 @@ class TestFetchRaw:
 
     def test_returns_proxy_bytes_when_proxy_hits(self, transport):
         # Proxy success short-circuits before any auth path is consulted.
-        cfg = MagicMock(host="art.example.com", prefix="artifactory/github", scheme="https")
+        cfg = MagicMock(
+            host="art.example.com",
+            authority="art.example.com",
+            prefix="artifactory/github",
+            scheme="https",
+        )
         cfg.get_headers.return_value = {}
         with (
             patch("apm_cli.deps.registry_proxy.RegistryConfig.from_env", return_value=cfg),

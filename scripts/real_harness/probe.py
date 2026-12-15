@@ -52,7 +52,9 @@ ENVS = ("normal", "worktree", "headless")
 # project`, then the user plugin state wiped to simulate a fresh clone).
 # Worktree diagnostics: apm installs only on the worktree's branch (main checkout
 # has no .agents/plugins), or a session runs in the main checkout before the
-# first session in a worktree.
+# first session in a worktree. headless-subdir starts the session in a project
+# subdirectory: Claude Code reads .claude/settings.json only from the start
+# directory, so it loads none of the project's plugins there (#6443).
 DIAG_ENVS = (
     "tui-untrusted",
     "headless-rerun",
@@ -61,6 +63,7 @@ DIAG_ENVS = (
     "headless-native",
     "headless-wt-branch",
     "headless-wt-after-main",
+    "headless-subdir",
 )
 _AUTH_BLOCKERS = ("could not be validated", "rate limit exceeded", "No authentication")
 TOOL_PROMPT = (
@@ -393,6 +396,10 @@ class Cell:
     def run_dir(self) -> Path:
         if self.env == "worktree" or self.env.startswith("headless-wt"):
             return self.worktree
+        if self.env == "headless-subdir":
+            subdir = self.project / "src"
+            subdir.mkdir(exist_ok=True)
+            return subdir
         return self.project
 
     def marketplace(self) -> str:
@@ -676,7 +683,8 @@ class Cell:
         ):
             # A crashed or absent TUI must not pass as proof of the trust gate.
             return "ERROR", "the TUI did not launch or did not show the folder-trust prompt"
-        if self.env == "headless-untrusted" and "init" not in self.evidence:
+        # Negative cells: a session that never started must not pass as proof of the rule.
+        if self.env in ("headless-untrusted", "headless-subdir") and "init" not in self.evidence:
             return "ERROR", "claude -p emitted no init event, so the session never started"
         runtime = [sig["mcp_initialized"], sig["mcp_tools_listed"]]
         if not self.agent_plugin:
@@ -1206,12 +1214,34 @@ def scan(paths: list[Path], token: str) -> list[Path]:
     return hits
 
 
-def check(out: Path, expected_path: Path) -> list[str]:
+def unauthenticated_session(row: dict) -> str | None:
+    """Why a Copilot session cell lacks proof of an authenticated session, or None.
+
+    Startup signals alone can make a user-scope cell LOADS without any model
+    call, so only the plugin tool's reply proves the session authenticated.
+    """
+    signals = row.get("signals") or {}
+    if "model_reply_tool_ok" not in signals:
+        return None
+    evidence = row.get("evidence") or {}
+    output = evidence.get("headless_tail", "") + evidence.get("screen_tail", "")
+    auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
+    if auth:
+        return f"harness auth failed ({auth})"
+    if not signals["model_reply_tool_ok"]:
+        return "no authenticated model reply (RH_PROBE_TOOL_OK)"
+    return None
+
+
+def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
-    BLOCKED (no credential, rate limit) is reported but never fails. Any other
-    divergence fails, including a known bug cell that now LOADS: flip its
-    expectation and close the linked issue in the fixing PR.
+    BLOCKED (no credential, rate limit) is reported but does not fail, unless
+    ``fail_blocked`` is set: a run that holds a Copilot token must authenticate
+    every Copilot session, so BLOCKED and any session cell without proof of an
+    authenticated session fail. Any other divergence fails, including a known
+    bug cell that now LOADS: flip its expectation and close the linked issue
+    in the fixing PR.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
@@ -1220,8 +1250,14 @@ def check(out: Path, expected_path: Path) -> list[str]:
         cell, verdict = row["cell"], row["verdict"]
         want = expected.get(cell)
         if verdict == "BLOCKED":
-            print(f"[!] {cell}: BLOCKED ({row['reason']})")
+            if fail_blocked:
+                problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
+            else:
+                print(f"[!] {cell}: BLOCKED ({row['reason']})")
             continue
+        unproven = unauthenticated_session(row) if fail_blocked else None
+        if unproven:
+            problems.append(f"{cell}: {verdict}, but {unproven} although a token was provided")
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"
@@ -1247,6 +1283,9 @@ def main() -> int:
     chk = sub.add_parser("check")
     chk.add_argument("out", type=Path)
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    chk.add_argument(
+        "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
+    )
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
@@ -1258,7 +1297,7 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected)
+        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0

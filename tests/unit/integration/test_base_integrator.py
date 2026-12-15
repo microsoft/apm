@@ -5,6 +5,7 @@ cleanup_empty_parents, sync_remove_files, find_files_by_glob, and
 the IntegrationResult dataclass.
 """
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -796,7 +797,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @pytest.mark.parametrize("has_recorded_root", [False, True])
     @patch("apm_cli.integration.base_integrator.discover_primitives")
@@ -819,7 +820,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, tmp_path)
 
-        mock_discover.assert_called_once_with(install_path)
+        mock_discover.assert_called_once_with(install_path, report_undecodable=False)
         assert bi.link_resolver is mock_resolver_cls.return_value
         assert bi.link_resolver.package_root == install_path
         assert bi.link_resolver.deployment_package_root == install_path
@@ -836,7 +837,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @patch("apm_cli.integration.base_integrator.discover_primitives")
     @patch("apm_cli.integration.base_integrator.UnifiedLinkResolver")
@@ -1456,3 +1457,45 @@ class TestSyncRemoveFilesOrphanWarning:
         )
 
         assert messages == []
+
+
+def _glob_home(home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bool):
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope, get_source_root
+
+    prompts = home / ".apm" / "prompts"
+    prompts.mkdir(parents=True)
+    (prompts / "mine.prompt.md").write_text("# mine\n", encoding="utf-8")
+    (home / "top.prompt.md").write_text("# top level\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    with invocation_scope():
+        get_source_root(InstallScope.USER if user_scope else InstallScope.PROJECT)
+        found = BaseIntegrator.find_files_by_glob(home, "*.prompt.md", subdirs=[".apm/prompts"])
+    return sorted(p.name for p in found), str(home) in listed
+
+
+def test_the_user_scope_source_root_is_never_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: at user scope HOME's own top level is not content; only its APM source dirs are."""
+    names, home_listed = _glob_home(tmp_path / "home", monkeypatch, user_scope=True)
+
+    assert names == ["mine.prompt.md"]
+    assert not home_listed
+
+
+def test_a_project_rooted_at_home_is_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: a project whose root is HOME keeps its top-level content."""
+    names, _ = _glob_home(tmp_path / "home", monkeypatch, user_scope=False)
+
+    assert names == ["mine.prompt.md", "top.prompt.md"]

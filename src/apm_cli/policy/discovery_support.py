@@ -8,12 +8,16 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
 from ..utils.yaml_io import load_yaml_str
 from .schema import ApmPolicy
+
+if TYPE_CHECKING:
+    from .attribution import RuleOrigins
 
 
 @dataclass
@@ -82,6 +86,9 @@ class PolicyFetchResult:
     # Explicit --policy composition (#1925): see policy/explicit_source.py.
     unavailable_sources: list[PolicyFetchResult] = field(default_factory=list)
     explicit: bool = False
+    # Attribution evidence for this exact composition (#6000); ``None`` when
+    # unproven (legacy cache entry, merged without evidence).
+    rule_origins: RuleOrigins | None = field(default=None, repr=False)
 
     @property
     def found(self) -> bool:
@@ -95,13 +102,24 @@ def _strip_source_prefix(src: str) -> str:
 
 def _redact_policy_ref(ref: str) -> str:
     """Return a credential-free policy reference for persistence and output."""
+    if ref.startswith("file:"):
+        # A local policy path: '#' and '?' are part of its filename (#6135).
+        return ref
     prefix = "url:" if ref.startswith("url:") else ""
     bare_ref = ref.removeprefix(prefix)
-    if not bare_ref.startswith(("http://", "https://")):
-        return ref
-
     try:
         parts = urlsplit(bare_ref)
+    except (TypeError, ValueError):
+        return f"{prefix}<redacted-url>"
+    if parts.scheme in ("http", "https") and not parts.netloc:
+        # An http(s) ref without '//' has no parseable authority: never show it.
+        return f"{prefix}<redacted-url>"
+    if not parts.netloc and not bare_ref.startswith("//"):
+        # A relative ref (a redirect Location) keeps its path only (#5990).
+        return f"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}"
+    # A URL with an authority: the scheme is case-insensitive (urlsplit lowers
+    # it), and everything up to the last '@' of the netloc is user information.
+    try:
         host = parts.hostname or ""
         port = parts.port
     except (TypeError, ValueError):
@@ -149,6 +167,7 @@ class _CacheEntry:
     warnings: list[str] = field(default_factory=list)
     fingerprint: str = ""
     raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
+    rule_origins: RuleOrigins | None = None  # bound attribution evidence (#6000)
 
 
 def _github_candidate_refs(

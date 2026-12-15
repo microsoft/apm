@@ -40,7 +40,7 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 | `--include-prerelease` | off | Marketplace: allow pre-release tags to satisfy version ranges. |
 | `-m`, `--marketplace FORMATS` | all configured | Comma-separated list of marketplace formats to build. Sentinels: `all` (every configured format), `none` (skip marketplace entirely). |
 | `--marketplace-path FORMAT=PATH` | manifest default | Override the output path for a specific format. Repeatable. Example: `--marketplace-path codex=./dist/codex.json`. |
-| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
+| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `schema_version` (`1`), `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
 | `--legacy-skill-paths` | off | Bundle skills under per-client paths (e.g. `.cursor/skills/`) instead of the converged `.agents/skills/`. Compatibility flag. |
 | `--check-versions` | off | Release gate: verify per-package versions agree with the configured `marketplace.versioning.strategy` (`lockstep`, `tag_pattern`, or `per_package`). Exits `3` on misalignment. Composes with `--check-clean` and `--dry-run`. |
 | `--check-clean` | off | Read-only release gate: regenerate every configured marketplace output in memory and diff against the same effective path used by `apm pack`, including `--marketplace-path` overrides. Exits `4` for drift or uncertifiable remote Claude metadata. It automatically suppresses normal pack writes. |
@@ -165,7 +165,7 @@ apm pack --archive --dry-run -v
 
 A Claude Code plugin directory under `--output`. Contains:
 
-- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. If `apm pack` generated that file from `target:`, re-run with `--force` to regenerate it (see [Overwrite and dry-run](#overwrite-and-dry-run)).
+- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. A manifest the same pack writes into the project is never read as its input (see [Overwrite and dry-run](#overwrite-and-dry-run)).
 - Plugin-native subdirs populated from local source and installed dependencies: `agents/`, `skills/`, `commands/`, `instructions/`, `hooks/`, `extensions/` (canvas extensions, when the `canvas` experimental flag is enabled).
   - When `.apm/` exists, local primitives and hooks are sourced from `.apm/`. Root convention sources are skipped with actionable warnings, except a root `skills/` when `.apm/skills/` has no skill: `apm install` deploys those skills, so pack ships them too.
   - Symlinked source files are not followed, matching own-project `apm install`; each skipped link is named in a warning. Replace it with a regular file to ship it.
@@ -307,6 +307,8 @@ A warning lists everything dropped or redacted, led by the consequence (secrets 
 #### Overwrite and dry-run
 
 If a `plugin.json` already exists at the target path it is **preserved**: `apm pack` warns and skips the write. Re-run with `--force` to overwrite it (the same flag that governs bundle collisions). The `--dry-run` flag prevents any writes -- the manifest content is computed but not persisted.
+
+A bundle build never reads back a manifest the same pack writes (`.claude-plugin/plugin.json` for `claude` in the Claude plugin format, `.github/plugin/plugin.json` for `copilot`): the bundle's `plugin.json` comes from `apm.yml`, or from a root `plugin.json` you write. So an `apm.yml` edit always reaches the next bundle, even while the project copy stays as it was until `--force`. When a kept manifest differs from `apm.yml`, `apm pack` prints `[i] <path> differs from apm.yml; the bundle manifest comes from apm.yml. Move custom fields to a root plugin.json to keep them.`
 
 :::note[Planned]
 The generated manifest is intentionally minimal. Enrichment fields (`homepage`, `repository`, `keywords`, `author.url`) are planned for a follow-up release ([#1621](https://github.com/microsoft/apm/issues/1621)).
