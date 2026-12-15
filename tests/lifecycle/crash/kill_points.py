@@ -60,9 +60,8 @@ SIDES = ("before", "after")
 # Every #6383 cell breaks the same clause of the law.
 _SIGNATURE = r"neither the pre-state nor the converged state"
 # #6464: the only difference from the pre-state is empty directories APM created.
-_EMPTY_DIRS = (
-    r"neither the pre-state nor the converged state: vs pre \[('extra: [^']+@dir'(, )?)+\]"
-)
+# law_problems() classifies the FULL difference before truncating its diagnostics.
+_EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: directories only, "
 _REVIEW_BY = "2027-03-31"
 
 

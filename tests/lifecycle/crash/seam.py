@@ -340,8 +340,12 @@ def law_problems(cell: Cell) -> list[str]:
     to_pre = differences(cell.pre, own, cell.after, own)
     to_converged = differences(cell.converged, control, cell.after, own)
     if to_pre and to_converged:
+        # Classify the full difference before the diagnostics are truncated, so a
+        # signature never reads a list that hides a file behind six directories.
+        kind = "directories only" if all(d.endswith(_DIR) for d in to_pre) else "files"
         problems.append(
-            "after the kill the state is neither the pre-state nor the converged state: "
+            "after the kill the state is neither the pre-state nor the converged state "
+            f"(vs pre: {kind}, {len(to_pre)} entries): "
             f"vs pre {to_pre[:6]}, vs converged {to_converged[:6]}"
         )
     if cell.rerun.returncode != 0:

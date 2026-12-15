@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.lifecycle.crash.kill_points import KILL_POINTS
+from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED
 from tests.lifecycle.crash.seam import KILLED, Cell, law_problems, snapshot
 
 pytestmark = [
@@ -18,6 +19,7 @@ pytestmark = [
 ]
 
 _POINT = KILL_POINTS["apm_cli.install.deploy_snapshot:DeployJournal.record"]
+_RESTORE = "apm_cli.install.deploy_snapshot:DeployJournal.restore"
 
 
 def _state(root: Path, links: dict[str, str], dirs: tuple[str, ...] = ()) -> dict[str, bytes]:
@@ -117,3 +119,19 @@ def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
     assert not (tmp_path / "after" / ".claude" / "agents").exists()
     problems = law_problems(cell)
     assert any("missing: project/.claude/agents@dir" in p for p in problems), problems
+
+
+def test_a_file_behind_six_empty_directories_is_not_the_empty_directory_cell(
+    tmp_path: Path,
+) -> None:
+    """The #6464 signature classifies the full difference, not a truncated list."""
+    dirs = tuple(f".claude/d{index}" for index in range(7))
+    cell = _cell(tmp_path, pre={}, after={}, after_dirs=dirs)
+    (tmp_path / "after" / "zz-unexpected.md").write_text("x\n", encoding="ascii")
+    cell.after = snapshot({"project": tmp_path / "after"})
+    message = "\n".join(law_problems(cell))
+    assert "zz-unexpected.md" not in message  # truncated out of the diagnostic
+    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+    only_dirs = _cell(tmp_path / "dirs", pre={}, after={}, after_dirs=dirs)
+    message = "\n".join(law_problems(only_dirs))
+    assert re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message

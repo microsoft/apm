@@ -11,7 +11,6 @@ extended). Known-red cells cite their bug and expiry in
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -74,11 +73,4 @@ def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
     assert not any(problem.startswith("kill point not reached") for problem in problems), problems
     # More than the empty directories #6464 leaves even with restore: a deployed
     # file the dropped rollback did not undo.
-    assert _files_off_the_pre_state(problems), problems
-
-
-def _files_off_the_pre_state(problems: list[str]) -> list[str]:
-    """Non-directory entries the state after the kill differs by from the pre-state."""
-    lists = re.findall(r"vs pre \[([^\]]*)\]", "\n".join(problems))
-    keys = re.findall(r"'(?:extra|missing|differs): ([^']+)'", " ".join(lists))
-    return [key for key in keys if not key.endswith("@dir")]
+    assert any("(vs pre: files," in problem for problem in problems), problems
