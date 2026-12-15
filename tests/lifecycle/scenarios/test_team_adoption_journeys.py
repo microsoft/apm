@@ -23,6 +23,7 @@ from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise(
         "P-TEAM-T1", "P-TEAM-T2", "P-TEAM-T3", "P-TEAM-T4", "P-TEAM-T5", "P-TEAM-T8", "P-TEAM-T10"
@@ -93,6 +94,7 @@ def test_t1_a_one_off_target_install_never_rewrites_the_team_lockfile(tmp_path: 
 
     evidence = _installed(ben, "install", "--target", "cursor")
 
+    assert (ben.project / "apm.lock.yaml").exists(), evidence
     oracles.harness_receives(ben, "cursor", ["review"], args=evidence)
     oracles.team_lock_stable(team_lock, world.lock_bytes(ben), who="ben", args=evidence)
 
@@ -106,6 +108,7 @@ def test_t2_a_fresh_clone_deploys_into_your_own_harness(tmp_path: Path) -> None:
 
     evidence = _installed(bob, "install")
 
+    assert (bob.project / "apm.lock.yaml").exists(), evidence
     oracles.harness_receives(bob, "cursor", ["review"], args=evidence)
     after = bob.snapshot()
     assert {path: after.get(path) for path in shared} == shared, evidence
@@ -167,14 +170,15 @@ def test_t8_personal_config_never_changes_shared_files(tmp_path: Path) -> None:
 
     ben, _ = _with_personal_target(world, "ben", "cursor")
 
-    changed = _shared_changes(ben)
+    porcelain = ben.git("status", "--porcelain", "--untracked-files=all").stdout
+    changed = _shared_changes(porcelain)
     assert changed == [], f"T8: personal config modified shared files: {changed}"
 
 
-def _shared_changes(dev: Dev) -> list[str]:
+def _shared_changes(porcelain: str) -> list[str]:
     """Every change to a tracked file: modified, deleted, renamed or type-changed.
     Only untracked outputs (``??``) can be personal."""
-    return [line for line in dev.status() if not line.startswith("??")]
+    return [line for line in porcelain.splitlines() if line.strip() and not line.startswith("??")]
 
 
 def test_t8_oracle_flags_a_deleted_team_file(tmp_path: Path) -> None:
@@ -189,7 +193,8 @@ def test_t8_oracle_flags_a_deleted_team_file(tmp_path: Path) -> None:
     ben.write(".cursor/rules/mine.md", "personal\n")
 
     assert not (ben.project / "packages" / "review" / "SKILL.md").exists()
-    assert _shared_changes(ben) == [" D packages/review/SKILL.md"]
+    porcelain = ben.git("status", "--porcelain", "--untracked-files=all").stdout
+    assert _shared_changes(porcelain) == [" D packages/review/SKILL.md"]
 
 
 @_breaks("T10", r"lockfiles differ across")
