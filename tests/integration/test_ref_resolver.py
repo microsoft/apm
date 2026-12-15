@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import subprocess
+import sys
 import urllib.parse
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -846,6 +848,35 @@ def _git(*args: str, cwd) -> str:
     ).stdout.strip()
 
 
+_PROBE_IN_A_FRESH_PROCESS = r"""
+import json, os, subprocess, sys
+from apm_cli.marketplace.ref_resolver import RefResolver
+
+bare, sha, path = sys.argv[1:4]
+resolver = RefResolver(token="t0k3n" if path == "authenticated" else None)
+real_url_and_env = resolver._git_url_and_env
+resolver._git_url_and_env = lambda owner_repo, remote_url=None: (
+    bare,
+    real_url_and_env(owner_repo)[1],
+)
+if path == "interrupted":
+    real_run = subprocess.run
+
+    def interrupted_run(command, *args, **kwargs):
+        if "rev-parse" in command:
+            raise KeyboardInterrupt
+        return real_run(command, *args, **kwargs)
+
+    subprocess.run = interrupted_run
+try:
+    outcome = resolver.commit_exists("acme/pkg", sha)
+except KeyboardInterrupt:
+    outcome = "interrupted"
+left = sorted(os.listdir(os.environ["APM_TEMP_DIR"]))
+print(json.dumps({"outcome": outcome, "left": left}))
+"""
+
+
 class TestCommitExists:
     """A commit-SHA pin is verified by fetching that exact commit."""
 
@@ -873,7 +904,9 @@ class TestCommitExists:
             "_git_url_and_env",
             lambda owner_repo, remote_url=None: (str(bare), {}),
         )
-        yield SimpleNamespace(resolver=resolver, old=old, tip=tip, tree=tree, probe_root=probe_root)
+        yield SimpleNamespace(
+            resolver=resolver, old=old, tip=tip, tree=tree, probe_root=probe_root, bare=bare
+        )
         resolver.close()
 
     def test_non_tip_commit_is_reachable(self, remote) -> None:
@@ -899,6 +932,35 @@ class TestCommitExists:
             monkeypatch.setattr("apm_cli.config.get_apm_temp_dir", lambda: str(remote.probe_root))
         assert remote.resolver.commit_exists("acme/pkg", remote.old) is True
         assert list(remote.probe_root.iterdir()) == []
+
+    @pytest.mark.parametrize("path", ["unauthenticated", "authenticated", "interrupted"])
+    def test_no_askpass_folder_outlives_the_probe(self, remote, path) -> None:
+        """#6499: with a host askpass and credential helper set, the probe leaves no
+        apm-askpass-* folder in the temp root, on success and when interrupted. A fresh
+        process makes the probe the first askpass user, whatever ran before."""
+        env = {
+            **os.environ,
+            "TMPDIR": str(remote.probe_root),
+            "APM_TEMP_DIR": str(remote.probe_root),
+            "GIT_ASKPASS": "echo",
+            "SSH_ASKPASS": "echo",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "store",
+        }
+
+        result = subprocess.run(
+            [sys.executable, "-c", _PROBE_IN_A_FRESH_PROCESS, str(remote.bare), remote.old, path],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["outcome"] == ("interrupted" if path == "interrupted" else True)
+        assert report["left"] == []
 
     @pytest.mark.parametrize("bad", ["abc1234", "A" * 40, "g" * 40, ""])
     def test_rejects_non_full_sha(self, bad) -> None:
