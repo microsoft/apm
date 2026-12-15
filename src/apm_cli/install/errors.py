@@ -96,7 +96,9 @@ def reject_nested_root_declarations(apm_package: Any) -> None:
         refs = project_manifest_dependencies(apm_package)
     except (ValueError, TypeError):
         return  # an unbindable or rootless replace table is the resolver's to report
-    roots = [ref for ref in refs if not ref.is_marketplace]
+    # A plain local root lands at apm_modules/_local/<name>, beside every other
+    # root, so it nests with none; skipping it spares its path resolution.
+    roots = [ref for ref in refs if not ref.is_marketplace and not (ref.is_local and not ref.alias)]
     nested = nested_materialization_pairs(roots, Path("apm_modules"))
     if nested:
         raise DirectDependencyError(
