@@ -220,7 +220,11 @@ def _credential_shaped(word: str) -> bool:
         return True
     if any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in word.split("/")):
         return True
-    return any(_CREDENTIAL_WORD_RE.fullmatch(part) for part in re.split(r"[/.]", word) if part)
+    # Each dot-separated part is judged too, so an extension never hides a token.
+    parts = [part for part in re.split(r"[/.]", word) if part]
+    return any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in parts) or any(
+        _CREDENTIAL_WORD_RE.fullmatch(part) for part in parts
+    )
 
 
 def _plain_operand(word: str) -> bool:
