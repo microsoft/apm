@@ -78,7 +78,9 @@ _LAST_WORKING = re.compile(
 )
 # The bug template's "APM Version" line; a pre-release there means a release candidate caught it.
 _APM_VERSION = re.compile(r"^[ \t]*[-*]?[ \t]*APM Version:[ \t]*(.*)$", re.I | re.M)
-_PRERELEASE = re.compile(r"\d+\.\d+\.\d+[ \t]*[-.]?[ \t]*(?:rc|alpha|beta|a|b|dev|pre)", re.I)
+# A pre-release label is attached to the version and numbered (0.3.0-rc.1, 0.41.0b2), so
+# prose after a version ("0.40.3 binary", "0.40.3 as installed") never reads as one.
+_PRERELEASE = re.compile(r"\b\d+\.\d+\.\d+[-.]?(?:rc|alpha|beta|dev|pre|a|b)[-.]?\d+\b", re.I)
 CAVEAT = (
     "R counts only issues labelled `regression`, which triage applies after a human confirms "
     "them. R confirmed 0 does NOT mean no regressions: a regression without a labelled issue, "
