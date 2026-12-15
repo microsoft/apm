@@ -100,8 +100,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     ),
     "I9": OracleLaw("no duplicated diagnostics", ()),
     "I10": OracleLaw(
-        "no removal through a link: a path present before and absent after is never a "
-        "link, below one, or below a link's target (#6453)",
+        "no removal through a link: a path present before and absent after never lies "
+        "below a link or below a link's target; removing a link itself is allowed (#6453)",
         ("links.scope_policy",),
     ),
     "R": OracleLaw(
@@ -1280,8 +1280,10 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
 
 
 def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:
-    """I10: each path present in *before* and absent in *after* that is a link, lies
-    below one, or lies below a captured link's target (links.scope_policy, #6453).
+    """I10: each path present in *before* and absent in *after* that lies below a link
+    or below a captured link's target (links.scope_policy, #6453).
+
+    Removing a link itself (unlinking it) deletes nothing through it and is allowed.
 
     O(links) to map targets plus O(removed paths x depth); no filesystem call.
     """
@@ -1295,7 +1297,7 @@ def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotS
                 continue
             parts = path.split("/")
             chain = ["/".join(parts[: n + 1]) for n in range(len(parts))]
-            linked = next((p for p in chain if p in links), None)
+            linked = next((p for p in chain[:-1] if p in links), None)
             if linked is not None:
                 found.append(f"removed {root_id}:{path} at link {root_id}:{linked}")
                 continue
