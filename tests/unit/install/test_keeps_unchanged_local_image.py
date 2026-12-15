@@ -125,3 +125,46 @@ def test_an_image_with_an_unreadable_folder_is_recopied(tmp_path: Path) -> None:
 
     assert kept is False
     assert ctx.kept_local_images == {}
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["__pycache__/helper.cpython-312.pyc", ".apm-pin"],
+    ids=["pycache", "root-apm-pin"],
+)
+def test_an_image_differing_in_a_file_the_copier_writes_is_recopied(
+    tmp_path: Path, rel: str
+) -> None:
+    """The copier writes __pycache__ and a root .apm-pin too; the payload digest skips
+    them, so the proof must compare everything the copier writes."""
+    source = _source(tmp_path, {**_FILES, rel: "source bytes\n"})
+    image = _image(tmp_path, source)
+    (image / rel).write_text("other bytes\n", encoding="utf-8")
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+def test_an_image_equal_in_every_file_the_copier_writes_is_kept(tmp_path: Path) -> None:
+    """Negative control: the same __pycache__ and .apm-pin bytes keep the image."""
+    files = {**_FILES, "__pycache__/helper.cpython-312.pyc": "x\n", ".apm-pin": "pin\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
+    """chmod 0700 on a source folder changes what the copier writes (copystat)."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    folder = source / "skills" / "a"
+    folder.chmod(0o700)
+    (image / "skills" / "a").chmod(0o755)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
