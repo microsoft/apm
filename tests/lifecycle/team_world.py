@@ -25,6 +25,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.lens import ci_scope
+from apm_cli.utils.env_prompt import CI_ENV_MARKERS
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -209,5 +211,7 @@ class TeamWorld:
             env.pop(variable, None)
             if harness in dev.harnesses:
                 env[variable] = str(dev.home / harness_home_dir(harness))
-        env.pop("CI", None)
+        # A developer is never CI, whatever the runner exports; only ci() sets CI=true.
+        for marker in {*CI_ENV_MARKERS, *ci_scope._CI_PROVIDER_MARKERS}:
+            env.pop(marker, None)
         return env
