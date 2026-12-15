@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.real_harness import probe
+from scripts.real_harness import probe, strict_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -104,6 +104,7 @@ def test_committed_expectations_name_only_known_cells() -> None:
         for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS + probe.HOOK_ENVS
         for scope in probe.SCOPES
     }
+    known |= _strict_cells()
     assert set(expected) <= known
     assert {row["verdict"] for row in expected.values()} <= {
         "LOADS",
@@ -111,6 +112,110 @@ def test_committed_expectations_name_only_known_cells() -> None:
         "DOES NOT LOAD",
         "REFUSED",
     }
+
+
+def _strict_cells() -> set[str]:
+    return {
+        f"{harness}-{env}-{scope}-{cache}"
+        for harness in strict_cells.POLICY_FILES
+        for env in probe.STRICT_ENVS
+        for scope in probe.SCOPES
+        for cache in strict_cells.CACHES
+    }
+
+
+def test_every_strict_cell_has_a_committed_verdict() -> None:
+    """#5750: all 16 strict cells per harness exist, so --require can find a missing one."""
+    expected = json.loads(
+        (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
+    )["cells"]
+    assert _strict_cells() <= set(expected)
+    assert expected["claude-strict-remote-only-vendor-project-cold"]["verdict"] == "LOADS"
+    assert expected["claude-strict-remote-only-apm-project-cold"]["verdict"] == "DOES NOT LOAD"
+
+
+def test_a_required_cell_that_never_ran_fails_as_missing(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cells = {
+        "claude-strict-permissive-apm-user-cold": {"verdict": "LOADS"},
+        "claude-strict-permissive-apm-user-warm": {"verdict": "LOADS"},
+        "claude-headless-user": {"verdict": "LOADS"},
+    }
+    expected.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    # Strict cells nest their cold and warm rows under the cell root.
+    _cell(out / "claude-strict-permissive-apm-user", "cold", "LOADS")
+    nested = out / "claude-strict-permissive-apm-user" / "cold" / "cell.json"
+    row = {**json.loads(nested.read_text(encoding="utf-8")), "cell": f"{nested.parts[-3]}-cold"}
+    nested.write_text(json.dumps(row), encoding="utf-8")
+    assert probe.check(out, expected) == []
+    problems = probe.check(out, expected, require=("claude-strict-",))
+    assert problems == [
+        "claude-strict-permissive-apm-user-warm: missing; expected LOADS, no cell ran"
+    ]
+
+
+_RUNTIME = {"mcp_initialized": True, "mcp_tools_listed": True, "hook_fired": True}
+
+
+@pytest.mark.parametrize(
+    ("sig", "evidence", "verdict"),
+    [
+        ({**_RUNTIME, "init_plugin": True, "init_skill": True}, {"init": {}}, "LOADS"),
+        (dict.fromkeys(_RUNTIME, False), {"init": {}}, "DOES NOT LOAD"),
+        ({**_RUNTIME, "init_plugin": False}, {"init": {}}, "PARTIAL"),
+        (dict.fromkeys(_RUNTIME, False), {}, "ERROR"),
+        ({}, {"policy_error": "refusing to write"}, "ERROR"),
+    ],
+    ids=["loads", "blocked-by-policy", "partial", "session-never-started", "no-policy"],
+)
+def test_strict_claude_verdict(sig: dict, evidence: dict, verdict: str) -> None:
+    """A strict cell reads DOES NOT LOAD only from a session that started (an init event)."""
+    assert strict_cells.strict_verdict("claude", sig, evidence, hook=True)[0] == verdict
+
+
+def test_strict_copilot_without_a_token_is_blocked_never_does_not_load() -> None:
+    sig = {"mcp_initialized": False, "mcp_tools_listed": False, "skill_listed": True}
+    evidence = {"blocked": "no COPILOT_GITHUB_TOKEN for copilot -p"}
+    verdict, reason = strict_cells.strict_verdict("copilot", sig, evidence, hook=False)
+    assert (verdict, reason) == (
+        "BLOCKED",
+        "no COPILOT_GITHUB_TOKEN for copilot -p; partial: skill_listed",
+    )
+
+
+def _strict(tmp_path: Path, policy_file: Path) -> strict_cells.StrictCell:
+    cell = strict_cells.StrictCell(tmp_path / "out", "claude", "strict-remote-only-apm", "user")
+    cell.policy_path = policy_file
+    return cell
+
+
+def test_strict_cell_never_writes_a_managed_file_without_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(strict_cells.OPT_IN, raising=False)
+    policy_file = tmp_path / "etc" / "managed-settings.json"
+    cell = _strict(tmp_path, policy_file)
+    assert cell.write_policy(strict_cells.policy_payload("remote-only", ""), "before") is False
+    assert not policy_file.exists()
+    assert cell.steps == []
+    assert "RH_WRITE_MANAGED_SETTINGS=1" in cell.evidence["policy_error"]
+
+
+def test_strict_cell_never_replaces_a_managed_file_it_did_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(strict_cells.OPT_IN, "1")
+    policy_file = tmp_path / "etc" / "managed-settings.json"
+    policy_file.parent.mkdir()
+    policy_file.write_bytes(b'{"org": "policy"}')
+    cell = _strict(tmp_path, policy_file)
+    assert cell.write_policy(strict_cells.policy_payload("permissive", ""), "before") is False
+    assert policy_file.read_bytes() == b'{"org": "policy"}'
+    assert cell.steps == []
+    assert cell.evidence["policy_error"].endswith("already exists and this cell did not write it")
+    cell.remove_policy()
+    assert policy_file.read_bytes() == b'{"org": "policy"}'
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"

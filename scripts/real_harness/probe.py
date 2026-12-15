@@ -98,6 +98,13 @@ SESSION_SECONDS = 45
 # real session: sessionStart once (C1), a "Bash" deny guard on bash only (C2), and
 # nothing of APM's after uninstall while a user's sibling hook file still fires (C5).
 HOOK_ENVS = ("hooks",)
+# #5750: managed-settings policy x install route; strict_cells.py owns the family.
+STRICT_ENVS = (
+    "strict-permissive-apm",
+    "strict-remote-only-apm",
+    "strict-remote-only-vendor",
+    "strict-disabled-apm",
+)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
 # The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
@@ -1481,7 +1488,13 @@ def unauthenticated_session(row: dict) -> str | None:
     return None
 
 
-def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
+def check(
+    out: Path,
+    expected_path: Path,
+    *,
+    fail_blocked: bool = False,
+    require: tuple[str, ...] = (),
+) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
     BLOCKED (no credential, rate limit) is reported but does not fail, unless
@@ -1490,12 +1503,18 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
     authenticated session fail. Any other divergence fails, including a known
     bug cell that now LOADS: flip its expectation and close the linked issue
     in the fixing PR.
+
+    ``require`` names cell-id prefixes this run must cover: an expected cell
+    with one of those prefixes and no cell.json fails as missing (#5750), so a
+    cell that never ran is never counted as passing.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
+    seen = set()
     for path in sorted(out.rglob("cell.json")):
         row = json.loads(path.read_text(encoding="utf-8"))
         cell, verdict = row["cell"], row["verdict"]
+        seen.add(cell)
         want = expected.get(cell)
         if verdict == "BLOCKED":
             if fail_blocked:
@@ -1515,6 +1534,9 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
             problems.append(
                 f"{cell}: expected {want['verdict']}{issue}, got {verdict}: {row['reason']}"
             )
+    for cell in sorted(expected):
+        if cell not in seen and cell.startswith(require or ("\0",)):
+            problems.append(f"{cell}: missing; expected {expected[cell]['verdict']}, no cell ran")
     return problems
 
 
@@ -1524,7 +1546,9 @@ def main() -> int:
     run = sub.add_parser("run")
     run.add_argument("--harness", choices=HARNESSES, required=True)
     run.add_argument(
-        "--env", choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS, action="append"
+        "--env",
+        choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS + STRICT_ENVS,
+        action="append",
     )
     run.add_argument("--scope", choices=SCOPES, action="append")
     run.add_argument("--out", type=Path, required=True)
@@ -1535,6 +1559,13 @@ def main() -> int:
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
     chk.add_argument(
         "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
+    )
+    chk.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="PREFIX",
+        help="fail when an expected cell with this id prefix has no result",
     )
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
@@ -1547,7 +1578,9 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
+        problems = check(
+            args.out, args.expected, fail_blocked=args.fail_blocked, require=tuple(args.require)
+        )
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0
@@ -1565,10 +1598,16 @@ def main() -> int:
         args.harness != "copilot" or set(args.scope or ()) != {"project"}
     ):
         parser.error("--env hooks runs only with --harness copilot --scope project")
+    if set(args.env or ()) & set(STRICT_ENVS) and args.harness == "pi":
+        parser.error("--env strict-* runs only with --harness claude or copilot")
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":
                 kind = PiCell
+            elif env in STRICT_ENVS:
+                from strict_cells import StrictCell
+
+                kind = StrictCell
             else:
                 kind = (
                     HooksCell
@@ -1577,8 +1616,9 @@ def main() -> int:
                     if env in COLLISION_ENVS
                     else Cell
                 )
-            result = kind(args.out, args.harness, env, scope).execute()
-            print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
+            results = kind(args.out, args.harness, env, scope).execute()
+            for result in results if isinstance(results, list) else [results]:
+                print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
     return 0
 
 
