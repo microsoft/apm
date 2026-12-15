@@ -329,3 +329,22 @@ def test_an_unknown_command_word_fails_the_scan(tmp_path: Path) -> None:
     rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions={})
     assert rows == []
     assert problems == ["unknown command word in src/apm_cli/commands/fixture.py::f: 'apm runs'"]
+
+
+def test_an_unknown_command_word_in_a_catalog_step_fails_the_scan(tmp_path: Path) -> None:
+    """A catalog command or follow-up naming no command (``apm runs review``) fails closed."""
+    src = _package(
+        tmp_path,
+        "from apm_cli.core import remediation as r\ndef refuse():\n    return r.BROKEN.clause()\n",
+    )
+    (src / "core").mkdir()
+    (src / "core" / "remediation.py").write_text(
+        'BROKEN = _entry("broken-then", "apm install", "fix", then="run \'apm runs review\'")\n'
+        'TYPO = _entry("broken-command", "apm runs review", "retry")\n',
+        encoding="utf-8",
+    )
+    _rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions={})
+    assert problems == [
+        "unknown command word in src/apm_cli/core/remediation.py::broken-command: 'apm runs'",
+        "unknown command word in src/apm_cli/core/remediation.py::broken-then: 'apm runs'",
+    ]

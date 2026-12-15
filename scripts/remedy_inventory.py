@@ -330,13 +330,17 @@ def _is_string_statement(node: ast.stmt) -> bool:
     )
 
 
-def _catalog(tree: ast.Module, names: frozenset[str]) -> dict[str, list[tuple[str, str]]]:
+def _catalog(
+    tree: ast.Module, names: frozenset[str], unknown: list[tuple[str, str]] | None = None
+) -> dict[str, list[tuple[str, str]]]:
     """Module constant name -> (catalog id, command) of every ``_entry(...)`` it holds.
 
     A constant may hold one entry or several (a dict of entries keyed by
     command, as ``HOME_MANIFEST_USER_SCOPE``); a site that renders the
     constant renders any of them. An entry renders its command and every
     command in its ``before`` and ``then`` steps ("then run 'apm install'").
+    An unknown command word, in the command or a step, goes to *unknown* as
+    (catalog id, word).
     """
     entries: dict[str, list[tuple[str, str]]] = {}
     for node in tree.body:
@@ -353,12 +357,19 @@ def _catalog(tree: ast.Module, names: frozenset[str]) -> dict[str, list[tuple[st
             if call.func.id == "_entry" and len(call.args) >= 2:
                 ident, command = (_template(arg) for arg in call.args[:2])
                 if ident and command:
+                    words: list[str] = []
+                    commands_in(command, names, words)  # the command word itself is checked
+                    if unknown is not None:
+                        unknown += [(ident, word) for word in words]
                     held.append((ident, command))
                     for keyword in call.keywords:
                         step = (
                             _template(keyword.value) if keyword.arg in ("before", "then") else None
                         )
-                        held += [(ident, extra) for extra in commands_in(step or "", names)]
+                        words = []
+                        held += [(ident, extra) for extra in commands_in(step or "", names, words)]
+                        if unknown is not None:
+                            unknown += [(ident, word) for word in words]
         for target in targets:
             if isinstance(target, ast.Name) and held:
                 entries[target.id] = held
@@ -388,12 +399,21 @@ def scan(
     names = names if names is not None else command_names()
     modules = list(_modules(src))
     catalog_path = f"{src.parent.name}/{src.name}/{CATALOG_MODULE}"
-    catalog = next((_catalog(tree, names) for path, tree in modules if path == catalog_path), {})
+    steps_unknown: list[tuple[str, str]] = []
+    catalog = next(
+        (_catalog(tree, names, steps_unknown) for path, tree in modules if path == catalog_path),
+        {},
+    )
     rows: dict[str, dict] = {}
     rendered: set[str] = set()
     unresolved: list[str] = []
     used: set[tuple[str, str]] = set()
     prose: set[tuple[str, str]] = set()
+    for ident, word in steps_unknown:  # a catalog before/then step (#6417 review)
+        if (f"{catalog_path}::{ident}", word) in NOT_COMMANDS:
+            prose.add((f"{catalog_path}::{ident}", word))
+        else:
+            unresolved.append(f"unknown command word in {catalog_path}::{ident}: 'apm {word}'")
     for path, tree in modules:
         walker = _Walker()
         walker.visit(tree)
