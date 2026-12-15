@@ -38,7 +38,8 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.")
+# team.*: QL ruling on #6601 (#5955).
+_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.", "team.")
 
 
 def _forward_problems(rows: list[dict]) -> list[str]:
@@ -147,6 +148,7 @@ def test_a_forward_law_must_cite_an_issue() -> None:
 def test_a_forward_law_outside_the_list_family_fails() -> None:
     """Mutation: a forward row on another family, or without an issue, is refused."""
     assert _forward_problems([{"id": "list.read_only", "forward": "#5745"}]) == []
+    assert _forward_problems([{"id": "team.harness_receives", "forward": "#5955"}]) == []
     assert _forward_problems([{"id": "cache.new_law", "forward": "#5745"}]) == [
         f"cache.new_law: a forward law outside {_FORWARD_FAMILIES} needs a ruling"
     ]
