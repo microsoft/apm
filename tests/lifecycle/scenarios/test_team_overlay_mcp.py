@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import driver
 from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.lifecycle.world import World
 
 pytestmark = [
     pytest.mark.e2e,
@@ -125,3 +127,18 @@ def test_a_user_scope_mcp_install_is_never_a_team_refusal(tmp_path: Path) -> Non
     assert result.returncode == 0, output
     assert "not a team target" not in output, output
     assert "p-inline" in manifest.read_text(encoding="utf-8"), output
+
+
+def test_outside_git_an_mcp_install_for_any_target_is_legacy(lifecycle_world: World) -> None:
+    """Outside git a project is legacy (#6608 item 4): every harness is the team's, so a
+    ``--target`` the declared targets do not name installs as on main, never refused."""
+    world = lifecycle_world
+    assert not (world.project / ".git").exists()
+
+    result = driver.run(world, ("install", "--mcp", "p-inline", "--target", "claude", *_SERVER))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "not a team target" not in output, output
+    assert "p-inline" in (world.project / "apm.yml").read_text(encoding="utf-8"), output
+    assert not (world.project / ".git").exists()
