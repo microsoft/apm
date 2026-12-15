@@ -183,6 +183,17 @@ def _assert_legacy_sidecar_kept(result: CommandResult, sidecar: Path, claim: str
     sidecar.unlink()
 
 
+def _assert_legacy_sidecar_claim_dropped(result: CommandResult, sidecar: Path, claim: str) -> None:
+    """Install and update also drop the sidecar's lock claim: no receipt names
+    it and the locked render runs without it (#5865). The file is kept and
+    named once, with the same manual fix."""
+    output = " ".join((result.stdout + result.stderr).split())
+    assert sidecar.is_file()
+    assert output.count(f"{claim}: APM did not write it; the file is kept.") == 1, output
+    assert "Delete it if you no longer need it." in output, output
+    sidecar.unlink()
+
+
 def _capture_copilot(consumer: LocalPackage) -> LifecycleStateSnapshot:
     return LifecycleStateSnapshot.capture(
         consumer.root,
@@ -427,7 +438,7 @@ def test_required_copilot_and_vscode_js_hook_lifecycle(
         scenario_id=f"{target_selector}-update",
     )
     legacy_sidecar = consumer.root.joinpath(*_FORBIDDEN_SIDECAR.parts)
-    _assert_legacy_sidecar_kept(updated, legacy_sidecar, _FORBIDDEN_SIDECAR.as_posix())
+    _assert_legacy_sidecar_claim_dropped(updated, legacy_sidecar, _FORBIDDEN_SIDECAR.as_posix())
     _run_success(
         scenario,
         consumer,
@@ -643,7 +654,7 @@ def test_required_user_edited_legacy_sidecar_is_preserved(
     user_content = json.dumps({"version": 1, "hooks": {}}, sort_keys=True) + "\n"
     sidecar.write_text(user_content, encoding="utf-8")
 
-    _run_success(
+    reinstalled = _run_success(
         scenario,
         consumer,
         install_args,
@@ -658,6 +669,12 @@ def test_required_user_edited_legacy_sidecar_is_preserved(
         if record.locator.value == _FORBIDDEN_SIDECAR.as_posix()
     )
     assert retained_record.content_hash == original_hash
+    # Edited since its row was written: no clean disproof, so the claim and
+    # today's notice stay (#5865 drops only a claim the evidence disproves).
+    output = " ".join((reinstalled.stdout + reinstalled.stderr).split())
+    claim = _FORBIDDEN_SIDECAR.as_posix()
+    assert f"Kept {claim}: no local deployment receipt" in output, output
+    assert "Dropped lock claim" not in output, output
     _assert_scanned_json_is_hook_config(consumer)
 
 
@@ -778,10 +795,10 @@ def test_required_global_copilot_sidecar_lifecycle(
         env=published.environment,
     )
     assert reinstall.returncode == 0, f"stdout={reinstall.stdout!r}\nstderr={reinstall.stderr!r}"
-    _assert_legacy_sidecar_kept(
+    _assert_legacy_sidecar_claim_dropped(
         reinstall,
         copilot_root.joinpath(*_GLOBAL_FORBIDDEN_SIDECAR.parts),
-        _GLOBAL_FORBIDDEN_SIDECAR.name,
+        _GLOBAL_FORBIDDEN_SIDECAR.as_posix(),
     )
     reinstall = scenario.runner.run(
         (
