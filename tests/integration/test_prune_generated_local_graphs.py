@@ -631,7 +631,7 @@ def _check_seed(
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )
     tally = {} if tally is None else tally
-    tally["edited"] = edited_manifest
+    tally["edited"], tally["exempt"] = edited_manifest, exempt
     # Every local row prune writes sits one below its declaring parent (#6421).
     if depth_breaks := _depth_breaks(_rows(project)):
         return f"seed {seed}: prune recorded {depth_breaks}", removed
@@ -839,6 +839,30 @@ def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
     assert (pruned["p5"]["resolved_by"], pruned["p5"]["depth"]) == ("_local/p2", 2), pruned["p5"]
     assert verdict == "converged", verdict
     # A reinstall after prune leaves the lockfile byte-identical.
+    assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("seed", [7, 37])
+def test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """#6435: apm.yml declares a transitive survivor directly and prune keeps its
+    recorded parent. Prune records it direct itself, as the next install would,
+    so ``install --no-frozen`` after prune leaves apm.lock.yaml byte-identical."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+    tally: dict = {}
+    verdict, _ = _check_seed(seed, tmp_path, tally=tally)
+    monkeypatch.chdir(tmp_path)
+
+    (survivor,) = tally["exempt"].parent_kept & tally["exempt"].promoted
+    pruned = _graph_rows_of(yaml.safe_load(tally["prune_lock"][1]))
+    assert (pruned[survivor]["resolved_by"], pruned[survivor]["depth"]) == (None, 1), pruned[
+        survivor
+    ]
+    assert verdict == "converged", verdict
     assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
 
 
