@@ -84,7 +84,7 @@ def _with_pre_install_marker(world: World, marker: Path) -> None:
     """Add a trusted project ``pre-install`` script that writes *marker*."""
     manifest = load_yaml(world.project / "apm.yml")
     manifest["lifecycle"] = {
-        "pre-install": [{"type": "command", "bash": f"echo ran > '{marker.as_posix()}'"}]
+        "pre-install": [{"type": "command", "bash": f'echo ran > "{marker.as_posix()}"'}]
     }
     dump_yaml(manifest, world.project / "apm.yml")
     world.apm("lifecycle", "trust")
