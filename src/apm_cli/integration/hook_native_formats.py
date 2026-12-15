@@ -849,6 +849,18 @@ def copilot_events(
     return renamed
 
 
+def all_skipped_copilot_file_kept(integrator: Any, gate: tuple, skips: tuple) -> bool:
+    """Whether a Copilot file whose every group is skipped stays (#6261).
+
+    No file is rendered, so one APM wrote is retired by cleanup. A file the
+    user edited is kept by the overwrite gate (*gate* is its positional
+    arguments), with its prior lock entry and the scripts it still runs.
+    """
+    edited = integrator.keeps_edited_output(*gate, expected_content="")
+    announce_copilot_skips(*skips, written=None, retiring=gate[0].exists() and not edited)
+    return edited
+
+
 def announce_copilot_skips(
     package_info: Any,
     package: str,

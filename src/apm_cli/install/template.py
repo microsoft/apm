@@ -844,17 +844,39 @@ def _integrate_materialization(
 
 
 def _matches_lock_row(ctx: Any, dep_key: str) -> bool:
-    """Whether *dep_key*'s content equals its apm.lock.yaml row (#6261).
+    """Whether *dep_key* deploys what its apm.lock.yaml row recorded (#6261).
 
     A dependency this run did not re-hash is the locked copy; one it hashed
-    matches only when the digests agree. No row, or no recorded hash, is new.
+    matches only when the digests agree. No row, or no recorded hash, is new;
+    so is every package while this run selects a target the lock never
+    recorded (a skip for that target was never announced).
     """
     from apm_cli.utils.content_hash import same_package_digest
 
     lockfile = getattr(ctx, "existing_lockfile", None)
     locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
     recorded = getattr(locked, "content_hash", None)
-    if not recorded:
+    if not recorded or _selects_unrecorded_target(ctx, lockfile):
         return False
     fresh = (getattr(ctx, "package_hashes", None) or {}).get(dep_key)
     return fresh is None or same_package_digest(fresh, recorded)
+
+
+def _selects_unrecorded_target(ctx: Any, lockfile: Any) -> bool:
+    """Whether this run selects a target the lock neither declared nor deployed to.
+
+    The evidence is the lock's recorded ``manifest_targets`` and the target of
+    every recorded deployment row; it is computed once per command.
+    """
+    from apm_cli.commands.uninstall.recorded_targets import lock_recorded_targets
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("install-unrecorded-target")
+    key = (id(lockfile), tuple(target.name for target in ctx.targets))
+    if memo is not None and key in memo:
+        return memo[key]
+    declared = set(getattr(lockfile, "manifest_targets", None) or ())
+    selects = bool(set(lock_recorded_targets(list(ctx.targets), lockfile)[1]) - declared)
+    if memo is not None:
+        memo[key] = selects
+    return selects

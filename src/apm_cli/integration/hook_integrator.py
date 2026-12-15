@@ -75,6 +75,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
+    all_skipped_copilot_file_kept,
     announce_copilot_skips,
     copilot_events,
     representable_hooks,
@@ -1117,13 +1118,15 @@ class HookIntegrator(BaseIntegrator):
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             skipped_groups: list[tuple[str, str, int]] = []
             skips = (package_info, package_name, hook_file.name, skipped_groups)
+            edited = False  # every group skipped, yet the user edited the file (#6261)
             if isinstance(hooks, dict):
                 rewritten["hooks"] = renamed_hooks = copilot_events(
                     hooks, event_map, skipped_groups
                 )
-                if skipped_groups and not renamed_hooks:
-                    announce_copilot_skips(*skips, written=None, retiring=target_path.exists())
-                    continue  # No Copilot file; cleanup retires an earlier one (#6261).
+                if skipped_groups and not any(renamed_hooks.values()):
+                    gate = (target_path, hook_file, rel_path, force, diagnostics, target_paths)
+                    if not (edited := all_skipped_copilot_file_kept(self, gate, skips)):
+                        continue  # No Copilot file; cleanup retires an earlier one.
 
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
@@ -1138,7 +1141,7 @@ class HookIntegrator(BaseIntegrator):
                 target=target or KNOWN_TARGETS["copilot"],
                 scope=InstallScope.PROJECT,
             )
-            if not validation.valid:
+            if not validation.valid and not edited:
                 if diagnostics is not None:
                     diagnostics.error(
                         f"Invalid Copilot hook payload for {rel_path}",
@@ -1158,7 +1161,9 @@ class HookIntegrator(BaseIntegrator):
 
             # A frozen install keeps a provable retired render, before any edit gate,
             # and writes nothing (#6382).
-            if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
+            if not edited and keeps_stale_render(
+                target_path, json.dumps(rewritten, indent=2) + "\n"
+            ):
                 target_paths.append(target_path)
                 materializations.append(
                     MaterializationResult(
@@ -1170,7 +1175,7 @@ class HookIntegrator(BaseIntegrator):
                     )
                 )
             # An edited hook file is kept (#4626); its scripts are gated one by one below.
-            elif not self.keeps_edited_output(
+            elif not edited and not self.keeps_edited_output(
                 target_path,
                 hook_file,
                 rel_path,
