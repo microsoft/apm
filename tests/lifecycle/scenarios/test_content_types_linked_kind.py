@@ -66,6 +66,15 @@ def _deployed_agents(world) -> list[str]:
     )
 
 
+def _deployed_skills(world) -> list[str]:
+    """Every deployed copy of the package's bundled skill, outside ``apm_modules``."""
+    return sorted(
+        path.relative_to(world.project).as_posix()
+        for path in world.project.rglob("t-linked")
+        if path.is_dir() and "apm_modules" not in path.parts
+    )
+
+
 def _state(world) -> dict[str, bytes | None]:
     return {
         name: (world.project / name).read_bytes() if (world.project / name).exists() else None
@@ -87,6 +96,9 @@ def test_a_kind_directory_linked_outside_the_package_is_refused(lifecycle_world)
 
     assert result.returncode == 1, _text(result)
     assert _deployed_agents(world) == [], _text(result)
+    # Refused before any deploy write: the bundled skill never lands either.
+    assert not (world.project / ".agents/skills/t-linked").exists(), _text(result)
+    assert _deployed_skills(world) == [], _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     assert "escapes the package root" in _text(result), _text(result)
 
@@ -101,6 +113,9 @@ def test_a_kind_directory_linked_inside_the_package_is_counted(lifecycle_world) 
 
     assert result.returncode == 1, _text(result)
     assert _deployed_agents(world) == [], _text(result)
+    # Refused before any deploy write: the bundled skill never lands either.
+    assert not (world.project / ".agents/skills/t-linked").exists(), _text(result)
+    assert _deployed_skills(world) == [], _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     text = _text(result)
     assert "ships agent" in text and "content_types" in text, text
@@ -115,3 +130,5 @@ def test_without_policy_the_linked_kind_deploys(lifecycle_world) -> None:
 
     assert result.returncode == 0, _text(result)
     assert _deployed_agents(world) == [".github/agents/reviewer.agent.md"], _text(result)
+    # The skill-absence oracle of the refusal cells sees a deployed skill.
+    assert ".agents/skills/t-linked" in _deployed_skills(world), _deployed_skills(world)
