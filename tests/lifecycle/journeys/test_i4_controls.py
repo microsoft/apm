@@ -18,7 +18,6 @@ deploys nothing (E01 step 5, a refused install) must leave I4 green.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -31,7 +30,6 @@ from tests.lifecycle.journeys.test_journeys import (
     load_index,
 )
 from tests.lifecycle.oracles import MUTATING_COMMANDS, Observation
-from tests.lifecycle.world.clone import copy_tree, remove_tree
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I4")]
 
@@ -82,22 +80,6 @@ class _ControlRun(JourneyRun):
     fault: str = "5453"
     current: int = 0
     observations: list[Observation]
-    served: dict[Path, Path]
-
-    def _serve(self, slug: str, relative: str, text: str, n: int) -> None:
-        # The twins are session-wide: keep the upstream as it was for the next test.
-        origin = Path(self.world.services._repositories[slug])
-        if origin not in self.served:
-            backup = self.world.root / f"served-{len(self.served)}"
-            copy_tree(origin, backup)
-            self.served[origin] = backup
-        super()._serve(slug, relative, text, n)
-
-    def close(self) -> None:
-        super().close()
-        for origin, backup in self.served.items():
-            remove_tree(origin)
-            copy_tree(backup, origin)
 
     def run_step(self, step: dict, oracles: set[str]) -> list[tuple[str, str]]:
         self.current = step["n"]
@@ -141,7 +123,6 @@ def _run_to(
     entry = next(j for j in load_index()["journeys"] if j["id"] == journey_id)
     run = _ControlRun(world, journey, entry, None)
     run.observations = []
-    run.served = {}
     run.seed_step = n if seed else 0
     run.fault = fault
     try:

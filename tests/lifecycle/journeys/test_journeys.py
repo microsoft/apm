@@ -104,6 +104,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -133,6 +134,7 @@ from tests.lifecycle.oracles import (
 )
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
 from tests.lifecycle.world.clone import clone, remove_tree
+from tests.lifecycle.world.revisions import snapshot_refs
 from tests.lifecycle.world.scopes import use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
@@ -491,6 +493,8 @@ class JourneyRun:
     seen: set[str] = field(default_factory=set)
     _experimental: tuple[str, ...] | None = None
     _pending: dict[int, list[tuple]] = field(default_factory=dict)
+    # Slug -> refs before this journey's first ``serve:`` edit (shared with replays).
+    _served: dict[str, dict[str, str]] = field(default_factory=dict)
     # The admitted surfaces of the last observation (gate.observe).
     _allowed: frozenset[str] = frozenset()
 
@@ -521,7 +525,7 @@ class JourneyRun:
 
     def replay(self, other: dict) -> None:
         """Run another journey's steps as setup: exit codes only, no oracles."""
-        nested = JourneyRun(self.world, other, {}, None)
+        nested = JourneyRun(self.world, other, {}, None, _served=self._served)
         nested.start()
         for step in other["steps"]:
             nested._prepare(step)
@@ -569,25 +573,26 @@ class JourneyRun:
             self._remediate(self.world, spec["remediate"], self._text(source))
 
     def _serve(self, slug: str, relative: str, text: str, n: int) -> None:
-        """Commit *text* as *relative* to the served repository *slug* (an upstream change)."""
-        origin = self.world.services._repositories[slug]
-        work = self.world.root / f"serve-{n}-{slug.replace('/', '__')}"
-        git = ("git", "-C", str(work))
-        steps = [
-            ("git", "clone", "-q", str(origin), str(work)),
-            (*git, "add", "--all"),
-            (*git, "commit", "-q", "-m", f"journey step {n}: {relative}"),
-            (*git, "push", "-q", "origin", "HEAD:main"),
-        ]
-        for index, command in enumerate(steps):
-            if index == 1:
-                (work / relative).parent.mkdir(parents=True, exist_ok=True)
-                (work / relative).write_text(text, encoding="utf-8")
-            subprocess.run(command, env=self.world.env, check=True, capture_output=True, timeout=60)
-        remove_tree(work)
+        """Commit *text* as *relative* to the served repository *slug* (an upstream change).
+
+        The twins are shared by the worker's session: the services record the
+        refs before the first edit and ``close`` moves them back (#6385).
+        """
+        services = self.world.services
+        self._served.setdefault(slug, snapshot_refs(services.served_repository(slug)))
+        services.publish_revision(slug, {relative: text}, message=f"journey step {n}: {relative}")
 
     def close(self) -> None:
-        _unreachable(self.world.services).clear()
+        """End the journey: the world's upstreams are as published again (closed world)."""
+        services = self.world.services
+        _unreachable(services).clear()
+        services.restore_revisions()
+        leaked = sorted(
+            slug
+            for slug, refs in self._served.items()
+            if snapshot_refs(services.served_repository(slug)) != refs
+        )
+        assert not leaked, f"serve: edits outlived journey {self.journey['id']}: {leaked}"
 
     def _finish(self, step: dict) -> None:
         if step.get("chdir"):
@@ -1801,8 +1806,18 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
     assert check_journey_file(path, index) == []
     journey = load_journey(path)
     entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
-    record = os.environ.get(RECORD_ENV)
-    run = JourneyRun(lifecycle_world, journey, entry, Path(record) if record else None)
+    run_journey(lifecycle_world, journey, entry)
+
+
+def run_journey(world, journey: dict, entry: dict, record: Path | None = None) -> JourneyRun:
+    """Replay *journey* (its index *entry*) in *world*, every step under its oracles.
+
+    Without *record*, ``APM_JOURNEY_RECORD_DIR`` decides, so ``regen_goldens.py``
+    re-records every caller's transcripts.
+    """
+    if record is None and os.environ.get(RECORD_ENV):
+        record = Path(os.environ[RECORD_ENV])
+    run = JourneyRun(world, journey, entry, record)
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
@@ -1810,6 +1825,81 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
         run.check_seen()
     finally:
         run.close()
+    return run
+
+
+@pytest.mark.lifecycle_smoke
+def test_closing_a_journey_fails_when_a_serve_edit_survives(
+    lifecycle_world, journey_twins, monkeypatch
+) -> None:
+    """The closed-world check turns red when a ``serve:`` edit outlives its journey."""
+    del journey_twins
+    services = lifecycle_world.services
+    run = JourneyRun(lifecycle_world, {"id": "NC", "steps": []}, {}, None)
+    run._serve("contoso/.github", "apm-policy.yml", "name: leaked\n", 1)
+    try:
+        monkeypatch.setattr(services, "restore_revisions", lambda: None)
+        with pytest.raises(AssertionError, match=r"outlived journey NC: \['contoso/.github'\]"):
+            run.close()
+    finally:
+        monkeypatch.undo()
+        services.restore_revisions()
+    repository = services.served_repository("contoso/.github")
+    assert snapshot_refs(repository) == run._served["contoso/.github"]
+
+
+def _next_world(lifecycle_world, lifecycle_template):
+    """A second world cloned beside *lifecycle_world*, under the fixture's (short) root.
+
+    On Windows ``_world_dir`` places worlds under a short root that it also
+    cleans up; ``tmp_path`` would exceed Git for Windows' path limit.
+    """
+    world = clone(lifecycle_template, lifecycle_world.root.parent / "next")
+    world.services.reset()
+    return world
+
+
+def test_the_next_world_clones_beside_the_fixture_world(lifecycle_template, tmp_path: Path):
+    """The second world follows the fixture world's root, never ``tmp_path`` (#6385).
+
+    On Windows ``_world_dir`` roots worlds under a short directory outside
+    ``tmp_path``; here a fixture world rooted outside ``tmp_path`` stands in
+    for it, so a clone placed under ``tmp_path`` turns this red on any OS.
+    """
+    short = Path(tempfile.mkdtemp(prefix="lw")).resolve()  # /var vs /private/var on macOS
+    try:
+        fixture_world = clone(lifecycle_template, short / "world")
+        world = _next_world(fixture_world, lifecycle_template)
+        assert world.root.parent == fixture_world.root.parent == short
+        assert not world.root.is_relative_to(tmp_path)
+        assert (world.project / "apm.yml").is_file()
+    finally:
+        remove_tree(short)
+
+
+@pytest.mark.lifecycle_smoke
+def test_a_journey_after_e01_starts_from_the_published_policy(
+    lifecycle_world, lifecycle_template, journey_twins
+) -> None:
+    """No journey sees an earlier journey's upstream edit (#6385).
+
+    E01 step 4 commits ``enforcement: block`` to the contoso/.github twin. The
+    next journey on the worker, E01's first three steps in a fresh world, must
+    see the published ``enforcement: warn`` policy: its setup install and its
+    warn-only ``audit --ci`` pass only then.
+    """
+    del journey_twins
+    e01 = journey_by_id("E01")
+    entry = next(j for j in load_index()["journeys"] if j["id"] == "E01")
+    run_journey(lifecycle_world, e01, entry)
+    world = _next_world(lifecycle_world, lifecycle_template)
+    head = run_journey(
+        world, {**e01, "steps": e01["steps"][:3]}, {**entry, "steps": entry["steps"][:3]}
+    )
+    audit = head.outputs[3][-1]
+    output = f"{audit.stdout}\n{audit.stderr}"
+    assert audit.result.returncode == 0, output
+    assert "enforcement=warn" in output, output
 
 
 @pytest.mark.parametrize(("path", "harness"), _variant_params())
