@@ -8,7 +8,6 @@ import pytest
 
 # These imports are expected to fail on current main; that is the TDD-red point.
 from apm_cli.core.errors import (
-    AmbiguousHarnessError,
     NoHarnessError,
 )
 from apm_cli.core.target_detection import (
@@ -147,11 +146,31 @@ def test_resolution_autodetect_zero_signals_error(tmp_path):
         resolve_targets(tmp_path)
 
 
-def test_resolution_autodetect_multi_signals_error(tmp_path):
+def test_resolution_autodetect_multi_signals_select_their_union(tmp_path):
+    """#5955 T3: several root harnesses never cause an ambiguity error."""
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".cursor").mkdir()
-    with pytest.raises(AmbiguousHarnessError):
-        resolve_targets(tmp_path)
+    (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+
+    resolved = resolve_targets(tmp_path)
+
+    assert resolved.targets == ["claude", "cursor"]
+    assert resolved.source == "auto-detect from claude (.claude/, CLAUDE.md), cursor (.cursor/)"
+
+
+def test_resolution_autodetect_home_harnesses_never_add_a_target(tmp_path, monkeypatch):
+    """#5955: only root markers select; a harness installed in HOME adds nothing."""
+    home = tmp_path / "home"
+    for folder in (".cursor", ".codex", ".copilot"):
+        (home / folder).mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+
+    resolved = resolve_targets(project)
+
+    assert resolved.targets == ["claude"]
 
 
 # ---------------------------------------------------------------------------
