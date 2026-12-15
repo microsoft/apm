@@ -614,14 +614,14 @@ def _make_test_tree(base: Path, depth: int) -> Path:
     return file_path
 
 
-def _should_exclude_operation_counts(tmp_path: Path) -> dict[int, int]:
-    """Count the Python lines should_exclude() runs at path depth 5 and 50.
+def _should_exclude_operation_counts(exclude_fn, tmp_path: Path) -> dict[int, int]:
+    """Count the Python lines *exclude_fn* runs at path depth 5 and 50.
 
     Every frame is traced, pathlib and fnmatch included, so the count does
     not depend on the runner's speed or disk, unlike the wall-clock ratio
     this replaced, whose microsecond timings let noise cross the limit (#6391).
     """
-    from apm_cli.utils.exclude import should_exclude, validate_exclude_patterns
+    from apm_cli.utils.exclude import validate_exclude_patterns
 
     pattern = validate_exclude_patterns(["**/a/**/b/*.py"])
     counts = {}
@@ -629,12 +629,12 @@ def _should_exclude_operation_counts(tmp_path: Path) -> dict[int, int]:
         base = tmp_path / f"depth-{depth}"
         file_path = _make_test_tree(base, depth)
         # The first call also fills fnmatch's pattern cache; keep it out of the count.
-        assert should_exclude(file_path, base, pattern) is False
+        assert exclude_fn(file_path, base, pattern) is False
         lines = [0]
         previous = sys.gettrace()
         sys.settrace(_counting_lines("", lines))
         try:
-            excluded = should_exclude(file_path, base, pattern)
+            excluded = exclude_fn(file_path, base, pattern)
         finally:
             sys.settrace(previous)
         assert excluded is False
@@ -643,16 +643,15 @@ def _should_exclude_operation_counts(tmp_path: Path) -> dict[int, int]:
     return counts
 
 
-def _seeded_quadratic_match_double_star(original):
-    """The owner's ** matcher after rechecking the rest of the path at every step."""
-    import fnmatch
+def _seeded_quadratic_should_exclude(file_path: Path, base_dir: Path, patterns: list[str]) -> bool:
+    """The owner's answer after rematching every prefix of the path."""
+    from apm_cli.utils.exclude import matches_glob, should_exclude
 
-    def _match(path_parts: list, pattern_parts: list) -> bool:
-        for part in path_parts:
-            fnmatch.fnmatch(part, "*")
-        return original(path_parts, pattern_parts)
-
-    return _match
+    parts = file_path.relative_to(base_dir).parts
+    for end in range(1, len(parts)):
+        for pattern in patterns:
+            matches_glob("/".join(parts[:end]), pattern)
+    return should_exclude(file_path, base_dir, patterns)
 
 
 class TestShouldExcludeScaling:
@@ -661,22 +660,22 @@ class TestShouldExcludeScaling:
     Both test paths are designed to NOT match the pattern, exercising the full
     backtracking path before rejection -- the worst case for recursive matchers.
     Threshold: at most 10x the work for 10x depth (measured ~5x, since path
-    resolution adds a fixed cost); a rescan of the path per step gives ~30x.
+    resolution adds a fixed cost); rematching every path prefix gives ~26x.
     """
 
     def test_operation_count_grows_linearly(self, tmp_path):
-        from apm_cli.utils import exclude
+        from apm_cli.utils.exclude import should_exclude
 
-        counts = _should_exclude_operation_counts(tmp_path / "owner")
+        counts = _should_exclude_operation_counts(should_exclude, tmp_path / "owner")
         assert _grows_linearly(counts), (
             f"should_exclude ran {counts[50]} lines at depth 50 and "
             f"{counts[5]} at depth 5, a super-linear regression"
         )
-        # Negative control: the same matcher with a path rescan per step fails the guard.
-        seeded = _seeded_quadratic_match_double_star(exclude._match_double_star)
-        with patch.object(exclude, "_match_double_star", seeded):
-            seeded_counts = _should_exclude_operation_counts(tmp_path / "seeded")
-        assert not _grows_linearly(seeded_counts), seeded_counts
+        # Negative control: the same answer after rematching every prefix fails the guard.
+        seeded = _should_exclude_operation_counts(
+            _seeded_quadratic_should_exclude, tmp_path / "seeded"
+        )
+        assert not _grows_linearly(seeded), seeded
 
 
 # ---------------------------------------------------------------------------
