@@ -92,7 +92,7 @@ def test_user_scope_names_the_exact_absolute_directory_entry(tmp_path: Path) -> 
     "allowlist",
     [
         [{"source": "pathPattern", "pathPattern": ".*"}],
-        [{"source": "pathPattern", "pathPattern": "/proj/\\.agents/plugins$"}],
+        [{"source": "pathPattern", "pathPattern": "[\\\\/]proj[\\\\/]\\.agents[\\\\/]plugins$"}],
         "absolute",
     ],
 )
@@ -241,12 +241,7 @@ def test_an_unreadable_file_is_reported(tmp_path: Path) -> None:
     )
 
 
-def test_the_directory_override_and_platform_defaults(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv(policy.MANAGED_DIR_ENV, str(tmp_path))
-    assert policy.managed_settings_dir() == tmp_path
-    monkeypatch.delenv(policy.MANAGED_DIR_ENV)
+def test_platform_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(policy.sys, "platform", "linux")
     assert policy.managed_settings_dir() == Path("/etc/claude-code")
     monkeypatch.setattr(policy.sys, "platform", "darwin")
@@ -254,3 +249,28 @@ def test_the_directory_override_and_platform_defaults(
     monkeypatch.setattr(policy.sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMFILES", "D:\\PF")
     assert policy.managed_settings_dir() == Path("D:\\PF/ClaudeCode")
+
+
+def test_the_reader_inventory_uses_the_same_managed_roots() -> None:
+    from apm_cli.lens.readers import records
+
+    assert records._CL_MANAGED is policy.MANAGED_ROOTS
+
+
+def test_an_unsearchable_directory_is_reported_never_raised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def denied(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(policy, "_present", lambda _path: None)
+    monkeypatch.setattr(policy.os, "listdir", denied)
+    lines = marketplace_policy_warnings(
+        _project_dir(tmp_path), ["p"], user_scope=False, directory=tmp_path / "m"
+    )
+    assert lines == [
+        f"Cannot tell whether Claude Code loads p: managed settings "
+        f"{tmp_path / 'm' / 'managed-settings.json'} cannot be checked",
+        f"Cannot tell whether Claude Code loads p: managed settings "
+        f"{tmp_path / 'm' / 'managed-settings.d'} cannot be listed",
+    ]

@@ -40,14 +40,13 @@ from pathlib import Path
 from typing import Any
 
 DOC_URL = "https://code.claude.com/docs/en/managed-settings"
-MANAGED_DIR_ENV = "APM_CLAUDE_MANAGED_SETTINGS_DIR"
-"""Override the managed settings directory (tests and non-standard installs)."""
 STRICT_KEY = "strictKnownMarketplaces"
 STRICT_ALIAS = "allowedMarketplaces"
 MANAGED_FILE = "managed-settings.json"
 DROP_IN_DIR = "managed-settings.d"
 
-# (os, directory template) per platform: the one list of Claude managed roots.
+# (os, directory template) per platform: the one list of Claude managed roots,
+# shared with the reader inventory (lens.readers.records).
 MANAGED_ROOTS: tuple[tuple[str, str], ...] = (
     ("macos", "/Library/Application Support/ClaudeCode"),
     ("linux", "/etc/claude-code"),
@@ -58,9 +57,6 @@ _MAX_BYTES = 1 << 20
 
 def managed_settings_dir() -> Path:
     """The system directory Claude Code reads managed settings from on this OS."""
-    override = os.environ.get(MANAGED_DIR_ENV)
-    if override:
-        return Path(override)
     roots = dict(MANAGED_ROOTS)
     if sys.platform == "darwin":
         return Path(roots["macos"])
@@ -106,36 +102,49 @@ def _strict_value(document: dict) -> Any:
     return document.get(STRICT_ALIAS)
 
 
-def _managed_files(directory: Path) -> list[Path]:
-    files = []
+def _present(path: Path) -> bool | None:
+    """Whether *path* exists; ``None`` when APM cannot tell (no search permission)."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _managed_files(directory: Path) -> tuple[list[Path], list[str]]:
+    """Managed files in Claude Code's merge order, and what could not be checked."""
+    files: list[Path] = []
+    problems: list[str] = []
     main = directory / MANAGED_FILE
-    if main.exists():
+    present = _present(main)
+    if present is None:
+        problems.append(f"{main} cannot be checked")
+    elif present:
         files.append(main)
     drop_ins = directory / DROP_IN_DIR
-    if drop_ins.is_dir():
-        try:
-            names = sorted(os.listdir(drop_ins))
-        except OSError:
-            names = []
-            files.append(drop_ins)
-        files += [
-            drop_ins / name for name in names if name.endswith(".json") and not name.startswith(".")
-        ]
-    return files
+    try:
+        names = sorted(os.listdir(drop_ins))
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
+    except OSError:
+        names = []
+        problems.append(f"{drop_ins} cannot be listed")
+    files += [
+        drop_ins / name for name in names if name.endswith(".json") and not name.startswith(".")
+    ]
+    return files, problems
 
 
 def read_marketplace_policy(directory: Path | None = None) -> MarketplacePolicy | None:
     """Read the managed marketplace allowlist; ``None`` when no managed file exists."""
     directory = managed_settings_dir() if directory is None else directory
-    files = _managed_files(directory)
-    if not files:
+    files, problems = _managed_files(directory)
+    if not files and not problems:
         return None
     allowlist: list[Any] | None = None
-    problems: list[str] = []
     for path in files:
-        if path.is_dir():
-            problems.append(f"{path} cannot be listed")
-            continue
         document, problem = _read_document(path)
         if problem is not None:
             problems.append(problem)
@@ -226,13 +235,15 @@ def marketplace_policy_warnings(
     if policy.allowlist is not None and not admits_directory(policy.allowlist, written):
         sources = ", ".join(_ascii(str(path)) for path in policy.files)
         shown = _ascii(str(marketplace_dir))
+        # json.dumps escapes every non-ASCII character, so the entry stays ASCII and
+        # copies into a managed file as is.
+        entry = json.dumps({"source": "directory", "path": str(marketplace_dir)})
         head = (
             f"Claude Code will not load {names}: its managed settings ({sources}) allow only "
             f"the plugin marketplaces listed in {STRICT_KEY}, and APM's local marketplace "
             f"{shown} is not one of them."
         )
         if user_scope:
-            entry = _ascii(json.dumps({"source": "directory", "path": str(marketplace_dir)}))
             advice = f" To load them, your organization must add {entry} to {STRICT_KEY}."
         else:
             advice = (
@@ -240,7 +251,7 @@ def marketplace_policy_warnings(
                 f"{PROJECT_MARKETPLACE_PATH} from the same folder in any other cloned "
                 f"repository, so allowing it would load every such repository's plugins. "
                 f"An administrator who trusts this checkout can allow its absolute path "
-                f'at their own risk ({{"source": "directory", "path": "{shown}"}}), never the '
+                f"at their own risk ({entry}), never the "
                 f"relative {PROJECT_MARKETPLACE_PATH}, which Claude Code does not match."
             )
         lines.append(f"{head}{advice} See {DOC_URL}")
