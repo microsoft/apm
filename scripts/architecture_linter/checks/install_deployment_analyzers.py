@@ -248,6 +248,10 @@ from scripts.architecture_linter.checks.install_server_name_rule import (
     GUARD_SERVER_NAME_RULE,
     check_server_name_rule,
 )
+from scripts.architecture_linter.checks.install_shell_bookkeeping_env import (
+    GUARD_SHELL_BOOKKEEPING_ENV,
+    check_shell_bookkeeping_env,
+)
 from scripts.architecture_linter.checks.install_single_file import (
     GUARD as _GUARD_SINGLE_FILE,
 )
@@ -297,6 +301,10 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_update_content_integrity,
     check_update_marketplace_provenance,
     check_update_registry_integrity,
+)
+from scripts.architecture_linter.checks.install_unfinished_gate_liveness import (
+    GUARD_UNFINISHED_GATE_LIVENESS,
+    check_unfinished_gate_liveness,
 )
 from scripts.architecture_linter.checks.install_uninstall_absence_proof import (
     GUARD_UNINSTALL_ABSENCE_PROOF,
@@ -350,6 +358,12 @@ RULES: tuple[Rule, ...] = (
         "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
         check_replay_allowlists,
     ),
+    _rule(
+        GUARD_SHELL_BOOKKEEPING_ENV,
+        "One owner lists the shell bookkeeping variables a replay ignores; the re-pass record "
+        "derives from it.",
+        check_shell_bookkeeping_env,
+    ),
     Rule(
         id=GUARD_VERDICT_CORE_OWNER,
         group="install_deployment",
@@ -394,6 +408,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
         "Every mutating install refuses an unwritable lockfile before it deploys.",
         check_install_lockfile_preflight,
+    ),
+    _rule(
+        GUARD_UNFINISHED_GATE_LIVENESS,
+        "A reader gate on a crash record asks record_owner_alive whether its own install still runs.",
+        check_unfinished_gate_liveness,
     ),
     _rule(
         GUARD_LOCKFILE_REQUIRED,

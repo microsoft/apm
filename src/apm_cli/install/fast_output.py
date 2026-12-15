@@ -105,6 +105,7 @@ def render(
     lock: Any,
     manifest: Any,
     *,
+    targets: Any = None,
     started: float,
     bodies: Mapping[str, PackageBody] | None = None,
     installed: int = 0,
@@ -131,14 +132,14 @@ def render(
             # The resolve phase's heartbeat for a package it materializes.
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
-    _announce_targets(project_root, manifest, logger)
+    _announce_targets(project_root, manifest, logger, targets)
     for dep in locked:
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
         body = (bodies or {}).get(key)
-        if body is None:
+        if body is None and dep.native_plugin is None:
             logger.tree_item("  |-- (files unchanged)")
-        else:
+        elif body is not None:
             body(logger)
     from apm_cli.install.helpers.gitignore import update_gitignore_for_apm_modules
 
@@ -150,6 +151,14 @@ def render(
     services = run_services(
         project_root, manifest, lock, logger, policy_fetch, frozen_disposition=frozen_disposition
     )
+    from apm_cli.install.native_replay import policy_warnings, route_notice
+
+    for dep in locked:
+        if dep.native_plugin is not None:
+            # The claude_plugins phase's notice, after services (install/pipeline.py).
+            logger.diagnostics.warn(route_notice(project_root, dep), package=dep.get_unique_key())
+    for line in policy_warnings(project_root, lock):
+        logger.diagnostics.warn(line)  # then its managed-policy check, read on every run
     result = render_post_install_summary(
         logger=logger,
         apm_count=installed,
@@ -191,13 +200,36 @@ def _frozen_preflight(project_root: Path, manifest: Any, logger: Any, *, wrote: 
     InstallService.enforce_frozen(request, allow_pending_mcp=True)  # a bare install
 
 
-def _announce_targets(project_root: Path, manifest: Any, logger: Any) -> None:
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import package_target_declaration
-
-    resolved = resolve_targets(
-        project_root, flag=None, yaml_targets=package_target_declaration(manifest).restriction()
+def install_targets(project_root: Path, manifest: Any) -> Any:
+    """The targets the full install resolves now (install/phases/targets.py): apm.yml,
+    else the saved ``apm config target``, else detection with the recorded fallback."""
+    from apm_cli.core.target_detection import (
+        resolve_effective_target_decision,
+        resolve_targets,
     )
+    from apm_cli.models.apm_package import package_target_declaration, package_target_selection
+
+    yaml_targets = package_target_declaration(manifest).restriction()
+    decision = resolve_effective_target_decision(
+        project_root,
+        explicit_target=None,
+        manifest_target=package_target_selection(manifest),
+        auto_detect=False,
+        create_config=False,  # deciding never writes APM_HOME/config.json
+    )
+    if yaml_targets is None and decision.value is not None:
+        return resolve_targets(
+            project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source
+        )
+    return resolve_targets(project_root, flag=None, yaml_targets=yaml_targets)
+
+
+def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
+    """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
+    from apm_cli.core.target_detection import format_provenance
+
+    if resolved is None:
+        resolved = install_targets(project_root, manifest)
     logger.announce_targets(format_provenance(resolved))
 
 

@@ -76,8 +76,13 @@ def read_lockfile_text(path: Path) -> str:
     :class:`LockfileNotRegularError`. A missing file raises
     ``FileNotFoundError``.
     """
+    return decode_lockfile_bytes(read_lockfile_bytes(path))
+
+
+def decode_lockfile_bytes(data: bytes) -> str:
+    """The text :func:`read_lockfile_text` returns for the lockfile bytes *data*."""
     # Universal newlines, like Path.read_text: a CRLF lockfile reads as LF.
-    with io.TextIOWrapper(io.BytesIO(read_lockfile_bytes(path)), encoding="utf-8") as text:
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as text:
         return text.read()
 
 
