@@ -344,7 +344,7 @@ def _install_registry_group(  # noqa: PLR0913
                         native_hashes=native_hashes,
                         registry_info=True,
                         runtime_vars=shared_runtime_vars,
-                        registry=getattr(group_dep_map.get(dep), "registry", None),
+                        declaration=group_dep_map.get(dep),
                     ):
                         continue
                     installed_servers: set[str] = set()
@@ -1411,7 +1411,7 @@ def _install_self_defined_deps(
                 stored_config=stored_mcp_configs.get(dep.name),
                 managed_target_servers=managed_target_servers,
                 native_hashes=native_hashes,
-                registry=False,
+                declaration=dep,
             ):
                 continue
             installed_servers: set[str] = set()

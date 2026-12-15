@@ -8,7 +8,6 @@ NET=loopback-registry; TGT parametrized over every MCP-capable shipped target.
 
 from __future__ import annotations
 
-import re
 import shlex
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,6 +16,7 @@ import pytest
 import yaml
 
 from tests.integration._harness_output_kit import HarnessScene, describe, warning_segments
+from tests.utils.user_scope_remedy import printed_user_scope_remedies
 
 pytestmark = [
     pytest.mark.integration,
@@ -38,8 +38,8 @@ def _skip_line(registry: str) -> str:
     return (
         f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
         "environment, and this project file cannot reference environment variables; nothing "
-        f"was written for it. To install it at user scope, run 'apm install -g --mcp {_SERVER} "
-        f"--target antigravity --registry {registry}'; or add it in Antigravity's own settings."
+        "was written for it. Add it in Antigravity's own settings, or, to install it at user "
+        f"scope, run: apm install -g --mcp {_SERVER} --target antigravity --registry {registry}"
     )
 
 
@@ -149,14 +149,13 @@ def test_the_printed_user_scope_remedy_installs_the_skipped_server(scene: Harnes
         scene.env.pop(marker, None)
     scene.env.update({"CI": "true", "GITHUB_TOKEN": _SENTINEL, "MCP_REGISTRY_ALLOW_HTTP": "1"})
     skipped = scene.install("antigravity", user=False)
-    output = " ".join(f"{skipped.stdout}\n{skipped.stderr}".split())
     assert skipped.returncode == 0, describe(skipped)
-    [printed] = re.findall(r"To install it at user scope, run '([^']+)'", output)
+    [printed] = printed_user_scope_remedies(skipped.stdout + skipped.stderr)
+    assert printed.manifest is None, printed
     assert not (scene.isolated.config_root / "apm.yml").exists()
 
-    remedy = scene.run(*shlex.split(printed)[1:])
+    remedy = scene.run(*shlex.split(printed.command)[1:])
 
-    assert printed.split()[0] == "apm", printed
     assert remedy.returncode == 0, describe(remedy)
     installed = [key for key in scene.servers("antigravity", user=True) if key.endswith("acme")]
     assert installed, describe(remedy)

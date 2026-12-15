@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -953,42 +954,90 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def user_scope_remedy(name: str, target: str, registry: object = None) -> str:
-    """The one user-scope remedy a skip notice prints; it installs the server as printed (#6673).
+@dataclass(frozen=True)
+class UserScopeRemedy:
+    """The user-scope step a skip notice prints; it installs the server as printed (#6673).
 
-    A registry server: ``--mcp`` declares it in the user manifest, so the command
-    runs without one, and a declared registry is named. A self-defined server
-    (``registry: false``) has no registry entry to look up: it is declared in the
-    user manifest first.
+    *command* is shell-literal. *declare_in* names the user manifest when the
+    declaration must be copied there first, because the command line cannot carry it.
+    """
+
+    command: str
+    declare_in: str | None = None
+
+    def text(self, variables: str = "") -> str:
+        """``to install it at user scope, ... run:`` and the command on its own line."""
+        steps = [f"set {variables} in the environment"] if variables else []
+        if self.declare_in:
+            steps.append(
+                f"copy the server's declaration under dependencies.mcp into {self.declare_in}"
+            )
+        lead = f"{', '.join(steps)}, then " if steps else ""
+        return f"to install it at user scope, {lead}run:\n    {self.command}"
+
+
+# The declaration fields ``apm install --mcp`` carries as flags; any other field
+# (package:, env:, args:, ...) survives only in a copied declaration.
+_MCP_FLAGS = {"registry": "--registry", "transport": "--transport", "version": "--mcp-version"}
+_TRANSPORTS = frozenset({"stdio", "http", "sse", "streamable-http"})
+
+
+def _shell_literal(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and shlex.quote(value) == value
+
+
+def user_scope_remedy(name: object, target: str, declaration: object = None) -> UserScopeRemedy:
+    """The one owner of the user-scope remedy both skip notices print (#6673).
+
+    A registry server whose name and declared flags are shell-literal installs with
+    ``apm install -g --mcp`` (which also declares it in the user manifest); its
+    ``registry:``, ``transport:`` and ``version:`` become flags. Any other server
+    (``registry: false``, a setting no flag carries, or a value that is not a plain
+    shell word) is declared in the user manifest first, then installed.
     """
     from .core.scope import InstallScope, get_manifest_path
-    from .registry.client import redact_mcp_registry_url
+    from .registry.client import is_valid_mcp_server_name, redact_mcp_registry_url
 
-    if registry is False:
-        manifest = get_manifest_path(InstallScope.USER).as_posix()
-        return (
-            f"declare it under dependencies.mcp in {_safe(manifest)}, then run "
-            f"'apm install -g --target {_safe(target)}'"
-        )
-    command = f"apm install -g --mcp {name} --target {_safe(target)}"
-    if isinstance(registry, str) and registry.strip():
-        command += f" --registry {redact_mcp_registry_url(registry.strip())}"
-    return f"run '{command}'"
+    fields = declaration.to_dict() if hasattr(declaration, "to_dict") else declaration
+    fields = dict(fields) if isinstance(fields, Mapping) else {}
+    fields.pop("targets", None)
+    target = _safe(target)
+    flags = [f"--mcp {name}", f"--target {target}"]
+    portable = (
+        fields.pop("name", name) == name
+        and is_valid_mcp_server_name(name)
+        and _shell_literal(name)
+        and _shell_literal(target)
+    )
+    for key, flag in _MCP_FLAGS.items():
+        value = fields.pop(key, None)
+        if value is None:
+            continue
+        portable = portable and _shell_literal(value)
+        if key == "registry":
+            portable = portable and redact_mcp_registry_url(str(value)) == value
+        if key == "transport":
+            portable = portable and value in _TRANSPORTS
+        flags.append(f"{flag} {value}")
+    if portable and not fields:
+        return UserScopeRemedy("apm install -g " + " ".join(flags))
+    manifest = _safe(get_manifest_path(InstallScope.USER).as_posix())
+    return UserScopeRemedy(f"apm install -g --target {target}", declare_in=manifest)
 
 
-def no_reference_notice(adapter: Any, name: object, field: str, registry: object = None) -> str:
+def no_reference_notice(adapter: Any, name: object, field: str, declaration: object = None) -> str:
     """The one line naming a server skipped because its value comes from the environment."""
     from .adapters.client._remote_shapes import harness_label
     from .utils.diagnostics import printable_ascii_text
 
     target = getattr(adapter, "target_name", "")
     server = printable_ascii_text(str(name))
-    remedy = user_scope_remedy(server, target, registry)
+    remedy = user_scope_remedy(name, target, declaration)
     return (
         f"Skipping MCP server '{server}' for {_safe(target)}: "
         f"its {field} value comes from the environment, and this project file cannot "
-        "reference environment variables; nothing was written for it. To install it at "
-        f"user scope, {remedy}; or add it in {harness_label(target)}'s own settings."
+        "reference environment variables; nothing was written for it. Add it in "
+        f"{harness_label(target)}'s own settings, or, {remedy.text()}"
     )
 
 
@@ -996,7 +1045,7 @@ _MASK_PLACEHOLDER = "<value>"
 
 
 def argument_variable_notice(
-    adapter: Any, name: object, names: str, registry: object = None
+    adapter: Any, name: object, names: str, declaration: object = None
 ) -> str:
     """The one line naming a server skipped because an argument variable has no reference."""
     from .adapters.client._remote_shapes import harness_label
@@ -1006,14 +1055,13 @@ def argument_variable_notice(
     target = _safe(getattr(adapter, "target_name", ""))
     config = portable_relpath(Path(adapter.get_config_path()), adapter.project_root)
     server = printable_ascii_text(str(name))
-    remedy = user_scope_remedy(server, target, registry)
+    remedy = user_scope_remedy(name, target, declaration)
     return (
         f"Skipping MCP server '{server}' for {target}: its argument "
         f"variable {names} is secret or read from the environment, and {harness_label(target)} "
         f"expands no reference in a project file's args; nothing was written for it, and any "
         f"entry APM wrote for it in {_safe(config)} is removed. Declare the server in apm.yml "
-        "with 'registry: false' and the argument as a literal, or, to install it at user "
-        f"scope, {remedy}."
+        f"with 'registry: false' and the argument as a literal, or, {remedy.text(names)}"
     )
 
 
@@ -1144,13 +1192,13 @@ def refuses_render(
     server_info: Any,
     warn: Callable[[str], Any] | None = None,
     runtime_vars: Mapping[str, Any] | None = None,
-    registry: object = None,
+    declaration: object = None,
 ) -> bool:
     """Warn once and return True when *adapter* must not write this server.
 
     A refusal that holds for every target is named once, without a target. With the
     run's collected *runtime_vars*, a required argument variable left unset counts.
-    *registry* is the declaration's ``registry:``, named in the printed remedy.
+    *declaration* is the server's dependency, which the printed remedy keeps.
     """
     refusal = _refusal(adapter, server_info, runtime_vars)
     if refusal is None:
@@ -1160,10 +1208,10 @@ def refuses_render(
     argument = _ARGUMENT_RE.fullmatch(reason)
     if not getattr(adapter, "_comparison_render_depth", 0) and argument:
         name = server_info.get("name", "")
-        _warn_once(argument_variable_notice(adapter, name, argument.group(1), registry), warn)
+        _warn_once(argument_variable_notice(adapter, name, argument.group(1), declaration), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0) and no_reference:
         name = server_info.get("name", "")
-        _warn_once(no_reference_notice(adapter, name, no_reference.group(1), registry), warn)
+        _warn_once(no_reference_notice(adapter, name, no_reference.group(1), declaration), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0):
         where = "" if every_target else f" for {_safe(getattr(adapter, 'target_name', ''))}"
         found = _INPUT_RE.search(reason)
