@@ -411,3 +411,50 @@ def test_a_transitive_source_canonicalizes_at_its_declaring_package(tmp_path: Pa
     with invocation_scope():
         note_resolved_sources(ctx)
         assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_a_source_the_lock_drops_survives_a_flushed_write_before_cleanup(
+    tmp_path: Path,
+) -> None:
+    """Prune's seam: the command commits the lock without the removed local dependency
+    (flush) and only then sweeps receipt orphans (dep_key ""); the source it started
+    with is still released, never deleted."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        flush_lockfile_writes,
+        lockfile_write_scope,
+    )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    declared.save(lock_path)
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.PRUNE):
+        assert LockFile.read(lock_path).get_package_dependencies()  # the run starts here
+        LockFile().write(lock_path)
+        flush_lockfile_writes()  # committed mid-command, as prune does
+        assert not LockFile.read(lock_path).get_package_dependencies()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result

@@ -39,20 +39,21 @@ def _lexical(anchor: Path, local_path: str) -> str:
 
 
 def _lock_views(path: Path) -> list:
-    """The lockfile this run started with, plus its staged view when it staged one.
+    """The lockfile this command started with, plus its current view once it changed.
 
     The run-start view reuses the pipeline's own first read (no filesystem call);
-    a lockfile the run never read is read once. A command stages its lockfile
-    writes until it completes, so the run-start view still names an uninstalled
-    dependency.
+    a lockfile the command never read is read once. It still names a dependency
+    the command removed, whether the removal is staged (uninstall) or already
+    flushed (prune). The current view is read only when the command staged or
+    wrote the lockfile.
     """
     from apm_cli.deps.lockfile import LockFile
-    from apm_cli.deps.lockfile_read_memo import run_start_read
+    from apm_cli.deps.lockfile_read_memo import run_start_read, written_this_command
     from apm_cli.deps.lockfile_regular import read_lockfile_text
     from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
 
     staged = has_staged_lockfile(path) is not None
-    views = [LockFile.read(path)] if staged else []
+    views = [LockFile.read(path)] if staged or written_this_command(path) else []
     run_start = run_start_read(path)
     if run_start is None and staged:
         try:
@@ -60,7 +61,7 @@ def _lock_views(path: Path) -> list:
             run_start = LockFile.from_yaml(text) if text else None
         except FileNotFoundError:
             run_start = None
-    elif run_start is None:
+    elif run_start is None and not views:
         run_start = LockFile.read(path)
     return [*views, run_start]
 
