@@ -3393,6 +3393,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The explicit --policy source becomes the parent and can loosen org policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-explicit-policy-source-owner",
+        rule_id="install-deployment-explicit-policy-source-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old="    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))",
+        new="    return selected_policy_source()",
+        intent="Discovery picks APM_POLICY_SOURCE at every scope, bypassing the per-scope "
+        "owner, so -g ignores the policy-source key (#3703).",
+    ),
+    MutationCase(
         guard_id="install-deployment-frozen-flag-reader",
         rule_id="install-deployment-frozen-flag-reader",
         path="src/apm_cli/install/phases/cleanup.py",

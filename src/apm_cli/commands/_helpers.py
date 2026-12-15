@@ -731,10 +731,23 @@ def explicit_policy_option(command):
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
+        note_ignored_policy_variable(user_scope=bool(kwargs.get("global_")))
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 
     return wrapper
+
+
+def note_ignored_policy_variable(*, user_scope: bool) -> None:
+    """Say once that APM_POLICY_SOURCE does not govern this ``-g`` command (#3703)."""
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.selected_source import ignored_variable_notice
+
+    notice = None if policy_disabled_by_env() else ignored_variable_notice(user_scope=user_scope)
+    if notice is not None:
+        from ..utils.console import _rich_info
+
+        _rich_info(notice, symbol="info")
 
 
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:

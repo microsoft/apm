@@ -30,6 +30,12 @@ _COMPOSE_CALL = re.compile(r"\bcompose_explicit_policy\(")
 _ACTIVE_READ = re.compile(r"\bactive_explicit_policy_source\(")
 _SCOPE_OPEN = re.compile(r"\bexplicit_policy_scope\(")
 _MERGE_CALL = re.compile(r"\binheritance\.merge_policies\(discovered\.policy, explicit\.policy\)")
+# The selected source per scope (#3703): only selected_source.py reads the
+# user-scope key, and discovery picks a scope's source through it alone.
+_SELECTED_OWNER = "src/apm_cli/policy/selected_source.py"
+_USER_KEY_READ = re.compile(r"\b(get_policy_source|user_policy_source)\(")
+_USER_KEY_READERS = (_SELECTED_OWNER, "src/apm_cli/config.py", "src/apm_cli/commands/config.py")
+_SCOPE_PICK = re.compile(r"\bscope_selected_source\(")
 
 
 def check_explicit_policy_source_owner(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -58,6 +64,26 @@ def check_explicit_policy_source_owner(provider: FactsProvider) -> tuple[Violati
                 "discover_policy_with_chain must compose the explicit source exactly once",
             )
         )
+    if _count_re(discovery, _SCOPE_PICK) != 1:
+        findings.append(
+            _report(
+                rule_id,
+                _POLICY_DISCOVERY,
+                "discovery must pick a scope's selected policy source through "
+                "selected_source.scope_selected_source exactly once (#3703)",
+            )
+        )
+    findings.extend(
+        _banned(
+            provider,
+            rule_id=rule_id,
+            paths=_tree_python_paths(provider, _SOURCE_TREE, excluded=_USER_KEY_READERS),
+            pattern=_USER_KEY_READ,
+            message="Read the user-scope policy-source key only in policy/selected_source.py",
+            configured=False,
+            respect_exempt=False,
+        )
+    )
     others = _tree_python_paths(provider, _SOURCE_TREE, excluded=(_OWNER,))
     findings.extend(
         _banned(

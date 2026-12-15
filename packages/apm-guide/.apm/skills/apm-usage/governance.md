@@ -15,12 +15,17 @@
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
-  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it and
+  says so once per `-g` command.
+- **User-scope source:** `apm config set policy-source <local file | https:// URL>`
+  is the policy `install -g`, `update -g` and `uninstall -g` enforce, with the same
+  fail-closed and cache rules; `apm policy status -g` shows it; `apm config unset
+  policy-source` removes it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Discovery starts from the project's git remote. `apm install -g` (user scope) has
+no git remote, so without the `policy-source` key user-scope installs, updates and
+uninstalls are not governed by org policy (including lifecycle
+`executables.deny_all`).
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer

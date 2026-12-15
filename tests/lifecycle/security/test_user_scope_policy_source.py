@@ -90,6 +90,7 @@ def test_a_user_source_that_denies_the_package_refuses_install_g(
 
     assert result.returncode == 1, _output(result)
     assert named in _output(result), _output(result)
+    assert "APM_POLICY_SOURCE" not in _output(result), _output(result)
     assert not _deployed(world)
     assert _apm_home_bytes(world) == before
 
@@ -102,7 +103,7 @@ def test_an_unreachable_user_source_fails_closed(lifecycle_world: World) -> None
     result = _install_g(world)
 
     assert result.returncode == 1, _output(result)
-    assert SOURCE_HOST in _output(result), _output(result)
+    assert f"config policy-source https://{SOURCE_HOST}" in _output(result), _output(result)
     assert not _deployed(world)
     assert _apm_home_bytes(world) == before
 
@@ -169,3 +170,15 @@ def test_the_key_is_stored_and_unset(lifecycle_world: World) -> None:
     unset = driver.run(world, ["config", "unset", "policy-source"])
     assert unset.returncode == 0, _output(unset)
     assert str(policy) not in _output(driver.run(world, ["config", "get", "policy-source"]))
+
+
+def test_no_policy_still_skips_the_user_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _set_source(world, _serve(world, "deny.yml", _document("deny-pkg")))
+
+    result = driver.run(
+        world, ["install", world.packages[DENIED_PACKAGE].spec, "--no-policy"], scope="user"
+    )
+
+    assert result.returncode == 0, _output(result)
+    assert _deployed(world)
