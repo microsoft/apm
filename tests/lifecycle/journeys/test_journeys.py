@@ -485,6 +485,8 @@ class JourneyRun:
     seen: set[str] = field(default_factory=set)
     _experimental: tuple[str, ...] | None = None
     _pending: dict[int, list[tuple]] = field(default_factory=dict)
+    # Root of the session's content twins (``journey_twins``); a push to a twin prints it.
+    twins_root: Path | None = None
 
     # setup ------------------------------------------------------------------
 
@@ -595,6 +597,7 @@ class JourneyRun:
             "<HOME>": world.home,
             "<TMP>": world.root.parent,
             "<RELEASE>": RELEASE_TAG,
+            **({"<TWINS>": self.twins_root} if self.twins_root else {}),
         }
 
     def _normalize(self, text: str) -> str:
@@ -621,9 +624,12 @@ class JourneyRun:
             result = driver.run(world, line, scope=scope)
         else:
             result = self._shell(line, world)
-        return _Command(
-            line, result, self._normalize(result.stdout), self._normalize(result.stderr)
-        )
+        return _Command(line, result, self._stream(result.stdout), self._stream(result.stderr))
+
+    def _stream(self, text: str) -> str:
+        """One command's normalized stream, unwrapped around masked paths (N4)."""
+        paths = [name for name, value in self._paths().items() if isinstance(value, Path)]
+        return norm.unwrap_at_paths(self._normalize(text), paths)
 
     def _text(self, n: int) -> str:
         return "\n".join(f"{c.stdout}\n{c.stderr}" for c in self.outputs.get(n, ()))
@@ -1754,6 +1760,11 @@ def journey_twins(lifecycle_template, tmp_path_factory) -> Mapping[str, Path]:
     return published
 
 
+def _twins_root(twins: Mapping[str, Path]) -> Path | None:
+    """The directory holding every published twin (masked as ``<TWINS>`` in transcripts)."""
+    return Path(os.path.commonpath([str(p) for p in twins.values()])) if twins else None
+
+
 def test_journey_files_agree_with_the_index() -> None:
     index = load_index()
     problems = [p for path in journey_files() for p in check_journey_file(path, index)]
@@ -1810,13 +1821,13 @@ def test_o8b_no_write_check_sees_an_empty_durable_root_created(lifecycle_world) 
 
 @pytest.mark.parametrize("path", _params())
 def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
-    del journey_twins
     index = load_index()
     assert check_journey_file(path, index) == []
     journey = load_journey(path)
     entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
     record = os.environ.get(RECORD_ENV)
     run = JourneyRun(lifecycle_world, journey, entry, Path(record) if record else None)
+    run.twins_root = _twins_root(journey_twins)
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
@@ -1829,11 +1840,11 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
 @pytest.mark.parametrize(("path", "harness"), _variant_params())
 def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, journey_twins) -> None:
     """The journey replayed for another registered harness (contract section 4, step 5)."""
-    del journey_twins
     index = load_index()
     journey = journey_variant(load_journey(path), harness)
     entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
     run = JourneyRun(lifecycle_world, journey, entry, None)
+    run.twins_root = _twins_root(journey_twins)
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):

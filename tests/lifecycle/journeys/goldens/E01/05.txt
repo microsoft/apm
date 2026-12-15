@@ -1,0 +1,16 @@
+# apm journey golden v1: E01 step 5
+$ apm install acme/evil-pkg
+[exit 1]
+--- stdout
+[*] Validating 1 package...
+[+] acme/evil-pkg
+[*] Updated apm.yml with 1 new package(s)
+[>] Installing 1 new package...
+[!] Policy: org:contoso/.github (cached, fetched <AGE> ago) -- enforcement=block
+[i] apm.yml restored to its previous state.
+[i] Run with --verbose for detailed diagnostics
+--- stderr
+[x] Policy violation: github.com/acme/evil-pkg -- not in allowed sources
+  Blocked by org policy at org:contoso/.github (dependency-allowlist). Nothing was changed. Choose a package the policy allows, or contact your policy admin to allow it. Run `apm policy status` to see the active policy.
+[x] Install blocked by org policy -- see violations above. Remove or replace the blocked dependencies in apm.yml (run 'apm policy status' to see the active policy), then re-run the install.
+[x] Install failed after <DUR>.

@@ -1,0 +1,13 @@
+# apm journey golden v1: J26 step 5
+$ git add -A
+[exit 0]
+--- stdout
+--- stderr
+$ git -c maintenance.auto=false -c gc.auto=0 commit -qm "dependabot: bump acme/bot-kit and acme/live-kit"
+[exit 0]
+--- stdout
+--- stderr
+$ git status --porcelain
+[exit 0]
+--- stdout
+--- stderr

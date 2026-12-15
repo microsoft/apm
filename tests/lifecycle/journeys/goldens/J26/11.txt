@@ -1,0 +1,13 @@
+# apm journey golden v1: J26 step 11
+$ git rm -rq --cached .agents .claude .github
+[exit 0]
+--- stdout
+--- stderr
+$ git -c maintenance.auto=false -c gc.auto=0 commit -qam "gitignore the deployed files"
+[exit 0]
+--- stdout
+--- stderr
+$ rm -rf .agents .claude .github apm_modules
+[exit 0]
+--- stdout
+--- stderr

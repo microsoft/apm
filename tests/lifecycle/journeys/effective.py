@@ -105,11 +105,11 @@ DERIVED: dict[str, Predicate] = {
     "O3": apm_step,
     "O4": apm_step,
     "O5": command_step,
+    "O1": golden_step,
 }
 # The next wave: the ids exist (baseline, under the ceiling); the runner does
 # not check them until the wave moves them to DERIVED.
 PENDING: dict[str, Predicate] = {
-    "O1": golden_step,
     "O6": mutating_step,
     "O9": mutating_step,
 }
