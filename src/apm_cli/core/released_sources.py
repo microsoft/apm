@@ -37,10 +37,7 @@ def record_writes() -> int:
 
 
 def _record_path(project_root: Path, user_scope: bool) -> Path:
-    """Where the record lives; raises ``CheckoutError`` for a checkout marker not followed."""
-    from apm_cli.core.deployment_ledger import materialization_evidence_paths
-    from apm_cli.core.scope import InstallScope
-
+    """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed."""
     if not user_scope:
         from apm_cli.core.git_checkout import find_git_checkout
         from apm_cli.utils.paths import portable_relpath, spelling_key
@@ -50,9 +47,29 @@ def _record_path(project_root: Path, user_scope: bool) -> Path:
             folder = spelling_key(portable_relpath(checkout.project, checkout.worktree))
             key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:24]
             return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"
+    return _state_record(project_root, user_scope)
+
+
+def _state_record(project_root: Path, user_scope: bool) -> Path:
+    """The record beside the installation's receipt state (outside Git, and under -g)."""
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     state, _identity = materialization_evidence_paths(project_root, scope)
     return state.parent / "released" / state.name
+
+
+def _readable_record(project_root: Path, user_scope: bool) -> Path:
+    """The record to read: the checkout's own, or -- until it is first written -- the one a
+    project kept beside the receipt state before 'git init' made it a checkout."""
+    record = _record_path(project_root, user_scope)
+    if user_scope or record.exists() or _roots_path(record).exists():
+        return record
+    earlier = _state_record(project_root, user_scope)
+    if earlier != record and (earlier.exists() or _roots_path(earlier).exists()):
+        return earlier
+    return record
 
 
 def _read_paths(path: Path, key: str, project_root: Path) -> frozenset[str] | None:
@@ -85,7 +102,7 @@ def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | N
     from apm_cli.core.git_checkout import CheckoutError
 
     try:
-        record = _record_path(project_root, user_scope)
+        record = _readable_record(project_root, user_scope)
     except CheckoutError:  # a checkout marker not followed
         return None
     return _read_paths(record, "released", project_root)
@@ -97,7 +114,7 @@ def recorded_roots(project_root: Path, *, user_scope: bool) -> frozenset[str] | 
     from apm_cli.core.git_checkout import CheckoutError
 
     try:
-        record = _record_path(project_root, user_scope)
+        record = _readable_record(project_root, user_scope)
     except CheckoutError:
         return None
     return _read_paths(_roots_path(record), "roots", project_root)
@@ -108,7 +125,7 @@ def roots_listed(project_root: Path, *, user_scope: bool) -> bool:
     from apm_cli.core.git_checkout import CheckoutError
 
     try:
-        return _roots_path(_record_path(project_root, user_scope)).is_file()
+        return _roots_path(_readable_record(project_root, user_scope)).is_file()
     except CheckoutError:
         return False
 
@@ -135,10 +152,13 @@ def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> boo
     except CheckoutError:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    earlier = _read_paths(_roots_path(target), "roots", project_root)
+    # Carry the roots of the record read so far (a pre-'git init' one included).
+    earlier = _read_paths(
+        _roots_path(_readable_record(project_root, user_scope)), "roots", project_root
+    )
     if earlier is not None:  # an unreadable list stays as it is: a rebuild then fails closed
         current = deployment_roots(project_root, user_scope=user_scope, skip_unavailable=True)
-        current = current or []
+        current = [root for root in current or [] if root.exists()]  # only roots that hold files
         roots = earlier | {Path(root).as_posix() for root in current}
         _write_list(_roots_path(target), "roots", roots, project_root)
     _write_list(target, "released", paths, project_root)
@@ -206,7 +226,7 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
     from apm_cli.core.invocation_memo import invocation_memo
 
     try:
-        path = _record_path(project_root, user_scope)
+        path = _readable_record(project_root, user_scope)
     except CheckoutError:
         path = Path(project_root) / ".git"
     memo = invocation_memo("released_sources")

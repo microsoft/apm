@@ -76,8 +76,12 @@ def rebuild_released_record(
     if roots is None:  # a root it cannot name: the record stays unreadable
         return False
     # The roots it was written under too: a source released under an earlier root (another
-    # CLAUDE_CONFIG_DIR) stays recorded.
-    roots = sorted({*roots, *(Path(root) for root in earlier)})
+    # CLAUDE_CONFIG_DIR) stays recorded. One of them missing now (an unmounted volume)
+    # may return with its releases: write nothing, the record stays unreadable.
+    listed_roots = {Path(root) for root in earlier}
+    if any(not root.exists() for root in listed_roots):
+        return False
+    roots = sorted({*roots, *listed_roots})
     held: list[Path] = []
     failed: list[OSError] = []
     for root in roots:

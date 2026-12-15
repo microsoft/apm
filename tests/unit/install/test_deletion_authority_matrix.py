@@ -615,3 +615,80 @@ def test_a_corrupted_roots_list_fails_closed(tmp_path: Path) -> None:
     assert load_released(root, user_scope=False) is None
     assert authorized is False
     assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+@pytest.mark.parametrize("released", [True, False], ids=["released", "control"])
+def test_git_init_after_a_release_keeps_the_tombstone(tmp_path: Path, released: bool) -> None:
+    """A project releases a source while it is not a Git checkout (the record sits beside
+    the receipt state), then 'git init' makes it one: the next command still reads that
+    record, so a render never proves the former source; a later release carries it into
+    the checkout's own record. Control: with nothing released, the render still proves the
+    same bytes, so the earlier record invents no tombstone (#6571)."""
+    from apm_cli.core.released_sources import load_released, record_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    source = _checkout_with_source(tmp_path / "unused", root, render_root, rel)
+    other = root / ".claude" / "skills" / "other"
+    if released:
+        record_released(root, [source], user_scope=False)
+    (root / ".git").mkdir()  # 'git init'
+
+    with invocation_scope():
+        authorized = _render_evidence(root, render_root).authorizes(rel, source)
+
+    assert authorized is (not released)
+    assert (source / "SKILL.md").read_bytes() == _INNER
+    if released:
+        other.mkdir(parents=True)
+        record_released(root, [other], user_scope=False)  # written into the checkout
+        kept = load_released(root, user_scope=False)
+        assert kept == {source.resolve().as_posix(), other.resolve().as_posix()}, kept
+
+
+@pytest.mark.parametrize("listed_root", ["missing", "present"], ids=["missing", "control"])
+def test_a_listed_root_missing_at_rebuild_writes_nothing(tmp_path: Path, listed_root: str):
+    """A root the record was written under is missing when an unreadable record is rebuilt
+    (an unmounted volume): its releases may return with it, so nothing is written, the
+    record bytes stay as they were and, once the root is back, no render proves the former
+    source and cleanup deletes nothing. Control: with the root present the rebuild runs and
+    keeps the source recorded (#6571)."""
+    from apm_cli.core.released_sources import _record_path, is_released, load_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    source = _checkout_with_source(root, root, render_root, rel)
+    from apm_cli.core.released_sources import record_released
+
+    record_released(root, [source], user_scope=False)
+    record = _record_path(root, False)
+    record.write_bytes(b"{not json")
+    claude, away = root / ".claude", tmp_path / "unmounted"
+    if listed_root == "missing":
+        claude.rename(away)
+
+    with invocation_scope():
+        rebuilt = rebuild_released_record_from_receipts(root, user_scope=False)
+    if listed_root == "missing":
+        away.rename(claude)  # the volume returns
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            [f"{rel}/SKILL.md"],
+            root,
+            dep_key="acme/bundle",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=_render_evidence(root, render_root),
+            recorded_hashes={f"{rel}/SKILL.md": compute_file_hash(source / "SKILL.md")},
+        )
+
+    assert rebuilt is (listed_root == "present")
+    if listed_root == "missing":
+        assert record.read_bytes() == b"{not json"
+        assert load_released(root, user_scope=False) is None
+    else:
+        assert is_released(load_released(root, user_scope=False), source / "SKILL.md")
+    assert result.deleted_targets == [], result
+    assert (source / "SKILL.md").read_bytes() == _INNER
