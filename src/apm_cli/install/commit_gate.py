@@ -417,12 +417,19 @@ def _refuse_denied_scripts_before_fetch(ctx: InstallContext) -> None:
 
 
 def refuse_denied_install_entry(
-    scope: Any, *, no_policy: bool, dry_run: bool, logger: Any, cli_target: Any = None
+    scope: Any,
+    *,
+    no_policy: bool,
+    dry_run: bool,
+    logger: Any,
+    cli_target: Any = None,
+    packages: bool = False,
 ) -> None:
     """Refuse a scope manifest ``scripts:`` block before any install entry writes (#4826).
 
     A ``--target`` (*cli_target*) naming only disabled experimental targets
-    refuses first, before policy discovery, unless *dry_run* (#6328).
+    refuses first, before policy discovery, unless *dry_run* (#6328); with no
+    manifest it refuses when the install names *packages* (#6447).
 
     Every ``apm install`` entry -- a local bundle, ``--mcp`` and the
     dependency pipeline -- passes here first. ``unmanaged_files.action:
@@ -434,7 +441,9 @@ def refuse_denied_install_entry(
     from apm_cli.install.errors import reject_disabled_targets_before_entry
 
     if cli_target and not dry_run:
-        reject_disabled_targets_before_entry(get_manifest_path(scope), cli_target, logger)
+        reject_disabled_targets_before_entry(
+            get_manifest_path(scope), cli_target, logger, packages=packages
+        )
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )

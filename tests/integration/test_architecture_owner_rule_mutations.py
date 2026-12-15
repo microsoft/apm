@@ -3808,6 +3808,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An install policy phase reports the check name as the dependency (#3835).",
     ),
     MutationCase(
+        guard_id="install-deployment-pre-install-deferral",
+        rule_id="install-deployment-pre-install-deferral",
+        path="src/apm_cli/install/service.py",
+        old="        with marketplace_scope, runner.hold_pre_install(request):\n",
+        new="        with marketplace_scope:\n",
+        intent="apm install fires pre-install before the root declaration checks again (#6448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-primitive-classification",
         rule_id="install-deployment-primitive-classification",
         path="src/apm_cli/install/primitive_classification.py",
