@@ -30,7 +30,7 @@ class SkillClaim:
     depth: int
     node_id: str
     names: frozenset[str]
-    # Manifest declaration index (#6300); a transitive package ties by node id (lock order).
+    # Tie rank (#6300): the manifest index, then the lockfile's (depth, repo_url) order.
     order: int = 1 << 30
 
 
@@ -74,16 +74,48 @@ UNRANKED_DEPTH = 1 << 30
 SHALLOWEST_WINS = "shallowest-declaration-wins"
 
 
-def declaration_order(manifest_dependencies) -> dict[str, int]:
-    """Each directly declared dependency key's manifest index (#6300; dev after prod)."""
+def declaration_order(manifest_dependencies, lockfile=None, resolved=()) -> dict[str, int]:
+    """Each package's rank in an equal-depth tie (#6300), for install, replay and uninstall.
+
+    A directly declared dependency ranks by its manifest index (dev after prod); a
+    marketplace declaration ranks under the coordinate it resolved to (the resolved
+    graph's label, else the lock's recorded association). Every other package ranks
+    after them in the lockfile's canonical ``(depth, repo_url)`` order. *resolved*
+    holds ``(key, depth, repo_url, label)`` for the packages a resolved graph holds.
+    """
+    deps = list(manifest_dependencies or ())
+    labels: dict[tuple[str, str], str | None] = {}
+    if lockfile is not None:
+        for label, row in lockfile.marketplace_index().items():
+            labels[label] = None if row is None else row.get_unique_key()
+    entries = [(depth, repo_url or "", key) for key, depth, repo_url, _label in resolved]
+    for key, _depth, _repo_url, label in resolved:
+        if label is not None:
+            labels[label] = key
     order: dict[str, int] = {}
-    for index, dep_ref in enumerate(manifest_dependencies or ()):
-        order.setdefault(dep_ref.get_unique_key(), index)
+    for index, dep_ref in enumerate(deps):
+        key = dep_ref.get_unique_key()
+        if getattr(dep_ref, "is_marketplace", False):
+            pair = (dep_ref.marketplace_name, dep_ref.marketplace_plugin_name)
+            key = labels.get(pair) or key
+        order.setdefault(key, index)
+    if lockfile is not None:
+        entries += [
+            (row.depth, row.repo_url or "", key)
+            for key, row in lockfile.dependencies.items()
+            if key != "."
+        ]
+    for offset, (_depth, _repo_url, key) in enumerate(sorted(entries)):
+        order.setdefault(key, len(deps) + offset)
     return order
 
 
-def project_declaration_order(project_root) -> dict[str, int]:
-    """:func:`declaration_order` of the ``apm.yml`` at *project_root*; empty when unreadable."""
+def project_declaration_order(project_root, lockfile=None) -> dict[str, int]:
+    """:func:`declaration_order` of the ``apm.yml`` at *project_root*; empty when unreadable.
+
+    *lockfile* is the lock the caller decides on (a re-anchored or post-uninstall lock);
+    without one, the lock beside the manifest.
+    """
     if project_root is None:
         return {}
     try:
@@ -93,7 +125,14 @@ def project_declaration_order(project_root) -> dict[str, int]:
         package = APMPackage.from_apm_yml(manifest_file(Path(project_root)))
     except Exception:
         return {}
-    return declaration_order(package.get_all_apm_dependencies())
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    if lockfile is None:
+        try:
+            lockfile = LockFile.read(get_lockfile_path(Path(project_root)))
+        except Exception:
+            lockfile = None
+    return declaration_order(package.get_all_apm_dependencies(), lockfile)
 
 
 def node_id(dependency_ref) -> str:
@@ -202,6 +241,21 @@ def _graph_ranks(dependency_graph) -> dict[str, tuple[int, str]]:
     for node in ordered:
         ranks.setdefault(node.dependency_ref.get_unique_key(), (node.depth, node.get_id()))
     return ranks
+
+
+def _graph_entries(dependency_graph) -> list[tuple[str, int, str, tuple[str, str] | None]]:
+    """``(key, depth, repo_url, marketplace label)`` of every package the resolved graph holds."""
+    tree = getattr(dependency_graph, "dependency_tree", None)
+    entries = []
+    for node in getattr(tree, "nodes", {}).values() if tree is not None else ():
+        ref = node.dependency_ref
+        if node.depth < 1:
+            continue
+        market = getattr(ref, "marketplace_name", None)
+        plugin = getattr(ref, "marketplace_plugin_name", None)
+        label = (market, plugin) if market and plugin else None
+        entries.append((ref.get_unique_key(), node.depth, ref.repo_url, label))
+    return entries
 
 
 def _retained_claims(lockfile, integrated: set[str], ranks, declared=None) -> list[SkillClaim]:
@@ -322,10 +376,13 @@ def install_skill_winners(
     its deployment plan writes: its effective skill targets and target pairing
     (*skill_pairings*, by dependency key), as deployment narrows them.
     """
-    ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
+    graph = getattr(ctx, "dependency_graph", None)
+    ranks = _graph_ranks(graph)
     lockfile = getattr(ctx, "existing_lockfile", None)
     package = getattr(ctx, "apm_package", None)
-    declared = declaration_order(package.get_all_apm_dependencies() if package else ())
+    declared = declaration_order(
+        package.get_all_apm_dependencies() if package else (), lockfile, _graph_entries(graph)
+    )
     skill_pairings = skill_pairings or {}
     skill_subsets = skill_subsets or {}
     skill_integrator = ctx.integrators["skill"]
@@ -365,15 +422,19 @@ def install_skill_winners(
     return winners
 
 
-def _prior_owners(lockfile, name: str, candidates: tuple[str, ...]) -> list[str]:
-    """The *candidates* whose prior lock row deploys a ``.../skills/<name>`` folder."""
-    owners = []
-    for key in candidates:
-        row = lockfile.get_dependency(key) if lockfile is not None else None
-        values = (value.rstrip("/") for value in (getattr(row, "deployed_files", None) or ()))
-        if any(value.rpartition("/")[2] == name and "/skills/" in f"/{value}" for value in values):
-            owners.append(key)
-    return owners
+def _deploys_skill(value: str, name: str) -> bool:
+    """Whether a lock path is the ``<name>`` folder directly beneath a ``skills`` root."""
+    parts = value.rstrip("/").split("/")
+    return any(parts[i] == "skills" and parts[i + 1] == name for i in range(len(parts) - 1))
+
+
+def _prior_owners(lockfile, name: str) -> list[str]:
+    """Every package whose prior lock row deploys the skill *name*, wherever it ranks now."""
+    return [
+        key
+        for key, row in (getattr(lockfile, "dependencies", None) or {}).items()
+        if key != "." and any(_deploys_skill(value, name) for value in row.deployed_files or ())
+    ]
 
 
 def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry_run=False):
@@ -384,9 +445,9 @@ def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry
     """
     if diagnostics is None or lockfile is None:
         return
-    for name, tied in sorted(winners.tied.items()):
+    for name in sorted(winners.tied):
         winner = winners.winners.get(name)
-        prior = [key for key in _prior_owners(lockfile, name, tied) if key != winner]
+        prior = [key for key in _prior_owners(lockfile, name) if key != winner]
         if winner is None or len(prior) != 1:
             continue
         verb = "would deploy" if dry_run else "now deploys"

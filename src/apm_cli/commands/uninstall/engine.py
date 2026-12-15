@@ -1615,7 +1615,7 @@ def _sync_integrations_after_uninstall(
         [(ref, info, planned.get(ref.get_unique_key(), [])) for ref, info in validated_survivors],
         lockfile,
         _resolved_targets,
-        project_declaration_order(manifest_root(project_root, user_scope=user_scope)),
+        project_declaration_order(manifest_root(project_root, user_scope=user_scope), lockfile),
     )
     with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:
