@@ -418,8 +418,9 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 ### Generated-file marking
 
 In a git repository, both modes compare the APM block in the repository-root
-`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
-stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A stale or
+damaged block, or a missing one in a repository opted in with
+`# apm: generated-marking on`, is reported as one `generated-marking` warning: a `[!]`
 line in text mode, a `"warned": true` check in `--ci` JSON and a
 `warning`-level result in SARIF. It never changes the exit code. Run
 `apm install` to refresh the block; a repository whose `.gitattributes` holds
