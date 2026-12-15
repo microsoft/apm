@@ -1410,6 +1410,18 @@ def resolve_marketplace_plugin(
                 tag_name,
             )
         else:
+            from .version_resolver import is_short_bare_number, require_literal_ref
+
+            if is_short_bare_number(version_spec):
+                literal = _package_version_remote(
+                    plugin, source, dep_ref, canonical, manifest.plugin_root
+                )
+                require_literal_ref(
+                    plugin_name,
+                    literal.repo_url,
+                    version_spec,
+                    **_package_remote_access(literal, auth_resolver),
+                )
             logger.debug(
                 "Using raw git ref '%s' for %s@%s",
                 version_spec,

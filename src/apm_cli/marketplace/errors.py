@@ -317,6 +317,26 @@ class NoMatchingVersionError(BuildError):
         )
 
 
+class LiteralVersionNotFoundError(NoMatchingVersionError):
+    """A bare-number marketplace ``version:`` names no tag or branch (#6702).
+
+    The number is a literal git ref, not a range; the message says so and
+    names the range forms that select a version instead.
+    """
+
+    def __init__(self, package: str, version: str, remote: str):
+        self.version_range = version
+        upper = int(version) + 1
+        BuildError.__init__(
+            self,
+            f"Version '{version}' for package '{package}' is read as a literal git ref "
+            f"(a tag or branch), and remote '{remote}' has no tag or branch named "
+            f"'{version}'. To select a version, use the range ^{version} "
+            f"(>={version}.0.0 <{upper}.0.0) or ={version}.0.0.",
+            package=package,
+        )
+
+
 class RefNotFoundError(BuildError):
     """An explicit ref (tag/branch/SHA) was not found on the remote."""
 

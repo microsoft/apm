@@ -18,7 +18,7 @@ import logging
 import re
 
 from ._shared import iter_semver_tags
-from .errors import NoMatchingVersionError
+from .errors import LiteralVersionNotFoundError, NoMatchingVersionError
 from .ref_resolver import RefResolver, RemoteRef
 from .semver import (
     RANGE_FORMS_HINT,
@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 _SEMVER_RANGE_CHARS = re.compile(r"[~^<>=!]")
 _BARE_SEMVER = re.compile(r"^\d+\.\d+\.\d+")
 _BARE_PARTIAL = re.compile(r"^\d+\.\d+$")
+# Too short for a commit (APM reads 7 to 40 hex digits as one): only a tag or branch.
+_SHORT_BARE_NUMBER = re.compile(r"^\d{1,6}$")
 
 DEFAULT_TAG_PATTERN = "{name}--v{version}"
 
@@ -120,6 +122,26 @@ def list_package_refs(
         return resolver.list_remote_refs(owner_repo, remote_url=remote_url)
     finally:
         resolver.close()
+
+
+def is_short_bare_number(spec: str) -> bool:
+    """A bare number too short to be a commit: it can only name a tag or branch."""
+    return bool(_SHORT_BARE_NUMBER.match(spec))
+
+
+def require_literal_ref(owner_or_plugin: str, owner_repo: str, version: str, **access) -> None:
+    """Refuse a short bare-number ``version:`` that names no tag or branch (#6702).
+
+    ``2`` stays a literal git ref; when the package remote has no ref of that
+    name the install says so and names the range forms, instead of failing
+    later on a fetch. One ``git ls-remote``, only for such a value.
+    """
+    if not is_short_bare_number(version):
+        return
+    names = {ref.name for ref in list_package_refs(owner_repo, **access)}
+    if f"refs/tags/{version}" in names or f"refs/heads/{version}" in names:
+        return
+    raise LiteralVersionNotFoundError(owner_or_plugin, version, owner_repo)
 
 
 def resolve_version_constraint(

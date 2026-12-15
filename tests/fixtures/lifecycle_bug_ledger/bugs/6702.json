@@ -25,6 +25,7 @@
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_pinned_constraint_judges_every_alternative",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_partial_bound_never_admits_a_prerelease_it_does_not_name",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_stays_a_literal_ref_on_every_path",
-    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path"
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_matching_no_ref_names_the_literal_and_the_range_forms"
   ]
 }
