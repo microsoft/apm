@@ -1972,7 +1972,8 @@ def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, mon
     assert result.exit_code == 1, result.output
     doc = json.loads(result.stdout)
     assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
-    assert "still running" in doc["errors"][0]["message"]
+    assert doc["errors"][0]["message"] == "apm update failed (LifecycleBusyError)"
+    assert "still running" in result.stderr
     assert "waiting up to" in result.stderr
 
 

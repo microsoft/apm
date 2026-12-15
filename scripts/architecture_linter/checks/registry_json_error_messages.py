@@ -8,7 +8,8 @@ guard pins the owner and closes the world of envelope builders (``error_entry``,
 ``refusal_report``, ``report``, ``build_*_report``) and of a stored ``.refusal``:
 inside an ``except ... as name`` handler, none may receive ``name`` interpolated
 in an f-string, ``str(name)``/``repr(name)``, or a text attribute of ``name``
-(``format_message()``, ``args``, ``message``).
+(``format_message()``, ``args``, ``message``), directly or through a local
+assigned from one (``msg = str(name)``).
 """
 
 from __future__ import annotations
@@ -75,11 +76,36 @@ def _echoes_exception(argument: ast.AST, name: str, index) -> bool:
     return False
 
 
+def _laundered(handler: ast.ExceptHandler, index) -> set[str]:
+    """Locals in *handler* holding exception text (``msg = str(exc)``), transitively."""
+    tainted: set[str] = set()
+    assigns = [
+        node
+        for stmt in handler.body
+        for node in index.walk(stmt)
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for node in assigns:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {t.id for t in targets if isinstance(t, ast.Name)} - tainted
+            if names and (
+                _echoes_exception(node.value, handler.name, index)
+                or any(_mentions(node.value, name, index) for name in tainted)
+            ):
+                tainted |= names
+                changed = True
+    return tainted
+
+
 def _handler_findings(index, path: str, rule_id: str) -> list[Violation]:
     findings: list[Violation] = []
     for handler in index.nodes:
         if not isinstance(handler, ast.ExceptHandler) or not handler.name:
             continue
+        laundered = _laundered(handler, index)
         for stmt in handler.body:
             for node in index.walk(stmt):
                 if isinstance(node, ast.Call) and _is_builder(node):
@@ -91,7 +117,11 @@ def _handler_findings(index, path: str, rule_id: str) -> list[Violation]:
                     arguments = [node.value]
                 else:
                     continue
-                if any(_echoes_exception(argument, handler.name, index) for argument in arguments):
+                if any(
+                    _echoes_exception(argument, handler.name, index)
+                    or any(_mentions(argument, name, index) for name in laundered)
+                    for argument in arguments
+                ):
                     findings.append(
                         violation(
                             rule_id,

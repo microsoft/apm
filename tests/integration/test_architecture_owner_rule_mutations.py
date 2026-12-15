@@ -6325,6 +6325,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="observer.refusal = (UPDATE_FAILED, exc.format_message())",
         intent="An apm update --format json refusal repeats a Click message that may quote lockfile values.",
     ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="        message = source_free_message(_FAILED, exc)\n",
+        new="        message = str(exc)\n",
+        intent="An apm update --format json failure launders exception text through a local.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS

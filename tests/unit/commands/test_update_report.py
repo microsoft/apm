@@ -205,3 +205,43 @@ def test_a_local_path_with_spaces_is_replaced_whole_in_package_and_lock_key(path
     assert change["lock_key"] == "local:[local-path]"
     assert doc["data"]["selected"] == ["[local-path]"]
     assert "Smith" not in str(doc) and "Client-One" not in str(doc)
+
+
+def test_a_bare_key_local_dependency_from_a_real_lockfile_shows_no_path_segment(tmp_path) -> None:
+    """#2070: a locked local dependency is keyed by its bare path (no ``local:``); its
+    package and lock_key are [local-path] and no path segment reaches the report."""
+    import json
+
+    from apm_cli.commands._update_report import lock_rows
+    from apm_cli.deps.lockfile import LockFile
+
+    target = tmp_path / "Zq Alice Smith" / "Client Qx" / "zqtool"
+    target.mkdir(parents=True)
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text(
+        "lockfile_version: '1'\ndependencies:\n"
+        f"- repo_url: _local/pkg\n  source: local\n  local_path: {json.dumps(str(target))}\n",
+        encoding="utf-8",
+    )
+    lockfile = LockFile.read(lock)
+    (dep,) = lockfile.dependencies.values()
+    key = dep.get_unique_key()
+    assert not key.startswith("local:"), key
+    entry = PlanEntry(key, "update", key, None, None, "h1", None, None, "h2")
+    observer = UpdateObserver(
+        state=_State(UpdatePlan(entries=(entry,))), lock_before=lock_rows(lockfile)
+    )
+    doc, _ = build_update_report(
+        observer,
+        scope="project",
+        selected=(),
+        dry_run=False,
+        assume_yes=True,
+        exit_code=0,
+        lock_after=lock_rows(lockfile),
+    )
+    change = doc["data"]["plan"]["changes"][0]
+    assert change["package"] == change["lock_key"] == "[local-path]", change
+    text = json.dumps(doc)
+    for segment in ("Alice", "Smith", "Qx", "zqtool"):
+        assert segment not in text, text
