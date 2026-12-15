@@ -983,6 +983,49 @@ def representable_hooks(
     return result, dropped
 
 
+def copilot_events(
+    hooks: dict, event_map: dict[str, str], skipped: list[tuple[str, str, int]]
+) -> dict:
+    """Rename events for Copilot and flatten their groups; *skipped* collects the rest."""
+    renamed: dict = {}
+    for raw_event_name, entries in hooks.items():
+        event_name = event_map.get(raw_event_name, raw_event_name)
+        if isinstance(entries, list) and entries:
+            entries = to_copilot_hook_entries(entries, raw_event_name, skipped)
+            if not entries:
+                continue
+        if event_name in renamed and isinstance(renamed[event_name], list):
+            if isinstance(entries, list):
+                renamed[event_name].extend(entries)
+                continue
+        renamed[event_name] = entries
+    return renamed
+
+
+def announce_copilot_skips(
+    package_info: Any,
+    package: str,
+    hook_file: str,
+    skipped: list[tuple[str, str, int]],
+    *,
+    written: bool | None,
+    retiring: bool = False,
+) -> None:
+    """Warn about skipped Copilot groups when the skipped set can have changed (#6261).
+
+    A (re)written or retired Copilot file announces it (#6061). So does a package
+    whose content differs from its apm.lock.yaml row: the skipped set follows the
+    package source, so an unchanged package settles. *written* is ``None`` when
+    every group was skipped and no file is written; the root project (no lock
+    row to compare) then announces every time rather than skip silently.
+    """
+    if not skipped:
+        return
+    matches = getattr(package_info, "matches_lock_row", None)
+    if written or retiring or matches is False or (written is None and matches is None):
+        warn_skipped_copilot_groups(package, hook_file, skipped)
+
+
 def warn_skipped_copilot_groups(
     package: str, hook_file: str, skipped: list[tuple[str, str, int]]
 ) -> None:
