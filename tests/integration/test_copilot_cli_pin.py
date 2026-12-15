@@ -8,6 +8,7 @@ cache, a missing platform package, or no version).
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -65,6 +66,23 @@ def _stub(bin_dir: Path, name: str, body: str) -> None:
     path = bin_dir / name
     path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+def _cmd_stub(bin_dir: Path, name: str, body: str) -> None:
+    """A Windows-executable twin of a stub (``name.cmd``); pwsh on Windows runs it."""
+    (bin_dir / f"{name}.cmd").write_text(f"@echo off\r\n{body}\r\n", encoding="ascii")
+
+
+def _pwsh_run(bin_dir: Path, args: list[str], env: dict[str, str]):
+    """Run pwsh with PATH isolated to the stubs (plus System32 on Windows for cmd.exe)."""
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    if os.name == "nt":
+        system = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+        env = {**env, "PATH": f"{bin_dir}{os.pathsep}{system}"}
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-File", *args], capture_output=True, text=True, env=env, check=False
+    )
 
 
 def _setup(tmp_path: Path, args: list[str]) -> tuple[subprocess.CompletedProcess[str], Path]:
@@ -150,23 +168,11 @@ def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
     bin_dir.mkdir()
     record = tmp_path / "npm-install.txt"
     _stub(bin_dir, "npm", f'echo "$@" >> "{record}"')
+    _cmd_stub(bin_dir, "npm", f'echo %* >> "{record}"')
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
 
-    result = subprocess.run(
-        [
-            "pwsh",
-            "-NoProfile",
-            "-File",
-            str(ROOT / "scripts/runtime/setup-copilot.ps1"),
-            "-Version",
-            version,
-            "-Vanilla",
-        ],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
+    script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
+    result = _pwsh_run(bin_dir, [script, "-Version", version, "-Vanilla"], env)
 
     assert result.returncode == 1
     assert "Invalid Copilot CLI version" in result.stdout + result.stderr
@@ -182,6 +188,11 @@ def _old_cli_setup(
     _stub(bin_dir, "node", 'echo "v22.0.0"')
     _stub(bin_dir, "npm", f'if [ "$1" = "--version" ]; then echo 10.0.0; else exit {npm_exit}; fi')
     _stub(bin_dir, "copilot", 'echo "GitHub Copilot CLI 1.0.100."')
+    _cmd_stub(bin_dir, "node", "echo v22.0.0")
+    _cmd_stub(
+        bin_dir, "npm", f'if "%1"=="--version" (echo 10.0.0& exit /b 0)\r\nexit /b {npm_exit}'
+    )
+    _cmd_stub(bin_dir, "copilot", "echo GitHub Copilot CLI 1.0.100.")
     env = {
         **os.environ,
         "HOME": str(tmp_path),
@@ -190,10 +201,9 @@ def _old_cli_setup(
     }
     if interpreter == "bash":
         argv = ["bash", str(SETUP), version, "--vanilla"]
-    else:
-        script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
-        argv = ["pwsh", "-NoProfile", "-File", script, "-Version", version, "-Vanilla"]
-    return subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+        return subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+    script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
+    return _pwsh_run(bin_dir, [script, "-Version", version, "-Vanilla"], env)
 
 
 @pytest.mark.parametrize("version", ["1.0.122", "1.0.10"])
@@ -219,3 +229,32 @@ def test_windows_setup_never_credits_an_older_cli(tmp_path: Path, npm_exit: int)
     assert result.returncode == 1, output
     assert "1.0.122" in output, output
     assert "installed successfully" not in output, output
+
+
+@pytest.mark.parametrize(
+    ("reported", "ok"),
+    [("startup warning\nGitHub Copilot CLI 1.0.122.", True), ("startup warning\n1.0.121", False)],
+    ids=["warning-then-version", "warning-then-wrong-version"],
+)
+def test_a_version_printed_after_a_startup_line_is_found(
+    tmp_path: Path, reported: str, ok: bool
+) -> None:
+    """#6585 review: every line of the --version output is read, not only the first."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub(bin_dir, "node", 'echo "v22.0.0"')
+    _stub(bin_dir, "npm", 'if [ "$1" = "--version" ]; then echo 10.0.0; fi')
+    _stub(bin_dir, "copilot", f"printf '%s\\n' {shlex.quote(reported)}")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+    }
+
+    result = subprocess.run(
+        ["bash", str(SETUP), "1.0.122", "--vanilla"], capture_output=True, text=True, env=env
+    )
+
+    output = result.stdout + result.stderr
+    assert (result.returncode == 0) is ok, output
+    assert ("installed successfully" in output) is ok, output
