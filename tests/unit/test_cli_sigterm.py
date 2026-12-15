@@ -193,6 +193,114 @@ def test_a_failing_exit_keeps_its_code_over_a_deferred_sigterm(
     assert "No such option" in result.stderr
 
 
+def _apm_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, *argv: str):
+    """Run apm through ``cli.main``, which routes the signals, and restore them after."""
+    import apm_cli.cli as entry
+
+    monkeypatch.setattr(sys, "argv", ["apm", *argv])
+    monkeypatch.setattr(sys, "stdout", sys.stdout)  # main() wraps both in the masker
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    saved = {num: signal.getsignal(num) for num in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with pytest.raises(SystemExit) as exited:
+            entry.main()
+    finally:
+        for num, handler in saved.items():
+            signal.signal(num, handler)
+    return exited.value.code, capsys.readouterr().err.strip().splitlines()[-1]
+
+
+def _ctrl_c_at_the_lockfile_commit(
+    monkeypatch: pytest.MonkeyPatch, *, after: bool, twice: bool = False
+) -> list[str]:
+    """Press Ctrl+C right before apm.lock.yaml is replaced, or right after it committed."""
+    import apm_cli.deps.lockfile_write_authority as authority
+
+    replace, seen = os.replace, []
+
+    def ctrl_c() -> None:
+        signal.raise_signal(signal.SIGINT)
+        seen.append("deferred")
+        if twice:
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except KeyboardInterrupt:
+                seen.append("stopped")
+                raise
+
+    def at_the_commit(source: str, destination: str) -> None:
+        key = Path(destination)
+        lockfile = key.name == "apm.lock.yaml" and authority.has_staged_lockfile(key) and not seen
+        if lockfile and not after:
+            seen.append("before")
+            signal.raise_signal(signal.SIGINT)
+        replace(source, destination)
+        if lockfile and after:
+            seen.append("committed")
+            authority.after_lockfile_commit(ctrl_c, first=True)
+
+    monkeypatch.setattr(os, "replace", at_the_commit)
+    return seen
+
+
+def _installed(root: Path) -> tuple[bool, bool, bool]:
+    lock = root / "apm.lock.yaml"
+    return (
+        "pkg" in (root / "apm.yml").read_text(encoding="utf-8"),
+        lock.exists() and "pkg" in lock.read_text(encoding="utf-8"),
+        (root / ".github" / "instructions" / "x.instructions.md").exists(),
+    )
+
+
+@pytest.fixture
+def _package_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _local_package_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+def test_ctrl_c_after_the_lockfile_commit_finishes_the_install(
+    _package_project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Once apm.lock.yaml is on disk, Ctrl+C no longer rolls apm.yml back: the install
+    finishes with manifest, lockfile and deployed files in agreement (#6519)."""
+    seen = _ctrl_c_at_the_lockfile_commit(monkeypatch, after=True)
+
+    outcome = _apm_main(monkeypatch, capsys, "install", "./pkg")
+
+    assert _installed(_package_project) == (True, True, True)
+    assert seen == ["committed", "deferred"]
+    assert outcome == (1, "Aborted!")  # Ctrl+C's exit, as the control below shows
+
+
+def test_ctrl_c_before_the_lockfile_commit_still_rolls_back(
+    _package_project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Control: before the commit Ctrl+C interrupts at once and rolls back, as it always
+    did, and exits 1 with "Aborted!" (#6519)."""
+    seen = _ctrl_c_at_the_lockfile_commit(monkeypatch, after=False)
+
+    outcome = _apm_main(monkeypatch, capsys, "install", "./pkg")
+
+    assert seen == ["before"]
+    assert _installed(_package_project) == (False, False, False)
+    assert outcome == (1, "Aborted!")
+
+
+def test_a_second_ctrl_c_after_the_lockfile_commit_stops_at_once(
+    _package_project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The first Ctrl+C after the commit lets the install finish; a second one interrupts
+    immediately, as Ctrl+C always did (#6519)."""
+    seen = _ctrl_c_at_the_lockfile_commit(monkeypatch, after=True, twice=True)
+
+    outcome = _apm_main(monkeypatch, capsys, "install", "./pkg")
+
+    assert seen == ["committed", "deferred", "stopped"]
+    assert outcome == (1, "Aborted!")
+
+
 def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

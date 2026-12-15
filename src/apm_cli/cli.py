@@ -760,6 +760,21 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     request_termination()
 
 
+def _interrupt_on_sigint(signum: int, frame: object) -> None:
+    """Ctrl+C interrupts at once, as Python's handler does, until a lockfile commit is durable.
+
+    After it, Ctrl+C is recorded like SIGTERM: the command finishes with apm.yml and the
+    lockfile in agreement and exits interrupted. Python's handler is restored first, so a
+    second Ctrl+C stops at once (#6519).
+    """
+    termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
+    if termination is None or not termination.commit_durable():
+        signal.default_int_handler(signum, frame)
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    termination.request_termination()
+
+
 def _raise_deferred_termination() -> None:
     """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
     termination = sys.modules.get("apm_cli.core.termination")
@@ -770,9 +785,15 @@ def _raise_deferred_termination() -> None:
 
 
 def _route_sigterm_to_interrupt() -> None:
-    """Install :func:`_interrupt_on_sigterm` for this process (main thread)."""
+    """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
+
+    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
+    (a background job) stays ignored.
+    """
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            signal.signal(signal.SIGINT, _interrupt_on_sigint)
 
 
 @contextlib.contextmanager
