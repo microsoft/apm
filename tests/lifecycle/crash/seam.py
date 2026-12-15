@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import signal
+import stat
 import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -133,7 +134,7 @@ _NOISE_DIRS = (
 
 def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
-    path = key.removesuffix(_LINK).removesuffix(_DIR)
+    path = key.removesuffix(_MODE).removesuffix(_LINK).removesuffix(_DIR)
     return path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS)
 
 
@@ -158,15 +159,17 @@ def candidate_command() -> tuple[str, ...]:
 
 _LINK = "@symlink"
 _DIR = "@dir"
+_MODE = "@mode"
 
 
 def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
     """Durable entries by ``<root>/<path>``: file bytes, link targets, directories.
 
     A link is keyed ``<path>@symlink`` with its target and a directory
-    ``<path>@dir``, as ArtifactSnapshot captures kind and target, so an added,
+    ``<path>@dir``, as ArtifactSnapshot captures kind and target, and every file
+    and directory also carries ``<path>@mode`` (its permission bits), so an added,
     removed, repointed or dangling link, an orphan or a deleted empty directory,
-    and a change of kind are all differences.
+    a change of kind and a change of permissions are all differences.
     """
     entries: dict[str, bytes] = {}
     for name, root in roots.items():
@@ -176,10 +179,15 @@ def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
                 continue
             if path.is_symlink():
                 entries[key + _LINK] = os.fsencode(os.readlink(path))
-            elif path.is_dir():
+                continue
+            if path.is_dir():
                 entries[key + _DIR] = b""
             elif path.is_file():
                 entries[key] = path.read_bytes()
+            else:
+                continue
+            # Permission bits are durable state too: a 0600 -> 0644 widening is a change.
+            entries[key + _MODE] = oct(stat.S_IMODE(path.lstat().st_mode)).encode()
     return entries
 
 
@@ -279,6 +287,15 @@ def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None =
         return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
 
 
+def require_setup(steps, results) -> None:
+    """Every preparatory command must succeed: a cell never runs on a broken world."""
+    for args, result in zip(steps, results, strict=True):
+        if result.returncode != 0:
+            raise AssertionError(
+                f"setup '{' '.join(args)}' exit {result.returncode}: {result.stderr[-600:]}"
+            )
+
+
 def run_kill_cell(
     tmp: Path, point: KillPoint, side: str, *, extra_faults: Mapping[str, str] | None = None
 ) -> Cell:
@@ -291,8 +308,8 @@ def run_kill_cell(
     world = build(tmp / "killed", point.scenario)
     with world.sel.serve() as served:
         env = _env(world, served)
-        for args in world.setup:
-            _run(command, world, args, env)
+        setup = [_run(command, world, args, env) for args in world.setup]
+        require_setup(world.setup, setup)
         pre = snapshot(world.roots)
         faulted = {
             **env,
@@ -311,8 +328,9 @@ def run_kill_cell(
     control = build(tmp / "control", point.scenario)
     with control.sel.serve() as served:
         env = _env(control, served)
-        for args in (*control.setup, control.command):
-            finished = _run(command, control, args, env)
+        control_setup = [_run(command, control, args, env) for args in control.setup]
+        require_setup(control.setup, control_setup)
+        finished = _run(command, control, control.command, env)
         converged = snapshot(control.roots)
     return Cell(
         point,
@@ -343,7 +361,9 @@ def law_problems(cell: Cell) -> list[str]:
         # Classify the full difference before the diagnostics are truncated, so a
         # signature never reads a list that hides a file behind six directories.
         # Only directories that appeared: a missing directory is a deletion.
-        extra_dirs = all(d.startswith("extra: ") and d.endswith(_DIR) for d in to_pre)
+        extra_dirs = all(
+            d.startswith("extra: ") and d.endswith((_DIR, _DIR + _MODE)) for d in to_pre
+        )
         kind = "extra directories only" if extra_dirs else "files or removals"
         problems.append(
             "after the kill the state is neither the pre-state nor the converged state "

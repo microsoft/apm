@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.lifecycle.crash import seam
 from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED
 from tests.lifecycle.crash.seam import KILLED, Cell, law_problems, snapshot
 
@@ -138,3 +139,33 @@ def test_a_file_behind_six_empty_directories_is_not_the_empty_directory_cell(
     only_dirs = _cell(tmp_path / "dirs", pre={}, after={}, after_dirs=dirs)
     message = "\n".join(law_problems(only_dirs))
     assert re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+
+
+def test_a_permission_widening_that_survives_the_rerun_breaks_the_law(tmp_path: Path) -> None:
+    cell = _cell(tmp_path, pre={}, after={})
+    (tmp_path / "pre" / "a.md").chmod(0o600)
+    (tmp_path / "after" / "a.md").chmod(0o600)
+    cell.pre = cell.converged = snapshot({"project": tmp_path / "pre"})
+    cell.after = snapshot({"project": tmp_path / "after"})
+    (tmp_path / "after" / "a.md").chmod(0o644)
+    cell.converged_after_rerun = snapshot({"project": tmp_path / "after"})
+    assert (tmp_path / "after" / "a.md").stat().st_mode & 0o777 == 0o644
+    problems = law_problems(cell)
+    assert any("differs: project/a.md@mode" in p for p in problems), problems
+
+
+def test_a_failed_setup_command_fails_the_cell_before_the_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preparatory install must succeed; a broken world never yields a verdict."""
+    ran: list[tuple[str, ...]] = []
+
+    def failing_setup(command, world, args, env, *, why=None):
+        ran.append(tuple(args))
+        return SimpleNamespace(returncode=1 if not ran[1:] else 0, stdout="", stderr="boom")
+
+    monkeypatch.setattr(seam, "_run", failing_setup)
+    point = KILL_POINTS["apm_cli.install.manifest_journal:ManifestJournal.seal"]
+    with pytest.raises(AssertionError, match=r"setup 'install' exit 1"):
+        seam.run_kill_cell(tmp_path, point, "before")
+    assert ran == [("install",)]
