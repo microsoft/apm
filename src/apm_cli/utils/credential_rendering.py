@@ -435,12 +435,31 @@ def _mask_parameters(text: str) -> str:
     )
 
 
-# Scheme-less userinfo: ``user:secret@`` always (a colon before ``@`` is never
-# SCP or ``name@marketplace`` syntax), and a bare ``token@`` before a dotted
-# host with an optional numeric port and then ``/`` or the end.
-_SCHEMELESS_USERINFO_RE = re.compile(
-    r"^(?:[^/@\s:]+:[^/@\s]+@|[^/@\s:]+@(?=[^/:@\s]*\.[^/:@\s]*(?::\d+)?(?:/|$)))"
-)
+# A scheme-less host after a bare ``token@``: dotted, optional numeric port.
+_SCHEMELESS_HOST_RE = re.compile(r"[^/:@\s]*\.[^/:@\s]*(?::\d+)?")
+
+
+def schemeless_userinfo(source: str) -> str:
+    """The userinfo of a scheme-less *source*, without its ``@``; ``""`` if none.
+
+    The one parse of scheme-less userinfo: it ends at the last ``@`` before the
+    first ``/``, ``?`` or ``#`` after the first ``@``, so a password holding
+    ``@``, ``?`` or ``#`` is never split. ``user:secret@`` always counts (a
+    colon before ``@`` is never SCP or ``name@marketplace`` syntax); a bare
+    ``token@`` counts before a dotted host with an optional numeric port.
+    """
+    first_at = source.find("@")
+    if first_at <= 0 or "/" in source[:first_at]:
+        return ""
+    found = [i for i in (source.find(c, first_at) for c in "/?#") if i != -1]
+    end = min(found) if found else len(source)
+    last_at = source.rfind("@", 0, end)
+    userinfo, host = source[:last_at], source[last_at + 1 : end]
+    if any(ch.isspace() for ch in userinfo):
+        return ""
+    if ":" in userinfo or _SCHEMELESS_HOST_RE.fullmatch(host):
+        return userinfo
+    return ""
 
 
 def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
@@ -459,7 +478,8 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         # Scheme-less userinfo has no netloc for urlsplit; SCP-style
         # ``git@host:path`` is left as written. The query and fragment are
         # still masked below.
-        url = _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
+        userinfo = schemeless_userinfo(url)
+        url = url[len(userinfo) + 1 :] if userinfo else url
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")
@@ -538,8 +558,8 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
         if "://" in text:
             netloc = text.split("://", 1)[1].split("/", 1)[0]
             userinfo = netloc.rpartition("@")[0]
-        elif match := _SCHEMELESS_USERINFO_RE.match(text):
-            userinfo = match.group(0)[:-1]
+        else:
+            userinfo = schemeless_userinfo(text)
         user, _, password = userinfo.partition(":")
         found += [("", part) for part in (user, password) if part]
         try:

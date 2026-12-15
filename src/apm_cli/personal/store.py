@@ -62,9 +62,6 @@ class SavedProfile:
     sources: tuple[str, ...]
 
 
-_SCHEMELESS_USERINFO = re.compile(r"^[^/@\s:]+:[^/@\s]*@")
-
-
 def _private_folder(path: Path) -> None:
     """Create *path* through the private-dir owner, then keep it owner-only (0700).
 
@@ -96,7 +93,10 @@ def strip_userinfo(source: str) -> str:
     """
     scheme_end = source.find("://")
     if scheme_end == -1:
-        return _SCHEMELESS_USERINFO.sub("", source, count=1)
+        from ..utils.credential_rendering import schemeless_userinfo
+
+        userinfo = schemeless_userinfo(source)
+        return source[len(userinfo) + 1 :] if userinfo else source
     start = scheme_end + 3
     head = source[start : _first_separator(source, start)]
     _host, colon, port = head.partition(":")

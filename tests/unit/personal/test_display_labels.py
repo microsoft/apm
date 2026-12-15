@@ -63,12 +63,29 @@ def test_no_text_interpolates_a_raw_source(module: str) -> None:
         ("https://host:8443/o/r@v1#release=2", "https://host:8443/o/r@v1#release=2"),
         ("https://host/o/r@v1", "https://host/o/r@v1"),
         ("acme/review#release=2", "acme/review#release=2"),
+        ("ghp_PRIVATE_CANARY@host.example/o/r#v1", "host.example/o/r#v1"),
+        ("alice:pa@ss@host.example/o/r#v1", "host.example/o/r#v1"),
+        ("tok@host.example:8443/o/r", "host.example:8443/o/r"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("review@marketplace", "review@marketplace"),
+        ("./local/pkg@v1", "./local/pkg@v1"),
     ],
 )
 def test_strip_userinfo_matches_the_shared_authority_split(given: str, stored: str) -> None:
     from apm_cli.personal.store import strip_userinfo
 
     assert strip_userinfo(given) == stored
+
+
+@pytest.mark.parametrize(
+    "given", ["ghp_PRIVATE_CANARY@host.example/o/r#v1", "alice:pa@ss@host.example/o/r#v1"]
+)
+def test_scheme_less_userinfo_never_reaches_display(given: str) -> None:
+    from apm_cli.utils.credential_rendering import redact_url_userinfo
+
+    shown = redact_url_userinfo(given)
+    assert shown.startswith("host.example/o/r"), shown
+    assert "CANARY" not in shown and "pa@" not in shown and "ss@" not in shown
 
 
 def test_conflicting_ref_values_are_masked_in_the_problem() -> None:
