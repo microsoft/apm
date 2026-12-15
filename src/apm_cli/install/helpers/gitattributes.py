@@ -15,6 +15,7 @@ a trust or integrity signal.
 
 from __future__ import annotations
 
+import bisect
 import inspect
 import os
 import posixpath
@@ -204,24 +205,17 @@ def _marked_paths(
     recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
     claims = {value: claim for value in recorded if (claim := _claim_path(value)) is not None}
     paths = sorted(set(claims.values()))
-    # A recorded directory is listed by its files, never as a blanket.
-    leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
     unlisted: list[str] = []
-    if project_root is not None:
+    if project_root is None:
+        # A recorded directory is listed by its files, never as a blanket.
+        leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    else:
         hashed = {
             claim
             for value in DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
             if (claim := _claim_path(value, warn=False)) is not None
         }
-        expanded: list[str] = []
-        for leaf in leaves:
-            try:
-                below = None if leaf in hashed else _files_below(project_root, leaf)
-            except _UnlistedClaim:
-                unlisted.append(leaf)
-                below = tuple(p for p in kept if p.startswith(f"{leaf}/"))
-            expanded.extend((leaf,) if below is None else below)
-        leaves = expanded
+        leaves, unlisted = _expand_claims(project_root, paths, hashed, kept)
     directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
     from ...utils.paths import SpellingAliasIndex
 
@@ -272,7 +266,7 @@ def _merge_owner_scan(inside: str) -> tuple[frozenset[str], tuple[str, ...]]:
     mcp = {
         posixpath.relpath(Path(path).as_posix(), Path(inside).as_posix())
         for paths in named.values()
-        for path in paths or ()
+        for path in (os.path.normpath(raw) for raw in paths or ())  # lexical, as Git names it
         if path.startswith(inside + os.sep)
     }
     plugin_settings = {
@@ -432,6 +426,58 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
             elif stat.S_ISREG(info.st_mode):
                 found.append(f"{rel}/{name}")
     return tuple(found)
+
+
+def _expand_claims(
+    project_root: Path, paths: list[str], hashed: set[str], kept: Iterable[str]
+) -> tuple[list[str], list[str]]:
+    """Each claim's files, and the claimed directories that could not be listed.
+
+    A directory claim stands for its real files unless a FILE claim lies below
+    it; then its claims list it. A nested directory claim never hides its
+    ancestor's own files, and reuses the ancestor's walk instead of listing a
+    folder twice (#6489).
+    """
+    listing: dict[str, tuple[str, ...] | None] = {}
+    walked: dict[str, frozenset[str]] = {}
+    unlisted: list[str] = []
+    for path in paths:  # sorted: an ancestor is listed before its descendants
+        parts = path.split("/")
+        owner = next(
+            (a for a in ("/".join(parts[:d]) for d in range(1, len(parts))) if a in walked), None
+        )
+        if path in hashed or (owner is not None and path in walked[owner]):
+            listing[path] = None
+            continue
+        if owner is not None:
+            below = tuple(f for f in listing[owner] or () if f.startswith(f"{path}/"))
+            if below:
+                listing[path] = below
+                continue
+        try:
+            listing[path] = _files_below(project_root, path)
+        except _UnlistedClaim:
+            unlisted.append(path)
+            listing[path] = tuple(p for p in kept if p.startswith(f"{path}/"))
+            continue
+        if listing[path] is not None:
+            walked[path] = frozenset(listing[path] or ())
+    files = sorted(path for path, below in listing.items() if below is None)
+
+    def listed_by_claims(directory: str) -> bool:
+        at = bisect.bisect_left(files, f"{directory}/")
+        return at < len(files) and files[at].startswith(f"{directory}/")
+
+    pruned = {
+        path for path, below in listing.items() if below is not None and listed_by_claims(path)
+    }
+    expanded = {
+        f
+        for path, below in listing.items()
+        if path not in pruned
+        for f in ((path,) if below is None else below)
+    }
+    return sorted(expanded), [path for path in unlisted if path not in pruned]
 
 
 def _has_children(paths: list[str], index: int) -> bool:

@@ -130,9 +130,12 @@ class ClientFactory:
 
         The one place that asks every registered adapter which files it merges
         into (``peek_config_path`` plus any legacy path), for the verdict record
-        and the generated marking alike. Paths are normalized lexically against
-        *project_root*, which callers pass already resolved. *legacy* adds each
-        adapter's obsolete user-scope path (the verdict record needs it).
+        and the generated marking alike. Paths are joined to *project_root*,
+        which callers pass already resolved, and never collapsed: a link followed
+        by ``..`` must be resolved before ``..`` applies, so a consumer resolves
+        (verdict record) or normalizes lexically (generated marking) itself.
+        *legacy* adds each adapter's obsolete user-scope path (the verdict
+        record needs it).
         """
         import os
 
@@ -150,9 +153,7 @@ class ClientFactory:
                 named[runtime] = None
                 continue
             named[runtime] = tuple(
-                os.path.normpath(os.path.join(project_root, os.path.expanduser(str(path))))
-                for path in paths
-                if path
+                os.path.join(project_root, os.path.expanduser(str(path))) for path in paths if path
             )
         return named
 

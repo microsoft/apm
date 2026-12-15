@@ -23,6 +23,8 @@
     "tests/integration/test_verdict_record.py::test_an_in_project_mcp_config_linked_outside_is_keyed_by_its_target",
     "tests/unit/install/test_gitattributes_block_plan.py::test_every_spelling_a_host_opens_as_git_is_refused",
     "tests/unit/install/test_gitattributes_block_plan.py::test_a_walk_never_enters_a_git_alias",
-    "tests/unit/install/test_gitattributes_block_plan.py::test_an_adapter_that_cannot_name_its_config_marks_nothing_new"
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_adapter_that_cannot_name_its_config_marks_nothing_new",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_nested_directory_claim_never_hides_its_ancestor_files",
+    "tests/integration/test_verdict_record.py::test_an_mcp_config_reached_through_a_link_then_dotdot_is_keyed_by_its_target"
   ]
 }
