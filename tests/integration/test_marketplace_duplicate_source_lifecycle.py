@@ -66,8 +66,14 @@ class _World:
         )
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
 
-    def catalog(self, name: str, subdir: str) -> None:
-        """Register a local catalog *name* listing ``review`` from *subdir*."""
+    def catalog(
+        self, name: str, subdir: str, *, direct_file: bool = False, in_project: bool = False
+    ) -> None:
+        """Register a local catalog *name* listing ``review`` from *subdir*.
+
+        *direct_file* registers the ``marketplace.json`` file itself, not its folder;
+        *in_project* declares it in apm.yml's ``marketplaces:`` map instead.
+        """
         folder = self.work / f"catalog-{name}"
         folder.mkdir()
         plugin = {
@@ -82,7 +88,13 @@ class _World:
         (folder / "marketplace.json").write_text(
             json.dumps({"name": name, "plugins": [plugin]}), encoding="utf-8"
         )
-        self.run("marketplace", "add", str(folder), "--name", name, expected=0)
+        source = folder / "marketplace.json" if direct_file else folder
+        if in_project:
+            manifest = load_yaml(self.root / "apm.yml")
+            manifest.setdefault("marketplaces", []).append({"name": name, "source": str(source)})
+            dump_yaml(manifest, self.root / "apm.yml")
+            return
+        self.run("marketplace", "add", str(source), "--name", name, expected=0)
 
     def declare(self, *catalogs: str, name: str = _NAME) -> None:
         manifest = load_yaml(self.root / "apm.yml")
@@ -411,6 +423,7 @@ def _events(log: Path) -> list[str]:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+@pytest.mark.parametrize("direct_file", [False, True], ids=["catalog-folder", "catalog-file"])
 @pytest.mark.parametrize(
     ("mirror_subdir", "code", "expected"),
     [
@@ -419,7 +432,12 @@ def _events(log: Path) -> list[str]:
     ],
 )
 def test_shared_source_refusal_fires_before_any_pre_install_script(
-    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int, expected: list[str]
+    tmp_path: Path,
+    apm_binary_path: Path,
+    mirror_subdir: str,
+    code: int,
+    expected: list[str],
+    direct_file: bool,
 ) -> None:
     """#6448: present catalogs are checked first; a refusal runs no script and fetches nothing.
 
@@ -429,8 +447,8 @@ def test_shared_source_refusal_fires_before_any_pre_install_script(
     still runs before the refusal, as on main.
     """
     world = _World(tmp_path, apm_binary_path)
-    world.catalog("acme", "packages/review")
-    world.catalog("mirror", mirror_subdir)
+    world.catalog("acme", "packages/review", direct_file=direct_file)
+    world.catalog("mirror", mirror_subdir, direct_file=direct_file)
     world.declare("acme", "mirror")
     log = tmp_path / "events.log"
     _log_events(world, log)
@@ -474,8 +492,9 @@ def test_a_failed_root_catalog_read_never_runs_pre_install(
         pytest.param("packages/review", 1, id="generated-duplicate-refused-after-script"),
     ],
 )
+@pytest.mark.parametrize("in_project", [False, True], ids=["registered", "project-map"])
 def test_pre_install_that_generates_a_root_catalog_still_runs_first(
-    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int
+    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int, in_project: bool
 ) -> None:
     """#6448: an absent local catalog is not checked early; the script runs first, as before.
 
@@ -483,8 +502,8 @@ def test_pre_install_that_generates_a_root_catalog_still_runs_first(
     source it introduces is refused after the script, as on main.
     """
     world = _World(tmp_path, apm_binary_path)
-    world.catalog("acme", "packages/review")
-    world.catalog("mirror", mirror_subdir)
+    world.catalog("acme", "packages/review", in_project=in_project)
+    world.catalog("mirror", mirror_subdir, in_project=in_project)
     world.declare("acme", "mirror")
     catalog = world.work / "catalog-mirror" / "marketplace.json"
     saved = world.work / "mirror-catalog.json"

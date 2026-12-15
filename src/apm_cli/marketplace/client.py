@@ -1092,11 +1092,13 @@ def _fetch_local_via_git_show(
 def local_catalog_present(source: MarketplaceSource) -> bool:
     """Whether a local marketplace's catalog file exists now (#6448).
 
-    A local catalog is read from its working directory or bare repository; a
-    working directory needs one of the catalog locations, a bare repository is
-    read by git and counts as present.
+    A local catalog is read from a direct ``marketplace.json`` file, its working
+    directory or bare repository; a working directory needs one of the catalog
+    locations, a bare repository is read by git and counts as present.
     """
     root = Path(source.local_path or source.url).expanduser()
+    if root.is_file():
+        return True  # a direct catalog file, as _fetch_local reads it
     if not root.is_dir():
         return False
     if (root / "HEAD").is_file() and (root / "objects").is_dir():

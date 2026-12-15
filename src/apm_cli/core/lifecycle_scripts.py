@@ -1020,6 +1020,7 @@ def install_defers_pre_install(apm_package: Any) -> bool:
     """
     from apm_cli.marketplace.client import local_catalog_present
     from apm_cli.marketplace.errors import MarketplaceNotFoundError
+    from apm_cli.marketplace.project_marketplaces import declared_catalog_metadata
     from apm_cli.marketplace.registry import get_marketplace_by_name
 
     declared = [
@@ -1031,9 +1032,12 @@ def install_defers_pre_install(apm_package: Any) -> bool:
         return False
     for ref in declared:
         try:
-            source = get_marketplace_by_name(ref.marketplace_name)
-        except MarketplaceNotFoundError:
-            continue  # the resolver refuses an unknown marketplace before any script
+            # apm.yml's map wins over a registration and is read without a fetch.
+            source = declared_catalog_metadata(ref.marketplace_name)
+            if source is None:
+                source = get_marketplace_by_name(ref.marketplace_name)
+        except (MarketplaceNotFoundError, ValueError):
+            continue  # the resolver refuses an unknown or malformed marketplace first
         if source.kind == "local" and not local_catalog_present(source):
             return False
     return True
