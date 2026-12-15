@@ -104,10 +104,19 @@ def _classify_range(spec: str) -> UnboundedReason | None:
     if _has_wildcard(spec):
         return UnboundedReason.WILDCARD
 
-    from apm_cli.marketplace.semver import range_alternatives
+    from apm_cli.marketplace.semver import parse_range, range_alternatives
 
-    # Every ``||`` alternative must be bounded: one open alternative unpins the range.
+    # Fail closed: one wildcard or open-upper alternative or conjunct unpins the range.
     for parts in range_alternatives(spec) or [spec.strip().split()]:
+        parsed = [parse_range(part) for part in parts]
+        if any(p is not None and not p.alternatives[0] for p in parsed):
+            return UnboundedReason.WILDCARD
+        comparators = [c for p in parsed if p is not None for c in p.alternatives[0]]
+        if comparators and not any(op in ("<", "<=", "==") for op, _bound in comparators):
+            single = parts[0] if len(parts) == 1 else ""
+            if single.startswith(">") and not single.startswith(">="):
+                return UnboundedReason.GREATER_THAN_ONLY
+            return UnboundedReason.OPEN_UPPER
         reason = _classify_alternative(parts)
         if reason is not None:
             return reason

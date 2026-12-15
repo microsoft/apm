@@ -20,14 +20,20 @@ import re
 from ._shared import iter_semver_tags
 from .errors import NoMatchingVersionError
 from .ref_resolver import RefResolver, RemoteRef
-from .semver import RANGE_FORMS_HINT, parse_range, prerelease_allowed, satisfies_range
+from .semver import (
+    RANGE_FORMS_HINT,
+    looks_like_range,
+    parse_range,
+    prerelease_allowed,
+    satisfies_range,
+)
 from .tag_pattern import build_tag_regex, validate_tag_pattern
 
 logger = logging.getLogger(__name__)
 
 _SEMVER_RANGE_CHARS = re.compile(r"[~^<>=!]")
 _BARE_SEMVER = re.compile(r"^\d+\.\d+\.\d+")
-_BARE_PARTIAL = re.compile(r"^\d+(?:\.\d+)?$")
+_BARE_PARTIAL = re.compile(r"^\d+\.\d+$")
 
 DEFAULT_TAG_PATTERN = "{name}--v{version}"
 
@@ -54,9 +60,9 @@ def is_version_constraint(spec: str) -> bool:
 def unreadable_version_reason(spec: str) -> str | None:
     """Why a marketplace ``version:`` cannot be resolved, or ``None`` when it can (#6702).
 
-    A version that reads as a range but does not parse, and a bare partial
-    version (``1.4``), which a marketplace ``version:`` has no literal-tag
-    reading for, are refused when the manifest is read instead of matching no
+    A version that reads as a range but does not parse, and a bare
+    ``major.minor`` (``1.4``), which a marketplace ``version:`` has no
+    literal-tag reading for, are refused when the manifest is read instead of matching no
     tag at install time.
     """
     if _BARE_PARTIAL.match(spec):
@@ -65,7 +71,7 @@ def unreadable_version_reason(spec: str) -> str | None:
             f"Invalid semver range in version {spec!r}: a bare partial version is "
             f"not a range. Use ={exact}, ~{spec} or ^{spec}."
         )
-    if is_version_constraint(spec) and parse_range(spec) is None:
+    if (is_version_constraint(spec) or looks_like_range(spec)) and parse_range(spec) is None:
         return (
             f"Invalid semver range in version {spec!r}. Use {RANGE_FORMS_HINT}, "
             "or name a literal tag such as 'v1.0.0'."

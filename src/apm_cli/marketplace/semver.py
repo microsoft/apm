@@ -29,6 +29,7 @@ __all__ = [
     "SemVer",
     "SemverRange",
     "compared_with_pin",
+    "looks_like_range",
     "parse_range",
     "parse_semver",
     "prerelease_allowed",
@@ -200,6 +201,12 @@ def _floor(p: _Partial) -> SemVer:
     return p.exact or _bound(p.major or 0, p.minor or 0, p.patch or 0)
 
 
+def _next_release(p: _Partial) -> SemVer:
+    """Lowest release above every version a partial covers (``1.4`` -> ``1.5.0``)."""
+    edge = _ceiling(p)
+    return _bound(edge.major, edge.minor, edge.patch)
+
+
 def _ceiling(p: _Partial) -> SemVer:
     """Exclusive upper edge below every pre-release of the next partial (``1.4`` -> ``1.5.0-0``)."""
     if p.minor is None:
@@ -230,13 +237,12 @@ def _parse_partial(text: str) -> _Partial | None:
 
 
 def _x_range(p: _Partial) -> tuple[_Comparator, ...]:
-    """``1.4`` / ``1.4.x``: every version on that tuple, its pre-releases included."""
+    """``1.4`` / ``1.4.x``: every release on that tuple (a pre-release only when named)."""
     if p.exact is not None:
         return (("==", p.exact),)
     if p.major is None:
         return ()
-    low = _bound(p.major, p.minor or 0, 0, "0")
-    return ((">=", low), ("<", _ceiling(p)))
+    return ((">=", _floor(p)), ("<", _ceiling(p)))
 
 
 def _caret(p: _Partial) -> tuple[_Comparator, ...]:
@@ -268,7 +274,7 @@ def _comparator(op: str, p: _Partial) -> tuple[_Comparator, ...] | None:
     if op == ">=":
         return ((">=", _floor(p)),)
     if op == ">":
-        return ((">=", _ceiling(p)),)
+        return ((">=", _next_release(p)),)
     if op == "<":
         return (("<", _bound(p.major, p.minor or 0, p.patch or 0, "0")),)
     return (("<", _ceiling(p)),)  # <=
@@ -323,6 +329,21 @@ def _parse_alternative(text: str) -> tuple[_Comparator, ...] | None:
             return None
         comparators.extend(parsed)
     return tuple(comparators)
+
+
+# A value written as a range: an operator prefix, ``||``, a spaced hyphen or a wildcard part.
+_RANGE_SHAPE_RE = re.compile(
+    r"^(?:>=|<=|>|<|\^|~|=)|\||(?:^|\s)-(?:\s|$)|^\d+\.(?:\d+\.)?[xX*]|^[xX*]$"
+)
+
+
+def looks_like_range(spec: str) -> bool:
+    """Whether *spec* is written as a range, so failing :func:`parse_range` is an error.
+
+    A literal ref (a branch, a tag, a commit SHA, a bare number) has none of
+    these shapes and stays literal (#6702).
+    """
+    return bool(_RANGE_SHAPE_RE.search(spec.strip()))
 
 
 @functools.lru_cache(maxsize=512)

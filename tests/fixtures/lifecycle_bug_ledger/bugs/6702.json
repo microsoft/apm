@@ -11,7 +11,7 @@
     "outcome.local_refusal_before_network",
     "outcome.status_matches_state"
   ],
-  "why_missed": "range cells used only three-part versions and no oracle parsed the documented examples through both resolve paths",
+  "why_missed": "range cells used only three-part versions and no oracle parsed the documented examples through both resolve paths; pinning was judged on the first alternative only",
   "negative_control": "revert src/apm_cli/marketplace/semver.py parse_range to three-part operands -> test_partial_range_reads_as_the_spec_table[^2.0-inside0-outside0] and test_marketplace_caret_two_part_resolves_reporter_tags fail",
   "regression_tests": [
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_partial_range_reads_as_the_spec_table",
@@ -21,6 +21,10 @@
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_unreadable_range_is_refused_when_the_manifest_is_read",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_bare_partial_version_is_refused_naming_its_ranges",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_marketplace_no_match_names_the_highest_available_version",
-    "tests/unit/marketplace/test_documented_semver_ranges.py::test_documented_range_parses_on_every_path"
+    "tests/unit/marketplace/test_documented_semver_ranges.py::test_documented_range_parses_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_pinned_constraint_judges_every_alternative",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_partial_bound_never_admits_a_prerelease_it_does_not_name",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_stays_a_literal_ref_on_every_path",
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path"
   ]
 }
