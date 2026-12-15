@@ -156,7 +156,8 @@ class StrictCell(probe.Cell):
                 f"refusing to write {self.policy_path} without {OPT_IN}=1 (CI runner or container only)"
             )
             return False
-        if self.policy_path.exists() and not self.wrote_policy:
+        # lexists: a dangling symlink is someone's managed file too; never replace it.
+        if os.path.lexists(self.policy_path) and not self.wrote_policy:
             self.evidence["policy_error"] = (
                 f"{self.policy_path} already exists and this cell did not write it"
             )

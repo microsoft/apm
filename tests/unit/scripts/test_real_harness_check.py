@@ -444,6 +444,38 @@ def test_a_frozen_refusal_that_writes_under_home_is_not_refused(tmp_path: Path) 
     assert "home/.apm/deployment-receipts/r.json" in reason
 
 
+def test_strict_cell_never_replaces_a_dangling_managed_settings_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L1 :159: a dangling symlink is a present managed file; exists() alone missed it."""
+    monkeypatch.setenv(strict_cells.OPT_IN, "1")
+    policy_file = tmp_path / "etc" / "managed-settings.json"
+    policy_file.parent.mkdir()
+    policy_file.symlink_to(tmp_path / "nowhere.json")
+    cell = _strict(tmp_path, policy_file)
+    assert cell.write_policy(strict_cells.policy_payload("permissive", ""), "before") is False
+    assert policy_file.is_symlink() and not policy_file.exists()
+    assert cell.steps == []
+    assert cell.evidence["policy_error"].endswith("already exists and this cell did not write it")
+    cell.remove_policy()
+    assert policy_file.is_symlink()
+
+
+def test_a_clone_row_never_passes_on_the_original_checkouts_copy(tmp_path: Path) -> None:
+    """L1 :312: the original checkout's v2 stays on disk; Claude's reported path must be ours."""
+    clone, original = tmp_path / "elsewhere" / "consumer", tmp_path / "work" / "consumer"
+    seen = {"started": True, "hook": ["RH_UP_V2"], "versions": ["1.1.0"], "cwd": str(clone)}
+    own = {**seen, "paths": [str(clone / ".agents" / "plugins" / "rh-up")]}
+    theirs = {**seen, "paths": [str(original / ".agents" / "plugins" / "rh-up")]}
+    assert upgrade_cells.version_verdict("v2", own)[0] == "LOADS"
+    verdict, reason = upgrade_cells.version_verdict("v2", theirs)
+    assert verdict == "PARTIAL"
+    assert f"loaded from outside {clone}" in reason
+    assert upgrade_cells.version_verdict("v2", {**seen, "paths": []})[0] == "PARTIAL"
+    elsewhere_in_clone = {**seen, "paths": [str(clone / "vendor" / "rh-up")]}
+    assert upgrade_cells.version_verdict("v2", elsewhere_in_clone)[0] == "PARTIAL"
+
+
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"
 
 

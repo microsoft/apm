@@ -83,6 +83,23 @@ def loaded_version(markers: list[str]) -> str | None:
     return seen.pop() if len(seen) == 1 else None
 
 
+def paths_outside(seen: dict) -> list[str] | None:
+    """Plugin roots a session reports other than this checkout's own deployed plugin dir.
+
+    Claude reports where it loaded each plugin from (init ``plugins[].path``); a
+    row is credited only when every reported root resolves to
+    ``<cwd>/.agents/plugins/rh-up``, never the original checkout's copy, which
+    stays on disk. None when all match; Copilot reports no path, so its rows
+    carry no ``paths``.
+    """
+    if "paths" not in seen:
+        return None
+    own = os.path.realpath(Path(seen["cwd"]) / ".agents" / "plugins" / UP_PLUGIN)
+    paths = [str(p) for p in seen.get("paths") or []]
+    other = [p for p in paths if os.path.realpath(p) != own]
+    return other if other or not paths else None
+
+
 def version_verdict(want: str, seen: dict) -> tuple[str, str]:
     """LOADS only when the session proves *want* and shows no trace of the other release."""
     if seen.get("blocked"):
@@ -95,6 +112,9 @@ def version_verdict(want: str, seen: dict) -> tuple[str, str]:
     other = "v2" if want == "v1" else "v1"
     detail = f"hook={seen.get('hook')}; plugin_versions={seen.get('versions')}"
     if got == want and VERSIONS[other] not in (seen.get("versions") or []):
+        outside = paths_outside(seen)
+        if outside is not None:
+            return "PARTIAL", f"{MARKERS[want]} loaded from outside {seen['cwd']}: {outside}"
         return "LOADS", f"{MARKERS[want]} only; {detail}"
     if got == other:
         return "DOES NOT LOAD", f"loaded {other}, expected {want}; {detail}"
