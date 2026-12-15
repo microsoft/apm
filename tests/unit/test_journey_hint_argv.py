@@ -100,8 +100,18 @@ _ENVELOPE = '{"ok": false, "errors": [{"code": "x", "message": "refused"}]}'
         ("apm update --check --format json", 0, _ENVELOPE, False),
         ("apm update --check --format json", 1, '{"ok": false, "errors": []}', False),
         ("apm update --check", 1, _ENVELOPE, False),
+        ("apm update --check --format json", 1, '{"ok": false, "errors": true}', False),
+        ("apm update --check --format json", 1, '{"ok": false, "errors": ["refused"]}', False),
     ],
-    ids=["format-json", "json-flag", "exit-0", "no-errors", "text-mode"],
+    ids=[
+        "format-json",
+        "json-flag",
+        "exit-0",
+        "no-errors",
+        "text-mode",
+        "errors-flag",
+        "errors-text",
+    ],
 )
 def test_only_a_json_mode_failure_envelope_announces_it(line, code, stdout, announced) -> None:
     """O5 (#6617, QL): JSON mode, nonzero exit and listed errors, or it stays silent."""
@@ -131,3 +141,36 @@ def test_a_broken_delete_reset_hint_fails_its_isolated_step() -> None:
     assert "does not print the advice" in missing
     with_apply = "[i] Undo with: apm profile reset mine\n" + broken
     assert _hint_from(with_apply, advice, values)[0] == "apm profile reset mine"
+
+
+def _killed_step_facts():
+    from tests.lifecycle.journeys.test_journeys import _Command, _StepFacts
+
+    killed = _Command(
+        "apm install ./pkg",
+        SimpleNamespace(stdout="", stderr="", returncode=137, command=("install",)),
+        "",
+        "",
+        killed=True,
+    )
+    return _StepFacts({"n": 1, "run": ["apm install ./pkg"]}, [killed], [(killed, 137)], None, None)
+
+
+def test_a_killed_only_step_records_and_credits_no_output_law() -> None:
+    """J32:1/:4 (#6668 review): no apm output, so O4 records nothing and earns no credit."""
+    from tests.lifecycle.journeys.test_journeys import JourneyRun
+
+    facts = _killed_step_facts()
+    stub = SimpleNamespace(journey={})
+    assert JourneyRun._o4(stub, facts) == []
+    assert "O4" not in facts.evidence
+    assert JourneyRun._credits(stub, facts, {"O4", "I1"}, []) == []
+
+
+def test_a_delta_law_still_records_on_a_killed_only_step() -> None:
+    """Control: O9 reads the filesystem delta, which the kill left, so it still records."""
+    from tests.lifecycle.oracles import Evidence
+
+    facts = _killed_step_facts()
+    facts.record("O9", Evidence(expected=[], observed=[]), facts.commands[0].result)
+    assert "O9" in facts.evidence

@@ -227,6 +227,8 @@ _SEAMS: Mapping[str, str] = {
     # ... and the record itself torn by the kill, so it cannot be read.
     "killed-record-torn": _KILL_AFTER_SEAL.format(torn="    open(self.path, 'wb').write(b'{')\n"),
 }
+# Laws that read only the step's filesystem delta, so a killed command still earns them.
+_DELTA_LAWS = frozenset({"O6", "O9"})
 # A command a killing seam ended has no exit or output contract (exit 137);
 # the next step's recovery carries the laws.
 _KILLED_EXIT = 137
@@ -554,6 +556,9 @@ class _StepFacts:
         )
 
     def record(self, law: str, evidence: Evidence, result: CommandResult | None = None) -> None:
+        # Output laws checked nothing when a killing seam ended every apm command.
+        if _killed_only(self) and law not in _DELTA_LAWS:
+            return
         self.evidence[law] = (evidence, result or self.combined(normalized=True))
 
     @property
@@ -587,6 +592,11 @@ class _JourneyModel:
         self.seen.add(cell_id)
 
 
+def _killed_only(facts) -> bool:
+    """Whether a killing seam ended every apm command of the step (#6668 review)."""
+    return not facts.apm and any(command.killed for command in facts.commands)
+
+
 def _json_error(line: str, code: int, stdout: str) -> bool:
     """A JSON-mode failure announced in its envelope: nonzero exit, ok false, errors listed."""
     args = driver.command_args(line)
@@ -596,7 +606,11 @@ def _json_error(line: str, code: int, stdout: str) -> bool:
         body = json.loads(stdout)
     except ValueError:
         return False
-    return isinstance(body, dict) and body.get("ok") is False and bool(body.get("errors"))
+    if not isinstance(body, dict) or body.get("ok") is not False:
+        return False
+    errors = body.get("errors")
+    # A non-empty list of error objects, never a truthy flag (#6668 review).
+    return isinstance(errors, list) and bool(errors) and all(isinstance(e, dict) for e in errors)
 
 
 def _option_values(args: tuple[str, ...], option: str) -> set[str]:
@@ -900,6 +914,8 @@ class JourneyRun:
                 continue  # a command-less (manual) step has no CLI result to credit
             if law in _UNKILLABLE_IN_JOURNEYS:
                 continue
+            if _killed_only(facts) and law not in _DELTA_LAWS:
+                continue  # a killing seam ended every apm command: no output to credit
             if law in ORACLE_LAWS:
                 # check_cross_cutting checked this invariant around every apm command.
                 credits.append((law, Evidence(exit=facts.last.returncode), facts.last, facts))
