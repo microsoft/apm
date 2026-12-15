@@ -82,6 +82,7 @@ LINKED_REASON = "a folder on its path is a link APM did not create"
 EXTRA_FILES_REASON = "it holds files APM did not write there"
 OUTSIDE_ROOT_REASON = "it is not inside its legacy skill folder"
 UNVERIFIED_REASON = "it is not byte-identical to the copy APM wrote to {dst}"
+SOURCE_KEPT_REASON = "it holds a local source apm.yml declares"
 
 
 def _warn_kept_user_folder(path: str, reason: str) -> None:
@@ -577,26 +578,40 @@ def run_skill_path_migration(ctx: Any) -> None:
 def _without_declared_sources(
     ctx: Any, user_scope: bool, *plan_lists: list[MigrationPlan]
 ) -> tuple[list[MigrationPlan], ...]:
-    """Drop every plan at or below a local source the project declares (#6553).
+    """Drop every plan whose removal could delete a local source the project declares,
+    naming each kept folder once (#6553).
 
     A ``--legacy-skill-paths`` install of ``path: ./.github/skills/review`` deploys
-    the source onto itself; its legacy path is the user's only copy, so the
-    migration releases it through the same owner as every other cleanup caller.
+    the source onto itself, and an unrecorded legacy folder may hold a declared
+    source below it; the migration removes a folder in one call, so the source
+    owner judges the whole folder, never only its root.
     """
     from apm_cli.integration.protected_sources import (
         forget_resolved_sources,
+        guards_removal,
         note_resolved_sources,
-        protected_source,
     )
 
     token = note_resolved_sources(ctx)
     try:
-        return tuple(
-            [p for p in plans if not protected_source(ctx.project_root, p.src_path, user_scope)]
+        kept = [
+            {p.src_path for p in plans if guards_removal(ctx.project_root, p.src_path, user_scope)}
             for plans in plan_lists
-        )
+        ]
     finally:
         forget_resolved_sources(token)
+    roots = legacy_skill_roots(user_scope=user_scope)
+    named: set[str] = set()
+    for plans, held in zip(plan_lists, kept, strict=True):
+        for plan in plans:
+            folder = _legacy_folder(plan.src_path, roots)
+            if plan.src_path in held and folder not in named:
+                named.add(folder)
+                _warn_kept(folder, SOURCE_KEPT_REASON)
+    return tuple(
+        [p for p in plans if p.src_path not in held]
+        for plans, held in zip(plan_lists, kept, strict=True)
+    )
 
 
 def _link_target(path: Path) -> str:

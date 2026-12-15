@@ -379,6 +379,18 @@ def _match(project_root: Path, rel_path: str, user_scope: bool) -> str | None:
     sources, real_root, unresolved = _protected(project_root, user_scope)
     if not sources and not unresolved:
         return None
+    candidates = _candidates(project_root, rel_path, user_scope, real_root)
+    if candidates is None:
+        return None
+    if any(_at_or_below(candidate, sources) for candidate in candidates):
+        return "source"
+    return "unproven" if unresolved else None
+
+
+def _candidates(
+    project_root: Path, rel_path: str, user_scope: bool, real_root: str
+) -> set[str] | None:
+    """Every compare-key spelling of *rel_path*: lexical, real-root and physical."""
     if "://" in rel_path:
         target = _cowork_target(rel_path)
         if target is None:
@@ -394,14 +406,27 @@ def _match(project_root: Path, rel_path: str, user_scope: bool) -> str | None:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
         if user_scope and (physical := _physical(project_root, rel)):
             candidates.add(physical)  # a user-owned harness link may alias the source
-    if any(_at_or_below(candidate, sources) for candidate in candidates):
-        return "source"
-    return "unproven" if unresolved else None
+    return candidates
 
 
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
     """Whether *rel_path* is, or may lie inside, a local source the project declares."""
     return _match(project_root, rel_path, user_scope) is not None
+
+
+def guards_removal(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
+    """Whether removing *rel_path* as a whole (a file, or a folder with everything below
+    it) could delete a declared local source: it lies at or below one, one lies below
+    it, or a locked entry cannot be located (fail closed).
+
+    For a caller that removes a folder in one call (``safe_rmtree``) rather than member
+    by member: :func:`protected_source` alone checks only the root.
+    """
+    if _match(project_root, rel_path, user_scope) is not None:
+        return True
+    sources, real_root, _unresolved = _protected(project_root, user_scope)
+    candidates = _candidates(project_root, rel_path, user_scope, real_root) or set()
+    return any(source.startswith(f"{c}/") for c in candidates for source in sources)
 
 
 def keeps(project_root: Path, rel_path: str, user_scope: bool, noted: list[Path]) -> bool:

@@ -674,3 +674,44 @@ class TestLinkedBelow:
         assert not linked_below(home, home / ".cursor" / "skills" / "alpha")
         assert not linked_below(home, home / ".gemini" / "skills" / "alpha")  # missing
         assert linked_below(home, tmp_path / "elsewhere" / "alpha")  # outside the root
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["nested-source", "control"])
+def test_a_legacy_bundle_holding_a_declared_source_is_never_migrated_away(
+    tmp_path: Path, declared: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unrecorded legacy ``.github/skills/bundle`` whose bytes the receipts prove is
+    still kept when a local source the project declares sits below it (#6553): the
+    folder removal would delete that source. Without one, it migrates (control)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.skill_path_migration import _without_declared_sources
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text("---\nname: bundle\ndescription: b\n---\n", encoding="utf-8")
+    inner = bundle / "inner" / "SKILL.md"
+    inner.write_bytes(b"---\nname: inner\ndescription: the user's source\n---\n")
+    deps = "  apm:\n    - path: ./.github/skills/bundle/inner\n" if declared else "  apm: []\n"
+    (root / "apm.yml").write_text(
+        f"name: c\nversion: 1.0.0\ndependencies:\n{deps}", encoding="utf-8"
+    )
+    evidence = receipted_evidence(bundle)
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[])
+
+    with invocation_scope():
+        recorded, unrecorded = _without_declared_sources(ctx, False, [], [plan])
+        result = execute_migration(recorded + unrecorded, _StubLockFile(), root, evidence=evidence)
+
+    assert inner.exists() is declared, result
+    assert bundle.exists() is declared, result
+    named = capsys.readouterr().out.count("it holds a local source apm.yml declares")
+    assert named == (1 if declared else 0)
+    if declared:
+        assert inner.read_bytes() == b"---\nname: inner\ndescription: the user's source\n---\n"
+        assert result.deleted == [], result
+    else:
+        assert result.deleted == [".github/skills/bundle"], result

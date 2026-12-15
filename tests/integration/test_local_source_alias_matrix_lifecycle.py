@@ -344,6 +344,8 @@ def test_a_source_nested_in_a_stale_skill_folder_survives_switch_then_undeclare_
     assert _tree(nested) == original, _evidence(reinstall)
     prune = world.apm("prune")
     assert _tree(nested) == original, _evidence(prune)
+    assert prune.returncode == 0, _evidence(prune)
+    assert (nested / "SKILL.md").read_bytes() == _SKILL, _evidence(prune)
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
@@ -402,6 +404,8 @@ def test_a_source_inside_the_root_dir_survives_a_target_switch_under_install_roo
     world.manifest("copilot", f"./out/{_SOURCE}")
     switch = world.apm("install", "--root", "out")
     assert _tree(source) == original, _evidence(switch)
+    assert switch.returncode == 0, _evidence(switch)
+    assert (source / "SKILL.md").read_bytes() == _SKILL, _evidence(switch)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege on Windows")
@@ -434,3 +438,5 @@ def test_a_user_scope_source_reached_through_a_linked_skills_dir_survives_uninst
     assert _tree(source) == original
     uninstall = world.apm("uninstall", "-g", spelling)
     assert _tree(source) == original, "USER-SOURCE-LOST\n" + _evidence(uninstall)
+    assert uninstall.returncode == 0, _evidence(uninstall)
+    assert (source / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(uninstall)
