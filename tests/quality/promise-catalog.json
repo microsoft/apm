@@ -82,6 +82,7 @@
     "P-LAW-portability.byte_deterministic": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Equivalent inputs produce portable paths and deterministic bytes across supported platforms.",
     "P-LAW-reference.depth_reuses_canonical_shallowest_node_identity": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Dependency depth uses canonical ref-insensitive source identity and reuses the depth of the shallowest node by (depth, id); a different origin keeps its own depth.",
     "P-LAW-reference.unpinned_uses_remote_default": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): An unpinned dependency resolves the remote's default branch (its HEAD), never a guessed branch name.",
+    "P-LAW-replay.equals_full_run": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A replayed (fast-path) command produces exactly the state and output the full run would; any input the full run reads that changed (targets, links, catalogs, sources) forces the full run.",
     "P-LAW-routing.authorized_targets_only": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Only explicitly effective targets receive package primitives and service configuration.",
     "P-LAW-source.ref_cache_coherent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Materialized content, resolved references, and cache identity describe the same source revision.",
     "P-LAW-transaction.failed_command_preserves_state": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A command that fails before commit preserves all durable project and user state.",

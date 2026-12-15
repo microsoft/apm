@@ -68,16 +68,16 @@ def _admission_refusal(project_root: Path, modules_dir: Path, lock: Any, policy:
     from apm_cli.models.apm_package import APMPackage
 
     manifest_path = scope_manifest_path(project_root, user_scope=False)
-
-    def trust_ctx() -> Any:
-        allow = APMPackage.from_apm_yml(manifest_path).allow_executables
-        return trust_context_for_policy(manifest_path, policy, allow)  # never writes
-
-    if locked_native_retired(lock, modules_dir, trust_ctx, policy):
+    allow = APMPackage.from_apm_yml(manifest_path).allow_executables
+    trust = trust_context_for_policy(manifest_path, policy, allow)  # once per run; never writes
+    native = [dep for dep in lock.dependencies.values() if dep.native_plugin is not None]
+    if policy is None and not trust.gate_enabled and all((d.depth or 1) <= 1 for d in native):
+        # Gate off, no org policy, direct plugins only: admission admits each one
+        # unconditionally (security/trust.py admit_native_plugin), so no per-entry probe.
+        return None
+    if locked_native_retired(lock, modules_dir, lambda: trust, policy):
         return "native plugin admission"
-    for dep in lock.dependencies.values():
-        if dep.native_plugin is None:
-            continue
+    for dep in native:
         root = dep.to_dependency_ref().get_install_path(modules_dir)
         if native_policy_finding(root, policy, transitive=(dep.depth or 1) > 1):
             return "native plugin policy"
