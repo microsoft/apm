@@ -653,7 +653,13 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     _gate(ctx, raw_args, cwd, locked=False)
 
 
-_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update", "policy"}
+_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update", "policy", "marketplace"}
+
+# The marketplace authoring commands read (``init`` and ``migrate`` rewrite) the project's
+# apm.yml; the consumer ones manage the user's registry only (#6383).
+_MARKETPLACE_AUTHORING = frozenset(
+    {"init", "check", "outdated", "audit", "package", "migrate", "doctor"}
+)
 
 # The context key ``install.locking.lifecycle_operation`` reads once it holds the lock.
 _LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
@@ -696,6 +702,8 @@ def _stops(invocation: _Invocation) -> bool | None:
     if invocation.help or not path or path[:2] == ("deps", "update"):
         return None
     if path[0] == "policy" and path[1:2] != ("explain",):  # only explain reads installed state
+        return None
+    if path[0] == "marketplace" and path[1:2] and path[1] not in _MARKETPLACE_AUTHORING:
         return None
     if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
         return True if params.get("dry_run") else None

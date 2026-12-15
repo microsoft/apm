@@ -261,6 +261,7 @@ class ManifestJournal:
         _ACTIVE = self
 
     def _add(self, digests: list[str]) -> None:
+        _WRITTEN.update(digests)  # every byte form this command names, exact CRLF too
         new = [d for d in digests if d not in self._record["written"]]
         if new:
             self._record["written"].extend(new)
