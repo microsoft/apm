@@ -251,6 +251,36 @@ def test_kiro_hooks_expand_each_apm_hook_to_individual_json(tmp_path: Path) -> N
     assert (tmp_path / ".kiro" / "hooks" / "hookify" / "hooks" / "prompt.py").exists()
 
 
+@pytest.mark.parametrize(
+    "event",
+    ["userPromptSubmitted", "userPromptSubmit", "promptSubmit", "UserPromptSubmit"],
+)
+def test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit(
+    tmp_path: Path, event: str
+) -> None:
+    (tmp_path / ".kiro").mkdir()
+    package_dir = tmp_path / "pkg"
+    hooks_dir = package_dir / "hooks"
+    hooks_dir.mkdir(parents=True)
+    hook_data = {
+        "version": 1,
+        "hooks": {event: [{"type": "command", "bash": "./scripts/check.sh"}]},
+    }
+    (hooks_dir / "prompt.json").write_text(json.dumps(hook_data), encoding="utf-8")
+
+    result = HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["kiro"],
+        _make_package_info(package_dir, "pkg"),
+        tmp_path,
+    )
+
+    assert result.files_integrated == 1
+    written = sorted((tmp_path / ".kiro" / "hooks").glob("*.json"))
+    assert len(written) == 1
+    data = json.loads(written[0].read_text(encoding="utf-8"))
+    assert [hook["trigger"] for hook in data["hooks"]] == ["UserPromptSubmit"]
+
+
 def test_kiro_deploys_hook_directory_siblings_and_package_module_type(
     tmp_path: Path,
 ) -> None:
