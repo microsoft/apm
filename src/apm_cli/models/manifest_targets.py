@@ -392,8 +392,13 @@ class ManifestTargetDeclaration:
             return []
         return [name.strip() for name in str(value).split(",") if name.strip()]
 
-    def targets_replacement(self, *, user_scope: bool = False) -> tuple[str, ...] | None:
+    def targets_replacement(
+        self, *, user_scope: bool = False, adding: tuple[str, ...] = ()
+    ) -> tuple[str, ...] | None:
         """The ``targets:`` list the deprecated ``target:`` warning suggests.
+
+        *adding* appends targets the list must also select (the ``apm compile -g``
+        hint after an install with another ``--target``, #6572), each once.
 
         A thin view over :func:`rewrite_target_names` (the one target rewrite
         mapping, shared with ``apm init`` re-init), so the suggestion always
@@ -412,9 +417,12 @@ class ManifestTargetDeclaration:
         if user_scope and self.legacy_all:
             return None
         try:
-            return rewrite_target_names(self) or ()
+            if not adding:
+                return rewrite_target_names(self) or ()
+            names = rewrite_target_names(self) or ()
         except (ValueError, TypeError, click.UsageError):
             return None
+        return tuple(dict.fromkeys([*names, *adding]))
 
     def validate_for_install(self) -> None:
         """Reject declared targets ``apm install`` cannot deploy.
@@ -490,8 +498,10 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         # Rewriting away from the alias is the fix this warning asks for.
         warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
         selection = declaration.selection
+    vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
-        return None
+        # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.
+        return tuple(dict.fromkeys(vendor)) or None
     # The decision owner expands ``all`` and keeps each runtime spelling.
     legacy = EffectiveTargetDecision(selection, "apm.yml")
     targets = tuple(legacy.runtime_targets or ())
@@ -509,7 +519,9 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
             f"'targets: [{', '.join(targets)}]' would change what APM deploys. "
             "Replace 'target:' with a 'targets:' list by hand."
         )
-    return targets
+    # x-<vendor> entries deploy nothing (no handler), so the decision drops them;
+    # the rewrite keeps each one the user declared (#6588 review).
+    return tuple(dict.fromkeys([*targets, *vendor]))
 
 
 # IDEs are clients of a target, not targets: none can be recorded under
