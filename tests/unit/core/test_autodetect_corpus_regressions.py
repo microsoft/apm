@@ -80,3 +80,24 @@ def test_every_class_is_checked_here_or_pending_the_record() -> None:
 
     assert checked.isdisjoint(pending)
     assert checked | pending == {row["id"] for row in data["classes"]}
+
+
+def test_the_world_snapshot_catches_an_in_place_byte_change(tmp_path: Path) -> None:
+    """Negative control: a same-name rewrite in the project or HOME changes the snapshot."""
+    entry = _BY_ID["C10"]
+    materialize(entry, tmp_path / "project", tmp_path / "home")
+    before = {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    }
+    planted = tmp_path / "project" / "opencode.json"
+    planted.write_bytes(b"[]\n")  # same name, same length, different bytes
+
+    after = {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    }
+
+    assert sorted(after) == sorted(before)  # names alone would miss it
+    assert after != before
+    assert after["project/opencode.json"] == b"[]\n"
