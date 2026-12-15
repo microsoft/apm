@@ -78,7 +78,13 @@ def _setup(tmp_path: Path, args: list[str]) -> tuple[subprocess.CompletedProcess
         "npm",
         f'if [ "$1" = "--version" ]; then echo 10.0.0; else echo "$@" >> "{record}"; fi',
     )
-    _stub(bin_dir, "copilot", 'echo "GitHub Copilot CLI 1.0.122."')
+    # A twin of npm: the CLI reports the exact version npm was asked to install.
+    _stub(
+        bin_dir,
+        "copilot",
+        f'v=$(grep -o "@github/copilot@[0-9][^ ]*" "{record}" 2>/dev/null | tail -1)\n'
+        'echo "GitHub Copilot CLI ${v#@github/copilot@}."',
+    )
     env = {
         **os.environ,
         "HOME": str(tmp_path),
@@ -165,3 +171,51 @@ def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
     assert result.returncode == 1
     assert "Invalid Copilot CLI version" in result.stdout + result.stderr
     assert not record.exists()
+
+
+def _old_cli_setup(
+    tmp_path: Path, version: str, *, npm_exit: int, interpreter: str
+) -> subprocess.CompletedProcess[str]:
+    """Run setup with an older Copilot CLI already on PATH and a stub npm."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub(bin_dir, "node", 'echo "v22.0.0"')
+    _stub(bin_dir, "npm", f'if [ "$1" = "--version" ]; then echo 10.0.0; else exit {npm_exit}; fi')
+    _stub(bin_dir, "copilot", 'echo "GitHub Copilot CLI 1.0.100."')
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+    }
+    if interpreter == "bash":
+        argv = ["bash", str(SETUP), version, "--vanilla"]
+    else:
+        script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
+        argv = ["pwsh", "-NoProfile", "-File", script, "-Version", version, "-Vanilla"]
+    return subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+
+
+@pytest.mark.parametrize("version", ["1.0.122", "1.0.10"])
+def test_an_older_cli_left_in_place_is_no_success(tmp_path: Path, version: str) -> None:
+    """#6585: an exact --version must be what the installed CLI reports, word for word."""
+    result = _old_cli_setup(tmp_path, version, npm_exit=0, interpreter="bash")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert f"not the requested version {version}" in output, output
+    assert "installed successfully" not in output, output
+
+
+@pytest.mark.windows_compat
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+@pytest.mark.parametrize("npm_exit", [1, 0], ids=["npm-fails", "npm-leaves-old-cli"])
+def test_windows_setup_never_credits_an_older_cli(tmp_path: Path, npm_exit: int) -> None:
+    """#6585 review: a failed versioned npm install, or one that leaves an older CLI,
+    exits 1 naming the requested version instead of reporting success."""
+    result = _old_cli_setup(tmp_path, "1.0.122", npm_exit=npm_exit, interpreter="pwsh")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "1.0.122" in output, output
+    assert "installed successfully" not in output, output
