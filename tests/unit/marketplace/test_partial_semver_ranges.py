@@ -65,11 +65,6 @@ def test_partial_range_reads_as_the_spec_table(spec, inside, outside):
         assert not satisfies_range(parse_semver(version), spec), (spec, version)
 
 
-@pytest.mark.parametrize("spec", MALFORMED)
-def test_malformed_range_stays_refused(spec):
-    assert not is_semver_range(spec)
-
-
 @pytest.mark.parametrize("spec", ["1.4", "2"])
 def test_bare_partial_version_stays_a_literal_git_ref(spec):
     dep = DependencyReference.parse_from_dict(
@@ -137,7 +132,7 @@ def test_marketplace_no_match_names_the_highest_available_version(mock_resolver)
     assert "highest available: secrets-vault--v3.0.0-rc.1" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("spec", ["^", "~a.b", "^1.2.3.4", ">=1.4 ||", "2.1.0abc"])
+@pytest.mark.parametrize("spec", [*MALFORMED, ">=1.4 ||", "2.1.0abc"])
 def test_marketplace_unreadable_range_is_refused_when_the_manifest_is_read(spec):
     with pytest.raises(ValueError, match="Invalid semver range") as excinfo:
         DependencyReference.parse_from_dict(
