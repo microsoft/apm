@@ -28,7 +28,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .store import Checkout, ProfileError, Record, SavedProfile, file_digest
+from .store import (
+    Checkout,
+    ProfileError,
+    Record,
+    SavedProfile,
+    bytes_digest,
+    file_digest,
+    read_snapshot,
+)
 
 MAX_PACKAGES = 64
 
@@ -51,6 +59,8 @@ class Plan:
     staging: Path | None = None
     # Each destination file's lstat identity when planning judged it (None: absent).
     baseline: dict[str, tuple | None] = field(default_factory=dict)
+    # Each source file's bytes, read once: what was scanned, hashed and is published.
+    snapshots: dict[Path, bytes] = field(default_factory=dict)
 
     def files(self) -> dict[str, tuple[Path, str]]:
         out: dict[str, tuple[Path, str]] = {}
@@ -202,6 +212,27 @@ class _Policy:
 
     def __init__(self, project: Path, logger) -> None:
         self.policy = _project_policy(project, logger)
+        self.logger = logger
+
+    def unpinned(self, refs: list) -> list[str]:
+        """``require_pinned_constraint`` findings on the selection's own declarations.
+
+        The check install runs on direct dependencies (``_check_pinned_constraints``);
+        judged before any fetch. ``warn`` reports through install's renderer.
+        """
+        from ..policy.policy_checks import _check_pinned_constraints
+
+        if self.policy is None or self.policy.enforcement == "off" or not refs:
+            return []
+        check = _check_pinned_constraints(refs, self.policy.dependencies)
+        if check.passed:
+            return []
+        if self.policy.enforcement == "warn":
+            from ..policy.install_preflight import emit_check_violations
+
+            emit_check_violations(self.logger, check, severity="warn", source=None)
+            return []
+        return [f"blocked by project policy ({check.name}): {d}" for d in check.details]
 
     def denial(self, pkg: _Package) -> str | None:
         from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
@@ -289,6 +320,7 @@ def _walk_tree(
     sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
 ) -> list[_Package]:
     queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
+    problems.extend(policy.unpinned([_parse(source, None, None).ref for source in sources]))
     seen: dict[str, _Package] = {}
     refs: dict[str, str | None] = {}
     order: list[_Package] = []
@@ -361,8 +393,8 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
 
 def _source_files(
     name: str, folder: Path, problems: list[str], notes: list[str], bin_skip: str | None = None
-) -> list[Path]:
-    """The content files of a skill folder, scanned before planning.
+) -> dict[Path, bytes]:
+    """The content files of a skill folder and their bytes, read once and scanned.
 
     Links (and Windows junctions) are refused, VCS metadata is skipped, a
     package-root ``bin/`` follows *bin_skip* (the executables-policy owner's
@@ -402,8 +434,15 @@ def _source_files(
             files.append(here / entry)
     for error in errors:
         problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
-    _scan(name, folder, files, problems)
-    return sorted(files)
+    snapshot: dict[Path, bytes] = {}
+    for path in sorted(files):
+        try:
+            snapshot[path] = read_snapshot(path)
+        except OSError as exc:
+            rel = path.relative_to(folder).as_posix()
+            problems.append(f"skill '{name}': cannot read {rel} ({exc.strerror or exc})")
+    _scan(name, folder, snapshot, problems)
+    return snapshot
 
 
 def _regular(path: Path) -> bool:
@@ -426,12 +465,22 @@ def _git_control(entry: str) -> bool:
     return entry.casefold() in _GIT_CONTROL_FILES or is_vcs_metadata_name(entry)
 
 
-def _scan(name: str, folder: Path, files: list[Path], problems: list[str]) -> None:
-    """Refuse a skill whose content the shared scanner blocks (hidden characters)."""
+def _scan(name: str, folder: Path, snapshot: dict[Path, bytes], problems: list[str]) -> None:
+    """Refuse a skill whose content the shared scanner blocks (hidden characters).
+
+    The scan reads the snapshot that is hashed and published, never the path again;
+    text is decoded as the scanner reads files (UTF-8, universal newlines).
+    """
     from ..security.gate import BLOCK_POLICY, SecurityGate
 
-    rels = [f.relative_to(folder).as_posix() for f in files]
-    verdict = SecurityGate.scan_files(folder, policy=BLOCK_POLICY, paths=rels)
+    texts: dict[str, str] = {}
+    for path, data in snapshot.items():
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue  # the file scanner skips undecodable (binary) files too
+        texts[path.relative_to(folder).as_posix()] = text.replace("\r\n", "\n").replace("\r", "\n")
+    verdict = SecurityGate.scan_texts(texts, policy=BLOCK_POLICY)
     if verdict.should_block:
         flagged = ", ".join(sorted(verdict.findings_by_file)) or "its files"
         problems.append(f"skill '{name}': blocked by the content scan ({flagged})")
@@ -710,9 +759,10 @@ def _fill(
         )
         for rel_dir in skill.dirs:
             _check_destination(project, rel_dir, plan.profile, record, problems, seen)
-            for src in sources:
+            for src, data in sources.items():
                 rel = f"{rel_dir}/{src.relative_to(skill.source_dir).as_posix()}"
-                skill.files[rel] = (src, file_digest(src))
+                skill.files[rel] = (src, bytes_digest(data))
+                plan.snapshots[src] = data
                 paths.append(rel)
     plan.baseline = _baseline(project, paths, seen)
     for rel in paths:

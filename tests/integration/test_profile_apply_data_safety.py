@@ -282,3 +282,42 @@ def test_apply_publishes_when_nothing_changed_after_the_check(
     assert fired == [True]
     assert result.exit_code == 0, result.stdout
     assert "MY-A V2" in (project / _DEST / "SKILL.md").read_text(encoding="ascii")
+
+
+def test_apply_publishes_the_bytes_planning_scanned(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source changed after planning read it: the scanned snapshot is what deploys."""
+    import hashlib
+    import json
+
+    project, source = applied
+    scanned = _skill("my-a", "MY-A V2").encode("ascii")
+    (source / "SKILL.md").write_bytes(scanned)
+    payload = scanned + ("hidden" + chr(0xE0061) + "\n").encode("utf-8")
+    folder = os.path.realpath(project / _DEST)
+    folder_flag = getattr(os, "O_DIRECTORY", 0)
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def publishing_open(path, flags, *args, **kwargs):
+        # The publish boundary: the destination folder opened for the write.
+        if not swapped and kwargs.get("dir_fd") is None and flags & folder_flag:
+            if os.path.realpath(os.fspath(path)) == folder:
+                swapped.append(True)
+                (source / "SKILL.md").write_bytes(payload)
+        return real_open(path, flags, *args, **kwargs)
+
+    if folder_flag:
+        monkeypatch.setattr(os, "open", publishing_open)
+    else:
+        swapped.append(True)  # no descriptor publish here: change the source after planning
+    result = _apm("profile", "apply", "mine-a")
+    assert swapped == [True]
+    assert result.exit_code == 0, result.output
+    published = (project / _DEST / "SKILL.md").read_bytes()
+    assert published == scanned
+    assert chr(0xE0061).encode("utf-8") not in published
+    record = json.loads((project / ".git" / "apm" / "personal-skills.json").read_text("utf-8"))
+    digest = record["profiles"]["mine-a"]["files"][f"{_DEST}/SKILL.md"]
+    assert digest == "sha256:" + hashlib.sha256(published).hexdigest()
