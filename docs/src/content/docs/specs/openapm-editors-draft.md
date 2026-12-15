@@ -59,7 +59,10 @@ manifest):
 > **Note (non-normative).** In the APM CLI the user-scope source is the
 > `policy-source` key of `apm config`; the project source is
 > `APM_POLICY_SOURCE`. A `-g` command run with only `APM_POLICY_SOURCE` set
-> names the ignored variable once, as an informational line.
+> names the ignored variable once, as an informational line. With no
+> user-scope source set, discovery proceeds as
+> [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) (3) states; the APM CLI's
+> git-remote provider finds no project at user scope, so no policy applies.
 
 Under Section 9.2 this relaxes a restriction by adding a MAY: a consumer
 that offers no user-scope source conforms as before, and one that offers it
