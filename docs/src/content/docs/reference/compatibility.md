@@ -119,12 +119,11 @@ format they read. Once 0.39.2 or later rewrites your lockfile, those releases
 refuse it, so move CI and update bots to 0.39.2 or later first.
 
 APM 0.40.3 and later render Copilot hook files in a new shape. On a project
-last installed by 0.39.x, `apm audit --ci` reports those files as drift and
-exits 1 until someone runs `apm install` and commits the result. Until then,
-`apm install --frozen` (and plain `apm install` in CI, which runs frozen)
-fails on those files and names the step: `apm install --no-frozen`, then
-commit. After that, teammates on 0.39.x fail `apm install --frozen` with a hash
-mismatch: they need APM 0.40.3 or later.
+last installed by 0.39.x, APM 0.42.0 and later report those files as stale:
+`apm audit --ci` and `apm install --frozen` print one notice naming the fix and
+do not fail. APM 0.40.3 to 0.41.x fail instead; run `apm install --no-frozen`
+once and commit. After that, teammates on 0.39.x fail `apm install --frozen`
+with a hash mismatch: they need APM 0.40.3 or later.
 
 A bot running an older APM records its own version in `apm_version`; that line
 moving down in a bot PR is expected.
