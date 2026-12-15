@@ -209,6 +209,8 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     ),
     "experimental": ("config.json",),
     "config": ("config.json",),
+    # A saved personal selection lives under APM_HOME (reference/cli/profile.md).
+    "profile": ("profiles",),
     # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md).
     "install": ("logs/scripts.log", "logs/scripts.log.lock"),
 }

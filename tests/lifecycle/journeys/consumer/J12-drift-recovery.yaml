@@ -72,4 +72,28 @@ steps:
       - "[i] 1 file(s) would be modified"
       - "[+]   Cleaned: .agents/skills/p-skill/SKILL.md"
       - "check(s) passed"
+  # Steps 6-7: a personal profile that was never saved prints the save remedy,
+  # and that command runs as printed once its <source> slot is filled (#6666).
+  - n: 6
+    edit:
+      - {append: vendor/mine/apm.yml, text: "name: mine\nversion: 1.0.0\n"}
+      - {append: vendor/mine/.apm/skills/my-a/SKILL.md, text: "---\nname: my-a\ndescription: Mine.\n---\nMine.\n"}
+      - {append: .gitignore, text: "\nvendor/\n.agents/skills/my-*/\n"}
+    run: [apm profile apply mine]
+    exit: 1
+    files: [.gitignore]
+    key_lines:
+      - "No saved profile 'mine'."
+      - "Run 'apm profile save mine <source>...' to save it first."
+  - n: 7
+    hint:
+      from: 6
+      advice: apm profile save mine <source>...
+      values: {<source>...: ./vendor/mine}
+      outcome: {has: {$APM_HOME/profiles/mine.yml: ["name: mine", vendor/mine]}}
+    run: [apm profile save mine ./vendor/mine, apm profile apply mine --dry-run]
+    exit: 0
+    files: []
+    key_lines:
+      - "Dry run: applying profile 'mine' would write:"
 known_cells:

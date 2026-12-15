@@ -1445,6 +1445,40 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: apm profile apply mine
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 7
+    cmd: 'follow hint: apm profile save mine <source>...; apm profile apply mine --dry-run'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ./vendor/mine
+    - - apm
+      - profile
+      - apply
+      - mine
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
