@@ -478,8 +478,15 @@ journeys:
     - O6
     - O8a
   - n: 8
-    cmd: copy docs CI workflow snippet; check pinned versions
-    kind: manual
+    cmd: revert the step-7 edit; run the docs CI workflow snippet as written; check pinned versions
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []
@@ -798,7 +805,7 @@ journeys:
     - O1
     - O4
   - n: 5
-    cmd: apm uninstall --mcp-equivalent removal (edit apm.yml, apm install)
+    cmd: remove the MCP server entry from apm.yml; apm install
     kind: edit
     exit: 0
     key_lines: []
@@ -1315,7 +1322,7 @@ journeys:
   fixtures: null
   steps:
   - n: 1
-    cmd: edit a deployed skill; apm audit
+    cmd: edit a deployed skill; apm audit; apm audit --ci; apm list p-skill
     kind: edit
     exit: 1
     key_lines:
@@ -1351,10 +1358,13 @@ journeys:
     oracles:
     - O8a
   - n: 4
-    cmd: apm audit
+    cmd: apm audit; apm list p-skill
     argv:
     - - apm
       - audit
+    - - apm
+      - list
+      - p-skill
     kind: apm
     exit: 0
     key_lines:

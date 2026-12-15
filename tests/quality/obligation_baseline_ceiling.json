@@ -4,8 +4,8 @@
   "lanes": {
     "T-7a": {"ceiling": 31, "burn_down": "1.0.0"},
     "T-7c": {"ceiling": 28, "burn_down": "1.0.0"},
-    "T-8a": {"ceiling": 68, "burn_down": "1.0.0"},
-    "T-8b": {"ceiling": 25, "burn_down": "1.0.0"},
+    "T-8a": {"ceiling": 82, "burn_down": "1.0.0"},
+    "T-8b": {"ceiling": 26, "burn_down": "1.0.0"},
     "T-8c": {"ceiling": 39, "burn_down": "1.0.0"},
     "harness": {"ceiling": 443, "burn_down": "1.0.0"}
   },
@@ -13,7 +13,9 @@
     {"lane": "T-8a", "from": 15, "to": 68, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
     {"lane": "T-8b", "from": 5, "to": 24, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
     {"lane": "T-8c", "from": 3, "to": 36, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
-    {"lane": "T-8b", "from": 24, "to": 25, "reason": "#5511: I4 cannot go red in journeys (journey observation carries no deployed surfaces); the 4 J|..|I4 ids return to the baseline until #6372"},
+    {"lane": "T-8a", "from": 68, "to": 82, "reason": "#5510 review fold: O1 applies to every command step of a golden journey, shell steps included (12 ids), and J03 step 8's catalogue entry now states the commands its journey runs (O1, O6, O9 pending); additions only"},
+    {"lane": "T-8b", "from": 24, "to": 25, "reason": "#5510 review fold: O1 applies to every command step of a golden journey, shell steps included (P01 step 5); additions only"},
+    {"lane": "T-8b", "from": 25, "to": 26, "reason": "#5511: I4 cannot go red in journeys (journey observation carries no deployed surfaces); the 4 J|..|I4 ids return to the baseline until #6372"},
     {"lane": "T-8c", "from": 36, "to": 39, "reason": "#5511: I4 cannot go red in journeys (journey observation carries no deployed surfaces); the 4 J|..|I4 ids return to the baseline until #6372"}
   ]
 }
