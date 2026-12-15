@@ -72,6 +72,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "marketplace-ref-swap-accept": "test_marketplace_ref_swap_lifecycle asserts the printed next step; full sentence in test_remediation_gate9_call_sites",
     "marketplace-ref-swap-accept-install": "installed-CLI remedy executed by "
     "test_a_different_commit_is_refused_and_the_printed_install_accepts_it (#5526)",
+    "marketplace-shared-source": "installed-CLI remedy executed by "
+    "test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaration (#6406)",
     "marketplace-stale-root": "installed-CLI remedy executed by "
     "test_plain_install_names_a_stale_root_once and test_update_migration_is_a_fixed_point (#5669)",
     "marketplace-root-switch": "needs a catalog that moves the plugin to another repository; "

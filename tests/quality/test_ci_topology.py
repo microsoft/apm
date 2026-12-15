@@ -839,6 +839,7 @@ WINDOWS_GATE_SHARD_JOBS = (
     "windows-compat-gate-1",
     "windows-compat-gate-2",
     "windows-compat-gate-3",
+    "windows-compat-gate-4",
 )
 WINDOWS_UNIT_STEP = "Run Windows unit suite"
 WINDOWS_COMPAT_STEP = "Run cross-platform contract family"
@@ -1017,7 +1018,7 @@ def test_pr_windows_unit_drift_fails(
         steps.remove(workflow_step(shard, WINDOWS_UNIT_STEP))
     elif mutation == "unit-shard-count":
         unit = workflow_step(shard, WINDOWS_UNIT_STEP)
-        unit["run"] = unit["run"].replace("--shard-count 3", "--shard-count 2")
+        unit["run"] = unit["run"].replace("--shard-count 4", "--shard-count 2")
     elif mutation == "skip-unit-step":
         workflow_step(shard, WINDOWS_UNIT_STEP)["if"] = "github.event_name != 'pull_request'"
     elif mutation == "tolerate-unit-failure":

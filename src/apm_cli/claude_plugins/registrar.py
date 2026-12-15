@@ -486,7 +486,28 @@ def reconcile_native_plugins(
         _display_root(root, user_scope),
         restored,
     )
+    _hint_project_root(logger, changes.get(CLAUDE), marketplace, user_scope)
     return {name: frozenset(on) for name, on in harnesses.items()}
+
+
+# Claude Code reads a project's .claude/settings.json only from the directory a
+# session starts in (#6443): name that once, when this checkout's marketplace is
+# first registered there.
+CLAUDE_PROJECT_ROOT_HINT = (
+    "Claude Code loads this project's plugins only in sessions started at the project "
+    "root (or moved there with /cd); a session started in a subdirectory loads none of "
+    "them. See https://microsoft.github.io/apm/consumer/install-plugins/"
+    "#start-claude-code-at-the-project-root"
+)
+
+
+def _hint_project_root(
+    logger: Any, change: SettingsChange | None, marketplace: str, user_scope: bool
+) -> None:
+    """Print the project-root hint on the install that registers the project marketplace."""
+    registered = change is not None and f"{MARKETPLACES_KEY}.{marketplace}" in change.added
+    if logger and registered and not user_scope:
+        logger.info(CLAUDE_PROJECT_ROOT_HINT, soft_wrap=True)
 
 
 def _keep_legacy(legacy: Any, logger: Any, reason: str) -> None:

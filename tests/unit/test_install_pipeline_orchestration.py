@@ -338,6 +338,7 @@ class TestRunInstallPipelinePlanCallback:
             [dep],
             complete_resolved_dep_keys={"selected", "unselected"},
             resolved_content_hashes={"selected": "sha256:" + "a" * 64},
+            verified_sources={},
         )
         assert mock_ctx.package_framed_hashes == {"selected": "sha256:" + "b" * 64}
 
