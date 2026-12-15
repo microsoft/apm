@@ -342,7 +342,8 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
 # audit hook loaded by the real CLI entry, names every open, listdir and scandir
 # of the saved definitions' folder (<APM_HOME>/profiles) and of the record's folder,
 # or anything under them; a descriptor-relative open or enumeration is resolved
-# against the real directory of its descriptor, whatever ancestor it names:
+# against the real directory of its descriptor, whatever ancestor it names, and an
+# enumeration with no path against the working directory at that moment:
 # the record's open is the probe's positive control, so a probe that never
 # loaded can never pass.
 
@@ -396,6 +397,10 @@ if _PROBE_LOG:
             if folder:
                 _probe_note(folder)
             return
+        if args[0] is None and event != "open":
+            # listdir() / scandir() with no path enumerate the current directory.
+            _probe_note(_probe_os.getcwd())
+            return
         path = _probe_text(args[0])
         if path:
             _probe_note(_probe_os.path.abspath(path))
@@ -422,8 +427,8 @@ if _PROBE_LOG:
 """
 # The seeded fault of list-12-reads-profiles-yml (tests/lifecycle/mutations/list.yaml):
 # the personal layer also reads the saved definitions. {read} is one way to read them:
-# the owner's loader, an enumeration of the folder, or a read relative to the fd of
-# the folder or of an ancestor.
+# the owner's loader, an enumeration of the folder (by path or as the working
+# directory), or a read relative to the fd of the folder or of an ancestor.
 _READS_DEFINITION = """
 import os as _fault_os
 
@@ -459,6 +464,14 @@ _FAULT_READS = {
         '_fault_os.close(_fault_os.open("profiles/" + name.split(":", 1)[1] + ".yml", '
         "_fault_os.O_RDONLY, dir_fd=fd)); _fault_os.close(fd)"
     ),
+    "cwd-enumeration": (
+        "back = _fault_os.getcwd(); _fault_os.chdir(profiles_dir()); "
+        "_fault_os.listdir(); _fault_os.chdir(back)"
+    ),
+    "cwd-scandir": (
+        "back = _fault_os.getcwd(); _fault_os.chdir(profiles_dir()); "
+        "list(_fault_os.scandir()); _fault_os.chdir(back)"
+    ),
 }
 # What the probe must see under <APM_HOME>/profiles for each fault form.
 _FAULT_SEEN = {
@@ -466,6 +479,8 @@ _FAULT_SEEN = {
     "enumeration": ("folder",),
     "dir-fd": ("folder", "definition"),
     "ancestor-dir-fd": ("definition",),
+    "cwd-enumeration": ("folder",),
+    "cwd-scandir": ("folder",),
 }
 
 
