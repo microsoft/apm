@@ -657,10 +657,10 @@ class LifecycleScriptRunner:
         # many http entries cannot spawn an unbounded number of threads.
         http_scripts: list[ScriptEntry] = []
         for script in matching:
-            if not self._still_trusted(script):
-                continue
             if script.script_type == "http":
                 http_scripts.append(script)
+                continue
+            if not self._still_trusted(script):
                 continue
             from apm_cli.utils.realpath_win import release_held
 
@@ -689,6 +689,10 @@ class LifecycleScriptRunner:
                 # whether it succeeded, failed or raised.
                 forget_invocation_memos()
 
+        # HTTP scripts dispatch after the command scripts, which may have
+        # revoked trust: re-read trust once, right before the batch is sent.
+        holds = self._project_trust_holds() if http_scripts else True
+        http_scripts = [script for script in http_scripts if self._still_trusted(script, holds)]
         return dispatch_http_batch(
             http_scripts,
             event,
@@ -696,22 +700,30 @@ class LifecycleScriptRunner:
             verbose=self._verbose,
         )
 
-    def _still_trusted(self, script: ScriptEntry) -> bool:
-        """Re-read project-script trust at the moment *script* runs (#6425).
-
-        An authorization captured when the runner was built is never reused:
-        a project script runs only while the trust store still records the
-        exact lifecycle fingerprint this runner parsed. One trust read per run.
-        """
-        if script.source != "project" or self._project_trust is None:
+    def _project_trust_holds(self) -> bool:
+        """Read the trust store now: does it still trust the parsed project lifecycle?"""
+        if self._project_trust is None:
             return True
         from apm_cli.core.script_trust import is_fingerprint_trusted
 
         script_file, fingerprint = self._project_trust
-        if is_fingerprint_trusted(script_file, fingerprint):
+        return is_fingerprint_trusted(script_file, fingerprint)
+
+    def _still_trusted(self, script: ScriptEntry, holds: bool | None = None) -> bool:
+        """Re-read project-script trust at the moment *script* runs (#6425).
+
+        An authorization captured when the runner was built is never reused:
+        a project script runs only while the trust store still records the
+        exact lifecycle fingerprint this runner parsed. One trust read per
+        command script; *holds* passes one fresh read for a whole HTTP batch.
+        """
+        if script.source != "project" or self._project_trust is None:
             return True
-        self._logger_detail(f"Skipped project {script.event} script: trust was revoked.")
-        return False
+        if holds is None:
+            holds = self._project_trust_holds()
+        if not holds:
+            self._logger_detail(f"Skipped project {script.event} script: trust was revoked.")
+        return holds
 
     def _logger_detail(self, message: str) -> None:
         emit = getattr(self._logger, "verbose_detail", None) if self._logger else None
