@@ -784,6 +784,25 @@ def test_agent_bundle_archive_refuses_mixed_case_source_checkout_cleanup(
     assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
 
 
+def test_agent_bundle_archive_refuses_cleanup_of_collected_skill_source(tmp_path: Path) -> None:
+    """Archive cleanup cannot retire a source skill nested under the output path."""
+    project = _write_agent_project(tmp_path / "project")
+    source_skill = project / ".apm" / "skills" / "agent-pack-1.2.3"
+    source_skill.mkdir()
+    source_file = source_skill / "SKILL.md"
+    source_file.write_text(
+        "---\nname: agent-pack-1.2.3\ndescription: Bundle-named skill\n---\n\nKeep this source.\n",
+        encoding="utf-8",
+    )
+    output = project / ".apm" / "skills"
+
+    with pytest.raises(ValueError, match="contains a collected source file"):
+        export_agent_plugin_bundle(project, output, archive=True)
+
+    assert source_file.read_text(encoding="utf-8").endswith("Keep this source.\n")
+    assert not (output / "agent-pack-1.2.3.zip").exists()
+
+
 _DECLARED_DEPS = {
     "apm": "  apm:\n    - acme/tools\n",
     "mcp": "  mcp:\n    - name: srv\n      registry: false\n      transport: stdio\n      command: srv\n",
