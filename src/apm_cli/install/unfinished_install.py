@@ -38,6 +38,7 @@ def unfinished_install_advice(
         workspaces_naming,
     )
     from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
+    from apm_cli.install.unfinished_marker import torn_records
 
     if workspace is None:
         modules = get_modules_dir(scope)
@@ -47,6 +48,10 @@ def unfinished_install_advice(
         modules = workspace / "apm_modules"
     stopped = ", so this command stopped without reading them" if stops else ""
     user = scope == InstallScope.USER  # its remedy is ``apm install -g`` (#6649)
+    # A record keyed elsewhere that this folder's marker lists, torn so nothing in it
+    # names this apm.yml any more (#6649); install sets it aside.
+    if torn := torn_records(workspace):
+        return torn_advice(torn[0], user)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
     # the apm.yml this workspace reads.
     named = workspaces_naming(manifest_file(workspace))
@@ -80,6 +85,15 @@ def unfinished_install_advice(
             f"record{stopped}. {continue_remedy(user).sentence()}"
         )
     return None
+
+
+def torn_advice(path: Path, user_scope: bool) -> str:
+    """What a reader says of a record no command can parse: install sets it aside (#6649)."""
+    from apm_cli.install.manifest_journal import continue_remedy
+
+    return f"An interrupted install left a record APM cannot read: {path}. " + (
+        continue_remedy(user_scope).sentence()
+    )
 
 
 def workspace_marked(scope: Any, workspace: Path | None) -> bool:

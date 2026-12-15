@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -34,8 +35,12 @@ def marked(workspace: Path) -> bool:
     return os.path.lexists(marker_path(workspace))
 
 
-def mark(workspace: Path) -> None:
+def mark(workspace: Path, record: Path | None = None) -> None:
     """Create *workspace*'s marker before any journal of it reaches APM home.
+
+    *record* is a manifest record keyed by another folder (a ``--root`` source, or the
+    folder a linked apm.yml names): the marker lists it, so this folder's readers and
+    install still find it when its bytes cannot be read (#6649).
 
     The folder entries are flushed before the journal write: the parent's entry for
     every folder this call creates (``apm_modules``), then the file, then its entry
@@ -55,12 +60,38 @@ def mark(workspace: Path) -> None:
             _fsync_dir(created.parent)
     else:  # resolution may have made apm_modules earlier in this run, unflushed
         _fsync_dir(path.parent.parent)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
+        if record is not None:
+            os.write(fd, f"{os.path.abspath(record)}\n".encode())
         os.fsync(fd)
     finally:
         os.close(fd)
     _fsync_dir(path.parent)
+
+
+def listed(workspace: Path) -> list[Path]:
+    """The records *workspace*'s marker lists (see :func:`mark`); read only once marked."""
+    try:
+        text = marker_path(workspace).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [Path(line) for line in dict.fromkeys(text.splitlines()) if line]
+
+
+def torn_records(workspace: Path) -> list[Path]:
+    """The records *workspace*'s marker lists whose bytes do not decode or parse: torn
+    writes no record names this folder by any more (#6649). Never a trust failure."""
+    torn = []
+    for path in listed(workspace):
+        try:
+            if not path.is_symlink():
+                json.loads(path.read_bytes().decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            torn.append(path)
+        except (OSError, RecursionError):
+            pass  # gone, unreadable or nested too deeply: replay refuses those itself
+    return torn
 
 
 def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:

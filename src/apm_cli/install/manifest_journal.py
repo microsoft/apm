@@ -148,7 +148,7 @@ def _retire(path: Path, record: dict[str, Any]) -> None:
     """Drop a record replay settled, and unmark both folders it named (#6649): the
     workspace it is keyed by and the source folder of the apm.yml it names (--root)."""
     _remove(path)
-    settle_marker(Path(record["workspace"]), Path(record["manifest"]))
+    settle_marker(Path(record["workspace"]), Path(record["manifest"]), record.get("resolved"))
 
 
 def _remove(path: Path) -> None:
@@ -309,8 +309,11 @@ class ManifestJournal:
         _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
         from apm_cli.install.unfinished_marker import mark
 
-        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent]):
-            mark(marked)  # before the record: a reader stats it first (#6383)
+        # Before the record: a reader stats it first (#6383). The folder a linked apm.yml
+        # names is marked too, and every folder but the record's own lists it (#6649).
+        named = Path(self._record["resolved"]).parent
+        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent, named]):
+            mark(marked, None if marked == self.workspace else self.path)
         _write(self.path, self._record, own=True)
         _ACTIVE = self
 
@@ -384,10 +387,10 @@ class ManifestJournal:
     def discard(self) -> None:
         self._forget_staged()
         _remove(self.path)
-        settle_marker(self.workspace, self.manifest_path)
+        settle_marker(self.workspace, self.manifest_path, self._record["resolved"])
 
 
-def settle_marker(workspace: Path, manifest: Path) -> None:
+def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) -> None:
     """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
 
     A record settles here, and so does replay: a crash after both journals settled
@@ -397,7 +400,7 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.journal_modes import workspace_stores_left
-    from apm_cli.install.unfinished_marker import clear
+    from apm_cli.install.unfinished_marker import clear, torn_records
 
     workspace = Path(os.path.abspath(workspace))
     manifest = Path(os.path.abspath(manifest))
@@ -410,9 +413,12 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
             _record_path(marked).exists()
             or bool(workspaces_naming(marked / manifest.name))
             or workspace_stores_left(snapshots, marked)
+            or bool(torn_records(marked))
         )
 
-    for marked in dict.fromkeys([workspace, manifest.parent]):
+    # The folder a linked apm.yml named when its install began (#6649), else now.
+    named = Path(referent or os.path.realpath(manifest)).parent
+    for marked in dict.fromkeys([workspace, manifest.parent, named]):
         clear(marked, lambda marked=marked: journals_left(marked))
 
 
@@ -721,6 +727,10 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
     _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
+    from apm_cli.install.unfinished_marker import torn_records
+
+    for torn in torn_records(Path(os.path.abspath(manifest)).parent):  # keyed elsewhere
+        _set_aside(torn, logger)
     if not os.path.lexists(path):
         return
     try:
@@ -817,9 +827,9 @@ def unfinished_manifest_advice(
     try:
         record = _load(path, workspace)
     except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write: install sets it aside
-        return f"An interrupted install left a record APM cannot read: {path}. " + (
-            continue_remedy(user_scope).sentence()
-        )
+        from apm_cli.install.unfinished_install import torn_advice
+
+        return torn_advice(path, user_scope)
     except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
         return _refused_record(path, exc)
     lock, target = _lock_identity(workspace), Path(record["manifest"])
