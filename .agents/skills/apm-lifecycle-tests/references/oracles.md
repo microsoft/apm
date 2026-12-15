@@ -114,6 +114,13 @@ Before claiming coverage, delete or invert the decisive assertion (or
 the oracle call) and rerun: the test must stop detecting the defect.
 Restore it and record the command and result.
 
+A new journey oracle also registers a seeded fault in
+`tests/lifecycle/journeys/controls.py` (a clean and a faulted step). The
+PR-tier gate `test_negative_controls.py` fails when an oracle the journeys
+credit has no control or a control stays green, and prints the adequacy rate
+per oracle. An oracle that cannot kill its fault yet is a named known survivor
+and earns no journey credit.
+
 ## Receipts (TARGET family, when present)
 
 When `tests/lifecycle/receipts.py` is present, credit is issued only
@@ -121,5 +128,8 @@ through `receipts.emit` from the oracles (any other caller raises
 `ReceiptForgeryError`), never by the test body or a marker. A receipt records
 node and parameters, pre-state digest, argv and scope, post-state
 evidence (snapshot digest, egress log or transcript), oracle id,
-outcome and CI lane. Skips, early returns, labels, markers and
+outcome and CI lane. Its parameters also record the observed `world`, `scope`
+and `served` (fast path) of the step; a cell id that claims one of them
+(`SCOPE=user`, a G1 scope field, `WORLD=`, `SERVED=`) is credited only when
+the step observed that value. Skips, early returns, labels, markers and
 Hypothesis events earn nothing. Do not write receipts by hand.
