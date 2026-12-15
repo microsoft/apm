@@ -33,6 +33,11 @@ except TLSConfigurationError as exc:
     _TLS_BOOTSTRAP_ERROR = exc
 
 from apm_cli.update_notice import check_and_notify_updates as _check_and_notify_updates
+
+# Commands report through the diagnostics owner (and its remediation texts): it
+# loads with the CLI, so only the no-op replay hit, which never imports the CLI,
+# skips it (apm_cli.utils re-exports it lazily, #6379).
+from apm_cli.utils import diagnostics as _diagnostics  # noqa: F401
 from apm_cli.version_output import print_version
 
 _CLI_EPILOG = (
@@ -416,6 +421,13 @@ class _OutputModeGroup(click.Group):
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         cmd = super().get_command(ctx, cmd_name)
+        if cmd_name == "install":
+            # Each install reads the apm.yml on disk now, never one parsed by an
+            # earlier install in this process (#5846). Both install paths start here;
+            # a process that never loaded a manifest has nothing cached to drop.
+            loaded = sys.modules.get("apm_cli.models.apm_package")
+            if loaded is not None:
+                loaded.clear_apm_yml_cache()
         if cmd_name == "install" and type(cmd) is _LazyCommand:
             from apm_cli.install.fast_entry import fast_install_command
 
@@ -812,8 +824,11 @@ def interrupts_deferred():
 
 def main():
     """Main entry point for the CLI."""
+    from apm_cli.utils.credential_rendering import mask_process_output
     from apm_cli.utils.git_env import disable_implicit_cwd_search
 
+    # Backstop masker for credentials in declared sources and refs.
+    mask_process_output()
     # A bare program name never resolves from the working directory, in this
     # process or any APM helper child (Windows searches it before PATH).
     disable_implicit_cwd_search()

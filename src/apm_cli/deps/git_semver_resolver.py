@@ -13,7 +13,9 @@ Resolution algorithm
 2. Filter tag refs through each tag pattern in order
    (``DEFAULT_TAG_PATTERNS``: ``v{version}`` then ``{name}--v{version}``,
    followed by a bare ``{version}`` fallback).
-3. Discard pre-release versions unless ``include_prerelease=True``.
+3. Discard pre-release versions the constraint does not name
+   (:func:`~apm_cli.marketplace.semver.prerelease_allowed`, OpenAPM
+   section 7.3.1), unless ``include_prerelease=True``.
 4. Of all remaining candidates across all patterns, pick the highest
    :class:`~apm_cli.marketplace.semver.SemVer` that satisfies the
    constraint.
@@ -30,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..marketplace.ref_resolver import RefResolver, RemoteRef
-from ..marketplace.semver import SemVer, parse_semver, satisfies_range
+from ..marketplace.semver import SemVer, parse_semver, prerelease_allowed, satisfies_range
 from ..marketplace.tag_pattern import build_tag_regex
 
 __all__ = [
@@ -206,8 +208,9 @@ class GitSemverResolver:
     ref_resolver:
         The :class:`RefResolver` to use for ``git ls-remote`` calls.
     include_prerelease:
-        When ``True``, prerelease versions are eligible.  Defaults to
-        ``False`` (mirrors the marketplace resolver's default).
+        When ``True``, every prerelease version is eligible. Defaults to
+        ``False``: a prerelease is eligible only when the constraint names a
+        prerelease on its ``major.minor.patch``, as for registry packages.
     """
 
     def __init__(
@@ -350,7 +353,7 @@ class GitSemverResolver:
         filtered: list[tuple[SemVer, str, str, str]] = []
         for cand in candidates:
             version = cand[0]
-            if version.is_prerelease and not self._include_prerelease:
+            if not (self._include_prerelease or prerelease_allowed(version, constraint)):
                 continue
             if not satisfies_range(version, constraint):
                 continue

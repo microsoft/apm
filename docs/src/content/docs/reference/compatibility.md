@@ -1,6 +1,6 @@
 ---
 title: Compatibility
-description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, and when the lockfile format changes.
+description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and what each kind of release may change.
 sidebar:
   order: 4
 ---
@@ -85,6 +85,29 @@ exit 1 and names those fields, whatever `apm_version` says, because an APM
 cannot certify data it does not understand. Plain `apm audit` warns and
 evaluates. See [`apm audit`](../cli/audit/).
 
+## Versions and deprecations
+
+From 0.41.0, APM releases follow these rules on its documented, non-experimental
+surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
+`apm.lock.yaml`, primitive file formats, what APM writes into each harness, and
+`apm-policy.yml`.
+
+- **A patch release (0.41.x) carries fixes only.** It adds no feature, removes
+  nothing and changes no documented behaviour, except to restore it.
+- **Breaking changes land only in a minor release**, after the old behaviour has
+  printed a deprecation warning, naming its replacement, in at least two earlier
+  minor releases. A warning first shipped in 0.42.0 keeps working through 0.43
+  and stops in 0.44.0 at the earliest.
+- **Deprecations announced before 0.41.0 keep their removal targets only if
+  their release conditions are met.** The [deprecations table](../#deprecations)
+  lists the current schedule. [Context file removal](../primitive-types/#migrate-context-files)
+  is postponed until a migration preserves relative links.
+
+APM's release tooling enforces both rules: from 0.41.0, a patch release
+refuses new features, removals, breaking changes and upgrade notes, and a
+release refuses to remove a deprecation that has not warned for two minor
+releases.
+
 ## Upgrade order
 
 Upgrade CI and update bots first, then local machines. This applies to every
@@ -94,6 +117,12 @@ it does not know.
 APM 0.37.0 to 0.39.1 also refuse any lockfile written by a newer APM, even in a
 format they read. Once 0.39.2 or later rewrites your lockfile, those releases
 refuse it, so move CI and update bots to 0.39.2 or later first.
+
+APM 0.40.3 and later render Copilot hook files in a new shape. On a project
+last installed by 0.39.x, `apm audit --ci` reports those files as drift and
+exits 1 until someone runs `apm install` and commits the result. After that,
+teammates on 0.39.x fail `apm install --frozen` with a hash mismatch: they need
+APM 0.40.3 or later.
 
 A bot running an older APM records its own version in `apm_version`; that line
 moving down in a bot PR is expected.
@@ -110,5 +139,8 @@ moving down in a bot PR is expected.
 
 ## Related
 
+- [Compatibility guarantees](../compatibility-guarantees/): the release rules
+  for `apm.yml`, the CLI, `--json` output, primitives, harness outputs and
+  `apm-policy.yml`.
 - [Lockfile specification](../lockfile-spec/#versioning)
 - [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm)

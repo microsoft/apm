@@ -84,6 +84,9 @@ from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_conflicting_commit_requirements_fail_with_both_chains as _run_immutable_chain_contract,
 )
 from tests.unit.install.test_dry_run_graph import _preview
+from tests.unit.models.test_repository_case_rule import (
+    test_identity_case_follows_the_host_never_github_host as _run_case_rule_contract,
+)
 from tests.unit.registry.test_resolver import TestHappyPath as _RegistryResolverContract
 from tests.utils.local_package import LocalPackageFactory
 
@@ -210,7 +213,8 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
     output = " ".join(replay.output.split())
     assert replay.exit_code == 1, replay.output
-    assert "needs network access once" in output
+    # The refusal names the git error that stopped the check (#6015).
+    assert "is reachable from a branch or tag: git failed:" in output
     assert (project / "apm.lock.yaml").read_bytes() == lock
     assert not list((tmp_path / "c2").rglob("verified-v2/*"))
 
@@ -882,3 +886,31 @@ def test_producer_should_carry_primitive_descriptions():
 # Note: the active trust-anchor SHA-256 binding test for req-rg-001 lives
 # in test_registry_reqs.py. This stub is retained so the marker count in
 # this file's docstring matches; the registry module owns the assertion.
+
+
+@pytest.mark.req("req-rs-016")
+@pytest.mark.parametrize("github_host", [None, "ghes.corp.test"], ids=["unset", "ghes"])
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("github.com", "org/repo"),
+        ("corp.ghe.com", "org/repo"),
+        ("ghes.corp.test", "Org/Repo"),
+        ("git.corp.test", "Org/Repo"),
+    ],
+)
+def test_documented_case_insensitive_hosts_do_not_depend_on_the_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github_host: str | None,
+    host: str,
+    expected: str,
+) -> None:
+    """Clause 3: only documented hosts fold, and every cache layer applies the same rule."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    _run_case_rule_contract(monkeypatch, github_host, host, expected)
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="Org/Repo", host=host, resolved_commit="a" * 40))
+    lock.write(tmp_path / "apm.lock.yaml")
+    assert f"- repo_url: {expected}\n" in (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8")

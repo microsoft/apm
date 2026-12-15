@@ -10,11 +10,12 @@ from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
+from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.skill_adoption import (
@@ -28,6 +29,12 @@ from apm_cli.integration.skill_adoption import (
     tree_equals_install_output,
 )
 from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+from apm_cli.integration.skill_discovery import (
+    package_skills,
+    resolved_skill_paths,
+    walks_bundle,
+    walks_package,
+)
 from apm_cli.integration.skill_package_routing import get_effective_type
 from apm_cli.integration.skill_package_routing import (
     should_compile_instructions as _should_compile_instructions,
@@ -115,11 +122,10 @@ def to_hyphen_case(name: str) -> str:
     # Remove consecutive hyphens
     result = re.sub(r"-+", "-", result)
 
-    # Remove leading/trailing hyphens
-    result = result.strip("-")
-
-    # Truncate to 64 chars (Claude Skills spec limit)
-    return result[:64]
+    # Remove leading hyphens, truncate to 64 chars (Claude Skills spec limit),
+    # then remove trailing hyphens: stripping those before the cut would let a
+    # hyphen at position 64 survive (#6006).
+    return result.lstrip("-")[:64].rstrip("-")
 
 
 def validate_skill_name(name: str) -> tuple[bool, str]:
@@ -194,8 +200,9 @@ def normalize_skill_name(name: str) -> str:
     4. Convert camelCase to hyphen-case
     5. Remove invalid characters
     6. Remove consecutive hyphens
-    7. Strip leading/trailing hyphens
+    7. Strip leading hyphens
     8. Truncate to 64 characters
+    9. Strip trailing hyphens
 
     Args:
         name: Package name to normalize (e.g., "owner/MyRepo_Name")
@@ -359,8 +366,8 @@ class SkillIntegrator(BaseIntegrator):
 
     selected_skill_sources = staticmethod(selected_skill_sources)
     find_unmanaged_conflicts = find_unmanaged_conflicts
-    # A skill another package deployed is replaced: the last installed wins.
-    SHARED_PATH_RULE = "last-installed-wins"
+    # A skill another package also ships deploys from the shallowest declaration (#5832).
+    SHARED_PATH_RULE = SHALLOWEST_WINS
     preflight_skill_selection = staticmethod(_preflight_selection)
 
     def __init__(self) -> None:
@@ -375,6 +382,7 @@ class SkillIntegrator(BaseIntegrator):
             dict[Path, tuple[Mapping[str, str], Mapping[str, str]]] | None
         ) = None
         self._skill_files: list[Path] = []
+        self.skill_source_memo: dict = {}  # listings a same-name decision made, for its writes
         self._skill_changed_dirs: set[Path] = set()  # destinations whose bytes changed
         # Promoted skills whose pre-existing unowned copy already matched, per skills root.
         self._skill_adopted: dict[Path, set[str]] = {}
@@ -767,23 +775,21 @@ class SkillIntegrator(BaseIntegrator):
 
     @staticmethod
     def skill_source_paths(
-        package_path: Path, package_type: "PackageType | None" = None
+        package_path: Path, package_type: "PackageType | None" = None, package_info: Any = None
     ) -> dict[str, Path]:
         """Map every deployable skill name to the directory it is promoted from.
 
         Single source of truth for skill routing: deployment and ``--skill``
         enumeration both resolve through here, so the set a user may select
-        can never drift from the set that actually deploys (issue #2530).
+        can never drift from the set that actually deploys (issue #2530). A
+        walked bundle's *package_info* carries the set its lock fixes (#5990).
 
         For a ``MARKETPLACE_PLUGIN`` parser-owned normalized membership is
-        authoritative. The parser records each normalized name's validated
-        byte source, so this integrator never re-derives membership from the
-        raw root ``skills/`` tree. An empty resolution is a real answer:
-        ``"skills": []`` means no skills, and a missing or malformed receipt
-        fails closed rather than falling back to staged package content.
+        authoritative: this integrator never re-derives membership from the
+        raw root ``skills/`` tree. ``"skills": []`` means no skills, and a
+        missing or malformed receipt fails closed.
 
-        Callers must handle a root ``SKILL.md`` before asking: a native
-        single-skill package deploys the bundle itself, not children.
+        Callers handle a root ``SKILL.md`` first: a native skill deploys itself.
         """
         from apm_cli.models.validation import PackageType
 
@@ -793,6 +799,8 @@ class SkillIntegrator(BaseIntegrator):
             resolved, _ = normalized_plugin_skill_sources(package_path)
             return resolved
 
+        if package_type is PackageType.SKILL_BUNDLE and walks_package(package_path):
+            return resolved_skill_paths(package_path, None, package_info)
         source = SkillIntegrator._skill_source_dir(package_path)
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
@@ -805,13 +813,17 @@ class SkillIntegrator(BaseIntegrator):
         if (package_path / "SKILL.md").is_file():
             return None
 
-        source_paths = SkillIntegrator.skill_source_paths(package_path, package_info.package_type)
+        source_paths = SkillIntegrator.skill_source_paths(
+            package_path, package_info.package_type, package_info
+        )
         from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 
         plugin_source_paths, declared = normalized_plugin_skill_sources(package_path)
         if declared:
             source_paths = {**source_paths, **plugin_source_paths}
         available = set(source_paths)
+        if walks_bundle(package_info):
+            available.update(package_skills(package_path, package_info).selectable_names())
         skills_root = package_path / "skills"
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):
@@ -1159,10 +1171,13 @@ class SkillIntegrator(BaseIntegrator):
         skip_bin: bool = False,
         source_plan: "DeployableSourcePlan | None" = None,
         source_paths: dict[str, Path] | None = None,
+        available_names: frozenset[str] | None = None,
+        unfiltered: bool = False,
     ) -> tuple[int, list[Path]]:
         """Promote an instruction package's .apm/skills without a parent skill entry.
 
         Respect explicit targets and skill subsets; return count and deployed paths.
+        *unfiltered* promotes every given child, as a native skill's own route does.
         """
         package_path = package_info.install_path
         sub_skills_dir = package_path / ".apm" / "skills"
@@ -1171,6 +1186,8 @@ class SkillIntegrator(BaseIntegrator):
             if source_plan is not None
             else skill_subset_filter_tokens(skill_subset)
         )
+        if unfiltered:
+            name_filter = skill_subset = skill_pairing = None
         if not sub_skills_dir.is_dir() and not has_skill_selection(skill_subset):
             return 0, []
 
@@ -1188,11 +1205,12 @@ class SkillIntegrator(BaseIntegrator):
         owned_by, _ = self._ownership_maps(lockfile_root or project_root)
         count = 0
         all_deployed: list[Path] = []
-        available_names = (
-            frozenset(source_paths)
-            if source_paths is not None
-            else self._skill_names_in_directory(sub_skills_dir)
-        )
+        if available_names is None:
+            available_names = (
+                frozenset(source_paths)
+                if source_paths is not None
+                else self._skill_names_in_directory(sub_skills_dir)
+            )
         for target_skills_root, is_primary, root_names in self._distinct_skill_roots(
             package_info,
             project_root,
@@ -1493,6 +1511,7 @@ class SkillIntegrator(BaseIntegrator):
         skip_bin: bool = False,
         source_plan: "DeployableSourcePlan | None" = None,
         source_paths: dict[str, Path] | None = None,
+        available_names: frozenset[str] | None = None,
     ) -> SkillIntegrationResult:
         """Promote admitted bundle skills using the shared file-level materializer."""
         if targets is None:
@@ -1513,11 +1532,12 @@ class SkillIntegrator(BaseIntegrator):
         total_promoted = 0
         all_deployed: list[Path] = []
         any_created = False
-        available_names = (
-            frozenset(source_paths)
-            if source_paths is not None
-            else self._skill_names_in_directory(skills_dir)
-        )
+        if available_names is None:
+            available_names = (
+                frozenset(source_paths)
+                if source_paths is not None
+                else self._skill_names_in_directory(skills_dir)
+            )
 
         # Convert skill_subset tuple to promotion filter tokens for O(1) lookup.
         _name_filter = (
@@ -1652,54 +1672,18 @@ class SkillIntegrator(BaseIntegrator):
             )
         self._skill_recorded_hashes = snapshots[lockfile_root]
 
+        memo_key = source_memo_key(package_info)  # the same-name decision's listing (#5832)
         # Canonicalize only the root; preserve descendant links and caller metadata.
         package_info = copy(package_info)
-        package_info.install_path = package_info.install_path.resolve()
-        selection = self.selected_skill_sources(package_info)
-
-        if selection.route == "subskills":
-            # Non-skill packages may still ship sub-skills under .apm/skills/.
-            sub_skills_count, sub_deployed = self._promote_sub_skills_standalone(
-                package_info,
-                project_root,
-                lockfile_root=lockfile_root,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                logger=logger,
-                targets=targets,
-                skill_subset=skill_subset,
-                skill_pairing=skill_pairing,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=selection.children,
-            )
-            return SkillIntegrationResult(
-                skill_created=False,
-                skill_updated=False,
-                skill_skipped=True,
-                skill_path=None,
-                references_copied=0,
-                links_resolved=0,
-                sub_skills_promoted=sub_skills_count,
-                skills_changed=sub_skills_count,
-                sub_skills_adopted=self._primary_adopted_count(),
-                target_paths=sub_deployed,
-                deployed_files=tuple(self._skill_files),
-                complete=self._skill_materialization_complete(project_root),
-            )
-
-        if selection.route == "none":
-            return SkillIntegrationResult(
-                skill_created=False,
-                skill_updated=False,
-                skill_skipped=True,
-                skill_path=None,
-                references_copied=0,
-                links_resolved=0,
-            )
-
-        package_path = package_info.install_path
+        package_path = package_info.install_path.resolve()
+        package_info.install_path = package_path
+        selection = self.skill_source_memo.get(memo_key)  # the decision's listing, as narrowed
+        if selection is None:
+            selection = self.selected_skill_sources(package_info)
+            if selection.route == "bundle" and skill_subset and walks_bundle(package_info):
+                _source_paths = resolved_skill_paths(package_path, skill_subset, package_info)
+                selection = replace(selection, children=_source_paths)
+        won = keep_won_skills(self, package_info, selection, diagnostics)
 
         # MARKETPLACE_PLUGIN: deploy bin/ executables + plugin manifest BEFORE
         # skill routing.  bin/ deployment is orthogonal to whether the plugin
@@ -1709,7 +1693,8 @@ class SkillIntegrator(BaseIntegrator):
         bin_skip_reason: str | None = None
         from apm_cli.models.apm_package import PackageType as _PackageType
 
-        if package_info.package_type is _PackageType.MARKETPLACE_PLUGIN:
+        is_plugin = package_info.package_type is _PackageType.MARKETPLACE_PLUGIN
+        if is_plugin and selection.route in ("native", "bundle"):  # also a shadowed native root
             if skip_bin and (package_path / "bin").is_dir():
                 # A refusal is reportable only for a plugin that ships bin/.
                 bin_skip_reason = bin_skip_reason_override or "not_approved"
@@ -1727,9 +1712,52 @@ class SkillIntegrator(BaseIntegrator):
                     source_plan=source_plan,
                 )
 
+        if won.route == "subskills":
+            # Non-skill packages may still ship sub-skills under .apm/skills/.
+            sub_skills_count, sub_deployed = self._promote_sub_skills_standalone(
+                package_info,
+                project_root,
+                lockfile_root=lockfile_root,
+                diagnostics=diagnostics,
+                managed_files=managed_files,
+                force=force,
+                logger=logger,
+                targets=targets,
+                skill_subset=skill_subset,
+                skill_pairing=skill_pairing,
+                skip_bin=skip_bin,
+                source_plan=source_plan,
+                source_paths=won.children,
+                available_names=frozenset(selection.children),
+                unfiltered=selection.route == "native",  # a shadowed native root's children
+            )
+            return self._merge_bin_paths(
+                SkillIntegrationResult(
+                    skill_created=False,
+                    skill_updated=False,
+                    skill_skipped=True,
+                    skill_path=None,
+                    references_copied=0,
+                    links_resolved=0,
+                    sub_skills_promoted=sub_skills_count,
+                    skills_changed=sub_skills_count,
+                    sub_skills_adopted=self._primary_adopted_count(),
+                    target_paths=sub_deployed,
+                    deployed_files=tuple(self._skill_files),
+                    complete=self._skill_materialization_complete(project_root),
+                ),
+                bin_paths,
+                bin_skip_reason,
+            )
+
+        if won.route == "none":
+            return self._merge_bin_paths(
+                SkillIntegrationResult.skipped(), bin_paths, bin_skip_reason
+            )
+
         # Check if this is a native Skill (already has SKILL.md at root)
         source_skill_md = package_path / "SKILL.md"
-        if selection.route == "native":
+        if won.route == "native":
             if skill_subset:
                 from apm_cli.utils.console import _rich_warning
 
@@ -1750,18 +1778,13 @@ class SkillIntegrator(BaseIntegrator):
                     targets=targets,
                     skip_bin=skip_bin,
                     source_plan=source_plan,
-                    source_paths=selection.children,
+                    source_paths=won.children,
                 ),
                 bin_paths,
                 bin_skip_reason,
             )
 
-        # The shared selector retains normalized plugin declarations, including
-        # empty declarations, rather than re-discovering a raw skills tree.
-        root_skills_dir = package_path / "skills"
-        _source_paths = selection.children
-        _is_plugin = package_info.package_type == _PackageType.MARKETPLACE_PLUGIN
-        if _is_plugin and not _source_paths and not has_skill_selection(skill_subset):
+        if is_plugin and not won.children and not has_skill_selection(skill_subset):
             self._note_plugin_declaration_deploys_no_skills(
                 package_path,
                 package_path.name,
@@ -1769,24 +1792,17 @@ class SkillIntegrator(BaseIntegrator):
                 logger=logger,
             )
             return self._merge_bin_paths(
-                SkillIntegrationResult(
-                    skill_created=False,
-                    skill_updated=False,
-                    skill_skipped=True,
-                    skill_path=None,
-                    references_copied=0,
-                    links_resolved=0,
-                ),
-                bin_paths,
-                bin_skip_reason,
+                SkillIntegrationResult.skipped(), bin_paths, bin_skip_reason
             )
         return self._merge_bin_paths(
             self._integrate_skill_bundle(
                 package_info,
                 project_root,
-                package_path / ".apm" / "skills" if _is_plugin else root_skills_dir,
+                (package_path / ".apm" if is_plugin else package_path) / "skills",
                 lockfile_root=lockfile_root,
-                source_paths=_source_paths,
+                source_paths=won.children,
+                # A shadowed skill still satisfies its parent's selection.
+                available_names=frozenset(selection.children),
                 diagnostics=diagnostics,
                 managed_files=managed_files,
                 force=force,

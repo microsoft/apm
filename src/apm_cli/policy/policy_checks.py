@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils.credential_rendering import display_ref
 
 from ..core.remediation import (
     BUNDLE_PACKAGES_UNRECORDED,
@@ -23,6 +24,7 @@ from ..core.remediation import (
 )
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
+from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -30,6 +32,9 @@ from .models import (
     PolicyRemedy,
     PolicySubject,
 )
+from .registry_source_check import check_registry_source as _check_registry_source
+from .trust_transitive_check import parked_trust_transitive as _parked_trust_transitive
+from .trust_transitive_check import trust_transitive_result as _trust_transitive_result
 from .unmanaged_projection import (
     _format_unmanaged_detail,
     _unclaimed_projected_writes,
@@ -37,7 +42,7 @@ from .unmanaged_projection import (
 )
 
 if TYPE_CHECKING:
-    from ..integration.mcp_config_view import CurrentMcpConfigView
+    pass
 
 _logger = logging.getLogger(__name__)
 FAIL_CLOSED_POLICY_CHECKS = frozenset({"dependency-content-hashes"})
@@ -103,12 +108,13 @@ def _subjects_result(
     subjects: Sequence[PolicySubject],
     *,
     passed: bool = False,
+    hits: Iterable[RuleHit] = (),
 ) -> CheckResult:
     """Build a check result whose ``details`` mirror its structured subjects.
 
     ``details`` keeps the ``"{ref}: {reason}"`` report contract that
     ``apm audit`` renders; ``subjects`` carries the same violations for the
-    install gate.
+    install gate. *hits* name the rule behind each detail (#6000).
     """
     return CheckResult(
         name=name,
@@ -116,6 +122,7 @@ def _subjects_result(
         message=message,
         details=[f"{s.ref}: {s.reason}" for s in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(hits),
     )
 
 
@@ -190,7 +197,11 @@ def _check_dependency_allowlist(
     A local *bundle* is judged by the packages it records, never by its
     author-chosen name; one that records none is refused (#4646).
     """
-    from .matcher import check_dependency_allowed, dependency_policy_subject
+    from .matcher import (
+        check_dependency_allowed,
+        dependency_allow_excludes,
+        dependency_policy_subject,
+    )
 
     if policy.allow is None:
         return CheckResult(
@@ -200,11 +211,16 @@ def _check_dependency_allowlist(
         )
 
     subjects: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for dep, remedy in _declared_then_bundled(deps, bundle.packages if bundle else ()):
         allowed, reason = check_dependency_allowed(dep, policy)
         if not allowed and "not in allowed" in reason:
+            hits.append(
+                allow_hit(len(subjects), "dependencies.allow", dependency_allow_excludes(dep))
+            )
             subjects.append(PolicySubject(dependency_policy_subject(dep), reason, remedy))
     if bundle is not None and not bundle.packages:
+        hits.append(allow_hit(len(subjects), "dependencies.allow", lambda _patterns: True))
         subjects.append(_unmatchable_bundle_subject(bundle))
 
     if not subjects:
@@ -217,6 +233,7 @@ def _check_dependency_allowlist(
         "dependency-allowlist",
         f"{len(subjects)} dependency(ies) not in allow list",
         subjects,
+        hits=hits,
     )
 
 
@@ -248,7 +265,7 @@ def _check_dependency_denylist(
     entry in this project; they meet the deny list only, and their
     violations suggest no apm.yml edit. One declared in *deps* is judged once.
     """
-    from .matcher import check_dependency_allowed, dependency_policy_subject
+    from .matcher import dependency_policy_subject, dependency_policy_verdict
 
     if not policy.effective_deny:
         return CheckResult(
@@ -258,9 +275,11 @@ def _check_dependency_denylist(
         )
 
     subjects: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for dep, remedy in _declared_then_bundled(deps, bundled):
-        allowed, reason = check_dependency_allowed(dep, policy)
-        if not allowed and "denied by pattern" in reason:
+        _allowed, reason, denied = dependency_policy_verdict(dep, policy)
+        if denied is not None:
+            hits.append(entry_hit(len(subjects), "dependencies.deny", denied))
             subjects.append(PolicySubject(dependency_policy_subject(dep), reason, remedy))
 
     if not subjects:
@@ -273,6 +292,7 @@ def _check_dependency_denylist(
         "dependency-denylist",
         f"{len(subjects)} dependency(ies) match deny list",
         subjects,
+        hits=hits,
     )
 
 
@@ -282,7 +302,7 @@ def _check_required_packages(
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
 ) -> CheckResult:
-    """Check 3: every required package is in manifest deps."""
+    """Check 3: every required package is in the resolved graph (#5991)."""
     if not policy.effective_require:
         return CheckResult(
             name="required-packages",
@@ -292,24 +312,27 @@ def _check_required_packages(
 
     index = _required_policy_index(deps, dep_names)
     subjects: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for req in policy.effective_require:
         pkg_name = req.split("#", 1)[0]
         if index.find_name(pkg_name) is None:
+            hits.append(entry_hit(len(subjects), "dependencies.require", req))
             subjects.append(_unresolved_required_subject(index, pkg_name))
 
     if not subjects:
         return CheckResult(
             name="required-packages",
             passed=True,
-            message="All required packages present in manifest",
+            message="All required packages present in the resolved graph",
         )
     return CheckResult(
         name="required-packages",
         passed=False,
-        message=f"{len(subjects)} required package(s) missing from manifest."
+        message=f"{len(subjects)} required package(s) missing from the resolved graph."
         + _wrong_host_hint(index, subjects),
         details=[subject.ref for subject in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(hits),
     )
 
 
@@ -408,12 +431,16 @@ def _check_required_packages_deployed(
     index = _required_policy_index(deps, dep_names)
     unresolved: list[PolicySubject] = []
     absent: list[PolicySubject] = []
+    # The require entry behind each absent / unresolved subject (#6000).
+    absent_reqs: list[str] = []
+    unresolved_reqs: list[str] = []
     for req in policy.effective_require:
         pkg_name = req.split("#", 1)[0]
         match = index.find(pkg_name)
         if match is None:
             # Never skip: the entry cannot locate its lock row by identity.
             unresolved.append(_unresolved_required_subject(index, pkg_name))
+            unresolved_reqs.append(req)
         elif match.locked_in(lock) is None and not installing:
             # PRESENCE, not deployment: the package must appear in the lockfile.
             absent.append(
@@ -424,6 +451,7 @@ def _check_required_packages_deployed(
                     remedy=None,
                 )
             )
+            absent_reqs.append(req)
 
     if not unresolved and not absent:
         return CheckResult(
@@ -439,7 +467,7 @@ def _check_required_packages_deployed(
         )
     if unresolved:
         messages.append(
-            f"{len(unresolved)} require entry(ies) match no declared package."
+            f"{len(unresolved)} require entry(ies) match no package in the resolved graph."
             + _wrong_host_hint(index, unresolved)
         )
     subjects = absent + unresolved
@@ -449,6 +477,10 @@ def _check_required_packages_deployed(
         message=" ".join(messages),
         details=[subject.ref for subject in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(
+            entry_hit(i, "dependencies.require", req)
+            for i, req in enumerate(absent_reqs + unresolved_reqs)
+        ),
     )
 
 
@@ -480,11 +512,15 @@ def _check_required_executable_untrusted(
     index = _required_policy_index(deps, dep_names)
     untrusted: list[str] = []
     misnamed: list[PolicySubject] = []
+    # The require entry behind each untrusted / misnamed subject (#6000).
+    untrusted_reqs: list[str] = []
+    misnamed_reqs: list[str] = []
     for req in required:
         pkg_name = req.split("#", 1)[0]
         match = index.find(pkg_name)
         if match is None:
             if index.host_mismatch(pkg_name) is not None:
+                misnamed_reqs.append(req)
                 misnamed.append(_unresolved_required_subject(index, pkg_name))
             continue  # undeclared: presence is audited by required-packages / -deployed
         locked = match.locked_in(lock)
@@ -494,6 +530,7 @@ def _check_required_executable_untrusted(
         if locked is None or (
             locked.exec_status is not None and locked.exec_status != TRUST_DEPLOYED
         ):
+            untrusted_reqs.append(req)
             untrusted.append(pkg_name)
 
     if not untrusted and not misnamed:
@@ -530,6 +567,10 @@ def _check_required_executable_untrusted(
         message=" ".join(messages),
         details=[subject.ref for subject in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(
+            entry_hit(i, "executables.require", req)
+            for i, req in enumerate(untrusted_reqs + misnamed_reqs)
+        ),
     )
 
 
@@ -552,10 +593,11 @@ def _check_required_package_version(
     resolution = policy.require_resolution
     violations: list[PolicySubject] = []
     warnings: list[PolicySubject] = []
+    reqs: dict[int, list[str]] = {0: [], 1: []}  # warnings, violations -> entries (#6000)
 
     index = _required_policy_index(deps, dep_names)
 
-    for _req, parts in pinned:
+    for req, parts in pinned:
         pkg_name, expected_ref = parts[0], parts[1]
 
         # Without a manifest dependency there is no host/source authority from
@@ -569,14 +611,21 @@ def _check_required_package_version(
             if actual_ref != expected_ref:
                 detail = PolicySubject(
                     pkg_name,
-                    f"expected ref '{expected_ref}', got '{actual_ref}'",
+                    f"expected ref '{expected_ref}', got '{display_ref(actual_ref)}'",
                     remedy=None,
                 )
-                if resolution == "block" or resolution == "policy-wins":  # noqa: PLR1714
-                    violations.append(detail)
-                else:  # project-wins
-                    warnings.append(detail)
+                blocking = resolution in ("block", "policy-wins")
+                (violations if blocking else warnings).append(detail)
+                reqs[int(blocking)].append(req)
 
+    hits = [
+        hit
+        for i, req in enumerate(reqs[int(bool(violations))])
+        for hit in (
+            entry_hit(i, "dependencies.require", req),
+            value_hit(i, "dependencies.require_resolution", resolution),
+        )
+    ]
     if not violations:
         return _subjects_result(
             "required-package-version",
@@ -584,11 +633,13 @@ def _check_required_package_version(
             + (f" (warnings: {len(warnings)})" if warnings else ""),
             warnings,
             passed=True,
+            hits=hits,
         )
     return _subjects_result(
         "required-package-version",
         f"{len(violations)} version mismatch(es)",
         violations,
+        hits=hits,
     )
 
 
@@ -622,6 +673,7 @@ def _check_transitive_depth(
         "transitive-depth",
         f"{len(violations)} dependency(ies) exceed max depth {policy.max_depth}",
         violations,
+        hits=value_hits(len(violations), "dependencies.max_depth", policy.max_depth),
     )
 
 
@@ -630,7 +682,7 @@ def _check_mcp_allowlist(
     policy: McpPolicy,
 ) -> CheckResult:
     """Check 7: MCP server names match allow list."""
-    from .matcher import check_mcp_allowed
+    from .matcher import check_mcp_allowed, first_matching_pattern
 
     if policy.allow is None:
         return CheckResult(
@@ -640,9 +692,12 @@ def _check_mcp_allowlist(
         )
 
     violations: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for mcp in mcp_deps:
         allowed, reason = check_mcp_allowed(mcp.name, policy)
         if not allowed and "not in allowed" in reason:
+            excludes = lambda pats, name=mcp.name: first_matching_pattern(name, pats) is None  # noqa: E731
+            hits.append(allow_hit(len(violations), "mcp.allow", excludes))
             violations.append(PolicySubject(mcp.name, reason))
 
     if not violations:
@@ -655,6 +710,7 @@ def _check_mcp_allowlist(
         "mcp-allowlist",
         f"{len(violations)} MCP server(s) not in allow list",
         violations,
+        hits=hits,
     )
 
 
@@ -663,7 +719,7 @@ def _check_mcp_denylist(
     policy: McpPolicy,
 ) -> CheckResult:
     """Check 8: no MCP server matches deny list."""
-    from .matcher import check_mcp_allowed
+    from .matcher import mcp_policy_verdict
 
     if not policy.deny:
         return CheckResult(
@@ -673,9 +729,11 @@ def _check_mcp_denylist(
         )
 
     violations: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for mcp in mcp_deps:
-        allowed, reason = check_mcp_allowed(mcp.name, policy)
-        if not allowed and "denied by pattern" in reason:
+        _allowed, reason, denied = mcp_policy_verdict(mcp.name, policy)
+        if denied is not None:
+            hits.append(entry_hit(len(violations), "mcp.deny", denied))
             violations.append(PolicySubject(mcp.name, reason))
 
     if not violations:
@@ -688,6 +746,7 @@ def _check_mcp_denylist(
         "mcp-denylist",
         f"{len(violations)} MCP server(s) match deny list",
         violations,
+        hits=hits,
     )
 
 
@@ -730,8 +789,10 @@ def _check_mcp_transport(
 
     allowed_label = f"[{', '.join(allowed_transports)}]"
     violations: list[PolicySubject] = []
+    hits: list[RuleHit] = []
     for name, transports in effective_transports.items():
         if isinstance(transports, UnresolvedTransport):
+            hits.append(allow_hit(len(violations), "mcp.transport.allow", lambda _allow: True))
             violations.append(
                 PolicySubject(
                     name,
@@ -743,14 +804,12 @@ def _check_mcp_transport(
                 )
             )
             continue
-        violations.extend(
-            PolicySubject(
-                name,
-                f"transport '{transport}' not in allowed {allowed_label}",
+        for transport in sorted(t for t in transports if t not in allowed_transports):
+            excludes = lambda allow, t=transport: t not in allow  # noqa: E731
+            hits.append(allow_hit(len(violations), "mcp.transport.allow", excludes))
+            violations.append(
+                PolicySubject(name, f"transport '{transport}' not in allowed {allowed_label}")
             )
-            for transport in sorted(transports)
-            if transport not in allowed_transports
-        )
 
     if not violations:
         return CheckResult(
@@ -762,6 +821,7 @@ def _check_mcp_transport(
         "mcp-transport",
         f"{len(violations)} MCP transport violation(s)",
         violations,
+        hits=hits,
     )
 
 
@@ -787,11 +847,13 @@ def _check_mcp_self_defined(
         )
 
     subjects = [PolicySubject(m.name, "self-defined server") for m in self_defined]
+    hits = value_hits(len(subjects), "mcp.self_defined", self_defined_policy)
     if self_defined_policy == "deny":
         return _subjects_result(
             "mcp-self-defined",
             f"{len(self_defined)} self-defined MCP server(s) denied by policy",
             subjects,
+            hits=hits,
         )
     # warn -- pass but with details
     return _subjects_result(
@@ -799,22 +861,7 @@ def _check_mcp_self_defined(
         f"{len(self_defined)} self-defined MCP server(s) (warn)",
         subjects,
         passed=True,
-    )
-
-
-_TRUST_TRANSITIVE = "mcp-trust-transitive"
-_TRUST_TRANSITIVE_REASON = "transitive server not in mcp.allow (mcp.trust_transitive: false)"
-
-
-def _trust_transitive_result(names: Sequence[str]) -> CheckResult:
-    if not names:
-        return CheckResult(_TRUST_TRANSITIVE, True, "No transitive MCP server outside mcp.allow")
-    from ..security.trust import trust_transitive_summary
-
-    return _subjects_result(
-        _TRUST_TRANSITIVE,
-        trust_transitive_summary(len(names)),
-        [PolicySubject(name, _TRUST_TRANSITIVE_REASON) for name in names],
+        hits=hits,
     )
 
 
@@ -832,29 +879,8 @@ def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResul
     root = {m.name for m in mcp_deps if not getattr(m, "resolved_by", None)}
     transitive = sorted({m.name for m in mcp_deps if getattr(m, "declared_depth", 0) > 1} - root)
     return _trust_transitive_result(
-        [name for name in transitive if not transitive_server_listed(name, policy)]
+        [name for name in transitive if not transitive_server_listed(name, policy)], policy
     )
-
-
-def _parked_trust_transitive(
-    view: CurrentMcpConfigView, native: Sequence[str] = ()
-) -> CheckResult | None:
-    """Audit: transitive servers withheld under ``mcp.trust_transitive``.
-
-    *view* carries the servers the trust owner parked; *native* names those
-    of locked transitive native plugins, which Claude loads itself.
-    """
-    from ..security.trust import REASON_POLICY_TRANSITIVE
-
-    parked = sorted(
-        {
-            name
-            for name, evidence in view.omissions.items()
-            if isinstance(evidence, Mapping) and evidence.get("reason") == REASON_POLICY_TRANSITIVE
-        }
-        | set(native)
-    )
-    return _trust_transitive_result(parked) if parked else None
 
 
 def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
@@ -937,6 +963,7 @@ def _check_compilation_target(
                 passed=False,
                 message=f"Enforced target '{enforce}' not present in {target_list}",
                 details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
+                rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
             )
     elif allow is not None:
         disallowed = [name for name in target_list if name not in allow]
@@ -946,6 +973,15 @@ def _check_compilation_target(
                 passed=False,
                 message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
                 details=[f"targets: {target_list} (source: {source}), allowed: {sorted(allow)}"],
+                rule_hits=(
+                    allow_hit(
+                        0,
+                        "compilation.target.allow",
+                        lambda listed: bool(
+                            set(disallowed) - set(canonical_policy_target_names(listed) or ())
+                        ),
+                    ),
+                ),
             )
 
     return CheckResult(
@@ -983,6 +1019,7 @@ def _check_compilation_strategy(
             passed=False,
             message=f"Strategy '{strategy}' does not match enforced '{enforce}'",
             details=[f"strategy: {strategy}, enforced: {enforce}"],
+            rule_hits=(value_hit(0, "compilation.strategy.enforce", enforce),),
         )
     return CheckResult(
         name="compilation-strategy",
@@ -1016,6 +1053,7 @@ def _check_source_attribution(
         passed=False,
         message="Source attribution required by policy but not enabled in manifest",
         details=["Set compilation.source_attribution: true in apm.yml"],
+        rule_hits=(value_hit(None, "compilation.source_attribution", True),),
     )
 
 
@@ -1049,6 +1087,9 @@ def _check_required_manifest_fields(
         passed=False,
         message=f"{len(missing)} required manifest field(s) missing",
         details=missing,
+        rule_hits=tuple(
+            entry_hit(i, "manifest.required_fields", name) for i, name in enumerate(missing)
+        ),
     )
 
 
@@ -1088,6 +1129,7 @@ def _check_includes_explicit(
             details=[
                 "includes: <absent>, require_explicit_includes: true",
             ],
+            rule_hits=(value_hit(0, "manifest.require_explicit_includes", True),),
         )
 
     if manifest_includes == "auto":
@@ -1102,6 +1144,7 @@ def _check_includes_explicit(
             details=[
                 "includes: 'auto', require_explicit_includes: true",
             ],
+            rule_hits=(value_hit(0, "manifest.require_explicit_includes", True),),
         )
 
     return CheckResult(
@@ -1125,11 +1168,13 @@ def _check_scripts_policy(
 
     scripts = (raw_yml or {}).get("scripts")
     if scripts:
+        details = list(scripts.keys()) if isinstance(scripts, dict) else ["scripts"]
         return CheckResult(
             name="scripts-policy",
             passed=False,
             message="Scripts section present but denied by policy",
-            details=list(scripts.keys()) if isinstance(scripts, dict) else ["scripts"],
+            details=details,
+            rule_hits=value_hits(len(details), "manifest.scripts", "deny"),
         )
     return CheckResult(
         name="scripts-policy",
@@ -1274,6 +1319,10 @@ def _check_unmanaged_files(
         details.append(_UNMANAGED_NEXT_ACTION)
     details[:0] = scan.refused
     refusal = scan.refused[0] if scan.refused and not unmanaged_count else None
+    # Refused and flagged lines are violations; the trailing next-action line is advice.
+    hits = value_hits(
+        len(scan.refused) + unmanaged_count, "unmanaged_files.action", policy.effective_action
+    )
 
     if policy.effective_action == "warn":
         return CheckResult(
@@ -1282,6 +1331,7 @@ def _check_unmanaged_files(
             message=refusal or f"{unmanaged_count} unmanaged file(s) found (warn)",
             details=details,
             notes=notes,
+            rule_hits=hits,
         )
 
     # action == "deny"
@@ -1291,78 +1341,7 @@ def _check_unmanaged_files(
         message=refusal or f"{unmanaged_count} unmanaged file(s) in governance directories",
         details=details,
         notes=notes,
-    )
-
-
-def _check_registry_source(
-    deps: list[DependencyReference],
-    policy: RegistrySourcePolicy,
-    registries_map: dict[str, str] | None,
-    lockfile=None,
-) -> CheckResult:
-    """Check registry source policy (require / allow_non_registry).
-
-    Fail-closed when a required registry name has no URL configured in
-    *registries_map* — that means the registry source is unreachable by
-    definition and the install must not proceed.
-    """
-    check_name = "registry-source"
-    no_op = not policy.require and policy.allow_non_registry
-    if no_op:
-        return CheckResult(name=check_name, passed=True, message="No registry source policy")
-
-    violations: list[str] = []
-    subjects: list[PolicySubject] = []
-
-    # Fail-closed: required registry names must be configured.
-    for req_name in policy.require:
-        if not registries_map or req_name not in registries_map:
-            violations.append(
-                f"required registry '{req_name}' is not configured -- "
-                "add it to the 'registries:' block or via 'apm config set registry."
-                f"{req_name}.url <url>'"
-            )
-
-    for dep in deps:
-        key = dep.get_canonical_dependency_string()
-        is_registry = getattr(dep, "source", None) == "registry"
-        registry_name = getattr(dep, "registry_name", None)
-        if is_registry and registry_name is None and lockfile is not None:
-            # A replayed row (for example a registry-routed catalog entry,
-            # #4009) names no registry; judge it by the configured registry
-            # that owns its locked URL, as its download does.
-            from ..deps.registry.auth import dependency_ref_with_registry_name_from_lockfile
-
-            registry_name = dependency_ref_with_registry_name_from_lockfile(
-                dep, registries_map or {}, existing_lockfile=lockfile
-            ).registry_name
-
-        reason = None
-        if not policy.allow_non_registry and not is_registry:
-            reason = "non-registry source not permitted (policy requires registry sources only)"
-        elif policy.require and is_registry and registry_name not in policy.require:
-            reason = (
-                f"sourced from registry '{registry_name}' "
-                f"but policy requires one of {sorted(policy.require)}"
-            )
-        if reason is not None:
-            violations.append(f"{key}: {reason}")
-            subjects.append(PolicySubject(key, reason, remedy=None))
-
-    if violations:
-        # A missing registry is a configuration gap with no dependency to
-        # name: leave ``subjects`` empty so the whole check is reported.
-        return CheckResult(
-            name=check_name,
-            passed=False,
-            message=f"{len(violations)} registry source violation(s)",
-            details=violations,
-            subjects=tuple(subjects) if len(subjects) == len(violations) else (),
-        )
-    return CheckResult(
-        name=check_name,
-        passed=True,
-        message="All dependencies satisfy registry source policy",
+        rule_hits=hits,
     )
 
 
@@ -1436,6 +1415,12 @@ def _check_marketplace_allow(origins: MarketplaceOrigins, policy: MarketplacePol
         return subject
 
     subjects: list[PolicySubject] = []
+    hits: list[RuleHit] = []
+
+    def _excludes(subject: str):  # one authored allow list alone rejects *subject* (#6000)
+        listed = lambda allow: tuple(marketplace_policy_subject(p) for p in allow)  # noqa: E731
+        return lambda allow: not subject or first_matching_pattern(subject, listed(allow)) is None
+
     for entry in origins.declared or ():
         try:
             origin = declared_marketplace_origin(entry)
@@ -1444,6 +1429,7 @@ def _check_marketplace_allow(origins: MarketplaceOrigins, policy: MarketplacePol
         subject = _disallowed(origin)
         if subject is None:
             continue
+        hits.append(allow_hit(len(subjects), "marketplace.allow", _excludes(subject)))
         reason = (
             f"origin '{subject or entry.source}' is not in the org policy marketplace.allow "
             "list; remove it from 'marketplaces:' in apm.yml or ask your org admin to allow it"
@@ -1453,6 +1439,7 @@ def _check_marketplace_allow(origins: MarketplaceOrigins, policy: MarketplacePol
         subject = _disallowed(origin)
         if subject is None:
             continue
+        hits.append(allow_hit(len(subjects), "marketplace.allow", _excludes(subject)))
         # The lock carries a package's catalog provenance forward on every
         # write, so only dropping its apm.yml entry (which prunes the row)
         # and adding it back clears it; 'apm update' never does.
@@ -1472,6 +1459,7 @@ def _check_marketplace_allow(origins: MarketplaceOrigins, policy: MarketplacePol
             message=f"{len(subjects)} marketplace origin(s) not allowed by org policy",
             details=[f"{s.ref}: {s.reason}" for s in subjects],
             subjects=tuple(subjects),
+            rule_hits=tuple(hits),
         )
     return CheckResult(name=check_name, passed=True, message="All marketplace origins are allowed")
 
@@ -1538,6 +1526,7 @@ def _check_pinned_constraints(
                 )
             )
     violations = list(dict.fromkeys(violations))
+    hits = value_hits(len(violations), "dependencies.require_pinned_constraint", True)
 
     if not violations:
         return CheckResult(
@@ -1551,6 +1540,7 @@ def _check_pinned_constraints(
         f"{len(violations)} dependency(ies) use unbounded constraints "
         "(hint: pin to a semver range, literal tag, or SHA)",
         violations,
+        hits=hits,
     )
 
 
@@ -1604,6 +1594,7 @@ def _check_dependency_content_hashes(
                 f"{CONTENT_HASHES_MISSING.clause()}"
             ),
             details=[str(exc)],
+            rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
     return CheckResult(
         name=check_name,
@@ -1903,7 +1894,7 @@ def run_policy_checks(
 
     These checks are ADDED to baseline checks -- caller runs both.
     When *fail_fast* is ``True`` (default), stops after the first
-    failing check.
+    failing check; fail-closed checks still run before that stop.
     Returns :class:`CIAuditResult` with individual check results.
     """
     from ..deps.lockfile import LockFile, get_lockfile_path
@@ -1951,7 +1942,7 @@ def run_policy_checks(
             *locked_transitive_native_refusals(lock, modules, policy),
             *locked_transitive_codex_refusals(lock, modules, policy),
         ]
-        trust_check = _parked_trust_transitive(view, native)
+        trust_check = _parked_trust_transitive(view, native, policy.mcp)
 
     try:
         source_deps = _audit_source_dependencies(manifest, lock)
@@ -1970,10 +1961,19 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
         apm_deps,
         lockfile=lock,
+        # require is met anywhere in the graph the declared roots reach (#5991).
+        require_deps=required_presence_graph(
+            apm_deps,
+            lock=lock,
+            # The project's own installed packages, the tree install --mcp and
+            # --frozen judge too, never the audit's scratch replay (I3).
+            evidence=LockEvidence(project_root / "apm_modules"),
+        ),
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
@@ -1991,18 +1991,21 @@ def run_policy_checks(
     inputs = (project_root, manifest, apm_deps, lock, raw_yml)
     result.checks.extend(_advise(dep_result.checks, source_deps, policy, policy_source, inputs))
 
-    # Early exit if dep checks already failed in fail-fast mode
-    if fail_fast and not dep_result.passed:
-        return result
-    if trust_check is not None:
-        result.checks.append(trust_check)
-        if fail_fast and not trust_check.passed:
-            return result
-
+    # Fail-closed checks run before any fail-fast exit: enforcement: warn
+    # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
         lock,
         policy.security.integrity,
     )
+    stop = fail_fast and not dep_result.passed
+    if not stop and trust_check is not None:
+        result.checks.append(trust_check)
+        stop = fail_fast and not trust_check.passed
+    if stop:
+        if not hash_check.passed:
+            result.checks.append(hash_check)
+        return result
+
     result.checks.append(hash_check)
     if fail_fast and not hash_check.passed:
         return result

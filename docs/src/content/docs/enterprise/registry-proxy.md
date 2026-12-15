@@ -47,8 +47,8 @@ export PROXY_REGISTRY_ONLY=1
 
 | Variable | Effect |
 |---|---|
-| `PROXY_REGISTRY_URL` | Base URL of the proxy. APM downloads package archives from it. |
-| `PROXY_REGISTRY_TOKEN` | Bearer token, never sent to hosts other than the proxy. |
+| `PROXY_REGISTRY_URL` | Base URL of the proxy, with its port if it is not the default one. APM downloads package archives from it. |
+| `PROXY_REGISTRY_TOKEN` | Bearer token, sent only to the scheme, host and port of `PROXY_REGISTRY_URL`. |
 | `PROXY_REGISTRY_ONLY` | `1` refuses any direct download from the upstream host, including on lockfile replay, and skips source-host probes such as the `apm update` auth check. |
 | `PROXY_REGISTRY_ALLOW_HTTP` | `1` authorizes sending `PROXY_REGISTRY_TOKEN` over `http://` to a host that is not loopback or a private network address (10/8, 172.16/12, 192.168/16). Without it, the token is not sent there and a `[!]` line says why. |
 
@@ -146,9 +146,10 @@ apm audit --ci --policy ./vendor/apm-policy.yml
 | Symptom | Fix |
 |---|---|
 | `PROXY_REGISTRY_ONLY is set but no Artifactory proxy is configured` | Set `PROXY_REGISTRY_URL`, or the dependency is on a host the proxy does not carry |
+| HTTP 404 and `The registry proxy's paths are case-sensitive` | Proxy paths are case-sensitive. For a github.com or `*.ghe.com` dependency APM also tries the lowercase owner/repo once every path as written returns 404; on other hosts, write the spelling the registry published |
 | HTTP 401 or 403 from the proxy | Check `PROXY_REGISTRY_TOKEN` has read access to the upstream path |
 | `Invalid zip archive`, body starts with `<!DOCTYPE html>` | The upstream returned a sign-in page and the proxy cached it. Fix the remote's credentials and purge its cache |
-| `Archive error: Unsafe zip archive from <url>: Refusing to extract symlink: ...` | The proxy served an archive APM refuses (here a symlink member). The error names that archive even when later fallback URLs return HTTP 404; APM does not install the package |
+| `Archive error: Unsafe zip archive from <url>: archive member '<path>' is a symbolic link; ...` | APM does not install symbolic links from proxy archives. Replace the link with a regular file in the package repository. The error names the archive even when later fallback URLs return HTTP 404; nothing is written and a previous install of the package stays in place |
 | TLS verification failed | Set `APM_EXTRA_CA_BUNDLE`; see [SSL / TLS issues](../../troubleshooting/ssl-issues/) |
 
 The legacy names `ARTIFACTORY_BASE_URL`, `ARTIFACTORY_APM_TOKEN` and `ARTIFACTORY_ONLY`

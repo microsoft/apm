@@ -135,6 +135,9 @@ class ResolutionStagingSession:
             replacement.parent.mkdir(parents=True, exist_ok=True)
             self._replacement_by_destination[resolved] = replacement
             self._destination_by_replacement[replacement] = resolved
+        from apm_cli.integration.skill_discovery import alias_package_root
+
+        alias_package_root(replacement, resolved)  # its locked skills follow it (#5990)
         return replacement
 
     def publish_replacement(self, replacement: Path, *, clobber: bool = True) -> Path:
@@ -144,11 +147,14 @@ class ResolutionStagingSession:
         replaced: the publish is atomic no-replace (:func:`_publish_no_clobber`)
         and fails with :class:`FileExistsError` instead.
         """
+        from apm_cli.integration.skill_discovery import forget_walk
+
         staged = ensure_path_within(replacement, self._staging_root)
         with self._lock:
             resolved = self._destination_by_replacement.get(staged)
             if resolved is None:
                 raise RuntimeError(f"Replacement path is not reserved by this session: {staged}")
+            forget_walk()  # no walk outlives a publish; touches no file
             if resolved in self._backups:
                 raise RuntimeError(f"Path is already staged for replacement: {resolved}")
             if not staged.exists():
@@ -275,6 +281,9 @@ class ResolutionStagingSession:
 
     def rollback(self) -> list[tuple[Path, str]]:
         """Remove session-created paths and restore every replaced path."""
+        from apm_cli.integration.skill_discovery import forget_walk
+
+        forget_walk()  # restored trees are walked again
         cleanup_issues: list[tuple[Path, str]] = []
         blocked_paths: set[Path] = set()
         blocked_ancestors: set[Path] = set()

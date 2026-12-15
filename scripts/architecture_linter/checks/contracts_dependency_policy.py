@@ -12,10 +12,28 @@ from scripts.architecture_linter.models import Rule, Violation
 
 POLICY_RULE = "contracts-tooling-policy-identity"
 BYTECODE_RULE = "contracts-tooling-python-artifact-membership"
+GRAPH_RULE = "contracts-tooling-required-graph-routing"
 IDENTITY = "src/apm_cli/models/dependency/identity.py"
 MATCHER = "src/apm_cli/policy/matcher.py"
 CHECKS = "src/apm_cli/policy/policy_checks.py"
 BYTECODE = "src/apm_cli/security/gate.py"
+REQUIRED_GRAPH = "src/apm_cli/policy/required_graph.py"
+# Closed world (#5991): every judge of ``dependencies.require`` builds its subject
+# set through ``required_presence_graph``, and only these modules call it.
+_REQUIRED_GRAPH_ROUTES = {
+    # Every lock-based judge verifies rows against the installed packages (#6018).
+    CHECKS: 'evidence=LockEvidence(project_root / "apm_modules")',
+    "src/apm_cli/install/commit_gate.py": (
+        "return required_presence_graph(declared, resolved=resolved, lock=lock, evidence=evidence)"
+    ),
+    "src/apm_cli/install/pipeline_entry.py": (
+        "required_presence_graph(apm_deps, lock=lock, evidence=evidence)"
+    ),
+    "src/apm_cli/policy/allowlist_remedy.py": (
+        "refs, lock=project.lock, evidence=LockEvidence(project.modules_dir)"
+    ),
+    "src/apm_cli/install/phases/policy_gate.py": "require_deps = pipeline_require_deps(ctx)",
+}
 
 
 def _unique_definitions(
@@ -158,6 +176,38 @@ def _required_lock_identity_findings(tree_index) -> list[Violation]:
     return findings
 
 
+def check_required_graph_routing(provider: FactsProvider) -> tuple[Violation, ...]:
+    """``required_presence_graph`` is the one owner of what ``require`` is judged against."""
+    findings = _unique_definitions(
+        provider, GRAPH_RULE, REQUIRED_GRAPH, ("required_presence_graph",)
+    )
+    callers = {*_REQUIRED_GRAPH_ROUTES, REQUIRED_GRAPH} - {
+        "src/apm_cli/install/phases/policy_gate.py"
+    }
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = checked_facts(provider, path, GRAPH_RULE)
+        findings.extend(failures)
+        text = "\n".join(facts.lines)
+        if path in _REQUIRED_GRAPH_ROUTES and _REQUIRED_GRAPH_ROUTES[path] not in text:
+            findings.append(
+                _summary(
+                    GRAPH_RULE,
+                    path,
+                    "dependencies.require must route through "
+                    "policy/required_graph.py required_presence_graph",
+                )
+            )
+        if path not in callers and "required_presence_graph(" in text:
+            findings.append(
+                _summary(
+                    GRAPH_RULE,
+                    path,
+                    "only the routed require judges may call required_presence_graph",
+                )
+            )
+    return tuple(findings)
+
+
 def check_python_artifact_membership(provider: FactsProvider) -> tuple[Violation, ...]:
     """Copy, lock inventory, and cleanup must use the shared bytecode predicates."""
     findings = _unique_definitions(
@@ -192,6 +242,13 @@ RULES = (
         (POLICY_RULE,),
         "Dependency policy casing and cached exact names use one identity authority.",
         check_policy_identity,
+    ),
+    Rule(
+        GRAPH_RULE,
+        "contracts_tests",
+        (GRAPH_RULE,),
+        "Every dependencies.require judge builds its subjects through required_presence_graph.",
+        check_required_graph_routing,
     ),
     Rule(
         BYTECODE_RULE,

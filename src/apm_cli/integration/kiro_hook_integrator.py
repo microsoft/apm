@@ -206,6 +206,8 @@ def _display_payload(
     rendered: str,
 ) -> dict:
     """Build install-log metadata for one generated Kiro hook file."""
+    from apm_cli.hook_contract import display_hook_document
+
     summary = (
         integrator._summarize_command({"command": action.get("command", "")})
         if action.get("type") == "command"
@@ -216,7 +218,7 @@ def _display_payload(
         "output_path": target_filename,
         "source_hook_file": hook_file.name,
         "actions": [{"event": event_name, "summary": summary}],
-        "rendered_json": rendered.rstrip("\n"),
+        "rendered_json": display_hook_document(rendered),
     }
 
 
@@ -265,9 +267,11 @@ def integrate_kiro_hooks(
     source_plan=None,
 ) -> HookIntegrationResult:
     """Integrate hooks as one Kiro JSON file per hook action."""
+    from apm_cli.integration.hook_root_rule import hook_writer_reaches
+
     root_dir = target.root_dir if target else ".kiro"
     target_dir = project_root / root_dir
-    if not target_dir.exists():
+    if not hook_writer_reaches("kiro", target_dir, auto_create=False):
         return HookIntegrationResult(0, 0, 0, [])
 
     package_name = integrator._get_package_name(package_info, project_root)

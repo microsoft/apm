@@ -106,6 +106,63 @@ def run(ctx: InstallContext) -> None:
         )
 
 
+def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
+    """Run #3188's sweep, then name the retired hook entries' folders it kept (#6260)."""
+    from apm_cli.install import unlocked_hook_entries
+
+    _remove_unclaimed_receipted_files(ctx)
+    unlocked_hook_entries.name_kept_folders(ctx)
+
+
+def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
+    """Delete receipted files no current lock entry claims after a full install (#3188).
+
+    Runs last, once the install deployed every package without an error.
+    A narrowed (selected packages or skills, or ``--only``), frozen, dry or
+    lockfile-only install, or one that started without a lockfile, keeps
+    every file and receipt. Only the harnesses
+    this install deploys (``ctx.targets``) are cleaned: a ``--target`` or
+    ``targets:`` exclusion keeps the other harnesses' files.
+    """
+    from apm_cli.core.receipt_orphans import remove_receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.phases.finalize import kept_overwrites_fail_install
+    from apm_cli.install.service import InstallService
+
+    diagnostics = ctx.diagnostics
+    if (
+        ctx.only_packages
+        or ctx.skill_subset_from_cli
+        or not ctx.install_mcp
+        or ctx.dry_run
+        or ctx.lockfile_only
+        or InstallService.frozen_disposition(ctx).replay
+        or diagnostics is None
+        or diagnostics.error_count
+        or diagnostics.has_critical_security
+        or ctx.callback_failures
+        or ctx.transitive_failures
+        # A deferred MCP/LSP failure or a kept managed file fails the install later.
+        or ctx.service_failure is not None
+        or kept_overwrites_fail_install(ctx)
+        # Started without apm.lock.yaml: no baseline, the install adopts what is there.
+        or ctx.existing_lockfile is None
+    ):
+        return
+    cleanup = remove_receipt_orphans(
+        ctx.project_root,
+        ctx.scope or InstallScope.PROJECT,
+        LockFile.read(get_lockfile_path(ctx.apm_dir)),
+        diagnostics=diagnostics,
+        targets=ctx.targets,
+        prior=ctx.existing_lockfile,
+        deployed=[value for values in ctx.package_deployed_files.values() for value in values],
+    )
+    if ctx.logger:
+        ctx.logger.receipt_orphan_cleanup(cleanup)
+
+
 def _run_cleanup(
     ctx: InstallContext,
     receipt_retirements: list[Path],
@@ -254,6 +311,16 @@ def _run_cleanup(
             ctx.partial_pinned_dep_keys = settled.retained_keys
             _remove_dropped_package_dirs(ctx, settled)
         _trim_superseded_package_roots(ctx, settled)
+    if not (
+        only_packages
+        or frozen_disposition.retain_package_orphans
+        or getattr(ctx, "skill_subset_from_cli", None)
+        or getattr(ctx, "dry_run", False)
+        or getattr(ctx, "lockfile_only", False)
+    ):
+        from apm_cli.install import unlocked_hook_entries
+
+        unlocked_hook_entries.remove(ctx)  # entries a pulled lock no longer accounts for (#6260)
 
     # ------------------------------------------------------------------
     # Stale-file cleanup: within each package still present in the
@@ -712,6 +779,7 @@ def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
     apm_modules_dir = ctx.apm_modules_dir
     deleted: list[Path] = []
     from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.integration.skill_discovery import forget_walk
 
     for relative in decision.removed_paths:
         package_dir = apm_modules_dir / relative
@@ -719,6 +787,7 @@ def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
             continue
         try:
             forget_normalized_image(package_dir)  # its re-pass stamp (#5838)
+            forget_walk(package_dir)
             safe_rmtree(package_dir, apm_modules_dir)
         except (OSError, PathTraversalError) as exc:
             ctx.diagnostics.warn(

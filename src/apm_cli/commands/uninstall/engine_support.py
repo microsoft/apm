@@ -27,9 +27,18 @@ class MCPUninstallCleanupError(RuntimeError):
 
     def __init__(self, failures: list[tuple[str, Exception]]) -> None:
         self.failures = tuple(failures)
+        #: Every failure already names its one remedy (a kept entry's), so the
+        #: caller adds none of its own (#4864 R-U).
+        self.remedied = all(_names_kept_remedy(error) for _runtime, error in failures)
         noun = "target" if len(failures) == 1 else "targets"
         details = "; ".join(f"{runtime}: {error}" for runtime, error in failures)
         super().__init__(f"MCP cleanup failed for {len(failures)} {noun}: {details}")
+
+
+def _names_kept_remedy(error: Exception) -> bool:
+    from apm_cli.core.remediation import KEPT_MCP_ENTRY_UNPROVEN
+
+    return KEPT_MCP_ENTRY_UNPROVEN.fixes_promise in str(error)
 
 
 def _count_noun(count: int, singular: str, plural: str | None = None) -> str:

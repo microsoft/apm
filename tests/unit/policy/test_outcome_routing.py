@@ -33,8 +33,14 @@ FETCH_FAILURE_DEFAULT_OUTCOMES = (
     "malformed",
     "cache_miss_fetch_fail",
     "garbage_response",
+    "remote_unreadable",
 )
-RESOLUTION_FAILURES = {"cache_miss_fetch_fail", "garbage_response", "malformed"}
+RESOLUTION_FAILURES = {
+    "cache_miss_fetch_fail",
+    "garbage_response",
+    "malformed",
+    "remote_unreadable",
+}
 REMEDY = "Run 'apm policy status' to check that the org policy source{} is reachable, then retry, or ask your org admin."
 
 
@@ -204,6 +210,13 @@ def test_trust_assertion_failures_always_block(
         ("empty", "", None, "Org policy at unknown is present but empty"),
         ("malformed", SRC, "bad yaml", "Policy fetch failed: bad yaml"),
         ("garbage_response", SRC, None, "Policy fetch failed: garbage_response"),
+        (
+            "remote_unreadable",
+            SRC,
+            "'git remote get-url origin' did not finish within 15s",
+            "Could not read the project's git remote: "
+            "'git remote get-url origin' did not finish within 15s",
+        ),
     ],
 )
 def test_outcome_cause_wording(
@@ -611,3 +624,130 @@ def test_a_logger_without_verbosity_is_not_verbose(
     assert warnings == (
         [f"Org policy not applied (outcome={outcome}, source=unknown)"] if reported else []
     )
+
+
+# -- composed sources that produced no policy (#1925, #5791) -------------------
+
+EXPLICIT_SRC = "explicit-policy.yml"
+
+
+def _composed(*unavailable: PolicyFetchResult) -> PolicyFetchResult:
+    return _result("found", policy=ApmPolicy(), unavailable_sources=list(unavailable))
+
+
+def _source_logger() -> Mock:
+    return Mock(
+        spec=["policy_resolved", "policy_discovery_miss", "policy_source_unavailable", "warning"]
+    )
+
+
+def test_a_failed_discovered_source_under_warn_leaves_the_route_unresolved() -> None:
+    fetch = _composed(_result("malformed", error="bad"))
+
+    route = classify_discovery_outcome(fetch, fetch_failure_default="warn")
+
+    assert (route.outcome, route.kind, route.policy) == ("found", "enforce", fetch.policy)
+    assert route.unresolved is True
+    assert route.unavailable_source == "malformed"
+    assert (route.block_reason, route.blocks) == (None, False)
+    assert route.from_fetch_failure_default is False
+
+
+def test_a_failed_discovered_source_blocks_under_the_project_knob() -> None:
+    fetch = _composed(_result("malformed", error="bad"))
+
+    route = classify_discovery_outcome(fetch, fetch_failure_default="block")
+
+    alone = classify_discovery_outcome(
+        _result("malformed", error="bad"), fetch_failure_default="block"
+    )
+    assert route.block_reason == alone.block_reason
+    assert route.block_reason is not None and route.blocks
+    assert route.from_fetch_failure_default is True
+    assert (route.unresolved, route.unavailable_source) == (True, "malformed")
+
+
+def test_a_failed_explicit_source_blocks_whatever_the_knob_and_is_picked_first() -> None:
+    fetch = _composed(
+        _result("absent"),
+        _result("cache_miss_fetch_fail", source=EXPLICIT_SRC, explicit=True),
+    )
+
+    route = classify_discovery_outcome(fetch, fetch_failure_default="warn")
+
+    assert route.unavailable_source == "cache_miss_fetch_fail"
+    assert str(route.block_reason).startswith(
+        "no enforceable org policy was resolved (outcome=cache_miss_fetch_fail) and project "
+        f"apm.yml has policy.fetch_failure_default=block (source={EXPLICIT_SRC}). "
+    )
+    assert route.from_fetch_failure_default is False
+    assert route.unresolved is True
+
+
+def test_a_failed_source_without_an_outcome_is_named_a_fetch_failure() -> None:
+    route = classify_discovery_outcome(_composed(_result("")), fetch_failure_default="warn")
+
+    assert route.unavailable_source == "cache_miss_fetch_fail"
+    assert route.block_reason == f"unrecognized policy discovery outcome '' (source={SRC})"
+
+
+def test_routing_reports_a_failed_discovered_source_and_keeps_enforcing() -> None:
+    logger = _source_logger()
+    fetch = _composed(_result("malformed", error="bad"))
+
+    assert route_discovery_outcome(fetch, logger=logger, fetch_failure_default="warn") is (
+        fetch.policy
+    )
+    logger.policy_source_unavailable.assert_called_once_with(
+        source=SRC, error="bad", blocking=False
+    )
+    logger.warning.assert_not_called()
+
+
+def test_routing_blocks_on_a_failed_discovered_source_under_the_project_knob() -> None:
+    logger = _source_logger()
+    with pytest.raises(PolicyViolationError) as raised:
+        route_discovery_outcome(
+            _composed(_result("malformed", error="bad")),
+            logger=logger,
+            fetch_failure_default="block",
+        )
+    assert str(raised.value) == (
+        f"Install blocked: discovered policy source {SRC} could not be loaded (bad) and "
+        "project apm.yml has policy.fetch_failure_default=block"
+    )
+    logger.policy_source_unavailable.assert_called_once_with(source=SRC, error="bad", blocking=True)
+
+
+def test_a_dry_run_previews_a_failed_discovered_source_instead_of_raising() -> None:
+    logger = _source_logger()
+    fetch = _composed(_result("malformed", error="bad"))
+
+    policy = route_discovery_outcome(
+        fetch, logger=logger, fetch_failure_default="block", raise_blocking_errors=False
+    )
+
+    assert policy is fetch.policy
+    logger.policy_source_unavailable.assert_called_once_with(source=SRC, error="bad", blocking=True)
+    assert logger.warning.call_args.args[0].startswith(
+        "Would be blocked by policy: no enforceable org policy was resolved (outcome=malformed)"
+    )
+
+
+def test_a_result_without_an_explicit_flag_announces_a_discovered_policy() -> None:
+    from types import SimpleNamespace
+
+    logger = _logger()
+    policy = ApmPolicy(enforcement="warn")
+    fetch = SimpleNamespace(
+        outcome="found",
+        source=SRC,
+        policy=policy,
+        cached=False,
+        cache_age_seconds=None,
+        subgroup_scoped=False,
+        chain_sources=[],
+    )
+
+    assert route_discovery_outcome(fetch, logger=logger, fetch_failure_default="warn") is policy
+    assert logger.policy_resolved.call_args.kwargs["explicit"] is False

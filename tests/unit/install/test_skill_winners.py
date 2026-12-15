@@ -1,0 +1,421 @@
+"""The same-name skill selector: the shallowest declaration wins; ties stay last-writer (#5832)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.install.skill_winners import SkillClaim, select_skill_winners
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-skill-layout")]
+
+
+def _claim(key: str, depth: int, *names: str) -> SkillClaim:
+    return SkillClaim(dep_key=key, depth=depth, node_id=key, names=frozenset(names))
+
+
+def test_a_declared_package_wins_over_a_transitive_one_whatever_the_order() -> None:
+    winners = select_skill_winners(
+        [_claim("acme/extras", 2, "review"), _claim("acme/tools", 1, "review", "lint")]
+    )
+
+    assert winners.winner_of("review") == "acme/tools"
+    assert winners.loses("acme/extras", "review")
+    assert not winners.loses("acme/tools", "review")
+    assert dict(winners.shadowed) == {"review": ("acme/extras",)}
+    assert winners.winner_of("lint") is None
+
+
+def test_equal_depth_claims_decide_nothing_between_them() -> None:
+    """A tie at the shallowest depth is left to the documented last-installed-wins write."""
+    winners = select_skill_winners(
+        [_claim("acme/beta", 1, "review"), _claim("acme/alpha", 1, "review")]
+    )
+
+    assert not winners.shadowed
+    assert winners.winner_of("review") is None
+    assert not winners.loses("acme/alpha", "review")
+    assert not winners.loses("acme/beta", "review")
+
+
+def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
+    """Every deeper claim loses; the tied shallowest claims all stay free to write."""
+    winners = select_skill_winners(
+        [
+            _claim("acme/extras", 2, "review"),
+            _claim("acme/beta", 1, "review"),
+            _claim("acme/alpha", 1, "review"),
+        ]
+    )
+
+    assert winners.loses("acme/extras", "review")
+    assert not winners.loses("acme/alpha", "review")
+    assert not winners.loses("acme/beta", "review")
+    assert winners.winner_of("review") is None
+    assert winners.shallower_of("review") == ("acme/alpha", "acme/beta")
+    assert dict(winners.shadowed) == {"review": ("acme/extras",)}
+
+
+def test_an_ineligible_name_does_not_compete() -> None:
+    """A shallow package whose subset leaves a name out never wins it."""
+    winners = select_skill_winners(
+        [_claim("acme/tools", 1, "lint"), _claim("acme/extras", 2, "review")]
+    )
+
+    assert not winners.shadowed
+    assert not winners.loses("acme/extras", "review")
+
+
+@pytest.mark.parametrize("extras_row", [True, False], ids=["locked-depth", "unranked"])
+def test_a_package_the_graph_does_not_rank_is_never_treated_as_declared(
+    tmp_path, extras_row: bool
+) -> None:
+    """No graph rank: the lock row's depth decides; with no row either, the claim ranks
+    after every known depth instead of falling back to a declared package's depth 1."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.skill_winners import install_skill_winners
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    def package(name: str) -> SimpleNamespace:
+        root = tmp_path / name
+        (root / ".apm" / "skills" / "review").mkdir(parents=True)
+        (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+        (root / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n")
+        ref = DependencyReference.parse(f"acme/{name}")
+        info = PackageInfo(
+            package=APMPackage.from_apm_yml(root / "apm.yml"),
+            install_path=root,
+            dependency_ref=ref,
+            package_type=PackageType.APM_PACKAGE,
+        )
+        return (SimpleNamespace(dep_ref=ref), SimpleNamespace(package_info=info))
+
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/tools"))
+    if extras_row:
+        lock.add_dependency(LockedDependency(repo_url="acme/extras", depth=2))
+    plan = SimpleNamespace(projection_targets=[KNOWN_TARGETS["claude"]], source_plan=None)
+    integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
+    ctx = SimpleNamespace(
+        dependency_graph=None, integrators={"skill": integrator}, existing_lockfile=lock
+    )
+
+    winners = install_skill_winners(
+        ctx, [package("extras"), package("tools")], {"acme/extras": plan, "acme/tools": plan}
+    )
+
+    assert winners.loses("acme/extras", "review")
+    assert winners.winner_of("review") == "acme/tools"
+
+
+@pytest.mark.parametrize(
+    "selected", [["*"], ["nested/review"], ["review"]], ids=["all", "path", "name"]
+)
+def test_a_persisted_selection_claims_the_skill_it_deploys(tmp_path, selected) -> None:
+    """Replay and survivors pass the persisted ``skills:`` value: it matches as deployment does."""
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+
+    assert effective_skill_names(info, selected=selected, target_names=("claude",)) == {"review"}
+
+
+def test_a_reanchor_decides_one_skill_name_across_every_root(tmp_path, monkeypatch) -> None:
+    """A deeper provider of a skill in one root loses it in every root (#5832): it is never
+    predicted as a root's writer just because the shallower one ships elsewhere."""
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
+    from apm_cli.commands.uninstall.local_reanchor_writers import carried_writers
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    claude = ".claude/skills/shared/asset.txt"
+    copilot = ".github/skills/shared/asset.txt"
+    for path in (claude, copilot):
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).write_bytes(b"x")
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/e"))
+    lock.add_dependency(LockedDependency(repo_url="acme/z", depth=2))
+    plan = LocalReanchorPlan(renames={"old": "acme/e"})
+
+    def render(*args, on_package, **kwargs):
+        on_package("acme/e", [claude], tmp_path)
+        on_package("acme/z", [copilot], tmp_path)
+        return tmp_path
+
+    monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorRefused
+
+    with pytest.raises(LocalReanchorRefused, match="would change its writer"):
+        carried_writers(lock, plan, tmp_path, str, {"acme/e": 3})
+
+
+def test_carried_writers_indexes_skill_providers_once(tmp_path, monkeypatch) -> None:
+    """Adding members must not rescan the whole render for each member (#5832)."""
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
+    from apm_cli.commands.uninstall.local_reanchor_writers import carried_writers
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    probes = []
+    folder = ".claude/skills/review/"
+
+    class RenderPath(str):
+        def rstrip(self, chars=None):
+            return RenderPath(super().rstrip(chars))
+
+        def startswith(self, prefix, *args):
+            if prefix == folder:
+                probes.append(self)
+            return super().startswith(prefix, *args)
+
+    paths = [RenderPath(f"{folder}asset-{i}.txt") for i in range(16)]
+    (tmp_path / folder).mkdir(parents=True)
+    for path in paths:
+        (tmp_path / path).write_bytes(b"unchanged")
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/tools"))
+    lock.add_dependency(LockedDependency(repo_url="acme/extras", depth=2))
+    plan = LocalReanchorPlan(renames={"old": "acme/tools"})
+
+    def render(*args, on_package, **kwargs):
+        on_package("acme/tools", paths, tmp_path)
+        on_package("acme/extras", paths, tmp_path)
+        return tmp_path
+
+    monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
+    assert carried_writers(lock, plan, tmp_path, str, {}) == {}
+    assert len(probes) <= len(paths)
+
+
+def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> None:
+    """The write reuses the listing the decision read, even if a source appears in between."""
+    from apm_cli.install.skill_winners import decided_skill_sources, effective_skill_names
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    integrator = SkillIntegrator()
+
+    decided = decided_skill_sources(integrator, info)
+    (root / ".apm" / "skills" / "late").mkdir()
+    (root / ".apm" / "skills" / "late" / "SKILL.md").write_text("---\nname: late\n---\n")
+
+    assert decided_skill_sources(integrator, info) is decided
+    assert effective_skill_names(info, source_selection=decided) == frozenset({"review"})
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    integrator.integrate_package_skill(info, project, targets=[KNOWN_TARGETS["claude"]])
+    skills = project / ".claude" / "skills"
+    assert sorted(path.name for path in skills.iterdir()) == ["review"]
+    assert (skills / "review" / "SKILL.md").read_text() == "---\nname: review\n---\n"
+
+
+def test_each_decision_lists_skill_sources_afresh(tmp_path) -> None:
+    """The memo lives from one decision to its writes: the next decision re-lists.
+
+    Install and audit replay each reset it before deciding, so a package
+    re-materialized for a later decision (update, reinstall, replay after
+    install) is never served an earlier listing.
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.install.drift_replay_support import replay_skill_winners
+    from apm_cli.install.skill_winners import (
+        decided_skill_sources,
+        effective_skill_names,
+        install_skill_winners,
+    )
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
+    ctx = SimpleNamespace(
+        dependency_graph=None, targets=(), integrators={"skill": integrator}, existing_lockfile=None
+    )
+
+    first = decided_skill_sources(integrator, info)
+    (root / ".apm" / "skills" / "late").mkdir()
+    (root / ".apm" / "skills" / "late" / "SKILL.md").write_text("---\nname: late\n---\n")
+    install_skill_winners(ctx, [], {})
+    after_install = decided_skill_sources(integrator, info)
+    replay_skill_winners([], (), False, integrator)
+
+    assert after_install is not first
+    assert decided_skill_sources(integrator, info) is not after_install
+    assert effective_skill_names(info, source_selection=after_install) == frozenset(
+        {"review", "late"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "materialize", "decide"),
+    [
+        (
+            "install/phases/integrate.py",
+            "prepare_integration_materialization(",
+            "preflight_skill_materializations(",
+        ),
+        ("install/drift.py", "_materialize_install_path(", "replay_skill_winners("),
+    ],
+)
+def test_no_package_is_materialized_after_the_skill_decision(
+    module: str, materialize: str, decide: str
+) -> None:
+    """Between a decision and its writes nothing re-materializes a package (the memo's lifetime)."""
+    from pathlib import Path
+
+    import apm_cli
+
+    source = (Path(apm_cli.__file__).parent / module).read_text(encoding="utf-8")
+    decision = source.index(decide)
+    assert materialize in source[:decision]
+    assert materialize not in source[decision:]
+
+
+def test_a_memoized_listing_is_rooted_where_the_integrator_listed_before(tmp_path) -> None:
+    """Under a symlinked root the decision's listing equals the integrator's own (resolved) one.
+
+    The integrator lists on ``install_path.resolve()``; the decision lists on the
+    install path as materialized. Both must root every skill source at the
+    resolved package root, so a memo hit deploys exactly what main deployed.
+    """
+    from copy import copy
+
+    from apm_cli.install.skill_winners import decided_skill_sources
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    real = tmp_path / "real" / "tools"
+    for name in ("review", "lint"):
+        (real / ".apm" / "skills" / name).mkdir(parents=True)
+        (real / ".apm" / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    (real / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    linked = tmp_path / "link" / "tools"
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(linked / "apm.yml"),
+        install_path=linked,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    resolved = copy(info)
+    resolved.install_path = linked.resolve()
+
+    memoized = decided_skill_sources(SimpleNamespace(skill_source_memo={}), info)
+    direct = selected_skill_sources(resolved)
+
+    assert (memoized.route, memoized.native_root) == (direct.route, direct.native_root)
+    assert memoized.children == direct.children
+    assert all(path.is_relative_to(real.resolve()) for path in memoized.children.values())
+
+
+def _skill_package(root, folders_with_skill, folders_without):
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    for name in folders_with_skill:
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+        (root / ".apm" / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    for name in folders_without:
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    return PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+
+
+def test_a_listing_never_holds_a_folder_without_skill_md(tmp_path) -> None:
+    """The names the decision claims come only from folders that hold a SKILL.md."""
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+
+    info = _skill_package(tmp_path / "tools", ["review"], ["notes"])
+
+    selection = selected_skill_sources(info)
+
+    assert set(selection.children) == {"review"}
+    assert effective_skill_names(info, source_selection=selection) == frozenset({"review"})
+
+
+def test_claiming_names_from_a_listing_stats_no_skill_md(tmp_path, monkeypatch) -> None:
+    """effective_skill_names reads the listing it is given; it does not stat SKILL.md again."""
+    from pathlib import Path
+
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+
+    info = _skill_package(tmp_path / "tools", ["review", "lint"], [])
+    selection = selected_skill_sources(info)
+    calls = []
+    real_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: calls.append(self) or real_is_file(self))
+
+    names = effective_skill_names(info, source_selection=selection)
+
+    assert names == frozenset({"review", "lint"})
+    assert calls == []
+
+
+def test_the_skill_preflight_reads_the_decisions_listing_without_listing_again(
+    tmp_path, monkeypatch
+) -> None:
+    """Given the decision's listing, the selection preflight resolves and lists nothing."""
+    import os
+
+    from apm_cli.install.skill_winners import decided_skill_sources, memoized_skill_sources
+    from apm_cli.integration.skill_preflight import preflight_skill_selection
+
+    info = _skill_package(tmp_path / "tools", ["review"], [])
+    integrator = SimpleNamespace(skill_source_memo={})
+    assert memoized_skill_sources(integrator, info) is None
+    assert integrator.skill_source_memo == {}  # a read never inserts
+    decided = decided_skill_sources(integrator, info)
+    calls = []
+    real_realpath, real_scandir = os.path.realpath, os.scandir
+    monkeypatch.setattr(
+        os.path, "realpath", lambda *a, **k: calls.append(a) or real_realpath(*a, **k)
+    )
+    monkeypatch.setattr(os, "scandir", lambda *a, **k: calls.append(a) or real_scandir(*a, **k))
+
+    passed = preflight_skill_selection(
+        info,
+        skill_subset=None,
+        source_plan=None,
+        source_selection=memoized_skill_sources(integrator, info),
+    )
+
+    assert passed
+    assert memoized_skill_sources(integrator, info) is decided
+    assert calls == []

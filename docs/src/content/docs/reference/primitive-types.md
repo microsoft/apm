@@ -6,6 +6,12 @@ sidebar:
 
 This legacy note describes an earlier primitive discovery design. For current deployable primitive contracts, use [Package types](../package-types/) and [Targets matrix](../targets-matrix/).
 
+## Migrate context files
+
+Context files (`*.context.md`, `*.memory.md`) are deprecated but still work. Removal is postponed until a migration preserves relative links. `apm compile` and `apm install` warn once per run.
+
+If instructions link to a context file, leave it in place. For content used only by a skill, you can move the text into that skill's `references/` folder and link to it from `SKILL.md` as `references/<file>.md`.
+
 ## Overview
 
 The enhanced primitive discovery system extends the existing primitive discovery functionality to support:

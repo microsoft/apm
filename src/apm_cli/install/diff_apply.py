@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
+
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
 _SCRATCH = ".apm-fast-apply"
@@ -112,12 +114,6 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
 _CI_DIRS = (".github/workflows/", ".github/actions/")
 
 
-def _is_git_dir_name(part: str) -> bool:
-    """``.git`` in any case, and its Windows aliases (trailing dots/spaces, 8.3 name)."""
-    name = part.lower()
-    return name.rstrip(". ") == ".git" or name == "git~1"
-
-
 def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Path:
     """The project path of a lock-named file, only inside an active target's deploy root.
 
@@ -128,8 +124,10 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
     parts = rel.split("/") if rel else []
     if not rel or rel.startswith("/") or "\\" in rel or any(p in ("", ".", "..") for p in parts):
         raise Decline(f"unsafe path {rel!r}")
+    from apm_cli.security.gate import is_vcs_metadata_name
+
     windows_name = "/".join(p.lower().rstrip(". ") for p in parts) + "/"
-    if any(_is_git_dir_name(p) for p in parts) or windows_name.startswith(_CI_DIRS):
+    if any(is_vcs_metadata_name(part) for part in parts) or windows_name.startswith(_CI_DIRS):
         raise Decline(f"unsafe path {rel!r}")
     if prefixes is not None:
         from apm_cli.integration.base_integrator import BaseIntegrator
@@ -249,8 +247,6 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
             raise Decline("non-git source")
-        if getattr(dep, "discovered_via", None) or getattr(dep, "marketplace_plugin_name", None):
-            raise Decline("marketplace source")
         sha = getattr(dep, "resolved_commit", None)
         if not sha:
             raise Decline("unpinned dependency")
@@ -258,8 +254,8 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # locked_content_mismatch proves nothing without one: the full run decides.
             raise Decline("no locked content hash")
         ref = dep.to_dependency_ref()
-        if getattr(ref, "is_virtual", False) or getattr(ref, "virtual_path", None):
-            raise Decline("virtual package")
+        # A subdirectory or marketplace row is keyed like any other: its lock key,
+        # commit and content hash; get_install_path places the selected subdirectory.
         install_path = ref.get_install_path(modules)
         if os.path.lexists(install_path) and (
             install_path.is_symlink() or not install_path.is_dir()
@@ -277,6 +273,9 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             ):
                 raise Decline("stale package copy")
             continue
+        if getattr(ref, "is_virtual", False):
+            # The full run materializes the selected subdirectory: only a proven copy replays.
+            raise Decline("virtual package copy missing")
         try:
             checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
         except Exception:
@@ -290,14 +289,17 @@ def _stage_package(checkout: Path, key: str, dep: Any, lock: Any, sha: str, stag
     from apm_cli.cache.deploy_store import process_umask
     from apm_cli.install.cache_pin import write_marker
     from apm_cli.install.source_helpers import locked_content_mismatch
+    from apm_cli.security.gate import is_vcs_metadata_name
 
     for dirpath, dirnames, filenames in os.walk(checkout):
-        dirnames[:] = [d for d in dirnames if d != ".git"]
+        dirnames[:] = [d for d in dirnames if not is_vcs_metadata_name(d)]
         for name in (*dirnames, *filenames):
             if os.path.islink(os.path.join(dirpath, name)):
                 raise Decline("symlink in a package")
     staging.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(checkout, staging, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(
+        checkout, staging, ignore=lambda _d, ns: [n for n in ns if is_vcs_metadata_name(n)]
+    )
     # The cache keeps checkouts owner-only; a materialized copy gets a normal dir mode.
     os.chmod(staging, 0o777 & ~process_umask())
     write_marker(staging, sha)
@@ -710,7 +712,7 @@ def try_apply(
     decide_only: bool = False,
 ) -> bool:
     """Apply the verified diff and return True; False (with a trace reason) runs the full pipeline."""
-    from apm_cli.install import noop_diff
+    from apm_cli.install import errors, noop_diff
     from apm_cli.install.transaction import ApplyRestoreIncomplete
 
     if not noop_diff.eligible(options, argv):
@@ -738,8 +740,13 @@ def try_apply(
         import click
 
         from apm_cli.deps.lockfile_generator import require_current_cli
-        from apm_cli.install import verdict_attest
+        from apm_cli.install import unlocked_hook_entries, verdict_attest
 
+        lock_path = get_lockfile_path(project_root)
+        lock = LockFile.read(lock_path)
+        if lock is None:
+            raise Decline("no lockfile")
+        unlocked_hook_entries.refuse_fast_path(project_root, lock)  # #6260: before gates read
         # An attested record MACs these exact lock bytes and this build, which
         # passed the generator gate when it committed them: the gate's answer is
         # the same, so only a run without a matching attestation re-reads it.
@@ -750,10 +757,8 @@ def try_apply(
                 require_current_cli(project_root, command="apm install")
         except click.ClickException:
             raise Decline("lockfile generator") from None
-        lock_path = get_lockfile_path(project_root)
-        lock = LockFile.read(lock_path)
-        if lock is None:
-            raise Decline("no lockfile")
+        if lock.needs_identity_rewrite:
+            raise Decline("lockfile keyed by a GITHUB_HOST fold")  # rewrite it once (#5965)
         if lock.apm_version != installed_apm_version():
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
@@ -852,8 +857,8 @@ def try_apply(
     except Decline as exc:
         _trace(f"full run ({exc})")
         return False
-    except ApplyRestoreIncomplete:
-        raise  # the tree is not the pre-run tree: never run the full pipeline on it
+    except (ApplyRestoreIncomplete, errors.NonRegularPackageFileError):
+        raise  # not the pre-run tree, or a file refused by name (#6397): never the full run
     except _AttestedCommitted as committed:
         # Committed: as below, the held output is printed outside the fallback.
         return verdict_attest.release_attested(committed.args[0])
@@ -933,63 +938,6 @@ def _body_printer(body: tuple[str, ...]) -> Any:
             logger.tree_item(line)
 
     return emit
-
-
-def _refuse_unproven_edges(project_root: Path, lock: Any, staged: list[tuple[Path, Path]]) -> None:
-    """Every declared dependency edge must be satisfied by the lock, as the frozen resolver proves.
-
-    Walks the root manifest (prod and dev) and each locked package's manifest
-    (its verified copy: present, or staged this run) and admits each edge
-    through the resolver's owner, ``ImmutableRequirements`` in frozen mode,
-    without a remote resolver: a ref the lock cannot prove declines.
-    """
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.deps.dependency_graph import DependencyNode
-    from apm_cli.deps.immutable_requirements import (
-        ImmutableRequirementError,
-        ImmutableRequirements,
-    )
-    from apm_cli.models.apm_package import APMPackage
-
-    root = APMPackage.from_apm_yml(manifest_file(project_root))
-    if root.replace_rules:
-        raise Decline("replacement rules")
-    requirements = ImmutableRequirements(root.name, None, lock, frozen=True)
-    copies = {install_path: copy for copy, install_path in staged}
-    queue = [
-        (dep, None) for dep in (*root.get_apm_dependencies(), *root.get_dev_apm_dependencies())
-    ]
-    visited: set[str] = set()
-    while queue:
-        dep, parent = queue.pop(0)
-        if dep.is_parent_repo_inheritance or dep.is_marketplace or dep.is_local:
-            raise Decline("unproven dependency edge")
-        node = DependencyNode(
-            package=APMPackage(name=dep.get_display_name(), version="unknown"),
-            dependency_ref=dep,
-            depth=1 if parent is None else parent.depth + 1,
-            parent=parent,
-        )
-        try:
-            requirements.add(node)
-        except ImmutableRequirementError:
-            raise Decline("immutable requirement not proven by the lock") from None
-        key = dep.get_resolution_key()
-        if key in visited:
-            continue
-        visited.add(key)
-        locked = lock.get_dependency(dep.get_unique_key())
-        if locked is None:
-            raise Decline("unlocked dependency edge")
-        install_path = _install_path(project_root, locked)
-        package_dir = copies.get(install_path, install_path)
-        if not manifest_file(package_dir).is_file():
-            continue
-        try:
-            package = APMPackage.from_apm_yml(manifest_file(package_dir), source_path=package_dir)
-        except (OSError, ValueError):
-            raise Decline("unreadable package manifest") from None
-        queue.extend((child, node) for child in package.get_apm_dependencies())
 
 
 def _install_path(project_root: Path, dep: Any) -> Path:

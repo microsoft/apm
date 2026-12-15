@@ -25,8 +25,6 @@ YAML serialization goes through ``utils.yaml_io`` (lint forbids raw
 
 from __future__ import annotations
 
-import contextlib
-import os
 from pathlib import Path
 
 import yaml
@@ -251,11 +249,9 @@ class HermesClientAdapter(CopilotClientAdapter):
 
             text = yaml_to_str(data)
             journal_config_write(path, text, lf=True)
-            atomic_write_text(path, text, new_file_mode=_CONFIG_FILE_MODE)
-            # Tighten perms even when the file pre-existed with a looser mode
-            # (atomic_write_text only applies new_file_mode on first create).
-            with contextlib.suppress(OSError, NotImplementedError):
-                os.chmod(path, _CONFIG_FILE_MODE)
+            # The staged file is owner-only before the text reaches it, whatever
+            # mode an existing config had: no readable window (#5822).
+            atomic_write_text(path, text, file_mode=_CONFIG_FILE_MODE)
             journal_config_written(path)
             return True
         except OSError:

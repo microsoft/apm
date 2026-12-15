@@ -57,6 +57,11 @@ DEPLOYED_PROMPT_AUDIT = (
     "guarantee that prompt text is safe. App SQLite state and unrelated transcripts are "
     "excluded. Detection does not grant execution, ownership or remediation authority."
 )
+ADDITIVE_AUDIT_POLICY = (
+    "APM implements the proposed audit extension to req-pl-022. Each --policy-add "
+    "tightens the discovered or explicitly selected base in order. A named source "
+    "that cannot load fails the audit. This extension is not adopted."
+)
 STAGED_REPLACEMENT_RECOVERY = (
     "APM implements the proposed staged-replacement recovery capability (req-lk-023). "
     "Section 9.3 review and public comment remain pending; this source statement "
@@ -209,6 +214,7 @@ def build_json() -> dict:
         "summary_by_class": summary,
         "consumer_user_scope": USER_SCOPE_DISCLOSURE,
         "optional_features": {
+            "additive-audit-policy": ADDITIVE_AUDIT_POLICY,
             "deployed-prompt-audit": DEPLOYED_PROMPT_AUDIT,
             "staged-replacement-recovery": STAGED_REPLACEMENT_RECOVERY,
         },
@@ -262,11 +268,17 @@ def build_md(doc: dict) -> str:
         "## Repository case rules\n\n"
         "Repository-coordinate segments are case-insensitive for "
         "`github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, "
-        "the literal GitHub Enterprise Server host selected by `GITHUB_HOST`, "
         "and registry-sourced dependencies (including registry prefixes). "
+        "The rule is a fixed function of the recorded host: `GITHUB_HOST` never "
+        "changes it, so a GitHub Enterprise Server host keeps exact case. "
         "Local paths, marketplace identities, and every other host remain "
-        "case-sensitive. Policy matching and repository identity use the same "
-        "rule (req-rs-016 clause 3; req-pl-018).\n\n"
+        "case-sensitive. A lockfile entry an earlier APM folded under "
+        "`GITHUB_HOST` is read under its declared spelling and rewritten once. "
+        "Policy `allow` and `require` matching use the same rule as repository "
+        "identity (req-rs-016 clause 3; req-pl-018). Policy `deny` patterns "
+        "compare repository-coordinate segments case-insensitively on every host, "
+        "so a respelled dependency cannot avoid a deny (req-pl-018 clause (b) "
+        "deny-only widening).\n\n"
         "## Default host\n\n"
         "When an `apm.yml` omits `default_host:`, APM's implementation-default "
         "host is the `GITHUB_HOST` environment variable, or `github.com` when "
@@ -290,6 +302,8 @@ def build_md(doc: dict) -> str:
         "without inherited GitHub token variables (req-sc-005, req-sc-013).\n\n"
         "## Optional deployed-prompt audit\n\n"
         f"{doc['optional_features']['deployed-prompt-audit']}\n\n"
+        "## Proposed additive audit policy\n\n"
+        f"{doc['optional_features']['additive-audit-policy']}\n\n"
         "## Proposed staged-replacement recovery\n\n"
         f"{doc['optional_features']['staged-replacement-recovery']}\n\n"
     )

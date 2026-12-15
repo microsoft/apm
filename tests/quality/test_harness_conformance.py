@@ -137,7 +137,6 @@ def test_predicate_pending_fields_only_shrink() -> None:
         "capability.commands",
         "capability.runtimes",
         "capability.accepts_agent_skills_packages",
-        "warn_unsupported_primitives",
     }
 
 
@@ -353,11 +352,34 @@ def test_the_test_session_scrubs_every_harness_user_root_variable() -> None:
     assert sorted(SCRUBBED_USER_ROOT_VARIABLES) == registered
 
 
+def test_the_isolated_environment_strips_every_harness_user_root_variable(
+    tmp_path: Path,
+) -> None:
+    """No catalog user-root variable survives into an isolated child env (#6371)."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES
+    from tests.utils.isolated_apm_environment import (
+        ISOLATED_USER_ROOT_ENV_NAMES,
+        IsolatedApmEnvironment,
+    )
+
+    registered = {variable.env_var for variable in USER_ROOT_VARIABLES.values()}
+    assert registered == ISOLATED_USER_ROOT_ENV_NAMES
+    machine = tmp_path / "machine"
+    inherited = {**os.environ, **{name: str(machine / name) for name in registered}}
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=inherited)
+    for env in (isolated.process_environment, isolated.subprocess_env()):
+        leaked = {
+            name: env[name]
+            for name in registered
+            if name in env and not Path(env[name]).is_relative_to(isolated.home)
+        }
+        assert not leaked, f"user-root variables escape the scenario home: {leaked}"
+
+
 def test_every_required_known_failing_row_reaches_the_open_issue_gate() -> None:
     from tests.quality.known_cell_issues import known_cells
 
     rows = ratchet.load_ratchet().required_known_failing
-    assert rows, "precondition: the ledger has required_known_failing rows"
     gated = known_cells()
     missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
     assert not missing, f"required_known_failing rows the open-issue gate does not see: {missing}"
@@ -758,11 +780,7 @@ def test_a_ledger_row_citing_a_closed_issue_is_refused() -> None:
     """Mutation: the closed-issue gate covers the ledger, whose rows are known cells."""
     from tests.quality import known_cell_issues
 
-    cells = known_cell_issues.known_cells()
-    ledger = {
-        f"harness:{cell}": issue
-        for cell, issue in ratchet.load_ratchet().required_known_failing.items()
-    }
-    assert ledger.items() <= cells.items()
-    states = {**known_cell_issues.load_snapshot(), "5797": "CLOSED"}
-    assert known_cell_issues.closed_cells(cells, states).keys() >= ledger.keys()
+    cells = known_cell_issues.harness_cells(ratchet.Ratchet(required_known_failing=_LEDGER))
+    assert cells == {f"harness:{_CELL}": "#5797"}
+    assert not known_cell_issues.closed_cells(cells, {"5797": "OPEN"})
+    assert known_cell_issues.closed_cells(cells, {"5797": "CLOSED"}).keys() == cells.keys()

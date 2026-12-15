@@ -1060,9 +1060,27 @@ _resolve_artifactory_boundary`, which probes archive URLs and rebuilds the
     return (prefix, owner, repo, virtual_path)
 
 
+class ArchiveUrls(tuple):
+    """Archive URLs in try order; the first ``literal_count`` keep the declared casing."""
+
+    literal_count: int
+
+    def __new__(cls, urls: tuple, literal_count: int) -> "ArchiveUrls":
+        built = super().__new__(cls, urls)
+        built.literal_count = literal_count
+        return built
+
+
 def build_artifactory_archive_url(
-    host: str, prefix: str, owner: str, repo: str, ref: str = "main", scheme: str = "https"
-) -> tuple:
+    host: str,
+    prefix: str,
+    owner: str,
+    repo: str,
+    ref: str = "main",
+    scheme: str = "https",
+    *,
+    fold_case: bool = False,
+) -> ArchiveUrls:
     """Build Artifactory VCS archive download URLs.
 
     Returns a tuple of URLs to try in order.  Because Artifactory proxies
@@ -1084,10 +1102,37 @@ def build_artifactory_archive_url(
         repo: Repository name
         ref: Git reference (branch or tag name)
         scheme: URL scheme (default 'https'; 'http' for local dev proxies)
+        fold_case: Whether the declared upstream compares repository paths
+            case-insensitively (``ArtifactoryRouter.proxy_path_folds_case``).
 
     Returns:
-        Tuple of URLs to try in order
+        Tuple of URLs to try in order. With ``fold_case`` and an ``owner`` or
+        ``repo`` carrying uppercase characters, the same patterns are repeated
+        for the all-lowercase path after the literal ones, because Artifactory
+        paths are case-sensitive while such a host's repository casing is not
+        part of package identity. Hosts where casing matters keep only the
+        path as written (#5984).
     """
+    literal = _archive_url_candidates(scheme, host, prefix, owner, repo, ref)
+    candidates = literal
+    # On a host whose repository casing is not part of package identity
+    # (github.com, *.ghe.com), ``Owner/Repo`` and ``owner/repo`` are one
+    # package, but an Artifactory path is case-sensitive and publishers commonly
+    # write the lowercase one. Try the literal casing first -- an uppercase path
+    # that really exists still wins -- then the lowercase one. Elsewhere the two
+    # spellings can be two packages, so the path stays exactly as written.
+    lowered_owner, lowered_repo = owner.lower(), repo.lower()
+    if fold_case and (lowered_owner, lowered_repo) != (owner, repo):
+        candidates += _archive_url_candidates(
+            scheme, host, prefix, lowered_owner, lowered_repo, ref
+        )
+    return ArchiveUrls(candidates, len(literal))
+
+
+def _archive_url_candidates(
+    scheme: str, host: str, prefix: str, owner: str, repo: str, ref: str
+) -> tuple:
+    """Return the archive URLs to try for one exact ``owner``/``repo`` casing."""
     base = f"{scheme}://{host}/{prefix}/{owner}/{repo}"
     # GitLab archive filenames use only the project basename, even when the
     # project sits inside a subgroup (e.g. ``group/sub/pkg`` becomes
@@ -1117,6 +1162,89 @@ def build_artifactory_archive_url(
         f"{base}/zip/refs/heads/{ref}",
         f"{base}/zip/refs/tags/{ref}",
     )
+
+
+# A registry proxy's archive paths are tried with the lowercase owner/repo only
+# after a clean miss (#5984). An Artifactory path is case-sensitive, while a
+# github.com or *.ghe.com repository's casing is not part of its identity:
+# * the lowercase path is tried only when the caller's ``fold_case`` says the
+#   declared upstream folds case (``ArtifactoryRouter.proxy_path_folds_case``);
+# * only after EVERY literal path answered 404, so an auth refusal, a server
+#   error or a network failure surfaces as itself;
+# * on the same proxy host, prefix, scheme and headers: only owner/repo change.
+# Once the lowercase path answers for a package, later lookups in the run try it
+# first, so the resolver probe, the archive and its entries pay the misses once.
+_FOLDED_WINNERS: set[tuple[str, ...]] = set()
+_LITERAL_REFUSED: set[tuple[str, ...]] = set()
+
+
+def casing_hint(owner: str, repo: str) -> str:
+    """The sentence a proxy 404 adds when the declaration carries uppercase."""
+    if f"{owner}/{repo}" == f"{owner}/{repo}".lower():
+        return ""
+    return (
+        " The registry proxy's paths are case-sensitive: check that the owner/repo "
+        f"spelling '{owner}/{repo}' matches the path the registry published."
+    )
+
+
+class ArchiveAttempts:
+    """The archive URLs one lookup tries, in order, gated as the comment above states.
+
+    *urls* is what ``build_artifactory_archive_url`` returned: its first
+    ``literal_count`` URLs keep the declared casing (all of them for a plain
+    tuple), the rest are the lowercase-path fallback. State is per dependency
+    per run, keyed by its literal URLs, so the resolver probe, the entry fetch
+    and the full archive share it: a literal refusal in any phase blocks the
+    lowercase path in every later one. A *member* lookup (one file inside an
+    archive) proves nothing about the archive itself: it never falls back and
+    never records the lowercase path as the winner.
+    """
+
+    def __init__(self, urls: tuple, *, owner: str, repo: str, member: bool = False) -> None:
+        self.owner, self.repo, self._member = owner, repo, member
+        count = getattr(urls, "literal_count", len(urls))
+        self.literal, self.folded = tuple(urls[:count]), tuple(urls[count:])
+        self._key = self.literal
+        self._literal_set = frozenset(self.literal)
+        self.only_misses = True
+
+    def __iter__(self) -> Iterator[str]:
+        if self.folded and self._key in _FOLDED_WINNERS:
+            # This run already proved the literal paths miss: no second sweep.
+            yield from self.folded
+            return
+        yield from self.literal
+        if self.folded and not self._member and self._clean_miss():
+            yield from self.folded
+
+    def _clean_miss(self) -> bool:
+        return self.only_misses and self._key not in _LITERAL_REFUSED
+
+    def observe(self, url: str, status: int | None) -> None:
+        """Record one answer; ``None`` stands for a request that raised."""
+        if url in self._literal_set:
+            # A member 200 or 404 only says whether one file is in an archive.
+            harmless = (200, 404) if self._member else (404,)
+            if status not in harmless:
+                self.only_misses = False
+                if self.folded:
+                    _LITERAL_REFUSED.add(self._key)
+        elif status is not None and 200 <= status < 400:
+            if not self._member:
+                _FOLDED_WINNERS.add(self._key)
+        elif status != 404:
+            self.only_misses = False
+
+    def refuse(self, url: str) -> None:
+        """An archive answered but could not be used (bad or unsafe zip)."""
+        if url not in self._literal_set:
+            _FOLDED_WINNERS.discard(self._key)
+        self.observe(url, None)
+
+    def miss_hint(self) -> str:
+        """The casing sentence for an all-404 failure, or ``""``."""
+        return casing_hint(self.owner, self.repo) if self._clean_miss() else ""
 
 
 def is_full_commit_sha(ref: str | None) -> bool:

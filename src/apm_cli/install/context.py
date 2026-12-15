@@ -131,6 +131,7 @@ class InstallContext:
     # (#4198). The invocation's CLI --skill overlay never applies to them.
     implicit_local_keys: frozenset[str] = frozenset()  # resolve
     cli_skill_overlay_keys: frozenset[str] | None = None  # named packages (#5961)
+    skill_selector_folders: dict[str, dict[str, str]] = field(default_factory=dict)  # #5990
     update_plan_complete_dep_keys: set[str] = field(default_factory=set)  # resolve
     # Partial installs: the selected packages' previously locked descendants
     # that the complete graph no longer needs (dropped) or reaches elsewhere
@@ -225,11 +226,15 @@ class InstallContext:
     legacy_adopted: int = 0
     kept_overwrite_written: list[str] = field(default_factory=list)
     orphan_cleanup_retained: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    # Script folders of retired hook entries, named once #3188's sweep has run (#6260).
+    kept_hook_folders: list[tuple[str, str]] = field(default_factory=list)
     # Declared members integration left on disk unwritten; cleanup retains them.
     kept_deployed_values: frozenset[str] = frozenset()
     # Loose values a parked native replacement leaves installed (#5036).
     parked_native_kept_values: frozenset[str] = frozenset()
     package_types: dict[str, str] = field(default_factory=dict)
+    # dep_key -> ``skill_paths`` to record (#5990); absent or empty records none.
+    package_skill_paths: dict[str, dict[str, str]] = field(default_factory=dict)
     # A package's own ``targets:`` restriction, recorded for pack (#4850).
     package_targets: dict[str, list[str]] = field(default_factory=dict)
     # Package content hashes in the stream the existing lockfile records
@@ -328,7 +333,9 @@ class InstallContext:
     # Cowork integration state
     # ------------------------------------------------------------------
     cowork_nonsupported_warned: bool = False  # integrate (once-per-run guard)
-    unsupported_warned_targets: set[str] = field(default_factory=set)  # integrate (per target)
+    unsupported_warned_targets: set[tuple[str, str]] = field(  # integrate (target, package)
+        default_factory=set
+    )
 
     # ------------------------------------------------------------------
     # Failed-install residue report (#3525)

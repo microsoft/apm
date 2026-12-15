@@ -137,9 +137,10 @@ def run(ctx: InstallContext) -> None:
             extra_kwargs["registries"] = registries_map
 
     from apm_cli.install.commit_gate import pipeline_require_deps, resolved_lockfile
+    from apm_cli.policy.install_preflight import judges_require
     from apm_cli.policy.schema import DependencyPolicy
 
-    require_deps = pipeline_require_deps(ctx)
+    require_deps = pipeline_require_deps(ctx) if judges_require(policy) else None
 
     audit_result = run_dependency_policy_checks(
         _with_prefetch_denials(ctx),

@@ -95,6 +95,7 @@ def differing_unrecorded_native_mcp_entries(
     holds a same-name entry that differs from the declaration. ``apm audit
     --ci`` reads this so it reaches the same verdict as ``--frozen`` (#4477).
     """
+    from apm_cli.install.mcp.kept_verdict import declares_runtime
     from apm_cli.install.mcp.ownership import (
         migrate_legacy_project_target_servers,
         native_comparison_clients,
@@ -123,6 +124,8 @@ def differing_unrecorded_native_mcp_entries(
         for name, stored in sorted((lockfile.mcp_configs or {}).items()):
             if name in recorded or not isinstance(stored, dict):
                 continue
+            if not declares_runtime(stored, runtime):
+                continue  # never written there: a kept entry or the user's own (#4864 I3)
             if stored.get("registry") is not False:
                 continue
             if not native_mcp_entry_present(
@@ -215,7 +218,7 @@ def edited_recorded_native_mcp_entries(
                 )
                 is NativeMcpConnectionState.CONFLICT
             ]
-            config = Path(client.get_config_path()).absolute().as_posix()
+            config = Path(client.peek_config_path()).absolute().as_posix()
         except Exception:
             logger.debug("Could not compare recorded %s MCP entries", runtime, exc_info=True)
             continue

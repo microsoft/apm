@@ -1,0 +1,16 @@
+{
+  "issue": 5996,
+  "fixed_in": "Unreleased",
+  "summary": "apm view NAME matched the lockfile by substring when the exact key missed, so it showed another dependency's ref, commit and source whenever that dependency's key contained NAME, and apm view NAME versions could route to that dependency's registry. The lookup now matches the exact key or whole path segments only, and a name that matches more than one dependency fails and lists them.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_view_lock_identity_lifecycle.py::test_view_shows_the_named_dependencys_own_ref_and_commit",
+    "tests/integration/test_view_lock_identity_lifecycle.py::test_view_refuses_a_name_two_dependencies_share_and_the_hint_works",
+    "tests/integration/test_view_lock_identity_lifecycle.py::test_view_versions_routes_through_the_named_dependencys_own_source"
+  ]
+}

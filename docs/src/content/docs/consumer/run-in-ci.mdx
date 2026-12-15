@@ -47,7 +47,7 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
           - uses: microsoft/apm-action@v1
             with:
               setup-only: 'true'
-              apm-version: '0.40.1'
+              apm-version: '0.41.0'
           - run: |
               apm install --frozen
               apm audit --ci
@@ -91,7 +91,7 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
     apm:
       image: python:3.12
       script:
-        - pip install apm-cli==0.40.1
+        - pip install apm-cli==0.41.0
         - apm install --frozen
         - apm audit --ci
     ```
@@ -158,6 +158,9 @@ To see it fail, commit an edit to a deployed `SKILL.md`. `apm install
 - **Hashes do not match, `hash-drift` or `Drift detected`.** Someone edited a
   managed file. Revert it, or send the change upstream with
   `apm export-patch`, then run `apm install` and commit.
+- **`Drift detected` after upgrading APM.** Files that still match
+  `apm.lock.yaml` but that this APM renders differently: run `apm install` and
+  commit the result. See [Upgrade order](../../reference/compatibility/#upgrade-order).
 - **Authentication errors.** See [Use private sources](../../getting-started/authentication/).
 - **More errors:** [Troubleshoot](../../troubleshooting/).
 

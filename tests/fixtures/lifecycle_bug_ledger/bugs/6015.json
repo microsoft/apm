@@ -1,0 +1,21 @@
+{
+  "issue": 6015,
+  "fixed_in": "Unreleased",
+  "summary": "On a case-insensitive filesystem (default macOS) a pinned commit from a repository whose ref names differ only in case (stablyai/orca) was refused as needing network access: the reachability fetch could not store both names and its git error was reported as a network problem. Colliding names are now fetched by exact name into collision-free refs of a fresh repository and the commit is admitted only through a ref that holds the listed commit; any failed check reports git's own error, redacted.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_case_colliding_refs_install.py::test_a_pinned_commit_installs_beside_case_colliding_refs",
+    "tests/integration/test_case_colliding_refs_install.py::test_each_case_spelling_installs_its_own_commit",
+    "tests/integration/test_git_cache_sha_reachability.py::test_a_commit_a_case_colliding_ref_reaches_installs",
+    "tests/integration/test_git_cache_sha_reachability.py::test_case_colliding_refs_never_admit_an_unreachable_commit",
+    "tests/integration/test_git_cache_sha_reachability.py::test_a_failed_reachability_check_names_the_git_error",
+    "tests/unit/cache/test_case_colliding_refs.py::test_a_hostile_ref_name_never_reaches_the_refspecs"
+  ]
+}

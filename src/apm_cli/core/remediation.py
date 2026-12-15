@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 
@@ -38,10 +38,13 @@ class Remediation:
     fixes_promise: str
     before: str | None = None
     then: str | None = None
+    # Set by bind(): every placeholder was filled, so a "{" left in the text is a
+    # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
+    _bound: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
         """Return this remediation run through *command* (e.g. its ``-g`` scope form)."""
-        return replace(self, command=command)
+        return replace(self, command=command, _bound=self._bound and "{" not in command)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -52,9 +55,12 @@ class Remediation:
             fixes_promise=self.fixes_promise.format(**text),
             before=self.before.format(**text) if self.before else None,
             then=self.then.format(**text) if self.then else None,
+            _bound=True,
         )
 
     def _require_bound(self) -> None:
+        if self._bound:
+            return
         for field_text in (self.command, self.fixes_promise, self.before, self.then):
             if field_text and "{" in field_text:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")
@@ -157,6 +163,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A legacy skill folder reached through a link: APM never deletes through it (#6254).
+KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
@@ -201,6 +209,19 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
+KEPT_HOOK_ENTRY_REMOVE = _entry(
+    "kept-hook-entry-remove",
+    "apm install",
+    "retire its record",
+    before="remove that hook entry from {config} by hand",
+)
+KEPT_HOOK_ENTRIES_REMOVE = _entry(
+    "kept-hook-entries-remove",
+    "apm install",
+    "retire their records",
+    before="remove those {count} hook entries from {config} by hand",
+)
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).
@@ -221,6 +242,12 @@ CLAUDE_MARKETPLACE_TRUST = _entry(
     "apm install",
     "list the project's marketplace for Claude Code",
     before="open the folder in Claude and accept the trust prompt",
+)
+CLAUDE_SHARED_MARKETPLACE = _entry(
+    "claude-shared-marketplace",
+    "apm install",
+    "have Claude Code resolve the marketplace from this checkout",
+    before="{remove}",
 )
 RESYNC_UNRECORDED = _entry(
     "drift-unrecorded",
@@ -277,6 +304,11 @@ RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
     "apm install",
     "re-sync the other findings",
     before="resolve the ownership conflicts",
+)
+HOOK_RETIREMENTS_NOT_PREVIEWED = _entry(
+    "dry-run-hook-retirements-not-previewed",
+    "apm install",
+    "apply it and see the hook entries it retires",
 )
 
 # -- W2 (integration/, marketplace/, bundle/) --------------------------------
@@ -439,6 +471,37 @@ SKILL_SELECTION_UNMATCHED = _entry(
     "apm install",
     "apply the updated skill selection",
     before="edit 'skills:' in apm.yml to use an available name or remove the filter",
+)
+SKILL_NAME_CONFLICT = _entry(
+    "skill-name-conflict",
+    "apm install {package} --skill {path}",
+    "install that one skill",
+)
+SKILL_ADD_TO_INSTALLED = _entry(
+    "skill-add-to-installed",
+    "apm install {package} {selection}",
+    "install that skill and keep the others",
+)
+SKILL_FRONTMATTER_MISSING = _entry(
+    "skill-frontmatter-missing",
+    "apm install {package}",
+    "install the fixed skills",
+    before="add name and description frontmatter to each skipped SKILL.md",
+)
+APM_MANIFEST_MISSING = _entry(
+    "apm-manifest-missing",
+    "apm install {package}/<path-to-skill-folder>",
+    "install a skill from another folder",
+)
+SKILL_DISCOVERY_LIMIT = _entry(
+    "skill-discovery-limit",
+    "apm install <package>/<path>",
+    "install only the skills in that folder",
+)
+SKILL_PATHS_REFRESH = _entry(
+    "skill-paths-refresh",
+    "apm install --refresh",
+    "record the skill folders each package has now",
 )
 SKILL_CONFLICT_UNMANAGED = _entry(
     "skill-conflict-unmanaged",
@@ -622,6 +685,13 @@ MARKETPLACE_INVALID_SUBDIR = _entry(
     "apm uninstall {plugin}",
     "drop it until its catalog entry is fixed",
 )
+MARKETPLACE_SHARED_SOURCE = _entry(
+    "marketplace-shared-source",
+    "apm install",
+    "record the one you keep in apm.lock.yaml",
+    before="keep one of them in apm.yml",
+    then="run 'apm update'",
+)
 # -- end W2 marketplace --
 # -- W2 bundle --
 PACK_LOCKFILE_MISSING = _entry(
@@ -706,6 +776,51 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
+HOME_MANIFEST_NEW_PROJECT = _entry(
+    "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"
+)
+# Keyed by the refused command, so each printed command runs as written.
+HOME_MANIFEST_USER_SCOPE = {
+    "lock": _entry(
+        "home-manifest-user-scope-lock",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm lock -g'",
+    ),
+    "lock export": _entry(
+        "home-manifest-user-scope-lock-export",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm lock export -g'",
+    ),
+    "update": _entry(
+        "home-manifest-user-scope-update",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm update -g'",
+    ),
+}
+HOME_MANIFEST_FROM_ITS_DIRECTORY = {
+    "lock": _entry(
+        "home-manifest-from-its-directory-lock",
+        "apm lock",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+    "lock export": _entry(
+        "home-manifest-from-its-directory-lock-export",
+        "apm lock export",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+    "update": _entry(
+        "home-manifest-from-its-directory-update",
+        "apm update",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+}
 USER_MANIFEST_MISSING = _entry(
     "user-manifest-missing",
     "apm install -g <org/repo>",
@@ -1424,6 +1539,12 @@ FROZEN_TARGET_DROPPED = _entry(
     f"retire the dropped target and update apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
+FROZEN_VCS_METADATA_DEPLOYED = _entry(
+    "frozen-vcs-metadata-deployed",
+    "apm install --no-frozen",
+    "remove the deployed .git metadata and update apm.lock.yaml",
+    then="commit apm.lock.yaml",
+)
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",
     "apm install --no-frozen",
@@ -1437,8 +1558,6 @@ RENDERING_CHANGED = _entry(
     "rendering-changed",
     "apm install",
     "adopt the new rendering",
-    # A lockfile hash does not prove APM wrote the files, so install keeps them (#4360).
-    before="move the files aside",
     then="commit the result",
 )
 CONTENT_HASH_UNVERIFIED = _entry(
@@ -1543,11 +1662,34 @@ NATIVE_MCP_OWNERSHIP_UNRECORDED = _entry(
     "record the native MCP entries' ownership in apm.lock.yaml",
     before="make each entry match its declaration or remove it",
 )
+SHARED_MCP_ENTRY_MISSING = _entry(
+    "shared-mcp-entry-missing",
+    "apm install",
+    "write each missing MCP entry to the shared user-wide config again",
+)
+SHARED_MCP_CONFIG_UNUSABLE = _entry(
+    "shared-mcp-config-unusable",
+    "apm install",
+    "write this project's MCP entries to the shared user-wide config again",
+    before="fix or remove the unreadable shared MCP config",
+)
 NATIVE_MCP_ENTRY_EDITED = _entry(
     "native-mcp-entry-edited",
     "apm install",
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
+)
+KEPT_MCP_CLAIM_STALE = _entry(
+    "kept-mcp-claim-stale",
+    "apm install",
+    "update apm.lock.yaml",
+)
+KEPT_MCP_ENTRY_UNPROVEN = _entry(
+    "kept-mcp-entry-unproven",
+    "apm install",
+    "confirm no kept MCP entry remains",
+    # Only the branch that converges: re-declaring collides with the kept entry (#4864 G1).
+    before="remove each from its file",
 )
 KEPT_MCP_ENTRIES = _entry(
     "kept-mcp-entries",
@@ -1788,6 +1930,12 @@ AGENT_SOURCE_UNREADABLE = _entry(
     "deploy the agent",
     before="fix the file permissions",
 )
+AGENT_SOURCE_NOT_UTF8 = _entry(
+    "agent-source-not-utf8",
+    "apm install",
+    "deploy the agent",
+    before="re-save it as UTF-8",
+)
 AGENT_SOURCE_ASSET_SKIPPED = _entry(
     "agent-source-asset-skipped",
     "apm install",
@@ -1896,6 +2044,10 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
 )
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
+)
+# A FIFO, socket or device in an installed package copy is never read (#6397).
+PACKAGE_FILE_NOT_REGULAR = _entry(
+    "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

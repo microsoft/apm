@@ -190,6 +190,25 @@ def _parse_v01_registries_block(
     return registries or None, default_name
 
 
+def manifest_registries(manifest_path: Path) -> dict[str, str] | None:
+    """Return *manifest_path*'s own ``registries:`` map under its manifest contract.
+
+    The same contract-aware parse :meth:`APMPackage.from_apm_yml` applies
+    (an OpenAPM v0.1 string entry or alias counts), without the user and
+    config layers. Raises like the manifest loader on an invalid file.
+    """
+    from ..utils.yaml_io import load_yaml
+    from .manifest_contract import negotiate_manifest_contract
+
+    data = load_yaml(manifest_path) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{manifest_path} must be a YAML mapping")
+    registries, _default = _parse_registries_block(
+        data, manifest_path, negotiate_manifest_contract(data), create_config=False
+    )
+    return registries
+
+
 def _parse_registries_block(
     data: dict,
     apm_yml_path: Path,
@@ -606,12 +625,28 @@ class APMPackage:
                         try:
                             parsed_deps.append(DependencyReference.parse(dep_entry))
                         except ValueError as e:
-                            raise ValueError(f"Invalid {label}APM dependency '{dep_entry}': {e}")  # noqa: B904
+                            from ..utils.credential_rendering import redact_source_echo
+
+                            shown = redact_source_echo(dep_entry, dep_entry)
+                            reason = redact_source_echo(str(e), dep_entry)
+                            raise ValueError(f"Invalid {label}APM dependency '{shown}': {reason}")  # noqa: B904
                     elif isinstance(dep_entry, dict):
                         try:
                             parsed_deps.append(DependencyReference.parse_from_dict(dep_entry))
                         except ValueError as e:
-                            raise ValueError(f"Invalid {label}APM dependency {dep_entry}: {e}")  # noqa: B904
+                            from ..utils.credential_rendering import redact_source_echo
+
+                            strings = [v for v in dep_entry.values() if isinstance(v, str)]
+                            shown = {
+                                key: redact_source_echo(value, value)
+                                if isinstance(value, str)
+                                else value
+                                for key, value in dep_entry.items()
+                            }
+                            reason = str(e)
+                            for value in strings:
+                                reason = redact_source_echo(reason, value)
+                            raise ValueError(f"Invalid {label}APM dependency {shown}: {reason}")  # noqa: B904
                 parsed[dep_type] = parsed_deps
             elif dep_type == "mcp":
                 parsed_mcp: list = []
@@ -1152,6 +1187,11 @@ class PackageInfo:
     # Verbatim licence copies APM added after materialization (#3556); see
     # apm_cli.deps.carried_license. Empty when nothing was carried.
     carried_licenses: tuple[Any, ...] = ()
+    # Skill set the lock fixes for this install (#5990): ``None`` when the
+    # package is not locked (skills are discovered), ``{}`` for a lock row
+    # without ``skill_paths`` (the legacy lookup), else the recorded
+    # ``{name: subpath}`` map replayed without walking.
+    locked_skill_paths: dict[str, str] | None = None
 
     def get_canonical_dependency_string(self) -> str:
         """Get the canonical dependency string for this package.

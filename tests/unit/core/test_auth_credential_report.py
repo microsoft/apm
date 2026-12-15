@@ -111,7 +111,7 @@ def _patched_bearer(bearer: MagicMock | None = None):
     )
 
 
-def _accept_secret(token, _env):
+def _accept_helper_only(token, _env):
     """Anonymous gets the sign-in redirect; only the helper secret is accepted."""
     if token == SECRET:
         return "ok"
@@ -138,8 +138,8 @@ def _helper_answers(helper_outcome):
 
 def test_accepted_helper_credential_is_approved_once_with_fill_description(helper):
     resolver = AuthResolver()
-    assert _run(_accept_secret, resolver=resolver) == "ok"
-    assert _run(_accept_secret, resolver=resolver) == "ok"
+    assert _run(_accept_helper_only, resolver=resolver) == "ok"
+    assert _run(_accept_helper_only, resolver=resolver) == "ok"
 
     gets = _actions(helper, "get")
     stores = _actions(helper, "store")
@@ -160,7 +160,7 @@ def test_concurrent_workers_report_once_per_key(helper):
     resolver = AuthResolver()
 
     def _attempt(_):
-        return resolver.try_with_fallback(HOST, _accept_secret, org="contoso", path=REPO_PATH)
+        return resolver.try_with_fallback(HOST, _accept_helper_only, org="contoso", path=REPO_PATH)
 
     # One patch in the main thread: overlapping per-thread patches of one module
     # global restore each other's mock and leave it patched for the worker (#4830).
@@ -201,7 +201,7 @@ def test_returned_non_success_response_is_not_approved(helper, returned):
 
 def test_secret_accepted_on_this_host_is_not_rejected_for_another_path(helper):
     resolver = AuthResolver()
-    assert _run(_accept_secret, resolver=resolver) == "ok"
+    assert _run(_accept_helper_only, resolver=resolver) == "ok"
     with pytest.raises(AdoAuthChainExhaustedError):
         _run(_helper_answers(_response(401)), resolver=resolver, path="other/project/repo")
     assert _actions(helper, "erase") == [], helper.events()
@@ -218,7 +218,7 @@ def test_host_scoped_helper_without_use_http_path(tmp_path, helper):
         hosts=(HOST,),
         use_http_path=False,
     )
-    assert _run(_accept_secret) == "ok"
+    assert _run(_accept_helper_only) == "ok"
     stores = _actions(plain, "store")
     assert len(stores) == 1, plain.events()
     assert "path" not in stores[0]["fields"]
@@ -237,15 +237,15 @@ def test_ado_server_host_with_port_reports_port_in_host_field(tmp_path, helper, 
         password=SECRET,
         hosts=(f"{server}:8443",),
     )
-    assert _run(_accept_secret, host=server, port=8443) == "ok"
+    assert _run(_accept_helper_only, host=server, port=8443) == "ok"
     stores = _actions(logged, "store")
     assert len(stores) == 1, logged.events()
     assert stores[0]["fields"]["host"] == f"{server}:8443"
 
 
 def test_approve_is_once_per_process_across_resolvers(helper):
-    assert _run(_accept_secret) == "ok"
-    assert _run(_accept_secret) == "ok"
+    assert _run(_accept_helper_only) == "ok"
+    assert _run(_accept_helper_only) == "ok"
     assert len(_actions(helper, "get")) == 2
     assert len(_actions(helper, "store")) == 1
 
@@ -296,7 +296,7 @@ def test_rejected_then_refreshed_credential_is_approved(helper):
     resolver = AuthResolver()
     with pytest.raises(AdoAuthChainExhaustedError):
         _run(_helper_answers(_response(401)), resolver=resolver)
-    assert _run(_accept_secret, resolver=resolver) == "ok"
+    assert _run(_accept_helper_only, resolver=resolver) == "ok"
     assert [event["action"] for event in helper.events()] == ["get", "erase", "get", "store"]
 
 
@@ -359,7 +359,7 @@ def test_accepted_env_pat_is_never_reported(helper, monkeypatch):
 
 def test_rejected_pat_and_bearer_are_never_reported(helper, monkeypatch):
     monkeypatch.setenv("ADO_APM_PAT", PAT)
-    assert _run(_accept_secret, bearer=_bearer()) == "ok"
+    assert _run(_accept_helper_only, bearer=_bearer()) == "ok"
     erases = _actions(helper, "erase")
     stores = _actions(helper, "store")
     assert erases == [], helper.events()
@@ -399,7 +399,7 @@ def test_non_ado_helper_credential_is_never_reported(tmp_path, helper, monkeypat
 
 
 def test_report_targets_only_the_derived_host(helper):
-    assert _run(_accept_secret) == "ok"
+    assert _run(_accept_helper_only) == "ok"
     for event in helper.events():
         assert event["fields"]["host"] == HOST, event
         assert event["fields"]["path"] == HELPER_PATH, event
@@ -419,7 +419,7 @@ def test_credential_for_another_host_is_never_reported(helper):
 def test_credential_not_obtained_from_fill_is_never_reported(helper):
     synthetic = GitHelperCredential(host=HOST, password=SECRET, username=USER, path=HELPER_PATH)
     with patch.object(GitHubTokenManager, "resolve_git_helper_credential", return_value=synthetic):
-        assert _run(_accept_secret) == "ok"
+        assert _run(_accept_helper_only) == "ok"
     assert helper.events() == ()
 
 
@@ -428,7 +428,7 @@ def test_hanging_helper_store_never_fails_the_operation(helper, monkeypatch):
     with git_config.open("a", encoding="utf-8") as handle:
         handle.write('[credential]\n\thelper = "!f() { test \\"$1\\" = store && sleep 5; }; f"\n')
     monkeypatch.setenv("APM_GIT_CREDENTIAL_TIMEOUT", "1")
-    assert _run(_accept_secret) == "ok"
+    assert _run(_accept_helper_only) == "ok"
     assert len(_actions(helper, "store")) == 1
 
 
@@ -436,11 +436,11 @@ def test_report_error_never_fails_the_operation(helper):
     with patch.object(
         GitHubTokenManager, "report_git_helper_credential", side_effect=RuntimeError("boom")
     ):
-        assert _run(_accept_secret) == "ok"
+        assert _run(_accept_helper_only) == "ok"
 
 
 def test_secret_accepted_by_another_resolver_is_not_rejected(helper):
-    assert _run(_accept_secret, resolver=AuthResolver()) == "ok"
+    assert _run(_accept_helper_only, resolver=AuthResolver()) == "ok"
     with pytest.raises(AdoAuthChainExhaustedError):
         _run(_helper_answers(_response(401)), resolver=AuthResolver(), path="other/project/repo")
     assert _actions(helper, "erase") == [], helper.events()
