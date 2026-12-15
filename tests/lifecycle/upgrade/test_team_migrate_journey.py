@@ -48,8 +48,9 @@ pytestmark = [
 _SEAMLESS = KnownFailure(
     "#5955",
     "the first install after an upgrade adds a .gitattributes marking line",
+    # Anywhere among the added lines: an allowed team-set notice may come first.
     r"alice: the first install after the upgrade added lines beyond one \[i\] team-set "
-    r"line: \[\"\[i\] Marked deployed files as generated in \.gitattributes\.",
+    r"line: \[.*[\"']\[i\] Marked deployed files as generated in \.gitattributes\.",
     kind="deferred-design",
 )
 # The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.
