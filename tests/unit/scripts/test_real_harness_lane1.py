@@ -55,18 +55,21 @@ def test_hook_cell_needs_the_apm_hook_next_to_a_firing_vendor_control(
 
 
 @pytest.mark.usefixtures("no_token")
-def test_copilot_session_cells_without_a_token_are_blocked_not_passed(tmp_path: Path) -> None:
+def test_copilot_configured_listings_alone_never_credit_a_load(tmp_path: Path) -> None:
     world = DeployRun(tmp_path, "copilot", "project")
     world.evidence["blocked"] = "no COPILOT_GITHUB_TOKEN for a Copilot session"
     world.evidence["skill_list"] = f"rh-deploy-skill - {world.mark('SKILL')} marker skill"
-    world.evidence["instruction_list"] = "from .github/instructions/rh-deploy.instructions.md"
+    world.evidence["instruction_list"] = (
+        f"from .github/instructions/rh-deploy.instructions.md {world.mark('INSTR')}"
+    )
     verdicts = {p: world.primitive_verdict(p)[0] for p in ("skill", "hook", "mcp", "instructions")}
-    assert verdicts == {
-        "skill": "LOADS",
-        "hook": "BLOCKED",
-        "mcp": "BLOCKED",
-        "instructions": "LOADS",
-    }
+    assert verdicts == dict.fromkeys(("skill", "hook", "mcp", "instructions"), "BLOCKED")
+    del world.evidence["blocked"]
+    assert world.primitive_verdict("skill")[0] == "DOES NOT LOAD"
+    assert world.primitive_verdict("instructions")[0] == "DOES NOT LOAD"
+    world.evidence["session_tail"] = f"{world.mark('INSTR')}\n{world.mark('SKILL')} marker skill"
+    assert world.primitive_verdict("skill")[0] == "LOADS"
+    assert world.primitive_verdict("instructions")[0] == "LOADS"
 
 
 def test_a_stale_nonce_from_another_run_does_not_load(tmp_path: Path) -> None:

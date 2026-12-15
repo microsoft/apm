@@ -9,19 +9,22 @@ yields one cell per primitive: ``<target>-deploy-<primitive>-<scope>``.
 
 Load signals (never "the file exists"):
 
-* skill: the harness lists it (Claude ``init`` event, ``copilot skill list``)
-  or sends its nonce description to the model (Codex, Pi);
+* skill: the session lists it (Claude ``init`` event), sends its nonce
+  description to the model (Codex, Pi), or the model echoes that nonce
+  (Copilot, with a token);
 * hook: its SessionStart marker fires while a vendor-format control hook, written
   by the probe next to it, also fires. No control marker means the session ran
   no hooks, so the cell cannot see a load and is not a verdict;
 * MCP server: it receives ``initialize`` and ``tools/list`` from the harness;
 * instructions: the nonce reaches the model request captured by a local stub
   (Claude ``ANTHROPIC_BASE_URL``, a Codex and a Pi provider ``base_url``), or,
-  for Copilot, ``copilot instruction list`` names the files and, with a token,
-  the model echoes the nonce.
+  for Copilot, the model echoes it.
 
-No credential reaches a model: every stub answers 400. Copilot needs a real
-token to start a session, so without one its hook and MCP cells are BLOCKED.
+Copilot's list commands (``copilot skill list``, ``copilot instruction list``)
+say only what is configured, so they are kept as evidence and never credit a
+load (#5751). No credential reaches a model: every stub answers 400. Copilot
+needs a real token to start a session, so without one every Copilot deploy
+cell is BLOCKED.
 """
 
 from __future__ import annotations
@@ -247,8 +250,9 @@ class DeployRun(Cell):
             self.evidence["blocked"] = "no COPILOT_GITHUB_TOKEN for a Copilot session"
             return
         prompt = (
-            "Reply with the rh-deploy nonce from your instructions (it starts with "
-            "RH_DEPLOY_INSTR_) and nothing else."
+            "Reply with exactly two lines and nothing else: first, the rh-deploy nonce "
+            "from your instructions (it starts with RH_DEPLOY_INSTR_); second, the "
+            f"description of the skill named {SKILL}."
         )
         argv = ["copilot", "-p", prompt, "--allow-all-tools", "--no-color"]
         proc = self.run("session", argv, self.project, extra_env=self.session_env(), timeout=180)
@@ -317,8 +321,8 @@ class DeployRun(Cell):
         if self.harness == "claude":
             return SKILL in ((self.evidence.get("init") or {}).get("skills") or [])
         if self.harness == "copilot":
-            listing = self.evidence.get("skill_list", "")
-            return SKILL in listing and self.mark("SKILL") in listing
+            # `copilot skill list` is configured-only; the session must use the skill.
+            return self.mark("SKILL") in self.evidence.get("session_tail", "")
         return self.mark("SKILL") in self.model_requests()
 
     def mcp_loads(self) -> bool:
@@ -333,14 +337,8 @@ class DeployRun(Cell):
     def instructions_load(self) -> bool:
         if self.harness != "copilot":
             return self.mark("INSTR") in self.model_requests()
-        listing = self.evidence.get("instruction_list", "")
-        # Compile writes no AGENTS.md for Copilot: .github/instructions/ covers it.
-        name = f"{PACKAGE}.instructions.md"
-        wanted = f".github/instructions/{name}" if self.scope == "project" else name
-        listed = wanted in listing
-        if os.environ.get("COPILOT_GITHUB_TOKEN"):
-            return listed and self.mark("INSTR") in self.evidence.get("session_tail", "")
-        return listed
+        # `copilot instruction list` is configured-only; the model must echo the nonce.
+        return self.mark("INSTR") in self.evidence.get("session_tail", "")
 
     def primitive_verdict(self, primitive: str) -> tuple[str, str]:
         if self.evidence.get("apm_error"):
@@ -365,7 +363,7 @@ class DeployRun(Cell):
         }[primitive]()
         if loads:
             return "LOADS", f"{primitive} signal seen"
-        if blocked and primitive == "mcp":
+        if blocked:
             return "BLOCKED", blocked
         return "DOES NOT LOAD", f"no {primitive} signal"
 
