@@ -182,7 +182,7 @@ def test_legacy_records_cannot_disappear(
 
 def _legacy_bug_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, object]
-) -> None:
+) -> int:
     original = read_ledger(gate.ROOT)
     base = copy.deepcopy(original)
     for row in base["bugs"]:
@@ -193,16 +193,20 @@ def _legacy_bug_edit(
     write_ledger(tmp_path, current)
     monkeypatch.setattr("scripts.lifecycle_contracts.read_ledger_at", lambda *_: base)
     candidate_contract(tmp_path, "a" * 40, command_inventory())
+    return current["bugs"][0]["issue"]
 
 
 def test_a_legacy_bug_record_may_gain_annotation_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _legacy_bug_edit(
+    issue = _legacy_bug_edit(
         tmp_path,
         monkeypatch,
         {"pr": 1, "why_missed": "no cell", "negative_control": "tests/a.py::test_a"},
     )
+
+    row = tmp_path / "tests/fixtures/lifecycle_bug_ledger/bugs" / f"{issue}.json"
+    assert '"why_missed": "no cell"' in row.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
