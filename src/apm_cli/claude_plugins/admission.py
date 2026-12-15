@@ -276,8 +276,16 @@ def native_policy_violation(root: Path, policy: Any, *, transitive: bool = False
 
     Only ``enforcement: block`` parks; install and gate retirement share it.
     """
+    if getattr(policy, "enforcement", None) != "block":
+        return None
+    return native_policy_finding(root, policy, transitive=transitive)
+
+
+def native_policy_finding(root: Path, policy: Any, *, transitive: bool = False) -> str | None:
+    """The org MCP policy finding on a native Claude plugin under any enforcement but
+    ``off``: ``block`` parks it, ``warn`` admits it with a warning; else ``None``."""
     manifest_path = Path(root) / ".claude-plugin/plugin.json"
-    if getattr(policy, "enforcement", None) != "block" or not manifest_path.is_file():
+    if not manifest_path.is_file():
         return None
     try:
         manifest = parse_plugin_manifest(manifest_path)

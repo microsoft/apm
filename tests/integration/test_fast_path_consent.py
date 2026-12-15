@@ -14,15 +14,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-import apm_cli
 from apm_cli.install.fast_entry import DECIDE_EXIT
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = [
     pytest.mark.component,
@@ -31,8 +30,8 @@ pytestmark = [
 ]
 
 _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
-# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main).
-_ENTRY = (sys.executable, "-c", "import sys; from apm_cli.entrypoint import main; sys.exit(main())")
+# The console script itself (pyproject: apm = apm_cli.entrypoint:main), #6295.
+_ENTRY = apm_command(instrumented=True)
 _LEGACY = "perf-org/pkg-000: {hooks: true}\n"
 
 
@@ -46,13 +45,12 @@ def world():
             project = work / "project"
             shutil.copytree(tree.project, project)
             env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
-            env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(fast: str) -> subprocess.CompletedProcess:
                 return subprocess.run(
                     [*_ENTRY, "install"],
                     cwd=project,
-                    env=dict(env, APM_INSTALL_FAST_PATH=fast),
+                    env=guarded_env(dict(env, APM_INSTALL_FAST_PATH=fast)),
                     capture_output=True,
                     text=True,
                     timeout=600,
