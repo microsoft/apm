@@ -18,7 +18,11 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
 
 # Today a project marker for one harness selects only that harness, so a teammate
 # whose machine runs another harness gets nothing his harness reads.
