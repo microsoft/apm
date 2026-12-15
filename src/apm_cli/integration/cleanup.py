@@ -1824,7 +1824,9 @@ def refused_link(exc: BaseException) -> str | None:
     text = str(exc)
     if not text.startswith(_LINK_REFUSAL):
         return None
-    named = text[len(_LINK_REFUSAL) :].split(". ", 1)[0].split(" -> ", 1)[0].rstrip(".")
+    # Every raiser sets link_rel or link; a re-wrapped refusal keys on its whole
+    # display text, since " -> " is legal in a file name and is never split.
+    named = text[len(_LINK_REFUSAL) :].split(". ", 1)[0].rstrip(".")
     return named or None
 
 

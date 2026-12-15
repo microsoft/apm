@@ -1337,18 +1337,27 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
         ) from exc
     if outside:
         # At -g a link under HOME is the usual cause: name it, as a write does.
-        raise PathTraversalError(
-            _home_link_refusal(path)
-            or (
+        named = _home_link_refusal(path)
+        refusal = PathTraversalError(
+            named[0]
+            if named
+            else (
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"
             )
         )
+        if named and named[1]:
+            refusal.link_rel = named[1]  # named once per command (cleanup.refused_link)
+        raise refusal
     return resolved
 
 
-def _home_link_refusal(path: Path) -> str | None:
-    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``."""
+def _home_link_refusal(path: Path) -> tuple[str, str | None] | None:
+    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``.
+
+    Returns ``(text, link_rel)``; *link_rel* is the raw HOME-relative link a
+    symlinked-deploy refusal names, ``None`` for a foreign-link refusal.
+    """
     if not _USER_LINK_ROOTS.get():
         return None
     home = Path(os.path.abspath(Path.home()))
@@ -1360,8 +1369,9 @@ def _home_link_refusal(path: Path) -> str | None:
             continue
         if candidate.is_symlink():
             if not user_owned_link(candidate):
-                return _foreign_link_refusal(candidate)
-            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix(), home)
+                return _foreign_link_refusal(candidate), None
+            link_rel = candidate.relative_to(home).as_posix()
+            return symlinked_deploy_refusal(link_rel, home), link_rel
     return None
 
 

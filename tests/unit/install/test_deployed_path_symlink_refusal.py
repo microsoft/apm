@@ -93,7 +93,7 @@ def test_a_linked_directory_name_with_an_escape_byte_is_rendered_inert(tmp_path:
 def test_symlinked_deploy_refusal_includes_readlink_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#5657: symlinked_deploy_refusal renders <link> -> <target> and refused_link strips the target."""
+    """#5657: symlinked_deploy_refusal renders <link> -> <target>; refused_link keeps the raw link."""
     monkeypatch.setattr(os, "readlink", lambda _path: "../outside\x1b[2Jdir")
 
     message = symlinked_deploy_refusal(".claude/skills", tmp_path)
@@ -101,4 +101,31 @@ def test_symlinked_deploy_refusal_includes_readlink_target(
         "Refusing deployment through a symlinked path component: .claude/skills -> ../outside?[2Jdir. "
         "Replace the symlink with a regular directory or remove it, then retry."
     )
-    assert refused_link(RuntimeError(message)) == ".claude/skills"
+    assert refused_link(SymlinkedDeployError(".claude/skills", tmp_path)) == ".claude/skills"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_a_home_link_refusal_names_a_link_whose_name_holds_the_arrow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5657: ' -> ' is legal in a POSIX name, so the -g refusal carries the raw link."""
+    from apm_cli.utils.path_security import (
+        PathTraversalError,
+        ensure_path_within_resolved,
+        following_user_links,
+    )
+
+    home, outside = tmp_path / "home", tmp_path / "outside"
+    home.mkdir()
+    outside.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    link = home / "skills -> old"
+    link.symlink_to(outside, target_is_directory=True)
+
+    with following_user_links([home / ".claude"]), pytest.raises(PathTraversalError) as refused:
+        ensure_path_within_resolved(link / "demo" / "SKILL.md", home.resolve())
+
+    assert str(refused.value).startswith(
+        f"Refusing deployment through a symlinked path component: skills -> old -> {outside}. "
+    )
+    assert refused_link(refused.value) == "skills -> old"
