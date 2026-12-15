@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
@@ -38,7 +39,9 @@ pytestmark = [
 # 1057546234: a survivor left reachable only through dev keeps its dev flag (#5776).
 # 628739199: a promoted survivor whose parent prune keeps becomes, once install
 # re-records it, the nearest parent of a row recorded elsewhere (#6327).
-_FIXED_SEEDS = (*range(200), 1057546234, 628739199)
+# 262487527: prune redraws a survivor under a promoted parent it re-keys direct;
+# its depth must follow that parent (#6421).
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -232,6 +235,26 @@ def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
         if _masked(before.get(name), masked.get(name, ()))
         != _masked(after.get(name), masked.get(name, ()))
     ]
+
+
+def _depth_breaks(rows: list[dict]) -> list[str]:
+    """Rows whose depth is not one below the parent their ``resolved_by`` names (#6421).
+
+    A direct row (no ``resolved_by``) counts as depth 1.
+    """
+    by_url = {row["repo_url"]: row for row in rows}
+    broken = []
+    for row in rows:
+        parent = by_url.get(row.get("resolved_by")) if row.get("resolved_by") else None
+        if parent is None:
+            continue
+        expected = (parent.get("depth") or 1) + 1
+        if (row.get("depth") or 1) != expected:
+            broken.append(
+                f"{row.get('name')} at depth {row.get('depth')} under {row['resolved_by']} "
+                f"(depth {parent.get('depth') or 1}), expected {expected}"
+            )
+    return broken
 
 
 def _kept_declared(seed, project: Path, rows, needed, exit_code: int, output: str) -> str | None:
@@ -433,9 +456,11 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
         return "unchanged"
     tally["rows"] = tally.get("rows", 0) + len(settled)
     deployed_before = _deployed_bytes(project, settled)
+    pruned_bytes = (project / "apm.lock.yaml").read_bytes()
     clear_apm_yml_cache()
     resolved = _run(project, "install", "--no-frozen")
     after = _graph_rows(project)
+    tally["lock_bytes"] = (pruned_bytes, (project / "apm.lock.yaml").read_bytes())
     tally["lock_after"] = load_yaml(project / "apm.lock.yaml")
     if resolved.exit_code != 0:
         return f"seed {seed}: install --no-frozen after prune failed: {resolved.output[:500]}"
@@ -547,6 +572,9 @@ def _check_seed(
     verdict = _kept_declared(seed, project, rows, needed, pruned.exit_code, output)
     if verdict is not None:
         return verdict, removed
+    # Every row prune leaves sits one level below the parent it records (#6421).
+    if depth_breaks := _depth_breaks(rows):
+        return f"seed {seed}: prune recorded {depth_breaks}", removed
     # A fail-closed keep is named; a hand-dropped root another package still
     # declares stays direct until install records it (#3668). A promoted or
     # alias-spelled survivor is re-keyed by prune as install does (#5435). Every
@@ -755,6 +783,30 @@ def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
             if row.get("name") == tally["edited"]:
                 row.pop("content_hash", None)
     assert after == before
+
+
+def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6421: apm.yml promotes p2, whose recorded parent p0 prune removes.
+
+    Prune re-keys p2 direct and re-records p5 under it (resolved_by _local/p2,
+    declaring_parent ./vendor/p2), so p5 sits at depth 2, not the depth 3 it
+    had under p2's old transitive record; install then records the same graph.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+    tally: dict = {}
+    verdict, _ = _check_seed(262487527, tmp_path, tally=tally)
+    monkeypatch.chdir(tmp_path)
+
+    pruned = _graph_rows_of(yaml.safe_load(tally["prune_lock"][1]))
+    assert pruned["p2"]["resolved_by"] is None, pruned["p2"]
+    assert (pruned["p5"]["resolved_by"], pruned["p5"]["depth"]) == ("_local/p2", 2), pruned["p5"]
+    assert verdict == "converged", verdict
+    # A reinstall after prune leaves the lockfile byte-identical.
+    assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
 
 
 def _diamond(project: Path, order: tuple[str, str]) -> None:
