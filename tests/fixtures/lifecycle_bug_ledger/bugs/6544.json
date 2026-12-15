@@ -20,6 +20,8 @@
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_lock_an_older_apm_wrote_for_the_shared_slot_is_refused_too",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_shared_skill_name_under_an_alias_warns_naming_both",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_the_refusal_runs_no_pre_install_script_and_reaches_no_network",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_duplicate_declaration_the_resolver_discards_claims_no_slot",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_positional_package_is_not_fetched_or_added_for_a_refused_manifest",
     "tests/unit/models/test_dependency_materialization.py::test_two_root_local_directories_cannot_claim_one_slot",
     "tests/unit/models/test_dependency_materialization.py::test_a_case_only_root_local_collision_is_refused",
     "tests/unit/models/test_dependency_materialization.py::test_a_different_transitive_local_source_cannot_share_a_root_slot",

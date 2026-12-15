@@ -259,11 +259,15 @@ class MaterializationSlots:
     Local sources are no exception: two local identities on one
     ``_local/<name>`` slot would silently drop one (#6544). One source reached
     through several declarations keeps one identity, so it still reuses its
-    slot (#3401). Comparison is case-folded like the nesting check.
+    slot (#3401); so do two root spellings of one directory (``./a`` and
+    ``./b/../a``, a link, another case or an absolute path), which resolve
+    against *source_root* to one file. Comparison is case-folded like the
+    nesting check.
     """
 
-    def __init__(self, apm_modules_dir: Path) -> None:
+    def __init__(self, apm_modules_dir: Path, source_root: Path | None = None) -> None:
         self._modules_dir = apm_modules_dir
+        self._source_root = source_root
         self._claims: dict[str, tuple[DependencyReference, DependencyReference | None]] = {}
 
     def claim(
@@ -283,6 +287,8 @@ class MaterializationSlots:
         other, other_parent = claimant
         if other.get_unique_key() == dependency.get_unique_key():
             return None
+        if parent is None and other_parent is None and self._same_root_source(other, dependency):
+            return None
         relative = PurePosixPath(
             "apm_modules", *_relative_parts(path, self._modules_dir)
         ).as_posix()
@@ -292,6 +298,22 @@ class MaterializationSlots:
             f"that would both install to {relative}. Remove one of them, or set "
             "'alias:' on one so it installs to its own directory."
         )
+
+    def _same_root_source(self, first: DependencyReference, second: DependencyReference) -> bool:
+        """Return whether two root local declarations name one existing directory."""
+        if self._source_root is None:
+            return False
+        try:
+            return os.path.samefile(self._root_source(first), self._root_source(second))
+        except (OSError, ValueError):
+            return False
+
+    def _root_source(self, dependency: DependencyReference) -> Path:
+        reference = dependency.ownership_reference
+        if not (reference.is_local and reference.local_path):
+            raise ValueError("not a local dependency")
+        raw = Path(reference.local_path).expanduser()
+        return raw if raw.is_absolute() else self._source_root / raw
 
 
 def _declaration_label(dependency: DependencyReference, parent: DependencyReference | None) -> str:

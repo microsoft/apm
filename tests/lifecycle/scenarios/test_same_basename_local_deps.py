@@ -315,3 +315,59 @@ def test_a_transitive_local_source_named_like_a_root_one_gets_its_own_slot(
     again = driver.run(world, ("install",))
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert _snapshot(world) == installed
+
+
+@pytest.mark.parametrize(
+    ("prod", "dev"),
+    [
+        ([{"path": _A, "alias": "review-a"}, _B], [_A]),
+        ([{"path": _A, "alias": "review-a"}, _A, _B], []),
+    ],
+    ids=["dev-duplicate", "repeated-prod"],
+)
+def test_a_duplicate_declaration_the_resolver_discards_claims_no_slot(
+    lifecycle_world: World, prod: list, dev: list
+) -> None:
+    """Only the first declaration of a package claims a slot, as the resolver selects it."""
+    world = lifecycle_world
+    _world(world)
+    _declare(world, *prod)
+    if dev:
+        manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+        manifest["devDependencies"] = {"apm": dev}
+        (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world, "alpha").read_bytes() == _skill("alpha")
+    assert _deployed(world, "beta").read_bytes() == _skill("beta")
+    modules = _modules(world)
+    assert "review-a/.apm/skills/alpha/SKILL.md" in modules
+    assert "_local/review/.apm/skills/beta/SKILL.md" in modules
+
+
+def test_a_positional_package_is_not_fetched_or_added_for_a_refused_manifest(
+    lifecycle_world: World,
+) -> None:
+    """The project manifest's slot refusal precedes positional validation and its fetch."""
+    world = lifecycle_world
+    _world(world)
+    extra = world.project.parent / "extra"
+    (extra / ".apm" / "skills" / "extra").mkdir(parents=True)
+    (extra / "apm.yml").write_text("name: extra\nversion: 1.0.0\n", encoding="ascii")
+    (extra / ".apm" / "skills" / "extra" / "SKILL.md").write_bytes(_skill("extra"))
+    world.services.publish("acme/extra", extra)
+    _declare(world, _A, _B)
+    manifest = (world.project / "apm.yml").read_bytes()
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "acme/extra", "--no-frozen"))
+    out = result.stdout + result.stderr
+    assert result.returncode == 1, out
+    assert _A in out and _B in out, out
+    assert "set 'alias:' on one" in out, out
+    assert world.services.egress_log() == []
+    assert (world.project / "apm.yml").read_bytes() == manifest
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _modules(world) == {}
+    assert _snapshot(world) == before

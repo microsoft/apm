@@ -60,9 +60,29 @@ class NoEnabledTargetRequested(SystemExit):
         super().__init__(0)
 
 
-def _reject_duplicate_local_refs(refs: list[Any]) -> None:
-    from apm_cli.deps.local_identity import find_duplicate_local_declarations
+def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:
+    """Refuse two root local directories on one ``_local/<name>`` slot (#6544).
+
+    The resolver's slot claim refuses them too, but only after scripts,
+    marketplace resolution and positional validation. *refs* are in manifest
+    order, production first; like the resolver's root queue, only the first
+    declaration of a resolution key is selected and claims a slot.
+    """
     from apm_cli.models.dependency.materialization import MaterializationSlots
+
+    slots = MaterializationSlots(Path("apm_modules"), source_root)
+    selected: set[str] = set()
+    for ref in refs:
+        key = ref.get_resolution_key()
+        if key in selected:
+            continue
+        selected.add(key)
+        if ref.is_local and (collision := slots.claim(ref)) is not None:
+            raise DirectDependencyError(collision)
+
+
+def _reject_duplicate_local_refs(refs: list[Any], source_root: Path | None) -> None:
+    from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
     duplicates = find_duplicate_local_declarations(refs)
     if duplicates:
@@ -71,18 +91,14 @@ def _reject_duplicate_local_refs(refs: list[Any]) -> None:
             f"apm.yml declares the same local dependency directory twice: {details}. "
             "Remove the duplicate entry and re-run."
         )
-    # Two local directories on one ``_local/<name>`` slot (#6544): the resolver's
-    # claim refuses them too, but only after scripts and marketplace resolution.
-    slots = MaterializationSlots(Path("apm_modules"))
-    for ref in refs:
-        if ref.is_local and (collision := slots.claim(ref)) is not None:
-            raise DirectDependencyError(collision)
+    _reject_shared_local_slots(refs, source_root)
 
 
 def reject_duplicate_local_declarations(apm_package: Any) -> None:
     """Refuse a manifest that names one local dependency directory twice (#5455)."""
     _reject_duplicate_local_refs(
-        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()],
+        getattr(apm_package, "source_path", None) or getattr(apm_package, "package_path", None),
     )
 
 
@@ -150,23 +166,31 @@ def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, l
 
 
 def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
-    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+    """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
 
     ``apm install -g`` reconciles marketplaces before it parses its install
-    plan, so the user manifest's dependency entries are checked first. The read
-    is quiet: a manifest or entry that does not parse falls through to the
-    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    plan, so the user manifest's dependency entries are checked first. In
+    project scope the parsed manifest is checked before a positional package is
+    validated, fetched or written (#6544). The read is quiet: a manifest or
+    entry that does not parse falls through to the normal flow, which reports
+    it. Cost: one manifest read.
     """
     from apm_cli.core.scope import InstallScope
+    from apm_cli.models.apm_package import APMPackage
     from apm_cli.utils.yaml_io import load_yaml
 
     if scope is not InstallScope.USER:
+        try:
+            apm_package = APMPackage.from_apm_yml(manifest_path, create_config=False)
+        except Exception:  # the normal flow owns a missing or invalid manifest
+            return
+        reject_duplicate_local_declarations(apm_package)
         return
     try:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest
         return
-    _reject_duplicate_local_refs(_declared_local_refs(data))
+    _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
 
 
 class PreviewIncomplete(Exception):
