@@ -153,7 +153,7 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). SARIF does not report them.
+a clean run). SARIF reports each of their details as a `warning`-level result.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -352,6 +352,19 @@ added, so incremental `apm install <pkg>` runs match a full install; your
 own entries and events keep their places. `unrecorded` findings fail
 `--ci`; run `apm install`, then commit the regenerated `apm.lock.yaml`.
 
+A file an older APM rendered in a shape a newer release replaced is
+**stale**, not drift: for example, a Copilot hook file APM 0.39.x wrote as
+nested groups before the flat entry shape. Audit reports a file as stale only
+when its lock hash matches its bytes **and** its bytes equal a retired
+renderer's output for the same locked inputs; a matching lock hash alone is
+never enough, since one commit can edit a file and its lock hash together.
+`apm audit --ci` prints one warning per stale file,
+`<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
+in a `stale-render` check that passes with `"warned": true`, so a stale file
+alone does not fail the gate. Run `apm install` to re-render it. Edited bytes,
+a missing lock entry, or a shape no retired renderer produces stay failing
+drift.
+
 Drift is whole-project only; `--file` and explicit `PACKAGE` runs skip it.
 Use `--no-drift` to opt out with reduced coverage. In bare `apm audit`, drift
 findings are advisory by default and render as `[!] Drift detected`. With
@@ -423,7 +436,7 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 
 | Code | Meaning |
 |---|---|
-| `0` | All checks passed. |
+| `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
 | `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).

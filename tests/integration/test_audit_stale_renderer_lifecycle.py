@@ -109,13 +109,13 @@ class _World:
         self.hook = self.root / _COPILOT
         self.lock = self.root / "apm.lock.yaml"
 
-    def run(self, *args: str, expected: int) -> str:
+    def run(self, *args: str, expected: int) -> CommandResult:
         result: CommandResult = self.runner.run(
             args, scenario_id="audit-stale-renderer", cwd=self.root, env=self.env
         )
         output = f"{result.stdout}\n{result.stderr}"
         assert result.returncode == expected, f"{result.command!r}\n{output}"
-        return output
+        return result
 
     def seed_retired(self, document: dict = _RETIRED_NESTED) -> bytes:
         """Leave the hook file and its lock hashes as APM 0.39.x left them."""
@@ -165,8 +165,10 @@ def test_a_retired_copilot_hook_render_is_stale_not_drift(
     seeded = world.seed_retired()
     before = world.state()
 
-    output = world.run(*_AUDIT, expected=0)
+    result = world.run(*_AUDIT, expected=0)
+    output = result.stdout + result.stderr
 
+    assert result.returncode == 0
     assert output.count(_STALE_LINE) == 1, output
     assert world.state() == before
     assert world.hook.read_bytes() == seeded
@@ -222,8 +224,10 @@ def test_any_other_mismatch_stays_failing_drift(
     seed(world)
     before = world.state()
 
-    output = world.run(*_AUDIT, expected=1)
+    result = world.run(*_AUDIT, expected=1)
+    output = result.stdout + result.stderr
 
+    assert result.returncode == 1
     assert "rendered by an older apm" not in output, output
     assert "drift detected" in output, output
     assert world.state() == before
@@ -237,7 +241,8 @@ def test_install_rerenders_a_stale_file_and_the_next_audit_is_clean(
     world.seed_retired()
 
     world.run(*_INSTALL, expected=0)
-    output = world.run(*_AUDIT, expected=0)
+    result = world.run(*_AUDIT, expected=0)
+    output = result.stdout + result.stderr
 
     assert world.hook.read_bytes() == current
     assert "rendered by an older apm" not in output, output
@@ -251,9 +256,9 @@ def test_text_json_and_sarif_report_the_same_stale_file(
     world = _installed(tmp_path, apm_binary_path)
     world.seed_retired()
 
-    text = world.run(*_AUDIT, expected=0)
-    report = json.loads(world.run(*_AUDIT, "--format", "json", expected=0).split("\n[", 1)[0])
-    sarif = json.loads(world.run(*_AUDIT, "--format", "sarif", expected=0).split("\n[", 1)[0])
+    text = world.run(*_AUDIT, expected=0).stdout
+    report = json.loads(world.run(*_AUDIT, "--format", "json", expected=0).stdout)
+    sarif = json.loads(world.run(*_AUDIT, "--format", "sarif", expected=0).stdout)
 
     assert text.count(_STALE_LINE) == 1, text
     assert "1 stale file(s) from an older apm" in text, text
