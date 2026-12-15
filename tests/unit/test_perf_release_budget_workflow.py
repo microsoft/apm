@@ -471,3 +471,16 @@ def test_an_incomplete_run_notifies_and_scorecard_updates_queue(caller_file) -> 
         "cancel-in-progress": False,
         "queue": "max",
     }
+
+
+# -- an incomplete measurement never publishes PASS ---------------------------------
+
+
+def test_a_failed_population_report_is_never_pass_in_the_row() -> None:
+    document = _document()
+    document["populations"]["linux-pypi"]["exit"] = 1
+
+    row = release_budget_asset.scorecard_row(document, _RUN)
+
+    assert "linux-pypi PASS" not in row
+    assert "linux-pypi VOID (report exit 1)" in row

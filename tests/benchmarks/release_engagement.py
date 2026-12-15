@@ -254,8 +254,6 @@ def _first_verdict(row: dict, t: float) -> tuple[str, str, bool]:
 
 
 def _rerun_verdict(row: dict, t: float, earlier: dict) -> tuple[str, str, bool]:
-    if not earlier.get("rerunnable"):
-        return earlier["verdict"], f"attempt 1 is final ({earlier['verdict']})", False
     p50, need = row.get("paired_new_over_base"), 2 * earlier["pairs"]
     if p50 is None or row.get("paired_n", 0) < need:
         return "VOID", f"rerun has {row.get('paired_n', 0)} pairs < {need}", False
@@ -287,6 +285,27 @@ def _cell_verdict(
     return _rerun_verdict(row, t, earlier)
 
 
+def _measured(key: str, row: dict, verdict: tuple[str, str, bool], t: float | None) -> dict:
+    reason_verdict, reason, rerunnable = verdict
+    return {
+        "cell": key,
+        "t": t,
+        "p50": row.get("paired_new_over_base"),
+        "band": row.get("paired_band"),
+        "pairs": row.get("paired_n", 0),
+        "verdict": reason_verdict,
+        "reason": reason,
+        "rerunnable": rerunnable,
+    }
+
+
+def _unmeasured_verdict(key: str, budget: dict, earlier: dict | None) -> tuple[str, str, bool]:
+    t = budget["gated"].get(key)
+    if earlier is None and (key in budget["reported"] or t is None or t > T_CAP):
+        return "REPORTED", "reported, not gated; not measured in this run", False
+    return "VOID", "required cell not measured in this run", False
+
+
 def judge(
     rows: list[dict],
     engagement: list[dict],
@@ -299,9 +318,13 @@ def judge(
 
     *rows* are ``ci_bench.summarize`` rows (the paired ABAB CPU ratio p50 and its
     95% band), *engagement* is ``evaluate``'s table, and *prior* the attempt-1
-    result when this report is its one rerun.
+    result when this report is its one rerun. Every measured, budgeted or attempt-1
+    cell is judged: a required cell with no measurement is VOID, and on the rerun a
+    settled attempt-1 cell is carried whole (verdict and numbers); only its
+    rerunnable cells are judged again.
     """
-    by_cell = {(r["fixture"], r["journey"], r["rtt_ms"]): r for r in rows}
+    by_cell = {cell_key(r["fixture"], r["journey"], r["rtt_ms"]): r for r in rows}
+    engaged = {cell_key(e["fixture"], e["journey"], e["rtt_ms"]): e for e in engagement}
     earlier = {c["cell"]: c for c in prior["cells"]} if prior else {}
     context = {
         "budget": budget,
@@ -309,26 +332,21 @@ def judge(
         "population": population,
         "attempt": 2 if prior else 1,
     }
+    roster = list(engaged)
+    roster += sorted({*budget["gated"], *budget["reported"], *earlier} - set(engaged))
     cells = []
-    for engaged_row in engagement:
-        cell = (engaged_row["fixture"], engaged_row["journey"], engaged_row["rtt_ms"])
-        key = cell_key(*cell)
-        row = by_cell.get(cell, {})
-        verdict, reason, rerunnable = _cell_verdict(
-            key, engaged_row, row, context, earlier.get(key)
-        )
-        cells.append(
-            {
-                "cell": key,
-                "t": budget["gated"].get(key),
-                "p50": row.get("paired_new_over_base"),
-                "band": row.get("paired_band"),
-                "pairs": row.get("paired_n", 0),
-                "verdict": verdict,
-                "reason": reason,
-                "rerunnable": rerunnable,
-            }
-        )
+    for key in roster:
+        settled = earlier.get(key)
+        if settled is not None and not settled.get("rerunnable"):
+            reason = f"attempt 1 is final ({settled['verdict']})"
+            cells.append({**settled, "reason": reason, "rerunnable": False})
+        elif key not in engaged:
+            verdict = _unmeasured_verdict(key, budget, settled)
+            cells.append(_measured(key, {}, verdict, budget["gated"].get(key)))
+        else:
+            row = by_cell.get(key, {})
+            verdict = _cell_verdict(key, engaged[key], row, context, settled)
+            cells.append(_measured(key, row, verdict, budget["gated"].get(key)))
     return {
         "attempt": context["attempt"],
         "thresholds": budget,

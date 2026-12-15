@@ -333,3 +333,88 @@ def test_only_the_token_install_may_end_without_attestation(journey, outcome, ve
     rows = release_engagement.evaluate(_cells(journey, [outcome] * 2), _NO_ROOT, "binary", 2)
 
     assert [r["verdict"] for r in rows] == [verdict]
+
+
+# -- the roster: required, prior and measured cells; settled cells are immutable ----
+
+_REPLAY = "tree-10/install-noop-replay/30"
+
+
+def _row(journey: str, p50: float, band: tuple[float, float], n: int = 15) -> dict:
+    cell = {"fixture": "tree-10", "journey": journey, "rtt_ms": 30}
+    return {**cell, "paired_new_over_base": p50, "paired_band": band, "paired_n": n}
+
+
+def _engaged(journey: str, verdict: str = "VALID") -> dict:
+    reasons = [] if verdict == "VALID" else ["new: no samples"]
+    return {
+        "fixture": "tree-10",
+        "journey": journey,
+        "rtt_ms": 30,
+        "verdict": verdict,
+        "reasons": reasons,
+    }
+
+
+_TWO = {"population": "pypi", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+
+
+def _two_judge(rows, engagement, prior=None) -> dict:
+    return release_engagement.judge(rows, engagement, _TWO, "VALID", "pypi", prior)
+
+
+def test_a_required_cell_without_a_measurement_is_void() -> None:
+    result = _two_judge(
+        [_row("install-noop-replay", 1.0, (0.99, 1.01))], [_engaged("install-noop-replay")]
+    )
+
+    verdicts = {c["cell"]: c["verdict"] for c in result["cells"]}
+    assert verdicts == {_KEY: "VOID", _REPLAY: "PASS"}
+    assert release_engagement.budget_exit(result) == 1
+
+
+def test_a_rerun_measuring_only_the_inconclusive_cell_keeps_the_attempt1_fail() -> None:
+    prior = _two_judge(
+        [_row("install-cold", 1.2, (1.1, 1.3)), _row("install-noop-replay", 1.05, (1.0, 1.07))],
+        [_engaged("install-cold"), _engaged("install-noop-replay")],
+    )
+
+    rerun = _two_judge(
+        [_row("install-noop-replay", 1.0, (0.99, 1.01), n=30)],
+        [_engaged("install-noop-replay")],
+        prior,
+    )
+
+    verdicts = {c["cell"]: c["verdict"] for c in rerun["cells"]}
+    assert verdicts == {_KEY: "FAIL", _REPLAY: "PASS"}
+    assert release_engagement.budget_exit(rerun) == 1
+
+
+@pytest.mark.parametrize(
+    ("rerun_row", "rerun_engaged"),
+    [
+        (_row("install-cold", 1.3, (1.2, 1.4), n=30), "VALID"),
+        (_row("install-cold", 1.0, (0.99, 1.01), n=30), "VOID"),
+    ],
+    ids=["new-numbers", "now-void"],
+)
+def test_a_settled_cell_keeps_its_attempt1_verdict_and_numbers(rerun_row, rerun_engaged) -> None:
+    prior = _two_judge(
+        [_row("install-cold", 1.0, (0.99, 1.01)), _row("install-noop-replay", 1.05, (1.0, 1.07))],
+        [_engaged("install-cold"), _engaged("install-noop-replay")],
+    )
+
+    rerun = _two_judge(
+        [rerun_row, _row("install-noop-replay", 1.0, (0.99, 1.01), n=30)],
+        [_engaged("install-cold", rerun_engaged), _engaged("install-noop-replay")],
+        prior,
+    )
+
+    cold = next(c for c in rerun["cells"] if c["cell"] == _KEY)
+    assert (cold["verdict"], cold["p50"], cold["band"], cold["pairs"]) == (
+        "PASS",
+        1.0,
+        (0.99, 1.01),
+        15,
+    )
+    assert release_engagement.budget_exit(rerun) == 0

@@ -246,6 +246,10 @@ def _population_verdict(population: dict) -> str:
     for verdict in ("FAIL", "VOID"):
         if verdict in verdicts:
             return verdict
+    # The report's exit is the measurement's own verdict: a failed sample, an oracle
+    # mismatch or too few samples exit 1 while every cell may still read PASS.
+    if population.get("exit") not in (0, 3):
+        return f"VOID (report exit {population.get('exit')})"
     if (population.get("budget") or {}).get("rerun"):
         return "INCONCLUSIVE (rerun due)"
     return "PASS" if verdicts <= {"PASS", "REPORTED"} else "INCONCLUSIVE"
