@@ -37,13 +37,16 @@ FORMAT_META = "apm_update_output_format"
 _FAILED = "apm update failed"
 
 
-class JsonOutcome(Exception):
-    """The finished document and exit code, carried out to the reporting boundary."""
+class JsonOutcome(click.exceptions.Exit):
+    """The finished document and exit code, carried out to the reporting boundary.
+
+    An ``Exit``, so lifecycle finalization (the generated-file marking) reads its
+    exit code exactly as it reads a text run's.
+    """
 
     def __init__(self, doc: dict, exit_code: int) -> None:
         super().__init__(exit_code)
         self.doc = doc
-        self.exit_code = exit_code
 
 
 def _refuse(code: str, message: str) -> None:

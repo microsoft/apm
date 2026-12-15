@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.scope import is_user_scope
-from apm_cli.utils.env_prompt import stdout_is_interactive
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -324,11 +323,11 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-
     from apm_cli.claude_plugins.admission import plan_native_claude_plugin
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name

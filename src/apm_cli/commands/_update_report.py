@@ -21,7 +21,6 @@ from ..core.json_envelope import (
 )
 
 COMMAND = "update"
-SCHEMA_VERSION = 1
 
 APPLIED = "applied"
 NOT_APPLIED = "not-applied"
@@ -230,12 +229,10 @@ def build_update_report(
             "apm update failed; diagnostics were written to stderr.",
         )
         errors.append(error_entry(code, message))
-    doc = report(COMMAND, ok=not exit_code, data=data, errors=errors, schema_version=SCHEMA_VERSION)
+    doc = report(COMMAND, ok=not exit_code, data=data, errors=errors)
     return doc, exit_code
 
 
 def refusal_report(code: str, message: str) -> dict:
     """A handled refusal before any dependency work started."""
-    return report(
-        COMMAND, ok=False, errors=[error_entry(code, message)], schema_version=SCHEMA_VERSION
-    )
+    return report(COMMAND, ok=False, errors=[error_entry(code, message)])
