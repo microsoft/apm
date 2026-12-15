@@ -168,7 +168,7 @@ def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, l
 def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
     """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
 
-    Runs at install entry, before the scripts gate discovers policy, and again
+    Runs once, at install entry: before the scripts gate discovers policy and
     before ``apm install -g`` reconciles marketplaces, so the manifest's
     dependency entries are checked before any network access, positional
     validation, fetch or write (#6544). It reads the raw entries in either
