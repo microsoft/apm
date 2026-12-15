@@ -3,7 +3,8 @@
 PROMISE: I8 -- bare ``apm audit`` exits 0 on advisory drift and exits 1 only
 when org policy sets ``security.audit.fail_on_drift``; an ``[x]`` drift line
 appears only when the run fails (source:
-docs/src/content/docs/reference/cli/audit.md, "Exit codes").
+docs/src/content/docs/reference/cli/audit.md, "Exit codes"). I9 -- the drift
+summary prints once per run, across stdout and stderr (#6552).
 CELL: OP=audit SRC=git PRIM=skill SCOPE=project TGT=claude GATE=fail_on_drift
 """
 
@@ -31,7 +32,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available"),
-    pytest.mark.promise("P-INV-I8"),
+    pytest.mark.promise("P-INV-I8", "P-INV-I9"),
 ]
 
 _PACKAGE = "pkg-drift"
@@ -85,6 +86,9 @@ def test_plain_audit_drift_line_severity_matches_exit_code(
 
         lines = output(drifted).splitlines()
         report = drifted.stdout.splitlines()
+        # One drift summary per run, across both streams (#6552).
+        summaries = [line for line in lines if "Drift detected:" in line]
+        assert len(summaries) == 1, output(drifted)
         assert (_ERROR_HEADER in lines) is fail_on_drift, output(drifted)
         assert (_WARNING_HEADER in report) is not fail_on_drift, output(drifted)
         assert f"    - {_DEPLOYED_SKILL}  [{package.slug}]" in lines, output(drifted)
