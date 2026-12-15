@@ -1029,6 +1029,23 @@ def test_a_warn_content_types_policy_warns_once_and_deploys(lifecycle_world: Wor
     assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
 
 
+def test_a_warn_content_types_policy_warns_once_in_a_dry_run(lifecycle_world: World) -> None:
+    """A preview shows the warn-mode finding once, as install's dry run does, and writes nothing."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal-warn-dry", "warn")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    preview = _run(a, "profile", "apply", "mine-a", "--dry-run")
+    lines = [
+        line
+        for line in (preview.stdout + preview.stderr).splitlines()
+        if "content_types" in line or "content type" in line
+    ]
+    assert len(lines) == 1, preview.stdout + preview.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
 def test_a_recorded_credential_from_an_earlier_build_is_never_listed(
     lifecycle_world: World,
 ) -> None:

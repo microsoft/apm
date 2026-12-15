@@ -47,6 +47,12 @@ def _refuse_record_problem(checkout, record) -> None:
         )
 
 
+def _render_policy_findings(logger) -> None:
+    """Warn-mode policy findings, rendered as install renders them (apply and dry run)."""
+    if logger.diagnostics.has_diagnostics:
+        logger.render_summary()
+
+
 def _checkout():
     from ..personal.store import ProfileError, find_checkout
 
@@ -137,6 +143,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
                 for rel_dir in skill.dirs:
                     _rich_echo(f"  {rel_dir}  (skill {skill.name} from {skill.source})")
             _rich_info("Nothing was written.", symbol="info")
+            _render_policy_findings(logger)
             return
         folders, kept = apply_plan(plan, record)
     except ProfileError as exc:
@@ -152,8 +159,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
         symbol="check",
     )
     _rich_info(f"Undo with: apm profile reset {name}", symbol="info")
-    if logger.diagnostics.has_diagnostics:
-        logger.render_summary()  # warn-mode policy findings, as install reports them
+    _render_policy_findings(logger)
 
 
 @profile.command(
