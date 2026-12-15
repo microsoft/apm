@@ -1015,11 +1015,6 @@ LIFECYCLE_SCRIPTS_UNTRUSTED = _entry(
     "apm lifecycle trust",
     "allow the project lifecycle scripts to run",
 )
-USER_POLICY_SOURCE_UNSET = _entry(
-    "user-policy-source-unset",
-    "apm config set policy-source <file-or-https-url>",
-    "enforce an org policy on user-scope (-g) commands",
-)
 EXPERIMENTAL_FLAG_DISABLED = _entry(
     "experimental-flag-disabled",
     "apm experimental enable {flag}",
@@ -1642,6 +1637,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     UNMANAGED_FILE_TRACK,
     USER_PACKAGE_COPIES_STALE,
     USER_PACKAGE_MATERIALIZATION_MISSING,
+    USER_POLICY_SOURCE_UNSET,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
     WITHHELD_HOOK_ENTRY_UNRECORDED,

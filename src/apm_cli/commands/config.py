@@ -617,7 +617,7 @@ def set(key, value):  # noqa: F811
             sys.exit(1)
         logger.success(
             f"User-scope policy source set to: {render_config_value(key, stored)}. "
-            "apm install, update and uninstall with -g now enforce it."
+            "User-scope (-g) installs, updates and uninstalls now enforce it."
         )
         return
 

@@ -117,6 +117,28 @@ steps:
       - "| WARNING    | AGENTS.md | 4:9      | U+200B     | Zero-width space |"
       - "[!] 1 warning(s) in 1 file(s) -- hidden characters detected"
     forbidden_lines: ["[x]"]
+  # Steps 10-11 (#3703): APM_POLICY_SOURCE governs project commands only; a -g
+  # command names the user-scope key instead, and step 11 runs that advice.
+  - n: 10
+    edit:
+      - append: $HOME/org-policy.yml
+        text: "name: org-user-policy\nversion: 1.0.0\nenforcement: warn\n"
+    env: {APM_POLICY_SOURCE: ./no-such-policy.yml}
+    run: [apm install -g --dry-run --target codex]
+    exit: 0
+    files: []
+    key_lines:
+      - "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run 'apm config set policy-source <file-or-https-url>' to enforce an org policy on user-scope (-g) commands."
+  - n: 11
+    hint:
+      from: 10
+      advice: apm config set policy-source <file-or-https-url>
+      values: {<file-or-https-url>: ~/org-policy.yml}
+      outcome: {has: {$APM_HOME/config.json: ['"policy_source"', org-policy.yml]}}
+    run: [apm config set policy-source ~/org-policy.yml]
+    exit: 0
+    files: []
+    key_lines: ["User-scope (-g) installs, updates and uninstalls now enforce it."]
 harness_variants:
   targets: [pi]
   replace:
