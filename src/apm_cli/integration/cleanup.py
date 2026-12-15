@@ -87,8 +87,7 @@ from apm_cli.integration.cleanup_support import (
     _member_still_safe,
     _recorded_owner_hashes,
     _unlink_rechecked,
-    is_inside,
-    local_source_folder,
+    inside_own_source,
 )
 from apm_cli.integration.cleanup_support import (
     refusal_reason as refusal_reason,
@@ -1447,15 +1446,11 @@ def remove_stale_deployed_files(
     _cowork_root_real: Path | None = None
     _cowork_orphans_skipped: int = 0
     _cowork_resolve_errors: int = 0
-    own_source = local_source_folder(dep_key, project_root)
     for stale_path in _stale_list:
-        # A member this install declares but did not rewrite is not stale.
-        if evidence.kept(stale_path):
-            result.kept.append(stale_path)
-            continue
-        # A local dependency's own source is never retired, only released.
-        if own_source is not None and is_inside(project_root / stale_path, own_source):
-            result.released.append(stale_path)
+        # A member this install declares but did not rewrite is not stale; a local
+        # dependency's own source is never retired, only released.
+        if evidence.kept(stale_path) or inside_own_source(dep_key, project_root, stale_path):
+            (result.kept if evidence.kept(stale_path) else result.released).append(stale_path)
             continue
         # -- Cowork:// paths ---------------------------------------
         # Handled BEFORE validate_deploy_path because that method

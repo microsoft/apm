@@ -7,6 +7,7 @@ re-exports every name, so callers keep importing from there.
 from __future__ import annotations
 
 import copy
+import os
 import posixpath
 import shlex
 from collections.abc import Callable, Iterable
@@ -239,21 +240,23 @@ def _cowork_gate_passes(stale_path: str, cowork_root: Path, resolved_root: Path)
     return True
 
 
-def local_source_folder(dep_key: str, project_root: Path) -> Path | None:
-    """The source folder of the local dependency keyed *dep_key*, else ``None``."""
-    raw = dep_key.removeprefix("local:")
-    if raw == dep_key and not raw.startswith(("./", "../", ".\\", "..\\")):
-        if not Path(raw).is_absolute():
-            return None
-    try:
-        return (project_root / raw).resolve()
-    except (OSError, ValueError):
-        return None
+def inside_own_source(dep_key: str, project_root: Path, rel_path: str) -> bool:
+    """Whether *rel_path* is, or lies inside, the source folder of local dependency *dep_key*.
 
-
-def is_inside(path: Path, folder: Path) -> bool:
-    """Whether *path* is *folder* or lies inside it, after resolving links."""
-    try:
-        return path.resolve().is_relative_to(folder)
-    except (OSError, ValueError):
-        return False
+    A local dependency is keyed by its path (``./x``, ``~/x``, an absolute path or
+    ``local:<anchored>``); any other key returns ``False``. The comparison is lexical, on normalized
+    project-relative POSIX paths, so cleanup makes no extra filesystem calls.
+    """
+    raw = dep_key.removeprefix("local:").replace("\\", "/")
+    if raw == dep_key.replace("\\", "/") and not raw.startswith(("./", "../")):
+        expanded = os.path.expanduser(raw)  # user-scope keys such as ~/skills/x
+        if not Path(expanded).is_absolute():
+            return False
+        raw = os.path.relpath(expanded, project_root).replace("\\", "/")
+    source = posixpath.normpath(raw)
+    path = posixpath.normpath(rel_path.replace("\\", "/").rstrip("/"))
+    return (
+        source not in (".", "..")
+        and not source.startswith("../")
+        and (path == source or path.startswith(source + "/"))
+    )
