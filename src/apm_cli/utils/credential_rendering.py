@@ -398,7 +398,13 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
             break
         if target or _redirection(words, index, operators):
             # A redirection, its fd and its target sit between an option and its
-            # value: the shell still passes the next word to the option.
+            # value: the shell still passes the next word to the option. They do
+            # not take the program word's place either.
+            if word in ("<<<", "<<", "<<-"):
+                shown.append(word)  # a here-string or here-doc payload is stdin data
+                if rest:
+                    show(COMMAND_PLACEHOLDER)
+                break
             if _command_operator(word):
                 shown.append(word)
                 target = True
@@ -407,28 +413,19 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
                 target = False
             else:  # an fd candidate may be the option's own value: judged as one
                 show(_command_word(word, False, header, pending))
-            program = False
             continue
-        if program and _may_vanish(word) and not _COMMAND_ASSIGNMENT_RE.match(word):
-            # A dynamic program word: what runs, and its arguments, are unknown.
-            show(_command_word(word, True, False))
-            if rest:
-                show(COMMAND_PLACEHOLDER)
-            break
-        if _may_vanish(word) and (
-            (word.startswith("-") and len(word) > 1) or _credential_option(_literal_prefix(word))
-        ):
-            # An option, or a credential word, that an expansion completes: its value is unknown.
+        if _may_vanish(word):
+            if program and _COMMAND_ASSIGNMENT_RE.match(word):
+                show(_command_word(word, program, header, pending))  # NAME=value: never split
+                continue
+            # An expansion may vanish, split, or become an option or a credential:
+            # nothing from this word on is known, so the rest is masked.
             show(_command_word(word, program, header, pending))
             if rest:
                 show(COMMAND_PLACEHOLDER)
             break
-        if not word.strip() or _may_vanish(word):
-            show(
-                _command_word(word, program, header, pending)
-                if word.strip()
-                else COMMAND_PLACEHOLDER
-            )
+        if not word.strip():
+            show(COMMAND_PLACEHOLDER)
             continue
         show(_command_word(word, program, header, pending))
         if _credential_option(word) or _secret_header(word, header):
@@ -492,14 +489,6 @@ def _secret_header(word: str, header: bool) -> bool:
     if _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)):
         return True
     return header and not word[name.end() :].strip()
-
-
-def _literal_prefix(word: str) -> str:
-    """*word* up to its first expansion (``$``, a masked substitution, a brace or a glob)."""
-    for index, char in enumerate(word):
-        if char == _COMMAND_SUBSTITUTION or char in "${}*?[":
-            return word[:index]
-    return word
 
 
 def _may_vanish(word: str) -> bool:

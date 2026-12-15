@@ -352,7 +352,7 @@ def test_an_approve_listing_prints_no_hook_or_mcp_value_and_points_at_the_full_t
     assert _deployed(world) == before, "approve never rewrites a deployed file"
     assert "curl -sSLH 'X-Key: [REDACTED]' [REDACTED]" in result.stdout, output
     assert "curl -H 'X-Key: [REDACTED]' [REDACTED]" in result.stdout, output
-    assert "curl --data-raw [REDACTED] https://e.invalid/[REDACTED] ;" in result.stdout, output
+    assert "curl --data-raw [REDACTED]" in result.stdout, output  # a brace word masks the rest
     assert "https://mcp.example.invalid/[REDACTED]" in result.stdout, output
     assert "npx -y [REDACTED] --api-key [REDACTED]" in result.stdout, output
     assert (

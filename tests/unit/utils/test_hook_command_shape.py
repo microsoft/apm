@@ -32,8 +32,8 @@ LEAK_FORMS = [
         f"curl --proxy-header 'X-Key: {S}' https://e/x",
         f"curl --proxy-header 'X-Key: {R}' {R}",
     ),
-    # $'...' may vanish, so the header slot stays open for the next word (#6444).
-    (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R} 'https: {R}'"),
+    # An expansion masks the rest of the command (#6444).
+    (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R}"),
     (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
     (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl -H 'X-Key: {R}' {R}"),
     (f'curl -H X-Key:"a {S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
@@ -41,7 +41,7 @@ LEAK_FORMS = [
         f"curl -X POST -d @- https://hooks.slack.com/services/T0/B0/{S}",
         f"curl -X {R} -d {R} https://hooks.slack.com/{R}",
     ),
-    (f'curl --data-raw \'{{"key":"{S}"}}\' https://e/x', f"curl --data-raw {R} https://e/{R}"),
+    (f'curl --data-raw \'{{"key":"{S}"}}\' https://e/x', f"curl --data-raw {R}"),
     (f"mysql -p{S} db", f"mysql -p{R} {R}"),
     (f"mytool login {S}", f"mytool login {R}"),
     (f"GH_TOKEN={S} gh api user", f"GH_TOKEN={R} gh api user"),
@@ -82,7 +82,7 @@ READABILITY = [
     ),
     (
         "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py --mode strict",
-        f"python3 ${{CLAUDE_PLUGIN_ROOT}}/hooks/guard.py --mode {R}",
+        f"python3 ${{CLAUDE_PLUGIN_ROOT}}/hooks/guard.py {R}",
     ),
     ("bash .github/hooks/check.sh", "bash .github/hooks/check.sh"),
     ("npx -y prettier --write .", f"npx -y {R} --write {R}"),
@@ -195,7 +195,8 @@ def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
     (line,) = _hook_lines(hook)
 
     assert S not in line
-    assert line.startswith(f"PreToolUse: curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
+    # A brace word may expand, so the rest of the command is masked (#6444).
+    assert line.startswith(f"PreToolUse: curl --data-raw {R}"), line
 
 
 def test_l3_a_verbose_hook_document_masks_header_and_env_values() -> None:
@@ -520,6 +521,14 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         ("tool token${UNSET} lowersecret123", "lowersecret123"),
         ("tool token: lowersecret123", "lowersecret123"),
         ("tool password= lowersecret123", "lowersecret123"),
+        ("openssl enc -aes-256-cbc -pass stdin <<< lowersecret123", "lowersecret123"),
+        ("tool <<< lowersecret123", "lowersecret123"),
+        ("> /dev/null $COMMAND lowersecret123", "lowersecret123"),
+        ("2>/dev/null $(printf tool) lowersecret123", "lowersecret123"),
+        ("tool ${OPT:---token} lowersecret123", "lowersecret123"),
+        ("tool $(printf %s --token) lowersecret123", "lowersecret123"),
+        ("tool {--token,} lowersecret123", "lowersecret123"),
+        ("tool A=$X lowersecret123", "lowersecret123"),
     ],
     ids=[
         "fd-devnull",
@@ -561,6 +570,14 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         "expansion-after-bare-credential-word",
         "shell-label-colon",
         "shell-label-equals",
+        "here-string-payload",
+        "here-string-payload-bare",
+        "leading-redirect-dynamic-program",
+        "leading-fd-redirect-dynamic-program",
+        "dynamic-option-default",
+        "dynamic-option-substitution",
+        "dynamic-option-brace",
+        "split-assignment-argument",
     ],
 )
 def test_a_redirection_never_separates_an_option_from_its_value(command: str, value: str) -> None:
