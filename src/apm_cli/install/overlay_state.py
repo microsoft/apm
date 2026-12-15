@@ -231,6 +231,24 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def contained_file(project_root: Path, relative: str) -> bool:
+    """Whether *relative* stays inside the project with no linked folder or file on the way."""
+    from apm_cli.utils.path_security import has_symlink_component
+
+    path = project_root / relative
+    return not has_symlink_component(project_root, path) and not path.is_symlink()
+
+
+def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
+    """*produced* without paths git tracks or a link reaches: those are never personal."""
+    tracked = tracked_paths(project_root, produced)
+    return {
+        path: entry
+        for path, entry in produced.items()
+        if path not in tracked and contained_file(project_root, path)
+    }
+
+
 def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     """The personal files APM wrote in this project, by project-relative path.
 
@@ -271,18 +289,27 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
 
     A missing file just leaves the receipt. An edited file is kept, named once
     and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. Team files are never in this receipt, so never touched.
+    the project root. A git-tracked path is the team's: it leaves the receipt
+    and is never deleted. A path reached through a linked folder is never read
+    or deleted, so nothing outside the project is touched.
     """
     receipt = load_receipt(project_root)
     wanted = set(keep)
+    tracked = tracked_paths(project_root, receipt)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
     for name, entry in sorted(receipt.items()):
+        if name in tracked:
+            continue
         if name in wanted:
             remaining[name] = entry
             continue
         path = project_root / name
+        if not contained_file(project_root, name):
+            edited.append(name)
+            remaining[name] = entry
+            continue
         current = file_digest(path)
         if current is None:
             continue

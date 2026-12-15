@@ -65,9 +65,6 @@ _TRACKED_DELETED = _thread(
 _SYMLINK_OUT = _thread(
     ":679", "retirement follows a linked harness folder out of the project", r"OUTSIDE changed"
 )
-_LOCAL_IN_LOCK = _thread(
-    "team_lock.py:51", "project-local .apm outputs of a personal harness enter the lock", r"T1 "
-)
 _HOOK_OVERLAP = _thread(
     ":969 [P1]",
     "personal Cursor hooks fail the team install (overlap with Claude); the hook config"
@@ -83,9 +80,6 @@ _KNOWN: dict[tuple[str, str, str], KnownFailure] = {
     ("uninstall", "tracked", "declared"): _TRACKED_RECEIPTED,
     ("retire", "tracked", "declared"): _TRACKED_DELETED,
     ("retire", "symlink-out", "declared"): _SYMLINK_OUT,
-    ("apply", "apm-local", "declared"): _LOCAL_IN_LOCK,
-    ("retire", "apm-local", "declared"): _LOCAL_IN_LOCK,
-    ("uninstall", "apm-local", "declared"): _LOCAL_IN_LOCK,
     **{(op, "hook-config", "declared"): _HOOK_OVERLAP for op in OPS},
 }
 

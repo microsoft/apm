@@ -41,6 +41,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     git_dir,
     git_run,
     load_receipt,
+    personal_entries,
     render_exclude,
     retire_personal,
     save_receipt,
@@ -729,7 +730,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     keep |= set(getattr(ctx, "local_deployed_files", ()) or ())
     retire_personal(ctx.project_root, keep | set(produced))
     current = load_receipt(ctx.project_root)
-    current.update(produced)
+    current.update(personal_entries(ctx.project_root, produced))
     save_receipt(ctx.project_root, current)
     return team
 
@@ -757,11 +758,13 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     mine = {path for path, targets in owners.items() if targets <= personal}
     if not mine:
         return files, hashes, ledger
+    produced = {
+        path: ReceiptEntry(next(iter(owners[path])), digest)
+        for path in sorted(mine)
+        if (digest := file_digest(ctx.project_root / path)) is not None
+    }
     receipt = load_receipt(ctx.project_root)
-    for path in sorted(mine):
-        digest = file_digest(ctx.project_root / path)
-        if digest is not None:
-            receipt[path] = ReceiptEntry(next(iter(owners[path])), digest)
+    receipt.update(personal_entries(ctx.project_root, produced))
     save_receipt(ctx.project_root, receipt)
     records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}
     kept = [path for path in files if path not in mine]
