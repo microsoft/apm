@@ -21,7 +21,7 @@ Coverage rule.
 - In-process layer (``test_..._in_one_process``): the full product of interrupt
   point {before-stage, after-stage, after-rename, edit-after-rename,
   after-lock-commit} x encoding {LF, CRLF, BOM} x shape x recovery {replay,
-  rollback} x process (240 cells). Process reuse lives here because the
+  rollback, update} x process (360 cells). Process reuse lives here because the
   classes it catches are module globals of ``manifest_journal`` and
   ``lockfile_write_authority``. A "reused" cell runs a second invocation on the
   same globals: an unrelated lockfile commit, then an install of the same
@@ -99,7 +99,7 @@ def _encode(data: bytes, encoding: str) -> bytes:
 _POINTS = ("before-stage", "after-stage", "after-rename", "edit-after-rename", "after-lock-commit")
 _ENCODINGS = ("lf", "crlf", "bom")
 _SHAPES = ("plain", "edited", "symlinked", "relinked")
-_RECOVERIES = ("replay", "rollback")
+_RECOVERIES = ("replay", "rollback", "update")
 _PROCESSES = ("fresh", "reused")
 
 _KEPT_LEAK = (
@@ -216,6 +216,16 @@ def _first_invocation(
             mj.replay_abandoned_manifest(workspace, MagicMock(), manifest)
     else:
         mj.rollback_manifest(manifest, prior, None, True, link=link, journal=journal)
+        if recovery == "update":  # the update's own restore of its pre-migration apm.yml
+            from apm_cli.marketplace.subdir_migration import restore_manifest
+
+            restore_manifest(
+                manifest,
+                prior.decode("utf-8"),
+                lock_path=workspace / "apm.lock.yaml",
+                lock_before=None,
+                new_keys=[],
+            )
     return prior, new, users, committed
 
 
