@@ -6129,6 +6129,16 @@
       "outcome": "the printed install rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
     },
     {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-frozen"
+      ],
+      "step": "J12:10",
+      "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
       "command": "apm policy status",
       "placeholders": [],

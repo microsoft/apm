@@ -209,6 +209,13 @@ ORPHANED_PACKAGES = _entry(
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
+# With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
+LOCK_MIRROR_REWRITE_FROZEN = _entry(
+    "lock-mirror-frozen",
+    "apm install --no-frozen",
+    "rewrite the lockfile mirror",
+    then="commit apm.lock.yaml",
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"

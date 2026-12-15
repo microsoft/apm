@@ -85,3 +85,43 @@ def test_a_service_row_needs_no_mirror_hash() -> None:
     result = _check(text + f"local_deployed_file_hashes:\n  {_RULE}: {_LEDGER}\n")
 
     assert (result.passed, result.details) == (True, [])
+
+
+_TAMPERED = _V4 + f"local_deployed_file_hashes:\n  {_RULE}: {_OTHER}\n"
+
+
+@pytest.mark.parametrize(
+    ("ci", "command", "then"),
+    [
+        (None, "apm install", ""),
+        ("true", "apm install --no-frozen", "commit apm.lock.yaml"),
+        ("false", "apm install", ""),
+    ],
+    ids=["local", "ci-frozen", "ci-false"],
+)
+def test_the_mirror_remedy_names_a_command_that_rewrites_it(
+    monkeypatch, ci: str | None, command: str, then: str
+) -> None:
+    """#6635 review: under CI plain install resolves frozen and leaves the mirror as is."""
+    if ci is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", ci)
+
+    result = _check(_TAMPERED)
+
+    assert result.remediations[0].command == command
+    assert f"Run '{command}' to rewrite the lockfile mirror" in result.next_step
+    assert then in result.next_step
+
+
+def test_the_json_report_carries_the_mirror_remedy(monkeypatch) -> None:
+    """#6635 review: --format json serializes the advice, like every other check."""
+    from apm_cli.policy.models import CIAuditResult
+
+    monkeypatch.delenv("CI", raising=False)
+    report = CIAuditResult(checks=[_check(_TAMPERED)]).to_json()
+
+    (check,) = report["checks"]
+    assert check["remediation"]["command"] == "apm install"
+    assert check["remediations"] == [check["remediation"]]

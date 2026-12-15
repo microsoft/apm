@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
-from ..core.remediation import LOCK_MIRROR_REWRITE
+from ..core.remediation import LOCK_MIRROR_REWRITE, LOCK_MIRROR_REWRITE_FROZEN
 from .models import CheckResult
 
 if TYPE_CHECKING:
@@ -71,10 +71,16 @@ def check_lock_mirror(lock: LockFile) -> CheckResult:
             passed=True,
             message="Lockfile hash mirror agrees with deployments",
         )
+    from ..install.service import ci_selects_frozen
+
+    # Under CI a plain install resolves frozen and leaves the mirror as it is, so
+    # the frozen context names --no-frozen and the commit (the install owner's rule).
+    remedy = LOCK_MIRROR_REWRITE_FROZEN if ci_selects_frozen() else LOCK_MIRROR_REWRITE
     return CheckResult(
         name=CHECK_NAME,
         passed=False,
         message=f"lockfile mirror disagrees with deployments for {len(details)} file(s)",
         details=details,
-        next_step=LOCK_MIRROR_REWRITE.sentence(),
+        next_step=remedy.sentence(),
+        remediations=(remedy,),
     )
