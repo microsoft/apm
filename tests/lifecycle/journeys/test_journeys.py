@@ -61,6 +61,11 @@ Journey YAML schema (``schema: 1``)
         remediate:               # O8a on a red step: follow the printed advice
           - {delete: <regex>}    # delete each project path the regex (group 1) lists
           - {advice: apm install}  # must print as 'apm install'; then it runs
+            outcome:             # optional: durable state the advice reaches (#6277)
+              has: {apm.lock.yaml: [<line>]}   # project file holds each line
+              lacks: {apm.yml: [<line>]}       # project file (or its absence) lacks each
+              absent: [<path>]                 # project path is gone
+                                 # ("$APM_HOME/config.json": user configuration)
         rerun: [apm install --frozen]  # O8a: must exit 0 after remediate (default:
                                  # the step's failing apm commands)
         diagnose:                # O8b on a red step: printed DIAGNOSTIC advice
@@ -1238,6 +1243,7 @@ class JourneyRun:
                 if result.returncode != 0:
                     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
                     found.append(f"advice {advice!r} exited {result.returncode}:\n{tail}")
+                found += _outcome_problems(world, action.get("outcome"), advice)
         return found
 
     def _o9(self, facts: _StepFacts) -> list[str]:
@@ -1588,6 +1594,45 @@ def harness_variant_problems(journey: dict) -> list[str]:
         if unknown:
             problems.append(f"{jid}: harness_variants step {n}: unknown keys {sorted(unknown)}")
     return problems
+
+
+def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
+    """The durable state a remediation advice promises, checked after it runs (#6277).
+
+    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration.
+    """
+    outcome = outcome or {}
+
+    def resolve(path: str) -> Path:
+        if path.startswith("$APM_HOME/"):
+            return world.apm_home / path.removeprefix("$APM_HOME/")
+        return world.project / path
+
+    found = [
+        f"after {advice!r} {path} still exists"
+        for path in outcome.get("absent") or ()
+        if resolve(path).exists()
+    ]
+    for path, lines in (outcome.get("has") or {}).items():
+        target = resolve(path)
+        if not target.is_file():
+            found.append(f"after {advice!r} {path} is missing")
+            continue
+        text = target.read_text(encoding="utf-8")
+        found += [
+            f"after {advice!r} {path} lacks {line!r}"
+            for line in map(_sub, lines)
+            if line not in text
+        ]
+    for path, lines in (outcome.get("lacks") or {}).items():
+        target = resolve(path)
+        text = target.read_text(encoding="utf-8") if target.is_file() else ""
+        found += [
+            f"after {advice!r} {path} still has {line!r}"
+            for line in map(_sub, lines)
+            if line in text
+        ]
+    return found
 
 
 def _sub(text: str) -> str:

@@ -32,7 +32,10 @@ steps:
     forbidden_lines: [Run 'apm install' to re-sync deployed files]
     remediate:
       - {delete: 'hash-drift: (\S+) \(dep='}
-      - {advice: apm install}
+      - advice: apm install
+        outcome:
+          lacks: {.agents/skills/p-skill/SKILL.md: [A local note.]}
+          has: {.agents/skills/p-skill/SKILL.md: [Use p-skill.]}
   - n: 2
     run: [apm export-patch]
     exit: 0

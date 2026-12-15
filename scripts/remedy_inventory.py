@@ -209,38 +209,56 @@ def _modules(src: Path) -> Iterator[tuple[str, ast.Module]]:
         yield relative, ast.parse(path.read_text(encoding="utf-8"), filename=relative)
 
 
-def collect(src: Path = SRC, names: frozenset[str] | None = None) -> list[dict]:
-    """Every remedy row under *src* (``src/apm_cli``), sorted by id."""
+def scan(src: Path = SRC, names: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
+    """Every distinct emit site of a remedy under *src*, and the catalog ids nothing renders.
+
+    A row is one ``site | command`` pair: catalog ids that share a command at
+    one render site (``refuse_refused_hook_cleanup`` renders four
+    ``apm uninstall {packages}`` ids) are one row, so mapping one printed
+    command maps one row.
+    """
     names = names if names is not None else command_names()
     modules = list(_modules(src))
     catalog_path = f"{src.parent.name}/{src.name}/{CATALOG_MODULE}"
     catalog = next((_catalog(tree) for path, tree in modules if path == catalog_path), {})
-    sites: dict[str, set[str]] = {ident: set() for ident, _ in catalog.values()}
     rows: dict[str, dict] = {}
+    rendered: set[str] = set()
     for path, tree in modules:
         walker = _Walker()
         walker.visit(tree)
-        for qualname, name in walker.names:
-            if name in catalog:
-                sites[catalog[name][0]].add(f"{path}::{qualname}")
         for qualname, template in walker.templates:
             for command in commands_in(template, names):
-                site = f"{path}::{qualname}"
-                ident = f"{site} | {command}"
-                rows.setdefault(ident, _row(ident, command, sites=[site]))
-    for ident, command in catalog.values():
-        key = f"catalog:{ident}"
-        rows[key] = _row(key, command, sites=sorted(sites[ident]))
-    return [rows[key] for key in sorted(rows)]
+                _add(rows, f"{path}::{qualname}", command)
+        for qualname, name in walker.names:
+            if name not in catalog or (path == catalog_path and qualname == "<module>"):
+                continue  # the catalog's own definitions are not render sites
+            ident, command = catalog[name]
+            rendered.add(ident)
+            _add(rows, f"{path}::{qualname}", command)["catalog"].add(ident)
+    for row in rows.values():
+        row["catalog"] = sorted(row["catalog"])
+        if not row["catalog"]:
+            del row["catalog"]
+    unrendered = sorted({ident for ident, _ in catalog.values()} - rendered)
+    return [rows[key] for key in sorted(rows)], unrendered
 
 
-def _row(ident: str, command: str, *, sites: list[str]) -> dict:
-    return {
-        "id": ident,
-        "command": command,
-        "placeholders": sorted(set(_PLACEHOLDER.findall(command))),
-        "sites": sites,
-    }
+def collect(src: Path = SRC, names: frozenset[str] | None = None) -> list[dict]:
+    """Every remedy row under *src* (``src/apm_cli``), sorted by id."""
+    return scan(src, names)[0]
+
+
+def _add(rows: dict[str, dict], site: str, command: str) -> dict:
+    ident = f"{site} | {command}"
+    return rows.setdefault(
+        ident,
+        {
+            "id": ident,
+            "command": command,
+            "placeholders": sorted(set(_PLACEHOLDER.findall(command))),
+            "catalog": set(),
+        },
+    )
 
 
 # -- the check ---------------------------------------------------------------
@@ -254,7 +272,7 @@ def unmapped(rows: Iterable[Mapping]) -> list[str]:
     return [row["id"] for row in rows if not row.get("step") and not row.get("known")]
 
 
-def merge(generated: list[dict], recorded: Mapping) -> dict:
+def merge(generated: list[dict], recorded: Mapping, unrendered: list[str] | None = None) -> dict:
     """The inventory to write: fresh rows, the recorded mapping kept, the ceiling only lowered."""
     mapping = {row["id"]: row for row in recorded.get("rows", ())}
     rows = []
@@ -270,6 +288,7 @@ def merge(generated: list[dict], recorded: Mapping) -> dict:
     return {
         "schema": SCHEMA,
         "unmapped_ceiling": count if ceiling is None else min(int(ceiling), count),
+        "unrendered_catalog": unrendered or [],
         "rows": rows,
     }
 
@@ -285,13 +304,24 @@ def _journey_steps() -> dict[str, dict]:
     return steps
 
 
-def step_advice(step: Mapping) -> list[str]:
-    """The printed advice a journey step executes (``hint``, ``remediate``, ``diagnose``)."""
-    advice = [str(a["advice"]) for a in step.get("remediate") or () if "advice" in a]
+def step_advice(step: Mapping) -> list[tuple[str, bool]]:
+    """(advice, durable) for each printed advice a journey step executes as printed.
+
+    *durable* is whether the step asserts the advice's outcome on durable state:
+    a ``remediate`` advice with an ``outcome``, a ``hint`` step with
+    ``file_lines`` or ``files``, and a ``diagnose`` advice (O8b snapshots every
+    durable root and asserts the advice writes nothing).
+    """
+    advice = [
+        (str(a["advice"]), bool(a.get("outcome")))
+        for a in step.get("remediate") or ()
+        if "advice" in a
+    ]
     if step.get("diagnose"):
-        advice.append(str(step["diagnose"]["advice"]))
+        advice.append((str(step["diagnose"]["advice"]), True))
     if step.get("hint"):
-        advice.append(str(step["hint"]["advice"]))
+        durable = bool(step.get("file_lines") or step.get("files"))
+        advice.append((str(step["hint"]["advice"]), durable))
     return advice
 
 
@@ -305,9 +335,12 @@ def check(
     generated: list[dict],
     steps: Mapping[str, Mapping] | None = None,
     base: Mapping | None = None,
+    unrendered: list[str] | None = None,
 ) -> list[str]:
     """Problems of the committed inventory (empty when it holds)."""
     problems = []
+    if unrendered is not None and unrendered != recorded.get("unrendered_catalog", []):
+        problems.append("unrendered_catalog drifted from the catalog's render sites (run --write)")
     rows = recorded.get("rows", [])
     fresh = {row["id"]: row for row in generated}
     have = {row["id"]: {k: v for k, v in row.items() if k not in _MAPPING_KEYS} for row in rows}
@@ -355,8 +388,11 @@ def _mapping_problems(row: Mapping, steps: Mapping[str, Mapping]) -> list[str]:
     if step is None:
         return [f"step {step_id} does not exist"]
     pattern = _pattern(row["command"])
-    if not any(pattern.fullmatch(advice) for advice in step_advice(step)):
+    matched = [durable for advice, durable in step_advice(step) if pattern.fullmatch(advice)]
+    if not matched:
         return [f"step {step_id} executes no advice matching {row['command']!r}"]
+    if not any(matched):
+        return [f"step {step_id} asserts no durable outcome of {row['command']!r}"]
     return []
 
 
@@ -367,10 +403,10 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--write", action="store_true")
     parser.add_argument("--base-ref", help="git ref whose unmapped_ceiling may not be exceeded")
     args = parser.parse_args(argv)
-    generated = collect()
+    generated, unrendered = scan()
     recorded = load() if INVENTORY.exists() else {}
     if args.write:
-        merged = merge(generated, recorded)
+        merged = merge(generated, recorded, unrendered)
         INVENTORY.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
         print(f"[+] {len(merged['rows'])} remedies, {len(unmapped(merged['rows']))} unmapped")
         return 0
@@ -383,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
         except BaselineError as error:
             print(f"[x] {error}", file=sys.stderr)
             return 1
-    problems = check(recorded, generated, base=base)
+    problems = check(recorded, generated, base=base, unrendered=unrendered)
     for problem in problems:
         print(f"[x] {problem}", file=sys.stderr)
     if not problems:

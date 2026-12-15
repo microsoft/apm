@@ -37,8 +37,8 @@ def _package(tmp_path: Path, source: str) -> Path:
 
 
 def test_committed_inventory_matches_the_source_and_its_mapping() -> None:
-    recorded = inventory.load()
-    assert inventory.check(recorded, inventory.collect()) == []
+    rows, unrendered = inventory.scan()
+    assert inventory.check(inventory.load(), rows, unrendered=unrendered) == []
 
 
 def test_the_6287_run_hint_is_executed_by_its_journey_step() -> None:
@@ -103,3 +103,37 @@ def test_the_ratchet_only_falls(tmp_path: Path) -> None:
     assert inventory.check(recorded, generated, steps={}, base={"unmapped_ceiling": 0}) == [
         "unmapped_ceiling grew from 0 to 1 at the base ref"
     ]
+
+
+def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -> None:
+    src = _package(
+        tmp_path,
+        "from apm_cli.core import remediation as r\n"
+        "def refuse(kind):\n"
+        "    return (r.HOOKS if kind else r.MCP).clause()\n"
+        "def other():\n"
+        "    return r.HOOKS.clause()\n",
+    )
+    (src / "core").mkdir()
+    (src / "core" / "remediation.py").write_text(
+        'HOOKS = _entry("hooks-refused", "apm install", "retry")\n'
+        'MCP = _entry("mcp-refused", "apm install", "retry")\n'
+        'UNUSED = _entry("unused", "apm install", "retry")\n',
+        encoding="utf-8",
+    )
+    rows, unrendered = inventory.scan(src, _NAMES)
+    assert [(row["id"], row["catalog"]) for row in rows] == [
+        ("src/apm_cli/commands/fixture.py::other | apm install", ["hooks-refused"]),
+        ("src/apm_cli/commands/fixture.py::refuse | apm install", ["hooks-refused", "mcp-refused"]),
+    ]
+    assert unrendered == ["unused"]
+
+
+def test_a_mapped_remedy_needs_a_durable_outcome() -> None:
+    row = {"id": "x", "command": "apm uninstall {package}", "step": "J1:2", "outcome": "gone"}
+    bare = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b"}]}}
+    assert inventory._mapping_problems(row, bare) == [
+        "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
+    ]
+    held = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": {"lacks": {}}}]}}
+    assert inventory._mapping_problems(row, held) == []
