@@ -339,3 +339,51 @@ def test_child_policy_cannot_turn_off_parent(
     assert result.returncode != 0, _output(result)
     _, check = project.audit_check(child, f"pin-child-audit-{command}")
     assert check["passed"] is False
+
+
+def test_misspelled_mcp_key_warns_in_policy_status(
+    tmp_path: Path, apm_binary_path: Path, registry_url: str
+) -> None:
+    """A misspelled key under ``mcp`` is reported, naming the key it most likely meant."""
+    project = _Project(tmp_path, apm_binary_path, registry_url)
+    project.write_manifest([_registry_entry("1.2.0")])
+    policy = project.write_policy(
+        "typo.yml",
+        {"name": "pin-policy", "enforcement": "block", "mcp": {"require_pinned_versions": True}},
+    )
+
+    result = project.run(
+        "policy",
+        "status",
+        "--check",
+        "--policy-source",
+        policy,
+        "--json",
+        scenario="pin-misspelled-mcp-key",
+    )
+    # `--check` exits non-zero for a policy with no effective rules; the
+    # warning list in the JSON report is what this cell judges.
+    warnings = json.loads(result.stdout)["warnings"]
+    assert warnings == [
+        "Unknown key under mcp: 'require_pinned_versions' "
+        "(ignored; did you mean 'mcp.require_pinned_version'?)"
+    ], _output(result)
+
+
+def test_correct_mcp_key_gives_no_unknown_key_warning(
+    tmp_path: Path, apm_binary_path: Path, registry_url: str
+) -> None:
+    project = _Project(tmp_path, apm_binary_path, registry_url)
+    project.write_manifest([_registry_entry("1.2.0")])
+    policy = project.write_policy("ok.yml", _policy("block"))
+
+    result = project.run(
+        "policy",
+        "status",
+        "--check",
+        "--policy-source",
+        policy,
+        "--json",
+        scenario="pin-correct-mcp-key",
+    )
+    assert json.loads(result.stdout)["warnings"] == [], _output(result)
