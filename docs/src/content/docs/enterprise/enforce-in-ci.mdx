@@ -118,6 +118,8 @@ With `--policy org`, a fetch failure fails the audit when the repository's
 `apm.yml` sets `policy.fetch_failure_default: block`; without it, the audit warns and
 skips policy checks. If the policy file is deleted, `--policy org` runs no policy checks at all. That
 is why the workflow runs `apm policy status --check` before the audit: it exits 1 in both cases.
+When `--policy org` replaces a set `APM_POLICY_SOURCE` and resolves no org policy, the audit
+fails closed (exit 1) whatever `fetch_failure_default` says.
 
 ## Require the check with GitHub rulesets
 

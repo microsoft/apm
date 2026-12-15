@@ -31,7 +31,11 @@ from ..deps.lockfile import LockFile, get_lockfile_path
 from ..install import retired_renders as stale_renders
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
-from ..policy.explicit_source import is_explicit_policy_source
+from ..policy.explicit_source import (
+    audit_policy_is_required,
+    is_explicit_policy_source,
+    replaced_selection_reason,
+)
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -91,6 +95,8 @@ def _audit_additions(sources: tuple[str, ...], *, ci: bool, no_policy: bool) -> 
 
 def _explicit_policy_load_reason(policy_source: str, fetch_result) -> str:
     """Explain why an explicit ``--policy`` source produced no policy."""
+    if not is_explicit_policy_source(policy_source):
+        return replaced_selection_reason(fetch_result)
     if fetch_result.error or fetch_result.fetch_error:
         return fetch_result.error or fetch_result.fetch_error
     if fetch_result.outcome == "absent" and not policy_source.startswith("https://"):
@@ -1077,7 +1083,7 @@ def _audit_ci_gate(
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and (is_explicit_policy_source(policy_source) or additive_sources):
+    if fetch_result is not None and (audit_policy_is_required(policy_source) or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
         if fetch_result.outcome == "disabled":
@@ -1090,7 +1096,7 @@ def _audit_ci_gate(
                 err=True,
             )
             fetch_result = None
-        elif policy_source and is_explicit_policy_source(policy_source) and not fetch_result.found:
+        elif audit_policy_is_required(policy_source) and not fetch_result.found:
             display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(

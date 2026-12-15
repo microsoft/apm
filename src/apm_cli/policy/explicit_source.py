@@ -39,6 +39,32 @@ def is_explicit_policy_source(source: str | None) -> bool:
     return bool(source) and source != "org"
 
 
+def audit_policy_is_required(source: str | None) -> bool:
+    """Whether audit ``--policy`` *source* must resolve a policy or fail closed.
+
+    A named source always must. ``org`` must too when it replaces an
+    ``APM_POLICY_SOURCE`` selection: the operator selected a policy, so an
+    ``org`` that resolves none never silently drops enforcement.
+    """
+    from .selected_source import selected_policy_source
+
+    return is_explicit_policy_source(source) or (
+        source == "org" and selected_policy_source() is not None
+    )
+
+
+def replaced_selection_reason(fetch_result: PolicyFetchResult) -> str:
+    """Why ``--policy org``, replacing the selection, resolved no policy."""
+    from .outcome_routing import outcome_cause
+    from .selected_source import selected_policy_source, selected_source_label
+
+    cause = outcome_cause(
+        fetch_result.outcome, fetch_result.source, fetch_result.error or fetch_result.fetch_error
+    )
+    label = selected_source_label(selected_policy_source() or "")
+    return f"--policy org replaced {label} and resolved no org policy ({cause})"
+
+
 def normalize_explicit_policy_source(source: str | None) -> str | None:
     """Return the canonical explicit source, or ``None`` for discovery only.
 
