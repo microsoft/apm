@@ -3191,3 +3191,117 @@ journeys:
     - O5
     - O6
     - O9
+- id: J29
+  persona: consumer
+  title: Upgrade and roll back
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - package with tags v1.0.0, v1.1.0 (acme/release-kit, as J07)
+  - real-harness half in scripts/real_harness/upgrade_cells.py (#5749)
+  steps:
+  - n: 1
+    cmd: apm update --yes; git commit
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines:
+    - <pkg> ref -> v1.1.0
+    forbidden_lines: []
+    files:
+    - lock updated; deployed files replaced, added, removed
+    oracles:
+    - O1
+    - O4
+    - O6
+    - O9
+  - n: 2
+    cmd: 'harness check: a fresh session loads v1.1.0 and not v1.0.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 3
+    cmd: edit one deployed skill; apm list <skill>
+    argv:
+    - - apm
+      - list
+      - review
+    kind: apm
+    exit: 0
+    key_lines:
+    - modified
+    forbidden_lines: []
+    files:
+    - the edited skill
+    oracles:
+    - O3
+    - O9
+  - n: 4
+    cmd: git checkout HEAD~1 -- apm.yml apm.lock.yaml
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml restored
+    oracles:
+    - O9
+  - n: 5
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 1
+    key_lines:
+    - --frozen
+    forbidden_lines: []
+    files:
+    - 'apm.yml and apm.lock.yaml restored by git; apm writes nothing'
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 6
+    cmd: mkdir -p edits-backup; mv <edited skill> edits-backup/
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - the edited skill moved aside
+    oracles:
+    - O9
+  - n: 7
+    cmd: apm install --no-frozen
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - deployed files back at v1.0.0; the moved-aside edit kept
+    oracles:
+    - O1
+    - O6
+    - O9
+  - n: 8
+    cmd: 'harness check: a fresh session loads v1.0.0 and not v1.1.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
