@@ -373,6 +373,38 @@ def test_gemini_declared_name_of_unmanaged_agent_blocks_deploy(tmp_path: Path) -
     assert "'a-reviewer' is already declared by z-custom.md" in message
 
 
+@pytest.mark.parametrize(
+    ("stem", "user_text"),
+    [
+        # Gemini reads YAML 1.2, so an unquoted off is the string "off".
+        ("off", "---\nname: off\ndescription: Mine\n---\nMine.\n"),
+        # agentLoader.ts accepts a list of remote agents, each with its own name.
+        (
+            "a-reviewer",
+            "---\n- kind: remote\n  name: a-reviewer\n"
+            "  agent_card_url: https://example.com/card.json\n---\n",
+        ),
+    ],
+    ids=["yaml11-boolean-name", "remote-agent-list"],
+)
+def test_gemini_name_as_gemini_reads_it_blocks_deploy(
+    tmp_path: Path, stem: str, user_text: str
+) -> None:
+    _write_agent(tmp_path, f"{stem}.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    user_agent = agents / "z-custom.md"
+    user_agent.write_text(user_text, encoding="utf-8")
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert (result.files_integrated, result.files_skipped) == (0, 1)
+    assert sorted(p.name for p in agents.iterdir()) == ["z-custom.md"]
+    assert user_agent.read_text(encoding="utf-8") == user_text
+    [message] = _warnings(diagnostics)
+    assert f"'{stem}' is already declared by z-custom.md" in message
+
+
 def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path) -> None:
     _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
     agents = tmp_path / ".gemini" / "agents"

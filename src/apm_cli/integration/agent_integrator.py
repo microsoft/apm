@@ -37,7 +37,12 @@ from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
-from apm_cli.utils.yaml_io import load_yaml_str, loads_frontmatter, yaml_to_str
+from apm_cli.utils.yaml_io import (
+    frontmatter_scalar_texts,
+    load_yaml_str,
+    loads_frontmatter,
+    yaml_to_str,
+)
 
 if TYPE_CHECKING:
     from apm_cli.integration.cleanup import DeploymentEvidence
@@ -1433,8 +1438,9 @@ class AgentIntegrator(BaseIntegrator):
         """Map each ``name`` declared in *agents_dir* to the files declaring it.
 
         Reads only the files Gemini loads: regular ``*.md`` files not
-        starting with ``_`` (agentLoader.ts). Unreadable or invalid files
-        declare nothing, since Gemini rejects them too.
+        starting with ``_`` (agentLoader.ts), each frontmatter a mapping or a
+        list of remote-agent mappings. Unreadable or invalid files declare
+        nothing, since Gemini rejects them too.
         """
         index: dict[str, set[str]] = {}
         if not agents_dir.is_dir():
@@ -1448,11 +1454,12 @@ class AgentIntegrator(BaseIntegrator):
             ):
                 continue
             try:
-                declared = loads_frontmatter(entry.read_text(encoding="utf-8")).metadata
-            except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                text = entry.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
                 continue
-            name = declared.get("name")
-            if isinstance(name, str):
+            # Unresolved scalars from a mapping or a remote-agent list, as
+            # Gemini's YAML 1.2 loader reads them (an unquoted off is "off").
+            for name in frontmatter_scalar_texts(text, "name"):
                 index.setdefault(name, set()).add(entry.name)
         return index
 

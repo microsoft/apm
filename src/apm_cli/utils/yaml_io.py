@@ -777,6 +777,39 @@ def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
     return block
 
 
+def frontmatter_scalar_texts(text: str, key: str) -> list[str]:
+    """Every *key* value's scalar text in Markdown *text*'s frontmatter, unresolved.
+
+    Reads the top-level mapping, or each mapping in a top-level sequence. The
+    bounded composer builds nodes without constructing values, so YAML 1.1
+    resolution never applies: an unquoted ``off`` stays ``"off"``, as a YAML
+    1.2 reader such as Gemini CLI's js-yaml reads it. Text without readable
+    frontmatter yields ``[]``.
+    """
+    text = text.removeprefix("\ufeff")
+    if not _BOUNDED_FRONTMATTER_HANDLER.detect(text):
+        return []
+    try:
+        block, _ = _BOUNDED_FRONTMATTER_HANDLER.split(text)
+        node = yaml.compose(block, Loader=_BoundedSafeLoader)
+    except (yaml.YAMLError, ValueError, IndexError, RecursionError):
+        return []
+    if isinstance(node, yaml.MappingNode):
+        mappings = [node]
+    elif isinstance(node, yaml.SequenceNode):
+        mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
+    else:
+        mappings = []
+    return [
+        value.value
+        for mapping in mappings
+        for name, value in mapping.value
+        if isinstance(name, yaml.ScalarNode)
+        and name.value == key
+        and isinstance(value, yaml.ScalarNode)
+    ]
+
+
 def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     """Parse Markdown text through the bounded handler.
 
