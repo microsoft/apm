@@ -354,3 +354,23 @@ def test_save_removes_userinfo_and_keeps_every_other_byte(
     saved = (home / ".apm" / "profiles" / "remote.yml").read_text(encoding="utf-8")
     assert stored in saved and "***" not in saved
     assert load_profile("remote").sources == (stored,)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX mode bits; Windows goes through the same owner"
+)
+def test_profile_and_record_writers_are_private(applied: tuple[Path, Path], tmp_path: Path) -> None:
+    """Dir 0700 and file 0600, narrowing a pre-seeded 0755 dir and 0644 file."""
+    import stat
+
+    project, _source = applied
+    profiles = Path(os.environ["APM_HOME"]) / "profiles"
+    record = _git_dir_record(project)
+    for folder, file in ((profiles, profiles / "mine-a.yml"), (record.parent, record)):
+        os.chmod(folder, 0o755)  # noqa: S103 -- a too-open folder the writer must narrow
+        os.chmod(file, 0o644)
+    assert _apm("profile", "save", "mine-a", str(tmp_path / "pa")).exit_code == 0
+    assert _apm("profile", "apply", "mine-a").exit_code == 0
+    for folder, file in ((profiles, profiles / "mine-a.yml"), (record.parent, record)):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600, file

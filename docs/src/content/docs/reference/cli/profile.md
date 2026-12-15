@@ -71,8 +71,8 @@ Skills only: a skill's top-level `bin/` and a `.git` at the skill root are
 never deployed, and each is named in the output.
 
 A package is applied whole: every skill it installs by default goes to every
-skill target of this checkout. A dependency's `skills:` or `targets:`
-selection in a personal package's `apm.yml` is not honored yet (see #6490).
+skill target of this checkout. `apm profile apply` ignores `skills:` and
+`targets:` selections in a personal package's `apm.yml` dependencies.
 Credentials in a source URL are never stored or shown: `save` strips them,
 and `apm list` hides any a record from an earlier build still holds. Use
 `apm auth` for private hosts.

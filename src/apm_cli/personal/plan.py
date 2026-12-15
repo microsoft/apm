@@ -64,9 +64,15 @@ class Plan:
 
 @dataclass
 class _Package:
-    source: str  # what the user (or a parent manifest) named
+    source: str  # what the user (or a parent manifest) named, credentials removed
     ref: Any  # DependencyReference
     root: Path | None = None
+    label: str = ""  # store.display_source(source), computed once: the only text shown
+
+    def __post_init__(self) -> None:
+        from .store import display_source
+
+        self.label = display_source(self.source)
 
 
 # -- team install ------------------------------------------------------------------
@@ -227,7 +233,7 @@ def _content_type_denials(policy: _Policy, packages: list[_Package]) -> list[str
 
     if policy.policy is None or policy.policy.enforcement not in ("block", "warn"):
         return []
-    roots = {pkg.source: (pkg.root,) for pkg in packages if pkg.root is not None}
+    roots = {pkg.label: (pkg.root,) for pkg in packages if pkg.root is not None}
     check = check_content_types(roots, policy.policy.manifest)
     if check.passed:
         return []
@@ -246,7 +252,7 @@ def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     except Exception as exc:
         from ..utils.credential_rendering import redact_secrets
 
-        raise ProfileError(redact_secrets(f"Cannot fetch {pkg.source}: {exc}")) from exc
+        raise ProfileError(redact_secrets(f"Cannot fetch {pkg.label}: {exc}")) from exc
     return target
 
 
@@ -287,7 +293,7 @@ def _seen_before(
         earlier_ref = refs.setdefault(repository, pkg.ref.reference)
         if earlier_ref != pkg.ref.reference:
             problems.append(
-                f"{pkg.source}: conflicting versions '{earlier_ref}' and "
+                f"{pkg.label}: conflicting versions '{earlier_ref}' and "
                 f"'{pkg.ref.reference}' of one repository"
             )
             return True
@@ -308,7 +314,7 @@ def _walk_tree(
         if _seen_before(pkg, key, seen, refs, problems):
             continue
         if pkg.root is None and not pkg.ref.reference:
-            problems.append(f"{pkg.source}: not pinned; add '#<tag or commit>' to the source")
+            problems.append(f"{pkg.label}: not pinned; add '#<tag or commit>' to the source")
         seen[key] = pkg
         if len(seen) > MAX_PACKAGES:
             raise ProfileError(f"The selection has more than {MAX_PACKAGES} packages.")
@@ -324,14 +330,16 @@ def _walk_tree(
                 staging.append(Path(tempfile.mkdtemp(prefix="apm-personal-")))
             pkg.root = _fetch(pkg, staging[0], len(order))
         if not pkg.root.is_dir():
-            problems.append(f"{pkg.source}: no such package folder ({pkg.root})")
+            problems.append(f"{pkg.label}: no such package folder ({pkg.root})")
             continue
         children = _children(pkg.root)
-        local = [_label(dep) for dep in children if dep.is_local]
+        from .store import display_source
+
+        local = [display_source(_label(dep)) for dep in children if dep.is_local]
         if remote and local:
             # A fetched package never reaches into this machine's folders.
             problems.append(
-                f"{pkg.source}: a remote package declares local path dependencies {local}"
+                f"{pkg.label}: a remote package declares local path dependencies {local}"
             )
             continue
         queue.extend((_label(dep), pkg.root, dep) for dep in children)
@@ -357,7 +365,7 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
             package_type, _plugin = detect_package_type(root)
             paths = SkillIntegrator.skill_source_paths(root, package_type)
     except Exception as exc:
-        problems.append(f"{pkg.source}: cannot read its skills ({exc})")
+        problems.append(f"{pkg.label}: cannot read its skills ({exc})")
         return []
     skills: list[tuple[str, Path]] = []
     for name, path in sorted(paths.items()):
@@ -619,7 +627,9 @@ def _place(
     for key in sorted(by_name):
         entries = by_name[key]
         if len(entries) > 1:
-            sources = " and ".join(sorted({e[2] for e in entries}))
+            from .store import display_source
+
+            sources = " and ".join(sorted({display_source(e[2]) for e in entries}))
             problems.append(
                 f"skill '{entries[0][0]}': provided by more than one package ({sources})"
             )

@@ -65,23 +65,48 @@ class SavedProfile:
 _SCHEMELESS_USERINFO = re.compile(r"^[^/@\s:]+:[^/@\s]*@")
 
 
+def _private_folder(path: Path) -> None:
+    """Create *path* through the private-dir owner, then keep it owner-only (0700).
+
+    ``journal_modes.private_dir`` creates it 0700 and drops group/other
+    write; personal state also drops read and search, as it names private
+    sources. Windows has no POSIX bits: the owner's creation is the whole rule.
+    """
+    from ..install.journal_modes import private_dir
+
+    private_dir(path)
+    if os.name != "nt":
+        info = os.stat(path)
+        if info.st_mode & 0o077 and info.st_uid == os.geteuid():
+            os.chmod(path, 0o700)
+
+
+def _first_separator(text: str, start: int) -> int:
+    found = [i for i in (text.find(c, start) for c in "/?#") if i != -1]
+    return min(found) if found else len(text)
+
+
 def strip_userinfo(source: str) -> str:
     """*source* with URL userinfo REMOVED and every other byte kept (persistence).
 
     Credentials are never stored; the ref, query and fragment are stored
-    exactly as given. Display masking is :func:`display_source`, never this.
+    exactly as given. Userinfo ends at the last ``@`` before the first ``/``,
+    ``?`` or ``#`` that follows the first ``@``, so a password holding ``/`` or
+    ``#`` never survives. Display masking is :func:`display_source`, never this.
     """
     scheme_end = source.find("://")
     if scheme_end == -1:
         return _SCHEMELESS_USERINFO.sub("", source, count=1)
     start = scheme_end + 3
-    end = len(source)
-    for stop in "/?#":
-        found = source.find(stop, start)
-        if found != -1:
-            end = min(end, found)
-    at = source.rfind("@", start, end)
-    return source if at == -1 else source[:start] + source[at + 1 :]
+    head = source[start : _first_separator(source, start)]
+    _host, colon, port = head.partition(":")
+    credential_form = "@" in head or (colon and not port.isdigit())
+    first_at = source.find("@", start)
+    if not credential_form or first_at == -1:
+        return source
+    end = _first_separator(source, first_at)
+    last_at = source.rfind("@", start, end)
+    return source[:start] + source[last_at + 1 :]
 
 
 def display_source(source: str) -> str:
@@ -97,11 +122,11 @@ def save_profile(name: str, sources: tuple[str, ...]) -> Path:
     from ..utils.yaml_io import yaml_to_str
 
     path = profile_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_folder(path.parent)
     # Credentials are never stored: a URL's userinfo is stripped on write.
     clean = [strip_userinfo(source) for source in sources]
     body = {"name": name, "packages": [{"source": source} for source in clean]}
-    atomic_write_text(path, yaml_to_str(body))
+    atomic_write_text(path, yaml_to_str(body), file_mode=0o600)
     return path
 
 
@@ -364,8 +389,9 @@ def write_record(checkout: Checkout, record: Record) -> None:
             f"The personal record would exceed {_MAX_RECORD_BYTES >> 20} MiB "
             "(too many files); nothing was written."
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, text)
+
+    _private_folder(path.parent)
+    atomic_write_text(path, text, file_mode=0o600)
 
 
 __all__ = [
