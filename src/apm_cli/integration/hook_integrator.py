@@ -1151,8 +1151,21 @@ class HookIntegrator(BaseIntegrator):
                 )
                 continue
 
+            # A frozen install keeps a provable retired render, before any edit gate,
+            # and writes nothing (#6382).
+            if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
+                target_paths.append(target_path)
+                materializations.append(
+                    MaterializationResult(
+                        locator=locator,
+                        owners=frozenset({package_info.get_canonical_dependency_string()}),
+                        status=MaterializationStatus.WRITTEN,
+                        content_hash=compute_file_hash(target_path),
+                        validation=validation,
+                    )
+                )
             # An edited hook file is kept (#4626); its scripts are gated one by one below.
-            if not self.keeps_edited_output(
+            elif not self.keeps_edited_output(
                 target_path,
                 hook_file,
                 rel_path,
@@ -1162,9 +1175,7 @@ class HookIntegrator(BaseIntegrator):
                 expected_content=json.dumps(rewritten, indent=2) + "\n",
             ):
                 # Write rewritten JSON; byte-identical output is unchanged (#4184).
-                if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
-                    pass  # A frozen install keeps a provable retired render (#6382).
-                elif self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):  # fmt: skip
+                if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
                     # Only a (re)write announces a skipped group; a no-op settles (#6061).

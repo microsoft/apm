@@ -2247,8 +2247,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if not self.keeps_nothing(",
+            "            elif not self.keeps_edited_output(",
+            "            elif not self.keeps_nothing(",
             id="hook-file-bypasses-owner",
         ),
         pytest.param(
@@ -2290,8 +2290,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if True or not self.keeps_edited_output(",
+            "            elif not self.keeps_edited_output(",
+            "            elif True or not self.keeps_edited_output(",
             id="gate-short-circuited",
         ),
         pytest.param(

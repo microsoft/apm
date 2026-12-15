@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -339,11 +340,22 @@ _KEPT_LINE = (
 )
 
 
+def _fresh_clone(world: _World) -> None:
+    """Drop what a checkout never carries: this machine's receipts and apm_modules."""
+    for local in (world.root / ".apm-local", world.root / "apm_modules"):
+        shutil.rmtree(local, ignore_errors=True)
+    for receipt in world.home.rglob("deployment-receipts/*.json"):
+        receipt.unlink()
+
+
+@pytest.mark.parametrize("fresh_clone", [False, True], ids=["this-machine", "fresh-clone"])
 def test_frozen_install_keeps_a_retired_render_and_writes_nothing(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, fresh_clone: bool
 ) -> None:
     world = _installed(tmp_path, apm_binary_path)
     seeded = world.seed_retired()
+    if fresh_clone:
+        _fresh_clone(world)
     before = world.state()
     mtime = world.hook.stat().st_mtime_ns
 
@@ -386,3 +398,26 @@ def test_frozen_install_still_fails_every_other_mismatch(
     assert "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml" in output
     assert "kept unchanged" not in output, output
     assert world.state() == before
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [_seed_edit_without_lock_hash, _seed_edit_with_lock_hash],
+    ids=["edited", "edited-with-lock-hash"],
+)
+def test_frozen_install_on_a_fresh_clone_still_blocks_a_user_edited_hook(
+    tmp_path: Path, apm_binary_path: Path, seed
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
+    seed(world)
+    _fresh_clone(world)
+    edited = world.hook.read_bytes()
+    lock = world.lock.read_bytes()
+
+    result = world.run(*_FROZEN, expected=1)
+    output = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 1
+    assert "kept unchanged" not in output, output
+    assert world.hook.read_bytes() == edited
+    assert world.lock.read_bytes() == lock
