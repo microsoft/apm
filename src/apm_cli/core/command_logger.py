@@ -446,7 +446,7 @@ class InstallLogger(CommandLogger):
         self._locked_packages: int | None = None
         self._writes_reported = False
         self._withheld: list[tuple[str, str, str, int]] = []
-        self._exclude_notice = False
+        self._exclude_notice: str | None = None
         self._hints: dict[str, None] = {}
 
     # --- Team transcript (locked replay, S7) ---
@@ -472,9 +472,10 @@ class InstallLogger(CommandLogger):
         """An actionable hint (a harness found later); printed once, compact or not."""
         self._hints[text] = None
 
-    def record_exclude_notice(self) -> None:
-        """This run added personal files to the clone's .git/info/exclude block."""
-        self._exclude_notice = True
+    def record_exclude_notice(self, where: str) -> None:
+        """This run hid personal files from git in this clone; *where* names the file
+        (the harness overlay owner words it)."""
+        self._exclude_notice = where
 
     def _render_notices(self) -> None:
         """The withheld and exclude notices, each said once with its fix."""
@@ -495,12 +496,12 @@ class InstallLogger(CommandLogger):
             )
         if self._exclude_notice:
             _rich_info(
-                "Personal files are ignored only in this clone (.git/info/exclude)",
+                f"Personal files are ignored only in this clone ({self._exclude_notice})",
                 symbol="info",
             )
         for hint in self._hints:
             _rich_info(hint, symbol="info")
-        self._withheld, self._exclude_notice, self._hints = [], False, {}
+        self._withheld, self._exclude_notice, self._hints = [], None, {}
 
     def record_lock_unchanged(self, dependencies) -> None:
         """The run left apm.lock.yaml as it was, locking these *dependencies*."""

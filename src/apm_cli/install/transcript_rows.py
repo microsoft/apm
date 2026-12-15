@@ -16,6 +16,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apm_cli.constants import APM_MODULES_DIR
+from apm_cli.core.deployment_ledger import LOCAL_STATE_DIR
+from apm_cli.deps.lockfile import LOCKFILE_NAME
+
 # Count nouns, in row order; instructions read as rules in every harness folder.
 _NOUNS = {
     "skills": ("skill", "skills"),
@@ -203,8 +207,8 @@ def record_rows(ctx, records: Mapping[str, object], prior_ledger) -> None:
     logger.record_harness_rows(rows, reported_only=not unreported)
 
 
-# APM's own bookkeeping, never a harness output.
-_BOOKKEEPING = ("apm_modules", ".apm-local", ".git", "apm.lock.yaml")
+# APM's own bookkeeping, never a harness output (each name from its owner).
+_BOOKKEEPING = (APM_MODULES_DIR, LOCAL_STATE_DIR, ".git", LOCKFILE_NAME)
 
 
 def _reported(path: str, values: Iterable[str]) -> bool:
