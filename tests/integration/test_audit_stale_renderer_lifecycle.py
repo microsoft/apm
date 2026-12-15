@@ -348,23 +348,34 @@ def _fresh_clone(world: _World) -> None:
         receipt.unlink()
 
 
-@pytest.mark.parametrize("fresh_clone", [False, True], ids=["this-machine", "fresh-clone"])
+@pytest.mark.parametrize("mode", ["this-machine", "fresh-clone", "ci-implied"])
 def test_frozen_install_keeps_a_retired_render_and_writes_nothing(
-    tmp_path: Path, apm_binary_path: Path, fresh_clone: bool
+    tmp_path: Path, apm_binary_path: Path, mode: str
 ) -> None:
     world = _installed(tmp_path, apm_binary_path)
     seeded = world.seed_retired()
-    if fresh_clone:
+    if mode != "this-machine":
         _fresh_clone(world)
     before = world.state()
     mtime = world.hook.stat().st_mtime_ns
 
-    result = world.run(*_FROZEN, expected=0)
+    if mode == "ci-implied":
+        # The #6382 break: CI makes a plain install frozen once a lockfile exists.
+        result = world.runner.run(
+            _INSTALL,
+            scenario_id="audit-stale-renderer",
+            cwd=world.root,
+            env={**world.env, "CI": "true"},
+        )
+    else:
+        result = world.run(*_FROZEN, expected=0)
     output = " ".join((result.stdout + result.stderr).split())
 
-    assert result.returncode == 0
+    assert result.returncode == 0, output
     assert output.count(_KEPT_LINE) == 1, output
     assert "do not match the hashes" not in output, output
+    assert "hook(s) integrated" not in output, output
+    assert "(files unchanged)" in output, output
     assert world.state() == before
     assert world.hook.read_bytes() == seeded
     assert world.hook.stat().st_mtime_ns == mtime
