@@ -191,12 +191,13 @@ def _remedy(
     frozen install (the default with CI set and a lockfile) cannot write it: the
     remedy then names ``--no-frozen`` (#6408)."""
     runtimes = {runtime for runtime, _, _ in findings} | _claimed_mcp_only(lock)
-    command = "apm install"
-    if any(adopted for *_, adopted in findings):
-        command += " --no-frozen"
-    if not runtimes <= set(targets):
-        command += f" --target {','.join(sorted(runtimes | set(targets)))}"
-    return fix if command == "apm install" else fix.with_command(command)
+    frozen = " --no-frozen" if any(adopted for *_, adopted in findings) else ""
+    selected = (
+        "" if runtimes <= set(targets) else f" --target {','.join(sorted(runtimes | set(targets)))}"
+    )
+    if not frozen and not selected:
+        return fix
+    return fix.with_command(f"apm install{frozen}{selected}")
 
 
 def check_shared_mcp_entries(
