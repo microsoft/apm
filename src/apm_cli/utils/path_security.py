@@ -1265,6 +1265,20 @@ def _strip_extended_prefix(p: Path) -> Path:
     return p
 
 
+def _is_symlink_loop(exc: BaseException) -> bool:
+    """Whether *exc* is a symlink loop: pathlib's RuntimeError before 3.13, ELOOP after."""
+    if isinstance(exc, OSError):
+        return exc.errno == errno.ELOOP
+    return isinstance(exc, RuntimeError) and str(exc).startswith("Symlink loop")
+
+
+def _loop_refusal(path: Path, base: Path) -> PathTraversalError:
+    """A looping path resolves nowhere, so it is outside *base*: the existing refusal (#6472)."""
+    return PathTraversalError(
+        f"Path '{path}' resolves to '{path}' which is outside the allowed base directory '{base}'"
+    )
+
+
 def ensure_path_within(path: Path, base_dir: Path) -> Path:
     """Resolve *path* and assert it lives inside *base_dir*.
 
@@ -1272,12 +1286,16 @@ def ensure_path_within(path: Path, base_dir: Path) -> Path:
     :class:`PathTraversalError` if the resolved path escapes *base_dir*.
 
     This is intentionally strict: symlinks are resolved so that a link
-    pointing outside the base is caught as well.
+    pointing outside the base is caught as well. A base or path whose
+    resolution loops is outside, and refused the same way (fail closed).
     """
-    return ensure_path_within_resolved(
-        path,
-        _strip_extended_prefix(resolve_path(base_dir)),
-    )
+    try:
+        resolved_base = resolve_path(base_dir)
+    except (OSError, RuntimeError) as exc:
+        if not _is_symlink_loop(exc):
+            raise
+        raise _loop_refusal(path, base_dir) from exc
+    return ensure_path_within_resolved(path, _strip_extended_prefix(resolved_base))
 
 
 def resolve_for_containment(path: Path) -> Path:
@@ -1315,8 +1333,13 @@ def resolved_relative_within(resolved: Path, resolved_base: Path) -> str | None:
 
 def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     """Resolve *path* and assert containment against a pre-resolved base."""
-    resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
+    try:
+        resolved = _strip_extended_prefix(resolve_path(path))
+    except (OSError, RuntimeError) as exc:
+        if not _is_symlink_loop(exc):
+            raise
+        raise _loop_refusal(path, resolved_base) from exc
     try:
         outside = not is_within(resolved, resolved_base) and not escapes_through_user_link(
             path, resolved, resolved_base

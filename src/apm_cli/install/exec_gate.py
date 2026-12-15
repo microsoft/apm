@@ -948,6 +948,7 @@ def locked_hook_pin_mismatches(
     from apm_cli.install.drift import _build_package_info
     from apm_cli.security.executables import TRUST_ABSENT, _strip_version
     from apm_cli.security.trust import recorded_hook_pin_mismatches
+    from apm_cli.utils.path_security import PathTraversalError
 
     if trust_ctx is None or lockfile is None:
         return []
@@ -962,7 +963,10 @@ def locked_hook_pin_mismatches(
     for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or dep.exec_status == TRUST_ABSENT:
             continue
-        install_path = dep.to_dependency_ref().get_install_path(modules_dir)
+        try:
+            install_path = dep.to_dependency_ref().get_install_path(modules_dir)
+        except PathTraversalError:
+            continue  # refused (a looping apm_modules): nothing materialized to judge
         if not install_path.is_dir():
             continue
         try:

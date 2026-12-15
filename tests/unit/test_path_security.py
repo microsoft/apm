@@ -16,6 +16,7 @@ from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.path_security import (
     PathTraversalError,
     decode_url_path_segments,
+    ensure_path_within,
     has_all_dot_component,
     parse_url_path_segments,
     validate_path_segments,
@@ -530,3 +531,111 @@ def test_a_name_surrogate_reparse_point_is_a_link(
 
     info = SimpleNamespace(st_mode=0o040755, st_file_attributes=attributes, st_reparse_tag=tag)
     assert is_link_stat(info) is expected
+
+
+# -- Symlink loops at the containment owner (#6472) ---------------------------
+
+_OUTSIDE_REFUSAL = r"^Path '.+' resolves to '.+' which is outside the allowed base directory '.+'$"
+
+
+def _loop(tmp_path, shape: str):
+    """A looping path below ``root`` for *shape*, and the root."""
+    from pathlib import Path
+
+    root = tmp_path / "root"
+    root.mkdir()
+    a = root / "a"
+    try:
+        if shape == "self":
+            a.symlink_to(a)
+        elif shape == "two-cycle":
+            a.symlink_to(root / "b")
+            (root / "b").symlink_to(a)
+        else:
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            a.symlink_to(outside / "x")
+            (outside / "x").symlink_to(a)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    return Path(a) / "f", root
+
+
+@pytest.mark.parametrize("shape", ["self", "two-cycle", "through-outside"])
+def test_a_looping_path_is_refused_as_outside_the_root(tmp_path, shape: str) -> None:
+    """A path whose resolution loops (``Path.resolve`` raises RuntimeError before
+    Python 3.13, OSError ELOOP after) is refused as outside the root, with the
+    existing refusal type and wording; the links are left as they were."""
+    path, root = _loop(tmp_path, shape)
+
+    with pytest.raises(PathTraversalError, match=_OUTSIDE_REFUSAL):
+        ensure_path_within(path, root)
+
+    assert (root / "a").is_symlink()
+
+
+def test_a_looping_base_is_refused_as_outside_itself(tmp_path) -> None:
+    """The base itself loops (``apm_modules`` replaced by a link to itself): every
+    path below it is refused with the existing outside-root refusal."""
+    base = tmp_path / "apm_modules"
+    try:
+        base.symlink_to(base)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    with pytest.raises(PathTraversalError, match=_OUTSIDE_REFUSAL):
+        ensure_path_within(base / "owner" / "repo", base)
+
+    assert base.is_symlink()
+
+
+def test_containment_of_ordinary_paths_keeps_its_result_and_syscall_cost(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control (#6472): an in-root, a missing in-root, an out-of-root path and an
+    in-root link keep their verdict and their os-level stat, lstat, readlink, open
+    and realpath count (the Linux kernel resolve form)."""
+    from apm_cli.utils.realpath import kernel_resolves
+
+    if not kernel_resolves():
+        pytest.skip("syscall counts are pinned for the Linux kernel resolve form")
+    root = tmp_path / "root"
+    (root / "d").mkdir(parents=True)
+    (root / "d" / "f").write_text("x", encoding="utf-8")
+    (root / "link").symlink_to(root / "d")
+    (tmp_path / "out").mkdir()
+    counts: dict[str, int] = {}
+
+    def counted(name, real):
+        def call(*args, **kwargs):
+            counts[name] = counts.get(name, 0) + 1
+            return real(*args, **kwargs)
+
+        return call
+
+    cases = {
+        "in": root / "d" / "f",
+        "missing": root / "d" / "nope",
+        "out": tmp_path / "out",
+        "link": root / "link" / "f",
+    }
+    expected = {case: path.resolve() for case, path in cases.items()}
+    for name in ("stat", "lstat", "readlink", "open"):
+        monkeypatch.setattr(os, name, counted(name, getattr(os, name)))
+    monkeypatch.setattr(os.path, "realpath", counted("realpath", os.path.realpath))
+    observed = {}
+    for case, path in cases.items():
+        counts.clear()
+        try:
+            verdict = ensure_path_within(path, root) == expected[case]
+        except PathTraversalError:
+            verdict = "refused"
+        observed[case] = (verdict, dict(counts))
+
+    assert observed == {
+        "in": (True, {}),
+        "missing": (True, {}),
+        "out": ("refused", {}),
+        "link": (True, {"open": 1, "readlink": 1, "stat": 1}),
+    }
+    assert (root / "link").is_symlink()

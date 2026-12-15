@@ -143,10 +143,11 @@ def locked_withheld_hook_files(
         if key == "." or dep.exec_status == TRUST_ABSENT:
             continue
         dep_ref = dep.to_dependency_ref()
-        install_path = dep_ref.get_install_path(modules_dir)
-        if not install_path.is_dir():
-            continue
         try:
+            # A refused path (a looping apm_modules, #6472) cannot be read either.
+            install_path = dep_ref.get_install_path(modules_dir)
+            if not install_path.is_dir():
+                continue
             _require_readable_hook_dirs(install_path)
             package_info = _build_package_info(dep, install_path)
             status, allowed = current_exec_decision(trust_ctx, package_info, dep.get_unique_key())
