@@ -121,6 +121,24 @@ def test_an_unlisted_schema_fails_and_prints_the_entry_to_add(
     )
 
 
+def test_an_unlisted_plain_json_resource_fails_as_an_unsupported_name(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    schemas = repo / SCHEMA_DIR
+    source = json.loads((schemas / "manifest-v0.1.schema.json").read_text(encoding="utf-8"))
+    source["$id"] = "https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0.json"
+    (schemas / "manifest-1.0.0.json").write_text(json.dumps(source), encoding="utf-8")
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert out.err == (
+        "[x] manifest-1.0.0.json: unsupported resource name; every file under "
+        "docs/public/specs/schemas/ is a published schema named <name>.schema.json "
+        f"and listed in {LEDGER_NAME}.\n"
+    )
+
+
 def test_a_copy_reusing_a_published_id_fails(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
