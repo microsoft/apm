@@ -37,7 +37,7 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-_FORWARD_FAMILIES = ("list.",)
+_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.")
 
 
 def _forward_problems(rows: list[dict]) -> list[str]:
