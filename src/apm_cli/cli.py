@@ -33,6 +33,11 @@ except TLSConfigurationError as exc:
     _TLS_BOOTSTRAP_ERROR = exc
 
 from apm_cli.update_notice import check_and_notify_updates as _check_and_notify_updates
+
+# Commands report through the diagnostics owner (and its remediation texts): it
+# loads with the CLI, so only the no-op replay hit, which never imports the CLI,
+# skips it (apm_cli.utils re-exports it lazily, #6379).
+from apm_cli.utils import diagnostics as _diagnostics  # noqa: F401
 from apm_cli.version_output import print_version
 
 _CLI_EPILOG = (
@@ -553,6 +558,11 @@ def cli(ctx, verbose: bool) -> None:
             "See https://microsoft.github.io/apm/troubleshooting/ssl-issues/"
         )
     ctx.ensure_object(dict)
+    root = ctx.find_root()
+    if not root.meta.get("apm.deferred_sigterm"):
+        # Last to close, inside Click's handler: exits as a delivered SIGTERM does (#6457).
+        root.meta["apm.deferred_sigterm"] = True
+        root.call_on_close(_raise_deferred_termination)
     from apm_cli.core.invocation_memo import invocation_scope
 
     ctx.with_resource(invocation_scope())
@@ -744,10 +754,27 @@ def _configure_encoding() -> None:
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
-    Default handling is restored first, so a second SIGTERM terminates.
+    Default handling is restored first, so a second SIGTERM terminates. The
+    request is recorded, so install raises the interrupt again at its next safe
+    point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise KeyboardInterrupt
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
+        sys.modules["apm_cli"]._sigterm_before_owner = True
+        raise KeyboardInterrupt from None
+    request_termination()
+
+
+def _raise_deferred_termination() -> None:
+    """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
+    termination = sys.modules.get("apm_cli.core.termination")
+    if termination is None and getattr(sys.modules["apm_cli"], "_sigterm_before_owner", False):
+        termination = importlib.import_module("apm_cli.core.termination")  # adopts it
+    if termination is not None:
+        termination.raise_deferred_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:
@@ -844,8 +871,10 @@ def main():
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
         from apm_cli.commands._helpers import ERROR, RESET
+        from apm_cli.utils.credential_rendering import redact_embedded_urls
 
-        click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
+        # Failure path only: the message renders through the shared redactor.
+        click.echo(f"{ERROR}Error: {redact_embedded_urls(str(e))}{RESET}", err=True)
         sys.exit(1)
 
 

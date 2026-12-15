@@ -85,7 +85,13 @@ def _darwin_fs_type(path: str) -> str | None:
 def probe_device(scratch: Path, *, filesystems: frozenset[str] = LISTING_FILESYSTEMS) -> int | None:
     """The st_dev of *scratch* when creating and deleting an entry there moves both
     its mtime and ctime; None otherwise (AUD D3). *scratch* is APM-owned."""
-    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except FileExistsError:
+        # A file or a (dangling) link already at *scratch*: it proves nothing and is
+        # left alone; the record keeps the conservative grain. Any other error is not
+        # recovered here: it reaches the caller, which writes no record.
+        return None
     entry = scratch / f".listing-probe-{os.getpid()}"
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     try:

@@ -777,7 +777,7 @@ class APMDependencyResolver:
         )
 
         try:
-            return self._resolve_marketplace_dep(dep_ref, required_by=required_by)
+            resolved = self._resolve_marketplace_dep(dep_ref, required_by=required_by)
         except (
             DependencyConfusionError,
             MarketplaceNotFoundError,
@@ -801,6 +801,7 @@ class APMDependencyResolver:
                 f"{f' ({context})' if context else ''}: {exc}"
             )
             return None
+        return resolved if required_by else tree.claim_marketplace_source(dep_ref, resolved)
 
     @staticmethod
     def _resolved_no_deeper(tree, dep_ref: DependencyReference, depth: int) -> bool:
@@ -1270,7 +1271,7 @@ class APMDependencyResolver:
         root_refs: list[DependencyReference],
         modules_dir: Path,
     ) -> bool:
-        """Record root declarations whose package directories nest (#3699)."""
+        """Record nesting root declarations (#3699); also stop on a shared source (#6406)."""
         nested = nested_materialization_pairs(root_refs, modules_dir)
         for outer, inner in nested:
             tree.add_declaration_error(
@@ -1278,7 +1279,7 @@ class APMDependencyResolver:
                 "cannot both be declared in apm.yml: the subdirectory package would be "
                 "installed inside the repository package. Keep only one of them."
             )
-        return bool(nested)
+        return bool(nested) or tree.shared_marketplace_source
 
     @staticmethod
     def _reject_shared_slots(

@@ -1,0 +1,210 @@
+"""Owner cells for the shared user-wide MCP audit check (#4864)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.deps.lockfile import LockFile
+from apm_cli.factory import ClientFactory
+from apm_cli.install.mcp.write_receipts import McpWrite, McpWriteReceipts, _ident
+from apm_cli.models.apm_package import APMPackage
+from apm_cli.policy.shared_mcp_audit import CHECK_NAME, check_shared_mcp_entries
+from apm_cli.utils.yaml_io import dump_yaml
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-legacy-mcp-ownership-key-migration"),
+]
+
+_DECLARED = {"name": "notes", "registry": False, "transport": "http", "url": "http://x/y"}
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("APM_HOME", raising=False)
+    return home
+
+
+def _wrote(project: Path, runtime: str) -> Path:
+    """Record on this machine that *project*'s install wrote ``notes`` for *runtime*."""
+    project.mkdir(exist_ok=True)
+    config = Path(ClientFactory.create_client(runtime, project_root=project).get_config_path())
+    store = McpWriteReceipts.open(project, user_scope=False)
+    # Spelled as install records it: the absolute POSIX path (backslash-free on Windows).
+    write = McpWrite(runtime, "notes", config.absolute().as_posix(), "notes", "sha256:" + "0" * 64)
+    store.writes[_ident(write)] = write
+    store._dirty = True
+    store.save()
+    return config
+
+
+def _lock(*, omitted: bool = False) -> LockFile:
+    lock = LockFile()
+    lock.mcp_servers = ["notes"]
+    lock.mcp_configs = {"notes": dict(_DECLARED)}
+    if omitted:
+        lock.mcp_omissions = {"notes": {"reason": "deliberate"}}
+    return lock
+
+
+def _check(project: Path, lock: LockFile, target: str, user_scope: bool = False) -> tuple:
+    """Run the check on a project whose apm.yml declares ``notes`` for *target*."""
+    project.mkdir(exist_ok=True)
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"mcp": [_DECLARED]},
+        },
+        project / "apm.yml",
+    )
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    return check_shared_mcp_entries(manifest, lock, [target], user_scope, True)
+
+
+def test_a_declared_entry_missing_from_the_shared_config_is_reported(
+    home: Path, tmp_path: Path
+) -> None:
+    shared = home / ".codeium" / "windsurf" / "mcp_config.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {"other": {"url": "http://o"}}}))
+    _wrote(tmp_path / "project", "windsurf")
+
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == [
+        f"MCP server 'notes' (windsurf): this project declares it, but it is missing from "
+        f"{shared.as_posix()}"
+    ]
+    assert shared.read_text() == json.dumps({"mcpServers": {"other": {"url": "http://o"}}})
+
+
+def test_an_entry_this_machine_never_wrote_is_never_judged(home: Path, tmp_path: Path) -> None:
+    """A fresh clone or CI runner holds no write record: a missing entry proves nothing."""
+    shared = home / ".codeium" / "windsurf" / "mcp_config.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {}}))
+
+    assert _check(tmp_path / "project", _lock(), "windsurf") == ()
+
+
+def test_an_absent_shared_config_is_never_judged(home: Path, tmp_path: Path) -> None:
+    config = _wrote(tmp_path / "project", "windsurf")
+
+    assert _check(tmp_path / "project", _lock(), "windsurf") == ()
+    assert not config.exists()
+
+
+def test_a_looping_shared_config_link_is_unverifiable_not_an_error(
+    home: Path, tmp_path: Path
+) -> None:
+    """A shared config that is a symlink to itself makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13; the check reports it as unverifiable instead."""
+    config = _wrote(tmp_path / "project", "windsurf")
+    config.parent.mkdir(parents=True)
+    try:
+        config.symlink_to(config)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == [
+        f"windsurf MCP config {config.as_posix()} cannot be read, so the 1 MCP server(s) "
+        "this project declares there cannot be verified"
+    ]
+    assert config.is_symlink()
+
+
+def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
+    _wrote(tmp_path / "project", "windsurf")
+    assert _check(tmp_path / "project", _lock(omitted=True), "windsurf") == ()
+
+
+def test_a_workspace_config_is_never_judged_as_shared(home: Path, tmp_path: Path) -> None:
+    """Claude's project config lives in the project: a missing entry there is not this
+    check's to report, even with the file absent."""
+    project = tmp_path / "project"
+
+    assert _check(project, _lock(), "claude") == ()
+    assert not (project / ".mcp.json").exists()
+
+
+def test_a_user_scope_audit_is_not_judged(home: Path, tmp_path: Path) -> None:
+    assert _check(tmp_path / "project", _lock(), "windsurf", user_scope=True) == ()
+
+
+def test_a_claimed_mcp_only_runtime_is_judged_beyond_the_profiles(
+    home: Path, tmp_path: Path
+) -> None:
+    """IntelliJ resolves to the copilot profile, so only the lock's claim names it."""
+    lock = _lock()
+    lock.mcp_target_servers = {"intellij": ["notes"]}
+    config = _wrote(tmp_path / "project", "intellij")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"servers": {}}))
+
+    results = _check(tmp_path / "project", lock, "copilot")
+
+    details = [detail for result in results for detail in result.details]
+    assert any(
+        detail.startswith(
+            "MCP server 'notes' (intellij): this project declares it, but it is missing from "
+        )
+        for detail in details
+    ), details
+
+
+def test_a_dependency_server_is_read_from_the_prepared_replay_modules(
+    home: Path, tmp_path: Path
+) -> None:
+    """A cold checkout has no apm_modules: a dependency's server comes from the replay."""
+    project = tmp_path / "project"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": ["windsurf"],
+            "dependencies": {"apm": ["owner/repo"]},
+        },
+        project / "apm.yml",
+    )
+    modules = tmp_path / "scratch" / "apm_modules"
+    package = modules / "owner" / "repo"
+    package.mkdir(parents=True)
+    dump_yaml(
+        {"name": "repo", "version": "1.0.0", "dependencies": {"mcp": [_DECLARED]}},
+        package / "apm.yml",
+    )
+    lock = _lock()
+    lock.dependencies = LockFile.from_yaml(
+        "lockfile_version: '1'\ndependencies:\n  - repo_url: owner/repo\n    deployed_files: []\n"
+    ).dependencies
+    shared = _wrote(project, "windsurf")
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {}}))
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+
+    live = check_shared_mcp_entries(manifest, lock, ["windsurf"], False, True)
+    replayed = check_shared_mcp_entries(
+        manifest, lock, ["windsurf"], False, True, SimpleNamespace(modules_root=modules)
+    )
+
+    assert live == ()
+    assert [detail for result in replayed for detail in result.details] == [
+        f"MCP server 'notes' (windsurf): this project declares it, but it is missing from "
+        f"{shared.as_posix()}"
+    ]
+    assert all(result.passed and result.warned for result in replayed)

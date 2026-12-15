@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 import pytest
 
-from apm_cli.utils.git_env import GitUrlRewriteProbeError, git_subprocess_error_text
+from apm_cli.utils.git_env import (
+    GitUrlRewriteProbeError,
+    git_subprocess_error_text,
+    redact_git_diagnostic,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -114,3 +119,110 @@ def test_an_authenticated_failure_never_quotes_the_askpass_line() -> None:
     assert text == (
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        (
+            "fatal: could not read from user:hunter2@example.com:owner/repo.git",
+            "fatal: could not read from ***@example.com:owner/repo.git",
+        ),
+        (
+            "fatal: could not read from user:p@ss@host.example:o/r.git",
+            "fatal: could not read from ***@host.example:o/r.git",
+        ),
+        (
+            "fatal: unable to access 'https://user:s3cr3t w0rd@example.com/owner/repo.git/': 401",
+            "fatal: unable to access 'https://***@example.com/owner/repo.git/': 401",
+        ),
+        (
+            "fatal: https://user:s3cr3t@more w0rd@example.com/o/r failed",
+            "fatal: https://***@example.com/o/r failed",
+        ),
+        (
+            "fatal: user:abc!def:ghi@host.example:o/r.git",
+            "fatal: ***@host.example:o/r.git",
+        ),
+        (
+            "fatal: remote.url=user:hunter2!@h.example:o/r",
+            "fatal: remote.url=***@h.example:o/r",
+        ),
+    ),
+    ids=(
+        "scp-like-user-password",
+        "scp-like-password-with-at",
+        "https-userinfo-with-space",
+        "https-password-with-at-and-space",
+        "scp-password-with-punctuation",
+        "keyed-scp",
+    ),
+)
+def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) -> None:
+    assert redact_git_diagnostic(text) == expected
+
+
+def test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password() -> None:
+    """A password with '@' and a space looks like a trailing email; redaction wins."""
+    message = redact_git_diagnostic(
+        "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com"
+    )
+
+    assert "pw" not in message
+    assert message.startswith("fatal: https://***@")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        ("fatal: git@github.com:owner/repo.git not found", None),
+        ("contact alice@example.com:8080 or bob@example.com", None),
+        (
+            "fatal: https://user:pw@example.com:8443/owner/repo.git denied",
+            "fatal: https://***@example.com:8443/owner/repo.git denied",
+        ),
+    ),
+    ids=("scp-like-without-password", "plain-emails", "https-with-port"),
+)
+def test_diagnostic_keeps_remotes_without_secrets_readable(text: str, expected: str | None) -> None:
+    assert redact_git_diagnostic(text) == (expected or text)
+
+
+_LONG_TOKEN_UNITS = {
+    "dots": ".a:",
+    "commas": "a:,",
+    "assignments": "a:=",
+    "single-quotes": "'a:",
+    "double-quotes": '"a:',
+    "open-angles": "<a:",
+    "close-angles": ">a:",
+    "backticks": "`a:",
+    "braces": "{a:",
+    "pipes": "|a:",
+    "stars": "*a:",
+    "no-at": "u:p!",
+    "keyed-punctuation": "k=u:a!b:",
+}
+
+
+@pytest.mark.parametrize("unit", tuple(_LONG_TOKEN_UNITS.values()), ids=tuple(_LONG_TOKEN_UNITS))
+def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
+    text = "fatal: " + unit * 70000
+
+    started = time.monotonic()
+    message = redact_git_diagnostic(text)
+
+    assert time.monotonic() - started < 0.5
+    assert message == text
+
+
+@pytest.mark.parametrize(
+    "wrapped", ("`{}`", "{{{}}}", "|{}|", "*{}*"), ids=("backticks", "braces", "pipes", "stars")
+)
+def test_diagnostic_redacts_wrapped_scp_userinfo(wrapped: str) -> None:
+    message = redact_git_diagnostic(
+        "remote " + wrapped.format("user:hunter2@h.example:o/r") + " failed"
+    )
+
+    assert "hunter2" not in message
+    assert "***@h.example:o/r" in message

@@ -57,6 +57,11 @@ DEPLOYED_PROMPT_AUDIT = (
     "guarantee that prompt text is safe. App SQLite state and unrelated transcripts are "
     "excluded. Detection does not grant execution, ownership or remediation authority."
 )
+ADDITIVE_AUDIT_POLICY = (
+    "APM implements the proposed audit extension to req-pl-022. Each --policy-add "
+    "tightens the discovered or explicitly selected base in order. A named source "
+    "that cannot load fails the audit. This extension is not adopted."
+)
 STAGED_REPLACEMENT_RECOVERY = (
     "APM implements the proposed staged-replacement recovery capability (req-lk-023). "
     "Section 9.3 review and public comment remain pending; this source statement "
@@ -209,6 +214,7 @@ def build_json() -> dict:
         "summary_by_class": summary,
         "consumer_user_scope": USER_SCOPE_DISCLOSURE,
         "optional_features": {
+            "additive-audit-policy": ADDITIVE_AUDIT_POLICY,
             "deployed-prompt-audit": DEPLOYED_PROMPT_AUDIT,
             "staged-replacement-recovery": STAGED_REPLACEMENT_RECOVERY,
         },
@@ -296,6 +302,8 @@ def build_md(doc: dict) -> str:
         "without inherited GitHub token variables (req-sc-005, req-sc-013).\n\n"
         "## Optional deployed-prompt audit\n\n"
         f"{doc['optional_features']['deployed-prompt-audit']}\n\n"
+        "## Proposed additive audit policy\n\n"
+        f"{doc['optional_features']['additive-audit-policy']}\n\n"
         "## Proposed staged-replacement recovery\n\n"
         f"{doc['optional_features']['staged-replacement-recovery']}\n\n"
     )

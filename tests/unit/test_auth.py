@@ -1432,13 +1432,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": "test-token"}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         debug_msgs = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
         assert debug_msgs, (
@@ -1451,13 +1453,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": sentinel}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         full_log = " ".join(r.message for r in caplog.records)
         assert sentinel not in full_log, "Credential values must not appear in debug log output"

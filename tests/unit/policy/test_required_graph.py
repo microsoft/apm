@@ -8,8 +8,9 @@ owner: policy/required_graph.py required_presence_graph
 from __future__ import annotations
 
 import shutil
-import time
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -75,15 +76,75 @@ def test_a_repo_path_parent_on_two_hosts_attaches_no_child() -> None:
     assert "acme/base" in _names(required_presence_graph([ghes], lock=only))
 
 
-def test_a_thousand_row_chain_is_walked_once() -> None:
-    rows = [_row("acme/n0")]
-    rows += [_row(f"acme/n{i}", parent=f"acme/n{i - 1}", depth=i + 1) for i in range(1, 1000)]
+class _CountedRow(LockedDependency):
+    """A lock row that counts the walk's work on it: emitted into the graph, and keyed
+    or linked (its unique key computed, or its ``resolved_by`` parent link read)."""
+
+    emitted: Counter[str]
+    touched: Counter[str]
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "resolved_by":
+            state = object.__getattribute__(self, "__dict__")
+            if "touched" in state:
+                state["touched"][state["repo_url"]] += 1
+        return object.__getattribute__(self, name)
+
+    def to_dependency_ref(self, *, effective: bool = True) -> DependencyReference:
+        self.emitted[self.repo_url] += 1
+        return super().to_dependency_ref(effective=effective)
+
+    def get_unique_key(self) -> str:
+        self.touched[self.repo_url] += 1
+        return super().get_unique_key()
+
+
+def _counted_chain() -> tuple[LockFile, Counter[str], Counter[str]]:
+    """A 1000-row parent chain of counted rows, with its emitted and touched counters."""
+    emitted: Counter[str] = Counter()
+    touched: Counter[str] = Counter()
+
+    def counted(repo: str, **fields: Any) -> _CountedRow:
+        row = _CountedRow(**vars(_row(repo, **fields)))
+        row.emitted, row.touched = emitted, touched
+        return row
+
+    rows = [counted("acme/n0")]
+    rows += [counted(f"acme/n{i}", parent=f"acme/n{i - 1}", depth=i + 1) for i in range(1, 1000)]
     lock = _lock(*reversed(rows))
-    start = time.perf_counter()
+    touched.clear()
+    return lock, emitted, touched
+
+
+_CHAIN = [f"acme/n{i}" for i in range(1000)]
+# Per-row work of one walk, measured and deterministic: every row is keyed or linked
+# four times, the root twice (it is matched by its reference, not reached as a child).
+_TOUCHES = Counter({**dict.fromkeys(_CHAIN, 4), "acme/n0": 2})
+
+
+def test_a_thousand_row_chain_is_walked_once() -> None:
+    """Each of the 1000 rows is visited exactly once, with a fixed amount of work per
+    row (#6432; counted at the rows, not wall-clock time)."""
+    lock, emitted, touched = _counted_chain()
+
     graph = required_presence_graph([DependencyReference.parse("acme/n0")], lock=lock)
-    elapsed = time.perf_counter() - start
-    assert len(graph) == 1000
-    assert elapsed < 1.0, elapsed
+
+    assert _names(graph) == _CHAIN
+    assert emitted == Counter(dict.fromkeys(_CHAIN, 1))
+    assert sum(emitted.values()) == 1000
+    assert touched == _TOUCHES, touched.most_common(3)
+
+
+def test_the_visit_oracle_sees_a_row_visited_twice() -> None:
+    """Seeded control: the same walk, then row n500 visited again, fails the oracle."""
+    lock, emitted, _touched = _counted_chain()
+
+    graph = required_presence_graph([DependencyReference.parse("acme/n0")], lock=lock)
+    graph.append(lock.get_dependency("acme/n500").to_dependency_ref())
+
+    assert emitted["acme/n500"] == 2
+    assert sum(emitted.values()) == 1001
+    assert emitted != Counter(dict.fromkeys(_CHAIN, 1))
 
 
 def test_a_bare_default_host_parent_key_is_ambiguous_on_a_legacy_lock() -> None:

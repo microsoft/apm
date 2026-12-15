@@ -184,6 +184,7 @@ def _ps_state(pid: int) -> subprocess.CompletedProcess:
 
 
 @posix_only
+@pytest.mark.lifecycle_smoke  # the #5474 seed of the oracle adequacy gate (#5511)
 def test_guard_fails_the_session_that_leaves_a_credential_helper(tmp_path: Path) -> None:
     """A helper this pytest run started that outlives it fails the session and is stopped."""
     result, pid = _run_leaking_session(tmp_path, detach=False)

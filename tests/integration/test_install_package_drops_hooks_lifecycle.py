@@ -1155,6 +1155,43 @@ def test_an_install_that_only_retires_a_stale_entry_never_says_no_changes(
     assert "Retired 1 stale hook entry" in result.stdout, result.stdout
 
 
+def test_a_sidecar_only_record_of_a_pulled_drop_still_declines_the_fast_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-6263-HOOKFREE-FLOOR: with no settings.json, the sidecar alone still holds the
+    record of a package the pulled lock no longer names (#6260). The fast path must
+    probe the sidecar and decline; skipping the probe whenever the native config is
+    absent would serve a no-op and leave the record."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    hooked = world.publish("p", lambda root, name: _hook_package(root, name))
+
+    kept = world.publish("k", lambda root, name: _hook_package(root, name))
+    _manifest(world, [hooked, kept], [hooked, kept])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    assert "test/p" in sidecar.read_text(encoding="utf-8")
+
+    def decide() -> str:
+        with expect_output_violation("I8", reason="the decide seam exits DECIDE_EXIT by design"):
+            result = world.runner.run(
+                ("install",), cwd=world.project, env=dict(world.env, APM_INSTALL_FAST_PATH="decide")
+            )
+        assert result.returncode == DECIDE_EXIT, result.stdout + result.stderr
+        return result.stderr
+
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [kept]
+    manifest["executables"]["allow"] = {kept: {"hooks": True}}
+    _pull_without(world.project, manifest, "test/p")
+    settings.unlink()  # the sidecar-only state: no native config at all (k is re-merged)
+
+    assert "full run (unaccounted hook entry)" in decide()
+    world.apm("install")
+    assert not sidecar.exists() or "test/p" not in sidecar.read_text(encoding="utf-8")
+    assert "install fast path: no-op" in decide()  # converged: the next run hits again
+
+
 def test_install_g_names_the_user_scope_hook_entry_it_retires(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -9,21 +9,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from ..bootstrap_mirror import (
-    get_release_metadata_url,
-    no_direct_fallback_enabled,
-    release_metadata_public_lookup_blocked,
-)
-from ..core.auth import AuthResolver
-from ..deps.github_rate_limit import classify_github_throttle
-
+# The auth, mirror and throttle owners load inside the fetch: the daily-check gate
+# (should_check_for_updates) runs after every command, the no-op install included.
 if TYPE_CHECKING:
     import requests
+
+    from ..core.auth import AuthResolver
 
 _DEFAULT_REPO = "microsoft/apm"
 _PUBLIC_GITHUB_URL = "https://github.com"
 _PUBLIC_API_BASE = "https://api.github.com"
-_VERSION_CHECK_AUTH_RESOLVER: AuthResolver | None = None
+_VERSION_CHECK_AUTH_RESOLVER: "AuthResolver | None" = None
 _VERSION_CHECK_AUTH_RESOLVER_LOCK = threading.RLock()
 
 
@@ -114,9 +110,11 @@ def _releases_api_root(github_url: str) -> str:
     return f"{parsed.scheme.lower() or 'https'}://{url_authority(host, port)}{path}/api/v3"
 
 
-def _get_version_check_auth_resolver() -> AuthResolver:
+def _get_version_check_auth_resolver() -> "AuthResolver":
     """Return the reusable resolver for non-blocking version checks."""
     global _VERSION_CHECK_AUTH_RESOLVER
+    from ..core.auth import AuthResolver
+
     with _VERSION_CHECK_AUTH_RESOLVER_LOCK:
         if _VERSION_CHECK_AUTH_RESOLVER is None:
             _VERSION_CHECK_AUTH_RESOLVER = AuthResolver(allow_external_fallback=False)
@@ -177,6 +175,8 @@ class ReleaseMetadataError(RuntimeError):
 
 def _release_http_error(response: "requests.Response") -> ReleaseMetadataError | None:
     """Classify HTTP failures without exposing server bodies or credentials."""
+    from ..deps.github_rate_limit import classify_github_throttle
+
     status = response.status_code
     if status == 200:
         return None
@@ -256,6 +256,12 @@ def get_latest_version_from_github(
     Returns:
         Version string (e.g., ``"0.6.3"``) or ``None`` if unable to fetch.
     """
+    from ..bootstrap_mirror import (
+        get_release_metadata_url,
+        no_direct_fallback_enabled,
+        release_metadata_public_lookup_blocked,
+    )
+
     # When VERSION is pinned, skip the network call entirely.
     pinned = _get_air_gap_version()
     if pinned is not None:

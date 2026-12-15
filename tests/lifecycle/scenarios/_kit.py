@@ -321,6 +321,9 @@ _BOOKKEEPING = (
     "device-id",
 )
 _BOOKKEEPING_TREES = (
+    # The generated-marking block derived from the lock (#3207); its own
+    # lifecycle cells pin its bytes (test_gitattributes_generated_marking_lifecycle).
+    "project:.gitattributes",
     "home:.apm/deployment-receipts",
     "home:.cache",
     "home:.local",

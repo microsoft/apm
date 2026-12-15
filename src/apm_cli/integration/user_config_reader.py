@@ -425,9 +425,13 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
         stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])
 
 
-def config_parses_as_object(config: str | None, *, jsonc: bool = False) -> bool:
+def config_parses_as_object(
+    config: str | None, *, jsonc: bool = False, servers_key: str | None = None
+) -> bool:
     """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
-    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864)."""
+    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864).
+    A TOML config also needs its *servers_key* table, when present, to be a table under
+    the one object-server-table rule: Codex ``mcp_servers = 3`` is unusable (#6393)."""
     if config is None:
         return True
     path = Path(config)
@@ -441,7 +445,10 @@ def config_parses_as_object(config: str | None, *, jsonc: bool = False) -> bool:
         if path.suffix == ".toml":
             import tomllib
 
-            tomllib.loads(text)
+            from apm_cli.core.conflict_detector import object_server_table
+
+            document = tomllib.loads(text)
+            return not servers_key or object_server_table(document, servers_key) is not None
         elif path.suffix in {".yaml", ".yml"}:
             from apm_cli.utils.yaml_io import load_yaml_str
 
