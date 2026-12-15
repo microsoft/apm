@@ -175,6 +175,8 @@ _GUARD = {"type": "command", "command": "guard", "matcher": "bash|powershell"}
         ({"sessionStart": [_START], "preToolUse": [{**_GUARD, "matcher": "bash"}]}, False),
         ({"sessionStart": [_START], "preToolUse": [{"matcher": "Bash", "hooks": [_GUARD]}]}, False),
     ],
+    # Negative controls for hooks.translatable_guard_kept: dropped, narrowed, nested.
+    ids=["kept", "dropped-guard", "narrowed-guard", "nested-group"],
 )
 def test_the_hooks_cell_checks_the_rendered_file_without_a_model(
     tmp_path: Path, hooks: dict, ok: bool

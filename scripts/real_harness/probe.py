@@ -99,9 +99,11 @@ SESSION_SECONDS = 45
 HOOK_ENVS = ("hooks",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
-# Appends "<who> <event> <toolName>" to the marker; a preToolUse call is denied.
-_HOOK_SCRIPT = """import json, sys
-marker, who, event = sys.argv[1:4]
+# Appends "<who> <event> <toolName>" to $RH_HOOK_MARKER; a preToolUse call is denied.
+# The package ships it next to its hook file: APM refuses a hook path outside it.
+_HOOK_SCRIPT = """import json, os, sys
+who, event = sys.argv[1:3]
+marker = os.environ["RH_HOOK_MARKER"]
 try:
     payload = json.load(sys.stdin)
 except ValueError:
@@ -1247,15 +1249,17 @@ class HooksCell(Cell):
         self.script = self.root / "bin" / "rh_hook.py"
         self.user_hook = self.project / ".github" / "hooks" / "user.json"
 
-    def command(self, who: str, event: str) -> str:
-        return f"python3 '{self.script}' '{self.hook_marker}' {who} {event}"
+    def session_env(self) -> dict[str, str]:
+        return {**super().session_env(), "RH_HOOK_MARKER": str(self.hook_marker)}
 
     def write_fixture(self) -> Path:
         _write(self.script, _HOOK_SCRIPT)
         source = self.root / "src" / HOOK_PACKAGE
         _write(source / "apm.yml", f"name: {HOOK_PACKAGE}\nversion: 1.0.0\n")
-        guard = {"type": "command", "command": self.command("apm", "preToolUse")}
-        start = {"type": "command", "command": self.command("apm", "sessionStart")}
+        _write(source / ".apm" / "hooks" / "guard" / "rh_hook.py", _HOOK_SCRIPT)
+        packaged = "python3 ./guard/rh_hook.py apm"
+        guard = {"type": "command", "command": f"{packaged} preToolUse"}
+        start = {"type": "command", "command": f"{packaged} sessionStart"}
         _json(
             source / ".apm" / "hooks" / "guard.json",
             {
@@ -1303,7 +1307,7 @@ class HooksCell(Cell):
         self.git("remote", "add", "origin", ORIGIN)
         _write(self.project / "README.md", "consumer\n")
         user = {"version": 1, "hooks": {"sessionStart": [{"type": "command"}]}}
-        user["hooks"]["sessionStart"][0]["command"] = self.command("user", "sessionStart")
+        user["hooks"]["sessionStart"][0]["command"] = f"python3 '{self.script}' user sessionStart"
         _json(self.user_hook, user)
         user_bytes = self.user_hook.read_bytes()
         self.git("add", "-A")
