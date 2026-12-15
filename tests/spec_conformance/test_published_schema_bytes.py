@@ -1,4 +1,10 @@
-"""Guards for published OpenAPM schema bytes (#6299); see ``published_schemas``."""
+"""The published-schema byte guard, driven through its entry point (#6299).
+
+Each case runs ``python -m tests.spec_conformance.published_schemas`` (its
+``main``) against a git repository holding the published schemas and ledger,
+and asserts the exit code and the printed diagnostics. Pure ledger rules are
+in ``test_published_schema_ledger.py``.
+"""
 
 from __future__ import annotations
 
@@ -16,102 +22,11 @@ from tests.spec_conformance.published_schemas import (
     REMEDY,
     REPO_ROOT,
     SCHEMA_DIR,
-    check,
     ledger_entry,
-    ledger_regressions,
-    load_ledger,
-    schema_violations,
+    main,
 )
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-SPEC-schema-bytes-immortal")]
-
-
-def _copy_schemas(tmp_path: Path) -> Path:
-    copy = tmp_path / "schemas"
-    shutil.copytree(REPO_ROOT / SCHEMA_DIR, copy)
-    return copy
-
-
-def test_published_schemas_keep_their_bytes() -> None:
-    violations = schema_violations(REPO_ROOT / SCHEMA_DIR, load_ledger())
-    assert not violations, "\n".join(f"[x] {violation}" for violation in violations)
-
-
-def test_every_ledger_entry_names_its_file_by_its_id() -> None:
-    published = load_ledger()
-    assert published, f"{LEDGER_NAME} lists no schema"
-    for name, entry in published.items():
-        assert entry["$id"] == f"https://microsoft.github.io/apm/specs/schemas/{name}"
-
-
-def test_one_changed_byte_in_a_published_schema_fails_with_the_remedy(tmp_path: Path) -> None:
-    schemas = _copy_schemas(tmp_path)
-    target = schemas / "manifest-v0.1.schema.json"
-    data = bytearray(target.read_bytes())
-    data[data.index(b" ")] = ord("\t")
-    target.write_bytes(bytes(data))
-
-    violations = schema_violations(schemas, load_ledger())
-
-    assert violations == [f"manifest-v0.1.schema.json: published schema bytes changed. {REMEDY}"]
-
-
-def test_a_deleted_published_schema_fails(tmp_path: Path) -> None:
-    schemas = _copy_schemas(tmp_path)
-    (schemas / "policy-v0.1.schema.json").unlink()
-
-    violations = schema_violations(schemas, load_ledger())
-
-    assert violations == [f"policy-v0.1.schema.json: published schema is missing. {REMEDY}"]
-
-
-def test_an_unlisted_schema_fails_and_names_the_entry_to_add(tmp_path: Path) -> None:
-    schemas = _copy_schemas(tmp_path)
-    source = json.loads((schemas / "manifest-v0.1.schema.json").read_text(encoding="utf-8"))
-    source["$id"] = "https://microsoft.github.io/apm/specs/schemas/manifest-v9.9.schema.json"
-    added = schemas / "manifest-v9.9.schema.json"
-    added.write_text(json.dumps(source), encoding="utf-8")
-
-    violations = schema_violations(schemas, load_ledger())
-
-    assert violations == [
-        f"manifest-v9.9.schema.json: schema is not listed in {LEDGER_NAME}. A new resource "
-        f"is published when it merges; add this entry: {ledger_entry(added)}"
-    ]
-
-
-def test_a_new_file_reusing_a_published_id_fails(tmp_path: Path) -> None:
-    schemas = _copy_schemas(tmp_path)
-    shutil.copy(schemas / "lockfile-v0.1.schema.json", schemas / "lockfile-copy.schema.json")
-    published = load_ledger()
-    published["lockfile-copy.schema.json"] = published["lockfile-v0.1.schema.json"]
-
-    violations = schema_violations(schemas, published)
-
-    assert len(violations) == 1
-    assert "is shared by lockfile-copy.schema.json, lockfile-v0.1.schema.json" in violations[0]
-
-
-def test_a_windows_checkout_reads_the_published_bytes(tmp_path: Path) -> None:
-    schemas = _copy_schemas(tmp_path)
-    target = schemas / "lockfile-v0.1.schema.json"
-    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
-
-    assert schema_violations(schemas, load_ledger()) == []
-
-
-def test_the_ledger_only_grows() -> None:
-    base = load_ledger()
-    head = {**base, "manifest-v9.9.schema.json": {"$id": "x", "sha256": "y"}}
-    edited = {**base, "policy-v0.1.schema.json": {**base["policy-v0.1.schema.json"], "sha256": "0"}}
-    removed = {name: entry for name, entry in base.items() if name != "policy-v0.1.schema.json"}
-
-    assert ledger_regressions(base, head) == []
-    assert [v.split(":")[0] for v in ledger_regressions(base, edited)] == [
-        "policy-v0.1.schema.json"
-    ]
-    assert "entry edited" in ledger_regressions(base, edited)[0]
-    assert "entry removed" in ledger_regressions(base, removed)[0]
 
 
 def _git(root: Path, *args: str) -> None:
@@ -124,7 +39,7 @@ def _git(root: Path, *args: str) -> None:
 
 
 @pytest.fixture
-def published_repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path) -> Path:
     """A git repository whose ``main`` holds the current schemas and ledger."""
     root = tmp_path / "repo"
     shutil.copytree(REPO_ROOT / SCHEMA_DIR, root / SCHEMA_DIR)
@@ -137,40 +52,132 @@ def published_repo(tmp_path: Path) -> Path:
     return root
 
 
+def _run(root: Path, capsys: pytest.CaptureFixture[str], base_ref: str = "main"):
+    code = main(["--root", str(root), "--base-ref", base_ref])
+    return code, capsys.readouterr()
+
+
+def _append_to_ledger(root: Path, schema: Path) -> None:
+    ledger = json.loads((root / LEDGER).read_text(encoding="utf-8"))
+    ledger["schemas"].update(json.loads(ledger_entry(schema)))
+    (root / LEDGER).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+
+
+def test_the_repository_schemas_match_the_ledger(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out = _run(REPO_ROOT, capsys, base_ref="HEAD")
+
+    assert (code, out.err) == (0, "")
+    assert (
+        out.out == f"[+] published schemas match {LEDGER_NAME}, and no entry changed since HEAD\n"
+    )
+
+
+def test_one_changed_byte_fails_with_the_remedy(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = repo / SCHEMA_DIR / "manifest-v0.1.schema.json"
+    data = bytearray(target.read_bytes())
+    data[data.index(b" ")] = ord("\t")
+    target.write_bytes(bytes(data))
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert out.err == f"[x] manifest-v0.1.schema.json: published schema bytes changed. {REMEDY}\n"
+
+
+def test_a_deleted_schema_fails(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / SCHEMA_DIR / "policy-v0.1.schema.json").unlink()
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert out.err == f"[x] policy-v0.1.schema.json: published schema is missing. {REMEDY}\n"
+
+
+def test_an_unlisted_schema_fails_and_prints_the_entry_to_add(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    schemas = repo / SCHEMA_DIR
+    source = json.loads((schemas / "manifest-v0.1.schema.json").read_text(encoding="utf-8"))
+    source["$id"] = "https://microsoft.github.io/apm/specs/schemas/manifest-v9.9.schema.json"
+    added = schemas / "manifest-v9.9.schema.json"
+    added.write_text(json.dumps(source), encoding="utf-8")
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert out.err == (
+        f"[x] manifest-v9.9.schema.json: schema is not listed in {LEDGER_NAME}. A new resource "
+        f"is published when it merges; add this entry: {ledger_entry(added)}\n"
+    )
+
+
+def test_a_copy_reusing_a_published_id_fails(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    schemas = repo / SCHEMA_DIR
+    shutil.copy(schemas / "lockfile-v0.1.schema.json", schemas / "lockfile-copy.schema.json")
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert "[x] $id 'https://microsoft.github.io/apm/specs/schemas/lockfile-v0.1.schema.json' " in (
+        out.err
+    )
+    assert "is shared by lockfile-copy.schema.json, lockfile-v0.1.schema.json" in out.err
+
+
+def test_a_windows_checkout_reads_the_published_bytes(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = repo / SCHEMA_DIR / "lockfile-v0.1.schema.json"
+    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+
+    code, out = _run(repo, capsys)
+
+    assert (code, out.err) == (0, "")
+
+
 def test_editing_a_schema_and_its_digest_together_fails_against_the_merge_base(
-    published_repo: Path,
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    target = published_repo / SCHEMA_DIR / "manifest-v0.1.schema.json"
+    target = repo / SCHEMA_DIR / "manifest-v0.1.schema.json"
     target.write_text(target.read_text(encoding="utf-8").replace("minItems", "minimum"), "utf-8")
-    ledger = json.loads((published_repo / LEDGER).read_text(encoding="utf-8"))
-    ledger["schemas"].update(json.loads(ledger_entry(target)))
-    (published_repo / LEDGER).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
-    _git(published_repo, "commit", "-q", "-am", "edit in place")
+    _append_to_ledger(repo, target)
+    _git(repo, "commit", "-q", "-am", "edit in place")
 
-    violations = check(published_repo, "main")
+    code, out = _run(repo, capsys)
 
-    assert len(violations) == 1
-    assert violations[0].startswith("manifest-v0.1.schema.json: ledger entry edited in ")
-    assert violations[0].endswith(REMEDY)
+    assert code == 1
+    assert out.err.startswith("[x] manifest-v0.1.schema.json: ledger entry edited in ")
+    assert out.err.endswith(f"{REMEDY}\n")
+    assert out.err.count("[x]") == 1
 
 
-def test_adding_a_new_versioned_resource_passes_against_the_merge_base(
-    published_repo: Path,
+def test_a_new_versioned_resource_passes_against_the_merge_base(
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schemas = published_repo / SCHEMA_DIR
+    schemas = repo / SCHEMA_DIR
     source = json.loads((schemas / "manifest-v0.1.48.schema.json").read_text(encoding="utf-8"))
     source["$id"] = "https://microsoft.github.io/apm/specs/schemas/manifest-v9.9.schema.json"
     added = schemas / "manifest-v9.9.schema.json"
     added.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
-    ledger = json.loads((published_repo / LEDGER).read_text(encoding="utf-8"))
-    ledger["schemas"].update(json.loads(ledger_entry(added)))
-    (published_repo / LEDGER).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
-    _git(published_repo, "add", "-A")
-    _git(published_repo, "commit", "-q", "-m", "publish v9.9")
+    _append_to_ledger(repo, added)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "publish v9.9")
 
-    assert check(published_repo, "main") == []
+    code, out = _run(repo, capsys)
+
+    assert (code, out.err) == (0, "")
+    assert out.out.startswith("[+] published schemas match ")
 
 
-def test_an_unresolvable_merge_base_fails_closed(published_repo: Path) -> None:
-    with pytest.raises(LookupError, match="cannot resolve the merge base"):
-        check(published_repo, "no-such-ref")
+def test_an_unresolvable_merge_base_fails_closed(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _run(repo, capsys, base_ref="no-such-ref")
+
+    assert code == 2
+    assert out.err.startswith("[x] cannot resolve the merge base of HEAD and 'no-such-ref'")
+    assert out.out == ""

@@ -43,6 +43,7 @@ REMEDY = (
 )
 
 Ledger = dict[str, dict[str, str]]
+ID_PREFIX = "https://microsoft.github.io/apm/specs/schemas/"
 
 
 def digest(path: Path) -> str:
@@ -66,9 +67,18 @@ def load_ledger(root: Path = REPO_ROOT) -> Ledger:
     return parse_ledger((root / LEDGER).read_text(encoding="utf-8"))
 
 
+def ledger_identity_violations(published: Ledger) -> list[str]:
+    """Ledger entries whose ``$id`` does not name their own file."""
+    return [
+        f"{name}: ledger $id {entry['$id']!r} must be {ID_PREFIX + name!r}."
+        for name, entry in sorted(published.items())
+        if entry["$id"] != ID_PREFIX + name
+    ]
+
+
 def schema_violations(schema_dir: Path, published: Ledger) -> list[str]:
     """Every way the resources in *schema_dir* depart from *published*."""
-    violations: list[str] = []
+    violations = ledger_identity_violations(published)
     for name, expected in sorted(published.items()):
         path = schema_dir / name
         if not path.is_file():
@@ -142,9 +152,10 @@ def check(root: Path, base_ref: str) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-ref", required=True, help="ref to diff the ledger against")
+    parser.add_argument("--root", type=Path, default=REPO_ROOT, help="repository root to check")
     args = parser.parse_args(argv)
     try:
-        violations = check(REPO_ROOT, args.base_ref)
+        violations = check(args.root, args.base_ref)
     except LookupError as error:
         print(f"[x] {error}", file=sys.stderr)
         return 2
