@@ -581,6 +581,7 @@ def _ci_report_format(cfg: _AuditConfig) -> str:
 
 
 def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    _REPORTED.append(True)
     if cfg.output_path:
         Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(cfg.output_path).write_text(output, encoding="utf-8")
@@ -905,27 +906,62 @@ def _echo_replay_summary(verbose: bool) -> None:
         )
 
 
+# Set once a report (JSON, SARIF or markdown) is written, so a later non-zero
+# exit is the report's verdict, not an error the JSON envelope must describe.
+_REPORTED: list[bool] = []
+
+
+# One prefix for every JSON error message; the detail goes to stderr only (#6318).
+_JSON_ERROR_PREFIX = "apm audit failed; diagnostics were written to stderr"
+
+
+def _json_error(code: str, exc: BaseException, exit_code: int = 1) -> None:
+    """Print the JSON error document on stdout and exit with the error's own code (#6318).
+
+    The message names only the exception class: its text (a path, a policy
+    source, a URL) stays on stderr, as ``source_free_message`` rules.
+    """
+    import json
+
+    from ..core.json_envelope import source_free_message
+    from ..utils.json_output import with_schema_version
+
+    error = {"code": code, "message": source_free_message(_JSON_ERROR_PREFIX, exc)}
+    click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
+    sys.exit(exit_code)
+
+
 @contextlib.contextmanager
 def _json_error_envelope(output_format: str):
-    """In ``--format json`` an unexpected error is a JSON document on stdout, exit 1 (I6).
+    """In ``--format json`` every error that ends the audit is one JSON document on stdout.
 
     The top-level handler would print plain text with an empty stdout, which no
-    JSON consumer can parse. Click's own exits and usage errors pass through.
+    JSON consumer can parse (I6, #6318): an unexpected exception, an APM
+    ``ClickException`` (a lockfile that is a directory) and an error exit that
+    wrote no report (an explicit ``--policy`` that cannot load) all print
+    ``{"ok": false, "errors": [...]}`` and keep their exit code (1, or 3 for an
+    external-scanner error); their detail stays on stderr. Click's usage
+    errors, its own exits and a report's own verdict exit pass through.
     """
+    if output_format != "json":
+        yield
+        return
+    _REPORTED.clear()
     try:
         yield
-    except (click.exceptions.Exit, click.ClickException, KeyboardInterrupt):
+    except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
         raise
-    except Exception as exc:
-        if output_format != "json":
+    except click.ClickException as exc:
+        exc.show()  # the detail, on stderr as in text mode
+        _json_error(type(exc).__name__.lstrip("_"), exc, exc.exit_code or 1)
+    except SystemExit as exc:
+        if exc.code in (0, None) or _REPORTED:
             raise
-        import json
-
-        from ..utils.json_output import with_schema_version
-
-        error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
-        click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
-        sys.exit(1)
+        # The exit's own [x] lines are already on stderr.
+        _json_error("AuditError", exc, exc.code if isinstance(exc.code, int) else 1)
+    except Exception as exc:
+        click.echo(f"{STATUS_SYMBOLS['error']} {printable_ascii_text(str(exc))}", err=True)
+        _json_error(type(exc).__name__, exc)
 
 
 def _announce_replaced_selection(policy_source: str) -> None:
@@ -1646,6 +1682,7 @@ def _audit_content_scan(
                 )
             )
     elif effective_format == "markdown":
+        _REPORTED.append(True)
         from ..security.audit_report import findings_to_markdown
 
         md_report = findings_to_markdown(
@@ -1661,6 +1698,7 @@ def _audit_content_scan(
         else:
             click.echo(md_report)
     else:
+        _REPORTED.append(True)
         from ..security.audit_report import (
             findings_to_json,
             findings_to_sarif,
@@ -1937,7 +1975,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit", readable=False)
+        with _json_error_envelope(output_format):
+            require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
     additions = _audit_additions(policy_add, ci=ci, no_policy=no_policy)
 
@@ -2006,15 +2045,13 @@ def audit(  # noqa: PLR0913 -- Click handler
             "Use 'apm audit --ci --policy <source>' to run policy checks."
         )
 
-    if not file_path:
-        _reject_invalid_manifest(project_root, logger)
-        if not strip and not is_user_workspace(project_root):
-            _warn_generated_marking_drift(project_root)
-
-    if not file_path:
-        _warn_claude_marketplace_policy(project_root)
-        _report_shared_marketplace(project_root)
     with _json_error_envelope(output_format):
+        if not file_path:
+            _reject_invalid_manifest(project_root, logger)
+            if not strip and not is_user_workspace(project_root):
+                _warn_generated_marking_drift(project_root)
+            _warn_claude_marketplace_policy(project_root)
+            _report_shared_marketplace(project_root)
         _audit_content_scan(
             cfg,
             package,
