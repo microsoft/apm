@@ -6,7 +6,10 @@ pre-deploy source scan reads only through ``path_security``'s regular-file
 open, so install refuses within bounded time, names the path, exits 1 and
 leaves the project as it was (source: #6397 apm-scope:v1 record).
 CELL: OP=install SRC=local PRIM=instructions SCOPE=project LOCK=present
-DEPLOYED=yes FTYPE={fifo,socket} (the file sits in apm_modules/_local/<pkg>)
+DEPLOYED=yes FTYPE={fifo,socket} (the file sits in apm_modules/_local/<pkg>);
+and OP=install SRC=git FTYPE=fifo with the fast path declined (root .apm/): the
+full pipeline's deploy plan admits regular files only, so it never reads the
+FIFO, never deploys it and never blocks.
 """
 
 from __future__ import annotations
@@ -97,3 +100,36 @@ def test_install_refuses_a_special_file_in_an_installed_package_copy(
     special.unlink()
     world.apm("install")
     assert "Be kind." in (world.project / _DEPLOYED).read_text(encoding="utf-8")
+
+
+def test_the_full_pipeline_never_reads_or_deploys_a_fifo_in_a_package_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """With the fast path declined, a FIFO in a cached copy is neither read nor deployed."""
+    world = _world(tmp_path, apm_binary_path)
+
+    def author(root: Path, name: str) -> None:
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(root / ".apm/instructions/a.instructions.md", '---\napplyTo: "**"\n---\nBe kind.\n')
+
+    dep = world.publish("p", author)
+    dump_yaml(
+        {"name": "proj", "version": "1.0.0", "targets": [_TARGET], "dependencies": {"apm": [dep]}},
+        world.project / "apm.yml",
+    )
+    # Root project primitives send every install through the full pipeline.
+    write(world.project / ".apm/instructions/r.instructions.md", '---\napplyTo: "**"\n---\nR.\n')
+    world.apm("install")
+    fifo = world.project / "apm_modules" / dep / ".apm/instructions/b.instructions.md"
+    os.mkfifo(fifo)
+    before = _full_state(world.project)
+
+    result = world.apm("install", expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Traceback" not in text and text.isascii(), text
+    assert _full_state(world.project) == before
+    deployed = world.project / _DEPLOYED
+    assert not (deployed.parent / "b.instructions.md").exists()
+    assert "Be kind." in deployed.read_text(encoding="utf-8")
