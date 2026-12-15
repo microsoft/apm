@@ -653,6 +653,75 @@ def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() ->
     )
 
 
+# Needles match code tokens, not comments or docstrings (#5315): a required call
+# kept only as a comment no longer satisfies its guard, and a forbidden name a
+# comment or docstring mentions is not a violation.
+_NEEDLE_PATH = "src/apm_cli/integration/canvas_integrator.py"
+_NEEDLE_RULE = "install-deployment-provenance-state"
+_NEEDLE_CALL = "            self.note_rendered_write(dest)\n"
+
+
+def _needle_report(original: str, replacement: str) -> object:
+    source = (ROOT / _NEEDLE_PATH).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    mutated = source.replace(original, replacement)
+    ast.parse(mutated)
+    return run_selected_rules(ROOT, (_NEEDLE_RULE,), source_overrides={_NEEDLE_PATH: mutated})
+
+
+def test_a_required_needle_kept_only_in_a_comment_fails_its_guard() -> None:
+    report = _needle_report(_NEEDLE_CALL, "            pass  # self.note_rendered_write(dest)\n")
+    assert report.failures == ()
+    assert any(
+        item.rule_id == _NEEDLE_RULE
+        and item.path == _NEEDLE_PATH
+        and "Final-rendered writes must be reported" in item.message
+        for item in report.violations
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            _NEEDLE_CALL,
+            "            # DeploymentMaterializationSession promotes nothing here.\n"
+            + _NEEDLE_CALL,
+            id="comment",
+        ),
+        pytest.param(
+            '"""Canvas extension integration for APM packages (experimental, Copilot-only).\n',
+            '"""Canvas extension integration (no DeploymentMaterializationSession here).\n',
+            id="docstring",
+        ),
+    ],
+)
+def test_a_forbidden_name_only_in_prose_is_not_flagged(original: str, replacement: str) -> None:
+    clean = run_selected_rules(ROOT, (_NEEDLE_RULE,))
+    assert not [item for item in clean.violations if item.path == _NEEDLE_PATH]
+    report = _needle_report(original, replacement)
+    assert report.failures == ()
+    assert not [
+        item
+        for item in report.violations
+        if item.rule_id == _NEEDLE_RULE and item.path == _NEEDLE_PATH
+    ]
+
+
+def test_a_forbidden_name_in_code_is_still_flagged() -> None:
+    """Negative control for the prose cases: the same name in code is refused."""
+    code = _needle_report(
+        _NEEDLE_CALL, "            _ = DeploymentMaterializationSession\n" + _NEEDLE_CALL
+    )
+    assert code.failures == ()
+    assert any(
+        item.rule_id == _NEEDLE_RULE
+        and item.path == _NEEDLE_PATH
+        and "promote materialization evidence" in item.message
+        for item in code.violations
+    )
+
+
 @pytest.mark.parametrize(
     ("original", "replacement"),
     [

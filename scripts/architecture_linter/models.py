@@ -107,6 +107,11 @@ class FileFacts:
     same traversal, keyed by collector name. Shape is no longer one of them:
     a collector that only re-records ``(node, parent)`` duplicates the compact
     tree index and must not exist.
+
+    ``lines`` is what lexical needle checks read. For a Python file that
+    parses it is code only: prose comments and docstrings are blanked, with
+    line numbers kept, so a needle matches code tokens (#5315).
+    ``raw_lines`` is the file exactly as read.
     """
 
     path: str
@@ -115,6 +120,7 @@ class FileFacts:
     read_error: str | None
     parse_error: str | None
     lines: tuple[str, ...]
+    raw_lines: tuple[str, ...]
     definitions: tuple[DefinitionFact, ...]
     imports: tuple[ImportFact, ...]
     calls: tuple[CallFact, ...]

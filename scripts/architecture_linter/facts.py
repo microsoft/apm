@@ -43,6 +43,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
 
 from scripts.architecture_linter.checks.tree_index import TreeIndex, build_tree_index
+from scripts.architecture_linter.code_lines import code_only_lines
 from scripts.architecture_linter.inventory import is_safe_repository_relative_path
 from scripts.architecture_linter.models import (
     AssignmentFact,
@@ -423,7 +424,8 @@ def _build_file_facts(
 ) -> FileFacts:
     text, read_error = source_cache.read(relative_path)
     is_python = relative_path.endswith(".py")
-    lines = tuple(text.splitlines()) if text is not None else ()
+    raw_lines = tuple(text.splitlines()) if text is not None else ()
+    lines = raw_lines
 
     parse_error: str | None = None
     definitions: tuple[DefinitionFact, ...] = ()
@@ -448,6 +450,7 @@ def _build_file_facts(
             tree_index = build_tree_index(visitor.node_records)
             extra = MappingProxyType({name: tuple(items) for name, items in visitor.extra.items()})
             visits = visitor.visits
+            lines = code_only_lines(text, raw_lines, tree)
 
     return FileFacts(
         path=relative_path,
@@ -456,6 +459,7 @@ def _build_file_facts(
         read_error=read_error,
         parse_error=parse_error,
         lines=lines,
+        raw_lines=raw_lines,
         definitions=definitions,
         imports=imports,
         calls=calls,

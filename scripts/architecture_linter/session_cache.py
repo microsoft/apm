@@ -41,7 +41,7 @@ from scripts.architecture_linter.models import FileFacts
 FactsKey = tuple[str, str, str, int]
 _LINTER_PACKAGE = Path(__file__).resolve().parent
 _T = TypeVar("_T")
-_FACTS_PAYLOAD_LENGTH = 14
+_FACTS_PAYLOAD_LENGTH = 15
 
 _ACTIVE: LinterSession | None = None
 
@@ -70,6 +70,7 @@ def _facts_payload(facts: FileFacts) -> tuple[object, ...]:
         facts.read_error,
         facts.parse_error,
         facts.lines,
+        facts.raw_lines,
         facts.definitions,
         facts.imports,
         facts.calls,
@@ -91,14 +92,15 @@ def _facts_from_payload(payload: object, name: str) -> FileFacts:
         read_error=payload[3],
         parse_error=payload[4],
         lines=payload[5],
-        definitions=payload[6],
-        imports=payload[7],
-        calls=payload[8],
-        assignments=payload[9],
-        literals=payload[10],
-        tree_index=payload[11],
-        extra=MappingProxyType(payload[12]),
-        visits=payload[13],
+        raw_lines=payload[6],
+        definitions=payload[7],
+        imports=payload[8],
+        calls=payload[9],
+        assignments=payload[10],
+        literals=payload[11],
+        tree_index=payload[12],
+        extra=MappingProxyType(payload[13]),
+        visits=payload[14],
     )
 
 
