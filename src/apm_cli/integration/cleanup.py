@@ -87,7 +87,6 @@ from apm_cli.integration.cleanup_support import (
     _member_still_safe,
     _recorded_owner_hashes,
     _unlink_rechecked,
-    inside_own_source,
 )
 from apm_cli.integration.cleanup_support import (
     refusal_reason as refusal_reason,
@@ -95,6 +94,7 @@ from apm_cli.integration.cleanup_support import (
 from apm_cli.integration.cleanup_support import (
     uninstall_evidence_remedies as uninstall_evidence_remedies,
 )
+from apm_cli.integration.protected_sources import protected_source
 
 AUTHORIZED = "authorized"
 
@@ -1447,9 +1447,8 @@ def remove_stale_deployed_files(
     _cowork_orphans_skipped: int = 0
     _cowork_resolve_errors: int = 0
     for stale_path in _stale_list:
-        # A member this install declares but did not rewrite is not stale; a local
-        # dependency's own source is never retired, only released.
-        if evidence.kept(stale_path) or inside_own_source(dep_key, project_root, stale_path):
+        # Kept members are not stale; a declared local source is released, never retired.
+        if evidence.kept(stale_path) or protected_source(project_root, stale_path, user_scope):
             (result.kept if evidence.kept(stale_path) else result.released).append(stale_path)
             continue
         # -- Cowork:// paths ---------------------------------------

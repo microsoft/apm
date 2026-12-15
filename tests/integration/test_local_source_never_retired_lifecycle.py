@@ -15,8 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
     pytest.mark.integration,
@@ -53,16 +55,18 @@ class _World:
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
         self.env = self.isolated.subprocess_env()
 
-    def manifest(self, target: str, *, absolute: bool = False) -> None:
-        path = (self.root / self.source_rel).as_posix() if absolute else f"./{self.source_rel}"
+    def manifest(self, target: str, *, absolute: bool = False, path: str | None = None) -> None:
+        if path is None:
+            path = (self.root / self.source_rel).as_posix() if absolute else f"./{self.source_rel}"
         (self.root / "apm.yml").write_text(
             f"name: consumer\nversion: 1.0.0\ntargets: [{target}]\n"
             f"dependencies:\n  apm:\n    - path: {path}\n",
             encoding="ascii",
         )
 
-    def apm(self, *args: str) -> CommandResult:
-        result = self.runner.run((*args, "--no-policy"), cwd=self.root, env=self.env)
+    def apm(self, *args: str, env: dict[str, str] | None = None) -> CommandResult:
+        policy = ("--no-policy",) if args[0] in ("install", "lock") else ()
+        result = self.runner.run((*args, *policy), cwd=self.root, env=env or self.env)
         assert result.returncode == 0, _evidence(result)
         return result
 
@@ -211,6 +215,121 @@ def test_an_absolute_path_declaration_keeps_its_source(
     original = world.source()
 
     world.manifest("copilot", absolute=True)
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert world.source() == original, _evidence(switched)
+
+
+_UPSTREAM = "https://github.com/acme/review.git"
+_REPLACE_SCHEMA = (
+    "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json"
+)
+
+
+def test_a_replaced_remote_with_a_harness_local_source_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T1: a remote dep replaced by path ./.claude/skills/review keeps its remote lock key;
+    claude -> copilot must still keep the replacement's source."""
+    world = _World(tmp_path, apm_binary_path)
+    repositories = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    upstream_source = world.isolated.package_root / "review"
+    (upstream_source / "skills" / "review").mkdir(parents=True)
+    (upstream_source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", encoding="ascii")
+    (upstream_source / "skills" / "review" / "SKILL.md").write_bytes(
+        b"---\nname: review\ndescription: Upstream\n---\nUpstream\n"
+    )
+    upstream = repositories.create("review", source_tree=upstream_source)
+    repositories.tag(upstream, "v1.0.0", repositories.commit(upstream, message="v1"))
+    env = repositories.url_rewrite_subprocess_env_many([(upstream, _UPSTREAM)])
+
+    def manifest(target: str) -> None:
+        dump_yaml(
+            {
+                "$schema": _REPLACE_SCHEMA,
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": ["acme/review#v1.0.0"]},
+                "replace": [{"for": {"git": _UPSTREAM}, "with": {"path": f"./{_SOURCE}"}}],
+            },
+            world.root / "apm.yml",
+        )
+
+    manifest("claude")
+    world.apm("install", env=env)
+    original = world.source()
+    manifest("copilot")
+    switched = world.apm("install", env=env)
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert world.source() == original, _evidence(switched)
+
+
+def test_a_source_that_was_an_earlier_deployment_survives_receipt_orphan_cleanup(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T2: APM first deploys packages/review to .claude/skills/review (with receipts); the
+    user then declares that folder as the local source and moves only the dependency to
+    copilot while claude stays enabled. Receipt-orphan cleanup (dep_key "") must keep it."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE / "SKILL.md"
+    assert deployed.is_file()
+    skill = deployed.read_bytes()
+
+    def declare(dependency_target: str) -> None:
+        (world.root / "apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+            f"dependencies:\n  apm:\n    - path: ./{_SOURCE}\n"
+            f"      targets: [{dependency_target}]\n",
+            encoding="ascii",
+        )
+
+    for dependency_target in ("claude", "copilot"):
+        declare(dependency_target)
+        result = world.apm("install")
+        assert result.returncode == 0, _evidence(result)
+        assert deployed.read_bytes() == skill, _evidence(result)
+    for command in (("install",), ("prune",)):
+        result = world.apm(*command)
+        assert result.returncode == 0, _evidence(result)
+        assert deployed.read_bytes() == skill, _evidence(result)
+
+
+def test_a_dotdot_reentry_declaration_keeps_its_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T3: `path: ../project/.claude/skills/review` names the same folder."""
+    world = _World(tmp_path, apm_binary_path)
+    path = f"../{world.root.name}/{_SOURCE}"
+    world.manifest("claude", path=path)
+    world.apm("install")
+    original = world.source()
+
+    world.manifest("copilot", path=path)
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert world.source() == original, _evidence(switched)
+
+
+def test_a_link_alias_declaration_keeps_its_source(tmp_path: Path, apm_binary_path: Path) -> None:
+    """T3: `path: ./review`, a link to .claude/skills/review, names the same folder."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.root / "review").symlink_to(world.root / _SOURCE)
+    world.manifest("claude", path="./review")
+    world.apm("install")
+    original = world.source()
+
+    world.manifest("copilot", path="./review")
     switched = world.apm("install")
 
     assert switched.returncode == 0, _evidence(switched)

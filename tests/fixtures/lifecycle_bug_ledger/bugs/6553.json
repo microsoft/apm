@@ -2,7 +2,7 @@
   "issue": 6553,
   "pr": 6553,
   "fixed_in": "Unreleased",
-  "summary": "A local dependency whose folder already sat where a harness reads it (for example path: ./.claude/skills/review) deploys onto itself. After an install with targets [claude], switching apm.yml to targets [copilot] and installing retired the in-place claim as stale and deleted the folder, the user's only copy of the package. The cleanup owner now releases a claim whose path is, or lies inside, the dependency's own local source instead of retiring it; a deployed copy elsewhere is still cleaned.",
+  "summary": "A local dependency whose folder already sat where a harness reads it (for example path: ./.claude/skills/review) deploys onto itself. After an install with targets [claude], switching apm.yml to targets [copilot] and installing retired the in-place claim as stale and deleted the folder, the user's only copy of the package. The deletion owner now releases, never retires, any path at or below a local source the project declares (lockfile local and replacement sources through the canonical resolver, plus manifest local paths), whatever dependency key the caller passes; a deployed copy elsewhere is still cleaned.",
   "failure_modes": [
     "ownership",
     "cleanup"
@@ -15,9 +15,11 @@
     "tests/integration/test_local_source_never_retired_lifecycle.py::test_lock_then_switch_keeps_an_in_place_local_source",
     "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_source_in_the_shared_agents_folder_survives_a_switch_away",
     "tests/integration/test_local_source_never_retired_lifecycle.py::test_an_absolute_path_declaration_keeps_its_source",
-    "tests/unit/integration/test_cleanup_own_source.py::test_own_source_containment",
-    "tests/unit/integration/test_cleanup_own_source.py::test_a_key_on_another_drive_is_not_inside"
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_replaced_remote_with_a_harness_local_source_keeps_it",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_source_that_was_an_earlier_deployment_survives_receipt_orphan_cleanup",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_dotdot_reentry_declaration_keeps_its_source",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_link_alias_declaration_keeps_its_source"
   ],
-  "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source.",
+  "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source; and the first guard keyed on the lock's dependency key, not on what the manifest declares as a source, so replaced remotes, receipt orphans (dep_key \"\"), ../ re-entry and link aliases still deleted it.",
   "negative_control": "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_back_still_cleans_a_deployed_copy"
 }

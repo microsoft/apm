@@ -7,7 +7,6 @@ re-exports every name, so callers keep importing from there.
 from __future__ import annotations
 
 import copy
-import os
 import posixpath
 import shlex
 from collections.abc import Callable, Iterable
@@ -238,32 +237,3 @@ def _cowork_gate_passes(stale_path: str, cowork_root: Path, resolved_root: Path)
     except Exception:
         return False
     return True
-
-
-def inside_own_source(dep_key: str, project_root: Path, rel_path: str) -> bool:
-    """Whether *rel_path* is, or lies inside, the source folder of local dependency *dep_key*.
-
-    A local dependency is keyed by its path (``./x``, ``~/x``, an absolute path or
-    ``local:<anchored>``, absolute or not); any other key returns ``False``. The
-    comparison is lexical, on normalized project-relative POSIX paths, so cleanup
-    makes no extra filesystem calls. It is case-folded: on a case-insensitive
-    filesystem a differently cased spelling is the same folder, and a false match
-    only releases a claim, never deletes a file.
-    """
-    anchored = dep_key.startswith("local:")
-    raw = dep_key.removeprefix("local:").replace("\\", "/")
-    expanded = os.path.expanduser(raw)  # user-scope keys such as ~/skills/x
-    if Path(expanded).is_absolute():
-        try:
-            raw = os.path.relpath(expanded, project_root).replace("\\", "/")
-        except ValueError:  # another Windows drive is never inside the project
-            return False
-    elif not anchored and not raw.startswith(("./", "../")):
-        return False
-    source = posixpath.normpath(raw).casefold()
-    path = posixpath.normpath(rel_path.replace("\\", "/").rstrip("/")).casefold()
-    return (
-        source not in (".", "..")
-        and not source.startswith("../")
-        and (path == source or path.startswith(source + "/"))
-    )
