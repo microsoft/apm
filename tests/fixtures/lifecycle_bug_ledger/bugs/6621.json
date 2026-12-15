@@ -10,11 +10,13 @@
   "properties": [
     "upgrade.previous_release_state_accepted"
   ],
-  "why_missed": "no lifecycle cell installed a released producer's project with the new build",
+  "why_missed": "no lifecycle cell installed a released producer's project with the new build; and after #6509's unlisted-claim walk, an unopted project whose claims were all unlisted or empty fell through un-withheld",
   "note": "PR-keyed; Refs #3207 (#6355 follow-up, 0.42 blocker)",
   "regression_tests": [
     "tests/lifecycle/upgrade/test_gitattributes_upgrade.py::test_an_upgraded_project_gets_no_gitattributes_write",
-    "tests/unit/install/test_gitattributes_block_plan.py::test_an_existing_project_is_never_given_a_block_unasked"
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_existing_project_is_never_given_a_block_unasked",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_an_upgraded_install_with_an_unlisted_claim_stays_silent",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_an_unopted_locked_project_is_never_walked_for_marking"
   ],
   "negative_control": "tests/lifecycle/upgrade/test_gitattributes_upgrade.py::test_a_new_project_is_still_marked"
 }
