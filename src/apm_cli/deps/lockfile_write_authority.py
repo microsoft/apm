@@ -52,7 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from ..core.termination import raise_if_terminated
+from ..core.termination import note_durable_commit, raise_if_terminated
 from .lockfile_read_memo import forget_lockfile_read
 
 _P = ParamSpec("_P")
@@ -575,8 +575,10 @@ def _commit(scope: _WriteScope) -> None:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
         del scope.pending[key]
         forget_lockfile_read(key)
-    # The lockfile is on disk: a later failing action must not undo the deploys it records.
+    # The lockfile is on disk: a later failing action must not undo the deploys it records,
+    # and a later SIGTERM finishes the run instead of rolling it back (#6457).
     scope.if_uncommitted.clear()
+    note_durable_commit()
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()

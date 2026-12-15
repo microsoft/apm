@@ -17,7 +17,7 @@ import warnings
 
 import click
 
-from apm_cli.core.termination import request_termination
+from apm_cli.core.termination import exit_if_terminated, request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -842,6 +842,9 @@ def main():
 
         click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
         sys.exit(1)
+    finally:
+        # A SIGTERM after the lockfile commit let the run finish: still exit as interrupted.
+        exit_if_terminated()
 
 
 if __name__ == "__main__":
