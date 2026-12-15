@@ -884,8 +884,10 @@ emit a `[!]` warning to stderr by default and exit 1 with `[x]` when
 the project sets `policy.fetch_failure_default: block` -- pre-fix they
 silently exited 0, leaving CI green with no enforcement applied. JSON
 and SARIF output on stdout stays clean (all diagnostics on stderr).
-`--policy org` keeps the legacy fall-through (no warning); any other
-explicit `--policy` that yields no policy fails closed (see CLI usage).
+`--policy org` keeps the legacy fall-through (no warning), except when it
+replaces a set `APM_POLICY_SOURCE` and resolves no org policy: then it fails
+closed. Any other explicit `--policy` that yields no policy fails closed (see
+CLI usage).
 
 ### 10. Errors and exit codes
 
