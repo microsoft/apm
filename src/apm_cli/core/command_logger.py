@@ -7,6 +7,7 @@ from apm_cli.utils.console — no new output primitives.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1580,6 +1581,19 @@ class InstallLogger(CommandLogger):
             f"Install failed after {elapsed_seconds:.1f}s.",
             symbol="error",
         )
+
+
+_OWNER_LABEL = r"[\w-]+ \((?:team|yours|user)\)"
+#: Every ``[+]`` summary form the install transcript prints (S7, #6637); a line
+#: of each fullmatches one pattern. Journeys and goldens import this, never a copy.
+DOCUMENTED_SUMMARY_FORMS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\+\] \d+ packages? from apm\.lock\.yaml \(lockfile unchanged\)"),
+    re.compile(
+        r"\[\+\] Up to date(?:: \d+ packages?)?"
+        rf"(?: -> {_OWNER_LABEL}(?:, {_OWNER_LABEL})*)?"
+        r"(?:  \d+(?:\.\d+)?s)?"
+    ),
+)
 
 
 def up_to_date_line(packages: int | None, rows, elapsed_seconds: float | None) -> str:

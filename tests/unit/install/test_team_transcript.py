@@ -168,3 +168,48 @@ def test_a_recorded_hint_prints_exactly_once(capsys, held: bool) -> None:
     out = capsys.readouterr().out
     assert out.count(hint) == 1
     assert "Up to date" not in out
+
+
+_DOCUMENTED = (
+    "[+] 6 packages from apm.lock.yaml (lockfile unchanged)",
+    "[+] 1 package from apm.lock.yaml (lockfile unchanged)",
+    "[+] Up to date: 6 packages -> claude (team), cursor (yours)  0.1s",
+    "[+] Up to date: 1 package -> claude (user)  0.4s",
+    "[+] Up to date: 3 packages  12.5s",
+    "[+] Up to date",
+)
+_UNDOCUMENTED = (
+    "[+] 6 packages from apm.lock.yaml (lockfile updated)",
+    "[+] Up to date: 6 packages -> claude (team), cursor (mine)  0.1s",
+    "[+] Up to date: six packages",
+    "[+] Up to date: 6 packages -> claude (team)  0.1s and more",
+    "[+] Up to date: 6 packages -> claude (team) 0.1s",
+    "[*] Installed 2 APM dependencies in 0.5s.",
+)
+
+
+@pytest.mark.parametrize("line", _DOCUMENTED)
+def test_a_documented_summary_line_fullmatches_one_form(line: str) -> None:
+    from apm_cli.core.command_logger import DOCUMENTED_SUMMARY_FORMS
+
+    assert any(form.fullmatch(line) for form in DOCUMENTED_SUMMARY_FORMS), line
+
+
+@pytest.mark.parametrize("line", _UNDOCUMENTED)
+def test_an_undocumented_summary_line_matches_no_form(line: str) -> None:
+    """Negative literals: a loosened pattern goes red here, in the owner's PR."""
+    from apm_cli.core.command_logger import DOCUMENTED_SUMMARY_FORMS
+
+    assert not any(form.fullmatch(line) for form in DOCUMENTED_SUMMARY_FORMS), line
+
+
+def test_the_renderer_prints_only_documented_forms() -> None:
+    from apm_cli.core.command_logger import DOCUMENTED_SUMMARY_FORMS, up_to_date_line
+
+    row = SimpleNamespace(harness="cursor", personal=True, user=False)
+    for line in (
+        up_to_date_line(6, [("claude", False), row], 0.1),
+        up_to_date_line(None, [], None),
+        up_to_date_line(1, [SimpleNamespace(harness="claude", personal=False, user=True)], 2.0),
+    ):
+        assert any(form.fullmatch(f"[+] {line}") for form in DOCUMENTED_SUMMARY_FORMS), line
