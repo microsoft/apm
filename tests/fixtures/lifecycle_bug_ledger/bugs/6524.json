@@ -1,0 +1,23 @@
+{
+  "issue": 6524,
+  "pr": 6524,
+  "fixed_in": "Unreleased",
+  "summary": "Error and settings output renders every address through one shared formatter; an address with an unencoded '/', '?' or '#' before its last '@' is refused with a percent-encoding hint, and an extra '@' warns",
+  "failure_modes": [
+    "auth",
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "no cell covered addresses with '/', '?' or '#' before the last '@'",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/utils/test_shared_redactor_routing.py::test_userinfo_is_masked_whatever_it_holds",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_address_entry_points_refuse_what_main_cannot_use",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_registry_and_publish_errors_name_no_address_part",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_install_with_a_registry_flag_shows_no_address_part",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_the_cli_backstop_renders_error_text_through_the_redactor"
+  ],
+  "negative_control": "tests/unit/utils/test_shared_redactor_routing.py::test_text_without_userinfo_is_byte_identical"
+}

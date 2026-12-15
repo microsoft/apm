@@ -30,7 +30,11 @@ from typing import Any
 
 import requests
 
-from ...utils.credential_rendering import redact_url_userinfo
+from ...utils.credential_rendering import (
+    authority_problem,
+    redact_embedded_urls,
+    redact_url_userinfo,
+)
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.http_credentials import (
     REFUSED_HOP_LIMIT,
@@ -215,6 +219,9 @@ _DEFAULT_TIMEOUT = (10, 60)  # (connect, read) seconds
 
 def _validate_registry_transport(url: str) -> urllib.parse.ParseResult:
     """Return a parsed registry URL after enforcing the transport boundary."""
+    problem = authority_problem("registry", url)
+    if problem is not None:
+        raise ValueError(problem)
     parsed = urllib.parse.urlparse(url)
     if not parsed.hostname:
         raise ValueError("registry URL must include a host")
@@ -317,7 +324,8 @@ class RegistryClient:
             ) from exc
         except requests.RequestException as exc:
             raise RegistryError(
-                f"transport error talking to registry: {printable_ascii_text(str(exc))}",
+                "transport error talking to registry: "
+                f"{printable_ascii_text(redact_embedded_urls(str(exc), drop_query=True))}",
                 url=url,
             ) from exc
 
