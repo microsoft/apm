@@ -118,8 +118,24 @@ def strict_verdict(harness: str, sig: dict, evidence: dict, *, hook: bool) -> tu
     return ("PARTIAL" if any(runtime.values()) else "DOES NOT LOAD"), missing
 
 
+# A policy may block the plugin, so the reply that proves an authenticated Copilot
+# session must not depend on the plugin loading (#5750).
+NO_TOOL = "RH_NO_TOOL"
+STRICT_PROMPT = (
+    "If you have an MCP tool named rh_probe_tool, call it exactly once and reply with the "
+    f"exact text it returned. Otherwise reply with the single word {NO_TOOL}."
+)
+
+
+def session_authenticated(output: str) -> bool:
+    """A model reply exists, whether or not the plugin's tool was there to call."""
+    return "RH_PROBE_TOOL_OK" in output or NO_TOOL in output
+
+
 class StrictCell(probe.Cell):
     """One (harness, policy, route, scope) cell; ``execute`` returns its cold and warm rows."""
+
+    session_prompt = STRICT_PROMPT
 
     def __init__(self, out: Path, harness: str, env: str, scope: str) -> None:
         super().__init__(out, harness, env, scope)
@@ -274,6 +290,10 @@ class StrictCell(probe.Cell):
         self.reset_markers()
         self.headless(cwd)
         sig = self.signals()
+        if self.harness == "copilot":
+            sig["session_authenticated"] = session_authenticated(
+                self.evidence.get("headless_tail", "")
+            )
         verdict, reason = strict_verdict(
             self.harness, sig, self.evidence, hook=not self.agent_plugin
         )

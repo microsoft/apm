@@ -201,6 +201,8 @@ def _text(value: object) -> str:
 class Cell:
     """One (harness, env, scope) probe under an isolated HOME."""
 
+    session_prompt = TOOL_PROMPT
+
     def __init__(self, out: Path, harness: str, env: str, scope: str) -> None:
         self.harness, self.env, self.scope = harness, env, scope
         self.id = f"{harness}-{env}-{scope}"
@@ -683,7 +685,7 @@ class Cell:
         if not os.environ.get("COPILOT_GITHUB_TOKEN"):
             self.evidence["blocked"] = "no COPILOT_GITHUB_TOKEN for copilot -p"
             return
-        argv = ["copilot", "-p", TOOL_PROMPT, "--allow-all-tools", "--no-color"]
+        argv = ["copilot", "-p", self.session_prompt, "--allow-all-tools", "--no-color"]
         proc = self.run("headless", argv, cwd, extra_env=self.session_env(), timeout=180)
         self.evidence["headless_tail"] = _tail(proc.stdout + proc.stderr, 2000)
 
@@ -814,6 +816,7 @@ class Cell:
             "hook_marker": _read(self.hook_marker),
             "mcp_marker": _read(self.mcp_marker),
             "list_mismatches": (self.evidence.get("list_agreement") or {}).get("mismatches", []),
+            "list_errors": (self.evidence.get("list_agreement") or {}).get("errors", []),
         }
         _json(self.root / "cell.json", result)
         return result
@@ -827,7 +830,13 @@ class Cell:
         flags = ["-g"] if self.scope == "user" else []
         apm = os.environ.get("APM_BIN", "apm")
         proc = self.run("apm-list-json", [apm, "list", "-f", "json", *flags], cwd)
-        self.evidence["list_agreement"] = agreement(proc.stdout, self.harness, self.evidence)
+        result = agreement(proc.stdout, self.harness, self.evidence)
+        if proc.returncode != 0:
+            # A failed list compared nothing: never credit it as agreement.
+            detail = _tail(proc.stderr.strip() or proc.stdout.strip(), 300)
+            result["errors"].insert(0, f"apm list -f json exit {proc.returncode}: {detail}")
+        result["exit"] = proc.returncode
+        self.evidence["list_agreement"] = result
 
 
 def summarize(out: Path) -> str:
@@ -1493,18 +1502,27 @@ def unauthenticated_session(row: dict) -> str | None:
     """Why a Copilot session cell lacks proof of an authenticated session, or None.
 
     Startup signals alone can make a user-scope cell LOADS without any model
-    call, so only the plugin tool's reply proves the session authenticated.
+    call, so only a model reply proves the session authenticated: the plugin
+    tool's reply, or, where a cell records ``session_authenticated`` (strict
+    cells, whose plugin a policy may block), a reply that does not depend on
+    the plugin loading.
     """
     signals = row.get("signals") or {}
-    if "model_reply_tool_ok" not in signals:
+    proof = "session_authenticated" if "session_authenticated" in signals else "model_reply_tool_ok"
+    if proof not in signals:
         return None
     evidence = row.get("evidence") or {}
     output = evidence.get("headless_tail", "") + evidence.get("screen_tail", "")
     auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
     if auth:
         return f"harness auth failed ({auth})"
-    if not signals["model_reply_tool_ok"]:
-        return "no authenticated model reply (RH_PROBE_TOOL_OK)"
+    if not signals[proof]:
+        want = (
+            "RH_PROBE_TOOL_OK or RH_NO_TOOL"
+            if proof == "session_authenticated"
+            else "RH_PROBE_TOOL_OK"
+        )
+        return f"no authenticated model reply ({want})"
     return None
 
 
@@ -1535,6 +1553,14 @@ def check(
         row = json.loads(path.read_text(encoding="utf-8"))
         cell, verdict = row["cell"], row["verdict"]
         seen.add(cell)
+        # The list comparison needs no session token, so BLOCKED never exempts it.
+        problems.extend(
+            f"{cell}: apm list disagrees: {mismatch}"
+            for mismatch in row.get("list_mismatches") or []
+        )
+        problems.extend(
+            f"{cell}: apm list compared nothing: {error}" for error in row.get("list_errors") or []
+        )
         want = expected.get(cell)
         if verdict == "BLOCKED":
             if fail_blocked:
@@ -1545,10 +1571,6 @@ def check(
         unproven = unauthenticated_session(row) if fail_blocked else None
         if unproven:
             problems.append(f"{cell}: {verdict}, but {unproven} although a token was provided")
-        problems.extend(
-            f"{cell}: apm list disagrees: {mismatch}"
-            for mismatch in row.get("list_mismatches") or []
-        )
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"

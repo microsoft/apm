@@ -93,6 +93,21 @@ def version_verdict(want: str, seen: dict) -> tuple[str, str]:
     return "PARTIAL", f"no single release proven; {detail}"
 
 
+def edit_verdict(seen: dict) -> tuple[str, str]:
+    """LOADS only when the session proves v2 loaded AND names and content check out.
+
+    The content check alone is not a load: a model that can read files could
+    quote the edited description without the plugin loading (#5749).
+    """
+    loaded, why = version_verdict("v2", seen)
+    if loaded != "LOADS":
+        return loaded, f"v2 not proven ({why})"
+    names, content = seen.get("names_unchanged"), seen.get("content_edited")
+    if names and content:
+        return "LOADS", "v2 loaded; skill names unchanged; edited content loaded"
+    return "PARTIAL", f"v2 loaded, but names_unchanged={names}, content_edited={content}"
+
+
 class UpgradeCell(probe.Cell):
     """The J29 journey for one harness at project scope; ``execute`` returns one row per step."""
 
@@ -317,14 +332,7 @@ class UpgradeCell(probe.Cell):
         else:
             content = EDIT in seen.get("reply", "")
         seen.update(names_unchanged=names_same, content_edited=content)
-        if seen.get("blocked") and not (names_same and content):
-            self.add_row("edit", "BLOCKED", seen["blocked"], seen)
-        elif names_same and content:
-            self.add_row("edit", "LOADS", "skill names unchanged; edited content loaded", seen)
-        else:
-            self.add_row(
-                "edit", "PARTIAL", f"names_unchanged={names_same}, content_edited={content}", seen
-            )
+        self.add_row("edit", *edit_verdict(seen), seen)
 
     def rollback_steps(self) -> None:
         self.git("checkout", "HEAD~1", "--", "apm.yml", "apm.lock.yaml")

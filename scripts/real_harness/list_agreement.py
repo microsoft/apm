@@ -125,7 +125,13 @@ def compare(apm: dict[str, dict], harness: dict[str, dict], who: str) -> dict:
                 mismatches.append(
                     f"{name}: {field}: apm list says {mine!r}, {who} reports {theirs!r}"
                 )
-    return {"who": who, "compared": compared, "unknown": unknown, "mismatches": mismatches}
+    return {
+        "who": who,
+        "compared": compared,
+        "unknown": unknown,
+        "mismatches": mismatches,
+        "errors": [],
+    }
 
 
 def agreement(apm_stdout: str, harness: str, evidence: dict) -> dict:
@@ -133,7 +139,7 @@ def agreement(apm_stdout: str, harness: str, evidence: dict) -> dict:
     try:
         doc = json.loads(apm_stdout)
     except ValueError:
-        return {"error": "apm list -f json printed no JSON document", "mismatches": []}
+        return {"errors": ["apm list -f json printed no JSON document"], "mismatches": []}
     apm = apm_view(doc)
     if harness == "claude":
         init = evidence.get("init") or {}

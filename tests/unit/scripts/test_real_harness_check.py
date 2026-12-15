@@ -306,6 +306,98 @@ def test_copilot_list_output_is_compared_only_as_configured() -> None:
     ]
 
 
+def test_a_failed_or_unparseable_apm_list_is_never_agreement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """VL thread 1: an apm list that failed or printed no JSON compared nothing: the gate fails."""
+    cell = probe.Cell(tmp_path / "out", "claude", "headless", "user")
+    failed = subprocess.CompletedProcess(["apm"], 2, "", "Error: boom")
+    monkeypatch.setattr(cell, "run", lambda *_a, **_k: failed)
+    cell.list_agreement(tmp_path)
+    errors = cell.evidence["list_agreement"]["errors"]
+    assert errors == [
+        "apm list -f json exit 2: Error: boom",
+        "apm list -f json printed no JSON document",
+    ]
+    out = tmp_path / "rows"
+    _cell(out, "claude-headless-user", "LOADS", list_errors=errors)
+    problems = probe.check(out, _expected(tmp_path))
+    assert problems == [
+        "claude-headless-user: apm list compared nothing: apm list -f json exit 2: Error: boom",
+        "claude-headless-user: apm list compared nothing: apm list -f json printed no JSON document",
+    ]
+
+
+def test_a_blocked_cell_still_fails_on_a_list_disagreement(tmp_path: Path) -> None:
+    """VL thread 2: the list comparison needs no token, so BLOCKED never exempts it."""
+    out = tmp_path / "out"
+    mismatch = "rh-probe: plugin_id: apm list says 'a', copilot (configured) reports 'b'"
+    _cell(out, "claude-headless-project", "BLOCKED", list_mismatches=[mismatch])
+    assert probe.check(out, _expected(tmp_path)) == [
+        f"claude-headless-project: apm list disagrees: {mismatch}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("seen", "verdict"),
+    [
+        (
+            {
+                "started": True,
+                "hook": ["RH_UP_V2"],
+                "names_unchanged": True,
+                "content_edited": True,
+            },
+            "LOADS",
+        ),
+        ({"started": True, "hook": [], "names_unchanged": True, "content_edited": True}, "PARTIAL"),
+        ({"started": False, "hook": [], "names_unchanged": True, "content_edited": True}, "ERROR"),
+        ({"blocked": "no token", "names_unchanged": True, "content_edited": True}, "BLOCKED"),
+        (
+            {
+                "started": True,
+                "hook": ["RH_UP_V2"],
+                "names_unchanged": True,
+                "content_edited": False,
+            },
+            "PARTIAL",
+        ),
+    ],
+    ids=[
+        "v2-and-content",
+        "content-without-v2-hook",
+        "no-session",
+        "no-token",
+        "v2-without-content",
+    ],
+)
+def test_the_edit_row_needs_v2_proven_before_its_content_counts(seen: dict, verdict: str) -> None:
+    """VL thread 3: an edited description quoted without the v2 hook is not a load."""
+    assert upgrade_cells.edit_verdict(seen)[0] == verdict
+
+
+def test_a_policy_negative_copilot_cell_passes_with_a_token_when_the_session_authenticated(
+    tmp_path: Path,
+) -> None:
+    """VL thread 4: a blocked plugin gives no tool reply; RH_NO_TOOL proves the session."""
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cell = "copilot-strict-remote-only-apm-user-cold"
+    expected.write_text(json.dumps({"cells": {cell: {"verdict": "DOES NOT LOAD"}}}), "utf-8")
+    reply = strict_cells.session_authenticated("RH_NO_TOOL\n")
+    assert reply is True
+    signals = {"model_reply_tool_ok": False, "session_authenticated": reply}
+    _cell(out, cell, "DOES NOT LOAD", signals=signals)
+    assert probe.check(out, expected, fail_blocked=True) == []
+    (out / cell / "cell.json").unlink()
+    (out / cell).rmdir()
+    _cell(out, cell, "DOES NOT LOAD", signals={**signals, "session_authenticated": False})
+    assert probe.check(out, expected, fail_blocked=True) == [
+        f"{cell}: DOES NOT LOAD, but no authenticated model reply"
+        " (RH_PROBE_TOOL_OK or RH_NO_TOOL) although a token was provided"
+    ]
+
+
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"
 
 
