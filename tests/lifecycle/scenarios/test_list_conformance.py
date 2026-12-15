@@ -371,7 +371,7 @@ if _PROBE_LOG:
             path = _probe_os.fsdecode(path)
         if isinstance(path, str) and path:
             full = _probe_os.path.abspath(path)
-            if full.startswith(_PROBE_WATCH):
+            if any(full == root or full.startswith(root + _probe_os.sep) for root in _PROBE_WATCH):
                 _PROBE_SEEN.append(full)
 
     def _probe_flush():
@@ -382,20 +382,23 @@ if _PROBE_LOG:
     _probe_atexit.register(_probe_flush)
 """
 # The seeded fault of list-12-reads-profiles-yml (tests/lifecycle/mutations/list.yaml):
-# the personal layer also reads each applied profile's saved definition.
+# the personal layer also reads the saved definitions. {read} is one way to read them:
+# the owner's loader, an enumeration of the folder, or a read relative to its fd.
 _READS_DEFINITION = """
+import os as _fault_os
+
 import apm_cli.lens.personal_layer as _layer
 
 _listed = _layer.read_personal_layer
 
 
 def _reads_definition(cwd):
-    from apm_cli.personal.store import load_profile
+    from apm_cli.personal.store import load_profile, profiles_dir
 
     layer, applied = _listed(cwd)
     for name in applied:
         try:
-            load_profile(name.split(":", 1)[1])
+            {read}
         except Exception:
             pass
     return layer, applied
@@ -403,6 +406,15 @@ def _reads_definition(cwd):
 
 _layer.read_personal_layer = _reads_definition
 """
+_FAULT_READS = {
+    "loader": 'load_profile(name.split(":", 1)[1])',
+    "enumeration": "_fault_os.listdir(profiles_dir())",
+    "dir-fd": (
+        "fd = _fault_os.open(profiles_dir(), _fault_os.O_RDONLY); "
+        '_fault_os.close(_fault_os.open(name.split(":", 1)[1] + ".yml", _fault_os.O_RDONLY, '
+        "dir_fd=fd)); _fault_os.close(fd)"
+    ),
+}
 
 
 def _with_site_hook(scene: Scene, source: str) -> None:
@@ -468,14 +480,11 @@ def _profile_of(result, package: Path) -> str:
 def _watched_list(scene: Scene, *args: str):
     """``apm list *args`` under the open probe: (result, opens under each watched folder)."""
     watched = {"profiles": _profiles_dir(scene), "record": _record_dir(scene)}
-    prefixes = {
-        name: tuple({str(path) + os.sep, os.path.realpath(path) + os.sep})
-        for name, path in watched.items()
-    }
+    roots = {name: tuple({str(path), os.path.realpath(path)}) for name, path in watched.items()}
     log = scene.world.root / f"open-probe-{secrets.token_hex(4)}.log"
     env = scene.world.env
     env[_OPEN_LOG] = str(log)
-    env[_OPEN_WATCH] = os.pathsep.join(p for group in prefixes.values() for p in group)
+    env[_OPEN_WATCH] = os.pathsep.join(p for group in roots.values() for p in group)
     try:
         result = scene.apm(*args)
     finally:
@@ -484,8 +493,14 @@ def _watched_list(scene: Scene, *args: str):
     assert log.is_file(), "the open probe did not load in the apm process"
     opened = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
     return result, {
-        name: sorted({os.path.realpath(path) for path in opened if path.startswith(group)})
-        for name, group in prefixes.items()
+        name: sorted(
+            {
+                os.path.realpath(path)
+                for path in opened
+                if any(path == root or path.startswith(root + os.sep) for root in group)
+            }
+        )
+        for name, group in roots.items()
     }
 
 
@@ -516,13 +531,6 @@ def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
     _with_site_hook(scene, _OPEN_PROBE)
     expected, package = _applied(scene)
 
-    before = scene.snapshot()
-    result, opens = _watched_list(scene, "list", "-f", "json")
-    scene.check_witness("HC-LIST-12", before, result, Evidence(json_equal={"@items": expected}))
-    assert _profile_of(result, package) == f"personal:{_PROFILE}"
-    assert opens["profiles"] == []
-    assert opens["record"] == [os.path.realpath(_record_dir(scene) / "personal-skills.json")]
-
     states = _states(scene)
     first_json, _, (first_text, _) = states["present"]
     for name, (as_json, json_opens, (as_text, text_opens)) in states.items():
@@ -534,10 +542,20 @@ def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
         assert json_opens["profiles"] == [] and text_opens["profiles"] == [], name
         assert json_opens["record"] and text_opens["record"], f"{name}: probe control"
 
+    # The receipt comes last: only a run whose every state held earns it.
+    scene.apm("profile", "save", _PROFILE, str(package))
+    before = scene.snapshot()
+    result, opens = _watched_list(scene, "list", "-f", "json")
+    assert _profile_of(result, package) == f"personal:{_PROFILE}"
+    assert opens["profiles"] == []
+    assert opens["record"] == [os.path.realpath(_record_dir(scene) / "personal-skills.json")]
+    scene.check_witness("HC-LIST-12", before, result, Evidence(json_equal={"@items": expected}))
 
-def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World) -> None:
+
+@pytest.mark.parametrize("read", sorted(_FAULT_READS))
+def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World, read) -> None:
     """Negative control of list-12-reads-profiles-yml: a personal layer that also reads
-    the saved definition keeps list output identical, and only the open probe sees it."""
+    the saved definitions keeps list output identical, and only the open probe sees it."""
     target, scope = harness_contract.applicable("HC-LIST-12")[0]
     scene = _installed(lifecycle_world, target, scope)
     _with_site_hook(scene, _OPEN_PROBE)
@@ -545,11 +563,13 @@ def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World
     clean, clean_opens = _watched_list(scene, "list", "-f", "json")
     assert clean_opens["profiles"] == []
 
-    _with_site_hook(scene, _OPEN_PROBE + _READS_DEFINITION)
+    fault = _READS_DEFINITION.replace("{read}", _FAULT_READS[read])
+    _with_site_hook(scene, _OPEN_PROBE + fault)
     faulty, faulty_opens = _watched_list(scene, "list", "-f", "json")
 
     assert faulty.returncode == 0
     assert list_oracle.json_view(faulty, "@items") == expected
     assert list_oracle.document(faulty) == list_oracle.document(clean)
-    definition = _profiles_dir(scene) / f"{_PROFILE}.yml"
-    assert faulty_opens["profiles"] == [os.path.realpath(definition)]
+    profiles = _profiles_dir(scene)
+    seen = profiles / f"{_PROFILE}.yml" if read == "loader" else profiles
+    assert faulty_opens["profiles"] == [os.path.realpath(seen)]
