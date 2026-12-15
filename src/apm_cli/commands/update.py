@@ -272,11 +272,42 @@ def _module_cache_needs_rehydration(
     return has_locked_dependency
 
 
-def _locked_copy_contradicts_lock(
-    lockfile: LockFile | None, modules_dir: Path, keys: frozenset[str] | None = None
+def _missing_copy_keys(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose copy is not materialized under *modules_dir*."""
+    if lockfile is None:
+        return frozenset()
+    return frozenset(
+        key
+        for key, dependency in lockfile.dependencies.items()
+        if key != "." and not dependency.to_dependency_ref().get_install_path(modules_dir).exists()
+    )
+
+
+def _selected_copies_need_restore(
+    lockfile: LockFile | None,
+    only_packages: list[str] | None,
+    selected_keys: frozenset[str],
+    missing: frozenset[str],
+    contradicting: frozenset[str],
 ) -> bool:
-    """Whether a materialized locked package (of *keys*, when given) no longer matches
-    its ``content_hash``.
+    """Whether any copy this run installs was missing or stale before it ran.
+
+    *selected_keys* is install's effective selection (a named update's resolved
+    subtree, with subdirectory parents and shared children); *missing* and
+    *contradicting* were found before install, which restores copies while it
+    resolves. A named update never touches the others, so their copies stay
+    as found; an unnamed update installs them all.
+    """
+    if not only_packages:
+        return True
+    locked = lockfile.dependencies if lockfile is not None else {}
+    selected = frozenset(key for key in selected_keys if key != "." and key in locked)
+    return bool(selected & (missing | contradicting))
+
+
+def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose materialized package no longer matches its
+    ``content_hash`` (empty, so falsy, when every copy matches).
 
     An update with no ref change still runs install when a copy contradicts
     the lock, so install's locked-source verdict
@@ -284,22 +315,21 @@ def _locked_copy_contradicts_lock(
     it or refuses, as ``apm install``, ``--frozen`` and ``audit --ci`` do (#4385).
     """
     if lockfile is None:
-        return False
+        return frozenset()
     from apm_cli.install.source_helpers import locked_content_mismatch
 
+    found: set[str] = set()
     for key, dependency in lockfile.dependencies.items():
         # Local packages re-copy from their source on every install, so their
         # copy carries no locked-source verdict (as audit's replay skips them).
         if key == "." or not dependency.content_hash or dependency.source == "local":
             continue
-        if keys is not None and key not in keys:
-            continue
         install_path = dependency.to_dependency_ref().get_install_path(modules_dir)
         if install_path.is_dir() and locked_content_mismatch(
             key, dependency, install_path, lockfile=lockfile
         ):
-            return True
-    return False
+            found.add(key)
+    return frozenset(found)
 
 
 def _executables_need_reconcile(
@@ -1499,7 +1529,14 @@ def _run_dep_update_locked(
             if not has_pin_repairs:
                 plan_state.cache_rehydration_requested, plan_state.cache_restore_required = (
                     True,
-                    _selected_restore_required,
+                    _cache_rehydration_required
+                    and _selected_copies_need_restore(
+                        _existing_lock,
+                        only_packages,
+                        plan.selected_keys,
+                        _missing_keys,
+                        _contradicting_keys,
+                    ),
                 )
 
         rendered_pin_repairs = _render_pin_repairs_plan(pin_repairs)
@@ -1567,18 +1604,15 @@ def _run_dep_update_locked(
     # A named update retires the migrated root in the same lock write (R173 F5).
     _staged_migrations = tuple(subdir_migrations)
     _retired_roots = frozenset(migration.old_key for migration in _staged_migrations)
+    # Found before install: its resolve phase restores copies before the plan callback.
+    _contradicting_keys = _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
+    _missing_keys = (
+        _missing_copy_keys(_existing_lock, _modules_dir) if only_packages else frozenset()
+    )
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
         _modules_dir,
-    ) or _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
-    # The report claims a restoration only for the selected packages: a named
-    # update never resolves or downloads the others, so their copies stay as found.
-    _selected_keys = frozenset(only_packages) if only_packages else None
-    _selected_restore_required = _cache_rehydration_required and (
-        _selected_keys is None
-        or _module_cache_needs_rehydration(_existing_lock, _modules_dir, _selected_keys)
-        or _locked_copy_contradicts_lock(_existing_lock, _modules_dir, _selected_keys)
-    )
+    ) or bool(_contradicting_keys)
     _exec_reconcile_required = not _cache_rehydration_required and _executables_need_reconcile(
         _existing_lock, _modules_dir, scope, apm_package
     )

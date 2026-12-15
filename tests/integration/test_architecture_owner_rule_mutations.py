@@ -2922,6 +2922,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An emitted drift kind loses its remediation row.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-remediation-part-importers",
+        rule_id="contracts-tooling-remediation-part-importers",
+        path="src/apm_cli/install/deployable_source_plan.py",
+        old="from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED",
+        new="from apm_cli.core.remediation_install_policy import AGENT_SOURCE_SYMLINKED",
+        intent="A caller imports a catalog part directly instead of the owner.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-required-graph-routing",
         rule_id="contracts-tooling-required-graph-routing",
         path="src/apm_cli/policy/policy_checks.py",
@@ -6622,6 +6630,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
         intent="A user-info regex runs through a bare sub imported from re.",
     ),
+    MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old='        and getattr(dep, "reference", None) is None\n',
+        new="",
+        intent="The update plan keeps the resolver's branch for an unpinned dependency.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
@@ -8591,11 +8607,22 @@ def test_output_owner_guards_catch_bypasses(rule_id: str, path: str, old: str, n
             "",
             id="drift-kind-orphaned-loses-its-row",
         ),
+        pytest.param(
+            "contracts-tooling-remediation-part-importers",
+            "src/apm_cli/install/local_bundle_handler.py",
+            "from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED",
+            "from ..core import remediation_install_policy",
+            id="caller-imports-the-catalog-part-module",
+        ),
     ],
 )
 def test_remediation_guards_catch_regressions(rule_id: str, path: str, old: str, new: str) -> None:
-    """DX5, DX6 and H7 regressions each trip only their own rule (#4090)."""
-    rule_ids = ("contracts-tooling-remediation-advice", "contracts-tooling-remediation-drift-kinds")
+    """DX5, DX6, H7 and catalog-part regressions each trip only their own rule (#4090)."""
+    rule_ids = (
+        "contracts-tooling-remediation-advice",
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers",
+    )
     _assert_only_rule_fires(rule_ids, rule_id, path, old, new)
 
 
