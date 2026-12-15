@@ -453,7 +453,6 @@ def _display_registry_versions(
     from ..deps.registry.auth import resolve_for_url
     from ..deps.registry.client import RegistryClient, RegistryError
     from ..deps.registry.config_loader import resolve_effective_registries
-    from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
 
     repo_url = dep_ref.repo_url
     parts = [p for p in repo_url.split("/") if p]
@@ -488,11 +487,10 @@ def _display_registry_versions(
     registry_url = None
     if explicit:
         registry_url = registries.get(explicit)
-        if manifest_error is not None and (
-            not registry_url or not isinstance(manifest_error, PackageRegistryFeatureDisabledError)
-        ):
-            # The project's apm.yml could not be used: name why. A refused or malformed
-            # project registry never falls back to a lower-precedence one of the same name.
+        if manifest_error is not None:
+            # The project's apm.yml could not be used: name why (a refusal, a malformed
+            # block or the disabled registries feature) and never fall back to a
+            # lower-precedence registry of the same name.
             logger.error(_manifest_failure(manifest_error))
             sys.exit(1)
         if not registry_url:

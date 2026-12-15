@@ -1238,6 +1238,7 @@ class TestDisplayRegistryVersions:
                 "apm_cli.deps.registry.config_loader.resolve_effective_registries",
                 return_value=({"corp": "https://user.example/r"}, None),
             ),
+            patch("requests.sessions.Session.request", side_effect=AssertionError) as sent,
         ):
             result = self.runner.invoke(
                 cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
@@ -1246,6 +1247,36 @@ class TestDisplayRegistryVersions:
         assert "Failed to parse apm.yml" in result.output, result.output
         assert "percent-encode" in result.output, result.output
         assert "user.example" not in result.output, result.output
+        sent.assert_not_called()
+
+    def test_a_disabled_feature_never_falls_back_to_a_same_name_registry(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Feature off, the project declares corp and the user level has corp too:
+        the feature is named and no registry is queried."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n  corp:\n    url: https://reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=False,
+            ),
+            patch(
+                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                return_value=({"corp": "https://user.example/r"}, None),
+            ),
+            patch("requests.sessions.Session.request", side_effect=AssertionError) as sent,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "apm experimental enable registries" in result.output, result.output
+        assert "user.example" not in result.output, result.output
+        sent.assert_not_called()
 
     def test_an_unknown_registry_with_the_feature_off_is_not_configured(
         self, tmp_path, monkeypatch

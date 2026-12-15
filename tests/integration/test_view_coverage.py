@@ -194,6 +194,10 @@ class TestViewVersionsRegistryRouting:
                 "apm_cli.deps.registry.config_loader.resolve_effective_registries",
                 return_value=({"my-registry": "https://example.com/r"}, "my-registry"),
             ),
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=True,
+            ),
             patch("apm_cli.deps.registry.auth.resolve_for_url", return_value=None),
             patch("apm_cli.deps.registry.client.RegistryClient") as mock_cls,
         ):
