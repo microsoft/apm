@@ -23,5 +23,34 @@ sequence of OpenAPM v0.1 until the next cut.
 
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
+| 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
+
+## Amendment text
+
+### 0.1.91 (errata): Section 8.3 shared-skill note
+
+Replaces this informative paragraph after
+[Section 8.3.1](/apm/specs/openapm-v01/#831-unmanaged-skill-file-preflight-proposed) of OpenAPM v0.1:
+
+PR #3313 implements the accepted repair in issue #3288: reinstalling
+one package preserves another package's separately owned files in a
+shared skill directory. It retains APM's existing last-writer behavior
+for the exact overlapping managed file. This differs from the
+first-declared rule in [req-pr-003](/apm/specs/openapm-v01/#req-pr-003); accepting the repair
+does not adopt a specification exception or establish conformance to
+that rule.
+
+with:
+
+PR #3313 implements the accepted repair in issue #3288: reinstalling
+one package preserves another package's separately owned files in a
+shared skill directory. For the exact overlapping managed file, the
+first-declared dependency wins, as [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) requires
+(issue #6300); accepting the repair does not adopt a specification
+exception. [Errata 2026-12-15]
+
+Revision-history entry: Errata for issue #6300, adopted by the editor on 2026-12-15, before 1.0, with the fix in pull request #6662. The informative shared-skill preservation note after Section 8.3.1 said APM retains last-writer behavior for an exact overlapping managed skill file and that this differs from [req-pr-003](/apm/specs/openapm-v01/#req-pr-003). It now says the first-declared dependency wins, as req-pr-003 requires. Behavior-neutral under Section 9.4: no normative statement, requirement ID, keyword, schema or conformance fixture changes; the count stays 153 (148 MUST, 5 SHOULD).
+
+Errata entry: **2026-12-15, Section 8.3 shared-skill note** (#6300, amendment 0.1.91). Informative only. The note on PR #3313 now says the first-declared dependency wins an exact overlapping managed skill file, as [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) requires, instead of last-writer behavior.
 
 ## OpenAPM 1.0.0-rc.1 notes
