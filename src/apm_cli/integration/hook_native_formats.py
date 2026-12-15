@@ -596,12 +596,41 @@ def _copilot_keys_to_gemini(hook: dict) -> None:
     hook.update(rendered)
 
 
-def _to_gemini_hook_entries(entries: list) -> list:
+_GEMINI_TOOL_EVENTS: frozenset[str] = frozenset({"BeforeTool", "AfterTool"})
+
+# Claude tool names mapped to Gemini CLI tools, as Gemini CLI's own hook migration maps them.
+_GEMINI_CLAUDE_TOOLS: dict[str, str] = {
+    "Bash": "run_shell_command",
+    "Edit": "replace",
+    "Read": "read_file",
+    "Write": "write_file",
+    "Glob": "glob",
+    "Grep": "grep",
+    "LS": "ls",
+}
+
+
+def _gemini_matcher(matcher: object) -> object:
+    """Translate Claude tool-name alternatives to Gemini CLI names; keep unknown names."""
+    if not isinstance(matcher, str):
+        return matcher
+    names = (_GEMINI_CLAUDE_TOOLS.get(name, name) for name in matcher.split("|"))
+    return "|".join(dict.fromkeys(names))
+
+
+def _to_gemini_hook_entries(entries: list, event_name: str = "") -> list:
     """Render portable bindings in Gemini's nested millisecond schema."""
-    return _render_nested_document(
-        _entries_to_ir(entries),
-        timeout_milliseconds=True,
-    )
+    document = _entries_to_ir(entries, event_name)
+    if event_name in _GEMINI_TOOL_EVENTS:
+        document = HookDocument(
+            tuple(
+                binding
+                if "raw_entry" in binding.metadata
+                else replace(binding, matcher=_gemini_matcher(binding.matcher))
+                for binding in document.bindings
+            )
+        )
+    return _render_nested_document(document, timeout_milliseconds=True)
 
 
 def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
