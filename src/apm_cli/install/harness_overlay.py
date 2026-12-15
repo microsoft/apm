@@ -58,6 +58,9 @@ _NATIVE_LOCAL_HOOK_FILES: Mapping[str, str] = {"claude": "settings.local.json"}
 # Harness pairs where one imports the other's hooks (Cursor reads Claude hook
 # files: integration/hook_cursor_preflight.py), so a hook in both runs twice.
 _HOOK_IMPORT_PAIRS: tuple[frozenset[str], ...] = (frozenset({"cursor", "claude"}),)
+# Harnesses whose MCP servers have a per-user scope outside the project (Claude
+# Code: ~/.claude.json projects.<path>.mcpServers), so a personal one gets MCP.
+_NATIVE_LOCAL_MCP = frozenset({"claude"})
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -824,6 +827,20 @@ def _run_split(ctx) -> TargetSplit | None:
 def is_personal(harness: str) -> bool:
     """Whether *harness* is this developer's personal harness in the current run."""
     return harness in _RUN_PERSONAL[0]
+
+
+def personal_mcp_decision(ctx, decision):
+    """*decision* plus this run's personal harnesses that have a local MCP scope."""
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t in _NATIVE_LOCAL_MCP]
+    if decision is None or not personal:
+        return decision
+    value = decision.value
+    team = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    return EffectiveTargetDecision(
+        [*team, *(t for t in personal if t not in team)], decision.source
+    )
 
 
 def local_hook_config(target_name: str, config):

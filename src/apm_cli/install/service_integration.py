@@ -219,6 +219,7 @@ def run_service_integrations(  # noqa: PLR0913
                 if getattr(dep, "native_runtimes", None)
             },
         )
+    from apm_cli.install.harness_overlay import personal_mcp_decision
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
@@ -250,7 +251,7 @@ def run_service_integrations(  # noqa: PLR0913
             no_policy=ctx.no_policy,
             verbose=ctx.verbose,
             explicit_target=target_decision.value if target_decision else None,
-            target_decision=target_decision,
+            target_decision=personal_mcp_decision(ctx, target_decision),
             scope=ctx.scope,
             prepared=prepared_mcp,
             active_package_keys=active_package_keys,

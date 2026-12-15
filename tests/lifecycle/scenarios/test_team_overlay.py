@@ -395,3 +395,35 @@ def test_removing_a_personal_claude_keeps_and_names_a_hook_entry_the_user_edited
     assert "echo gate --mine" in local.read_text(encoding="utf-8"), args
     output = f"{result.stdout}\n{result.stderr}"
     assert "[!]" in output and "PreToolUse hook entries" in output, args
+
+
+def test_a_personal_claude_gets_mcp_servers_in_its_local_scope_only(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  mcp:\n"
+        "    - name: echo-srv\n      registry: false\n      transport: stdio\n"
+        "      command: echo\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    user_json = bob.home / "claude" / ".claude.json"
+    user_json.parent.mkdir(parents=True, exist_ok=True)
+    user_json.write_text('{"numStartups": 7}\n', encoding="utf-8")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    data = json.loads(user_json.read_text(encoding="utf-8"))
+    project_key = str(bob.project.resolve())
+    assert "echo-srv" in data["projects"][project_key]["mcpServers"], (data, args)
+    assert data["numStartups"] == 7, args
+    assert not (bob.project / ".mcp.json").exists(), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args
