@@ -117,7 +117,9 @@ trusted default branch. A current unedited responsible-human
 `unattended`. Every other eligibility state stops before mutate.
 ORIGIN `unattended` never implements without that current record.
 Pass each worker its issue number and, when the caller supplied
-one, its `APPROVAL_URL`. Otherwise the worker discovers that URL
+one, its `APPROVAL_URL`. Pass `CALLER_NAMED=true` only for an
+issue the caller named; selector dispatch passes `false`.
+Otherwise the worker discovers that URL
 from the issue's latest `apm-scope:v1` approve comment. Never
 guess a URL.
 Do not dispatch an unaccepted issue. Do not run
