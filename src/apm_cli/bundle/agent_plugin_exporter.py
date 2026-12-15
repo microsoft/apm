@@ -215,8 +215,10 @@ def _is_unchanged_agent_plugin_bundle(bundle_dir: Path) -> bool:
     for path in bundle_dir.rglob("*"):
         if path.is_symlink():
             return False
-        if not path.is_file():
+        if path.is_dir():
             continue
+        if not path.is_file():
+            return False  # a FIFO, socket or device the export never writes
         relative = path.relative_to(bundle_dir).as_posix()
         if relative == "apm.lock.yaml":
             continue
