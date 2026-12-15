@@ -248,7 +248,8 @@ rewrites the lockfile and never changes the catalog.
   exit `6` before any output is written. Local and archive-only entries never
   fail.
 
-With `--json`, `lock_check` lists `verified`, `mismatched` and `not_verified`
+With `--json`, `lock_check` (`null` when no marketplace output is built) names
+the `lockfile` it read and lists `verified`, `mismatched` and `not_verified`
 package names, and `entries` carries each `package`, `status` (`verified`,
 `mismatch`, `no_lock_row`, `ambiguous`, `no_lock_commit`, `no_catalog_commit`,
 `lock_unreadable`, `local` or `archive_only`), `source`, `catalog_commit` and
