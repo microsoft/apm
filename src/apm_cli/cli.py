@@ -614,7 +614,7 @@ def cli(ctx, verbose: bool) -> None:
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
-    | {"export-patch", "targets", "publish"}
+    | {"export-patch", "targets", "publish", "lifecycle"}
 )
 
 
@@ -653,7 +653,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     _gate(ctx, raw_args, cwd, locked=False)
 
 
-_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update"}
+_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update", "policy"}
 
 # The context key ``install.locking.lifecycle_operation`` reads once it holds the lock.
 _LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
@@ -694,6 +694,8 @@ def _stops(invocation: _Invocation) -> bool | None:
     """``True`` stops the command, ``False`` adds audit's line, ``None`` skips the gate."""
     path, params = invocation.path, invocation.params
     if invocation.help or not path or path[:2] == ("deps", "update"):
+        return None
+    if path[0] == "policy" and path[1:2] != ("explain",):  # only explain reads installed state
         return None
     if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
         return True if params.get("dry_run") else None
@@ -738,6 +740,7 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
     """
     command: click.Command = ctx.command
     args, parent, name, path = list(raw_args), None, ctx.info_name, []
+    params: dict[str, Any] = {}
     try:
         while True:
             local = click.Context(
@@ -747,22 +750,30 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
                 resilient_parsing=True,
                 **command.context_settings,
             )
-            opts, rest, _ = command.make_parser(local).parse_args(args=list(args))
+            opts, _, _ = command.make_parser(local).parse_args(args=list(args))
             if opts.get("help"):
                 return _Invocation(tuple(path), {}, help=True)
             if not isinstance(command, click.Group):
+                params.update(
+                    command.make_context(name, args, parent=parent, resilient_parsing=True).params
+                )
                 break
+            rest = click.Command.parse_args(command, local, list(args))  # the group's options
+            params.update(local.params)  # a group running its own callback (``lock -g``)
             if not rest:
-                return _Invocation(tuple(path), {})
+                break
             name, sub, args = command.resolve_command(local, rest)
             if sub is None:
                 return None
             path.append(name)
             command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
             parent = local
-        params = command.make_context(name, args, parent=parent, resilient_parsing=True).params
     except click.ClickException:
         return None
+    if isinstance(opts.get("root"), str):
+        # As given: the gate joins it to the directory the command started in, which
+        # ``compile --root`` leaves before it takes the lock and checks again.
+        params["root"] = opts["root"]
     return _Invocation(tuple(path), params)
 
 

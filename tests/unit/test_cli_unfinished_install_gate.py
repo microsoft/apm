@@ -7,6 +7,7 @@ line of advice as audit's context closes, and turns a clean exit into 1.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import click
 import pytest
@@ -207,6 +208,8 @@ def _registered_commands(group: click.Group, path: list[str]):
         command = group.get_command(ctx, name)
         command = command.resolved() if hasattr(command, "resolved") else command
         if isinstance(command, click.Group):
+            if command.invoke_without_command:  # ``lock -g`` runs the group's own callback
+                yield [*path, name], command
             yield from _registered_commands(command, [*path, name])
         elif command is not None:
             yield [*path, name], command
@@ -239,11 +242,13 @@ def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
             root = params.get("root")
             expected = (
                 any(params.get(flag) for flag in _SCOPE_FLAGS),
-                root if isinstance(root, str) and root else None,
+                Path(root).resolve() if isinstance(root, str) and root else None,
             )
             invocation = _parse_invocation(gate, [*path, *shape])
             assert invocation is not None and invocation.path == tuple(path), (path, shape)
-            assert scope_and_root(invocation.params) == expected, (path, shape)
+            scope, given = scope_and_root(invocation.params)
+            parsed = (scope, None if given is None else (Path.cwd() / given).resolve())
+            assert parsed == expected, (path, shape)
             checked += 1
 
     assert checked > 50
