@@ -94,7 +94,7 @@ from apm_cli.integration.cleanup_support import (
 from apm_cli.integration.cleanup_support import (
     uninstall_evidence_remedies as uninstall_evidence_remedies,
 )
-from apm_cli.integration.protected_sources import protected_source, release_sources, source_receipts
+from apm_cli.integration.protected_sources import keeps, release_sources, source_receipts
 
 AUTHORIZED = "authorized"
 
@@ -1437,7 +1437,7 @@ def remove_stale_deployed_files(
 
     def protected(rel_path: str) -> bool:
         live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
-        return live or other(rel_path) or protected_source(project_root, rel_path, user_scope)
+        return live or other(rel_path) or keeps(project_root, rel_path, user_scope, absent_targets)
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).

@@ -177,6 +177,21 @@ def protected_source(project_root: Path, rel_path: str, user_scope: bool = False
     return any(_at_or_below(candidate, sources) for candidate in candidates)
 
 
+def keeps(project_root: Path, rel_path: str, user_scope: bool, noted: list[Path]) -> bool:
+    """:func:`protected_source`, noting a kept source in *noted* (receipts to retire).
+
+    A stale parent directory keeps a declared source nested in it without listing
+    its files; noting the source retires its deployment receipts in the same
+    batch, so a later prune cannot delete it once it is undeclared.
+    """
+    if not protected_source(project_root, rel_path, user_scope):
+        return False
+    target = _cowork_target(rel_path) or project_root / rel_path.rstrip("/")
+    if target not in noted:
+        noted.append(target)
+    return True
+
+
 def release_sources(stale_paths, project_root: Path, evidence, result) -> list[str]:
     """The stale paths left to judge once each declared source among them is released.
 
