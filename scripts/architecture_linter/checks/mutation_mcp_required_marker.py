@@ -45,10 +45,12 @@ _DECIDERS = {
     "src/apm_cli/registry/operations.py": "registry_field_is_required(env_var)",
     "src/apm_cli/integration/mcp_integrator_install.py": "required_marker_conflicts(",
 }
+# Whitespace (line breaks included) may separate any token, so a read split across
+# lines is caught as one read.
 _LOCAL_READ = re.compile(
-    r"\.get\(\s*[\"'](?:required|is_required|isRequired)[\"']"
-    r"|\[[\"'](?:required|is_required|isRequired)[\"']\]"
-    r"|[\"'](?:is_required|isRequired)[\"']\s+(?:not\s+)?in\b"
+    r"\.(?:get|pop|setdefault)\(\s*[\"'](?:required|is_required|isRequired)[\"']"
+    r"|\[\s*[\"'](?:required|is_required|isRequired)[\"']\s*\]"
+    r"|[\"'](?:required|is_required|isRequired)[\"']\s+(?:not\s+)?in\b"
 )
 
 
@@ -76,16 +78,16 @@ def _check_mcp_required_marker(provider: FactsProvider) -> tuple[Violation, ...]
             )
         )
     for path in paths:
-        for index, line in enumerate(facts_by_path[path].lines, start=1):
-            if _LOCAL_READ.search(line):
-                findings.append(
-                    violation(
-                        RULE_ID,
-                        path,
-                        "read a registry required marker only through mcp_required_marker",
-                        line=index,
-                    )
+        text = "\n".join(facts_by_path[path].lines)
+        for match in _LOCAL_READ.finditer(text):
+            findings.append(
+                violation(
+                    RULE_ID,
+                    path,
+                    "read a registry required marker only through mcp_required_marker",
+                    line=text.count("\n", 0, match.start()) + 1,
                 )
+            )
     return tuple(findings)
 
 

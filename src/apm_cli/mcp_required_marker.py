@@ -14,14 +14,12 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 REQUIRED_SPELLINGS = ("isRequired", "is_required", "required")
-_ARGUMENT_KEYS = (
-    "runtimeArguments",
-    "runtime_arguments",
-    "packageArguments",
-    "package_arguments",
-    "arguments",
+# Each registry list under its canonical kind; camelCase and snake_case are one list.
+_FIELD_LISTS = (
+    ("environment variable", ("environmentVariables", "environment_variables")),
+    ("runtime argument", ("runtimeArguments", "runtime_arguments")),
+    ("package argument", ("packageArguments", "package_arguments", "arguments")),
 )
-_ENV_KEYS = ("environmentVariables", "environment_variables")
 
 
 def registry_required_marker(field: Mapping[str, Any]) -> Any:
@@ -43,22 +41,24 @@ def _disagrees(field: Mapping[str, Any]) -> bool:
     return len({value is not False for value in present}) > 1
 
 
-def _named_fields(package: Mapping[str, Any]) -> Iterable[tuple[str, Mapping[str, Any]]]:
-    for key in _ENV_KEYS:
-        for entry in package.get(key) or ():
-            if isinstance(entry, Mapping):
-                yield str(entry.get("name", "")), entry
-    for key in _ARGUMENT_KEYS:
-        for entry in package.get(key) or ():
-            if not isinstance(entry, Mapping):
-                continue
-            label = entry.get("name") or entry.get("value_hint") or entry.get("valueHint") or ""
-            yield str(label), entry
-            variables = entry.get("variables")
-            if isinstance(variables, Mapping):
-                for name, data in variables.items():
-                    if isinstance(data, Mapping):
-                        yield str(name), data
+def _named_fields(package: Mapping[str, Any], position: int) -> Iterable[tuple[str, Mapping]]:
+    """Each field of *package* with a display label: its name, else package, kind and index.
+
+    A label never carries an argument value.
+    """
+    owner = str(package.get("identifier") or package.get("name") or f"package {position}")
+    for kind, keys in _FIELD_LISTS:
+        for key in keys:
+            for index, entry in enumerate(package.get(key) or (), start=1):
+                if not isinstance(entry, Mapping):
+                    continue
+                named = entry.get("name") or entry.get("value_hint") or entry.get("valueHint")
+                yield str(named or f"{owner} {kind} {index}"), entry
+                variables = entry.get("variables")
+                if isinstance(variables, Mapping):
+                    for name, data in variables.items():
+                        if isinstance(data, Mapping):
+                            yield str(name), data
 
 
 def required_marker_conflicts(server_info: Mapping[str, Any] | None) -> list[str]:
@@ -66,10 +66,10 @@ def required_marker_conflicts(server_info: Mapping[str, Any] | None) -> list[str
     if not isinstance(server_info, Mapping):
         return []
     names: list[str] = []
-    for package in server_info.get("packages") or ():
+    for position, package in enumerate(server_info.get("packages") or (), start=1):
         if not isinstance(package, Mapping):
             continue
-        for name, field in _named_fields(package):
+        for name, field in _named_fields(package, position):
             if _disagrees(field) and name not in names:
                 names.append(name)
     return names
