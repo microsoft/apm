@@ -145,6 +145,11 @@ requirements:
     keyword: MUST
     section: "4.2.5"
     conformance_class: consumer
+  - id: req-mf-030
+    keyword: MUST
+    section: "4.2.1"
+    conformance_class: consumer
+    notes: "targets: [] in a project manifest is a declared empty team target set, never an omitted field: no team target from auto-detection, all or minimal; the lockfile records no deployed harness output (deployed_files, local_deployed_files, deployed_file_hashes and local_deployed_file_hashes empty or absent) while resolution and integrity state stay; personal deployment stays out of the lockfile and out of version-controlled paths; an absent field keeps auto-detection and a null targets value stays invalid; consumers built before amendment 0.1.89 refuse the empty list before any write"
   - id: req-ext-001
     keyword: MUST
     section: "4.1"
@@ -491,6 +496,7 @@ requirements:
     keyword: MUST
     section: "8.5.3"
     conformance_class: consumer
+    notes: "the dependency's effective target intersection is restriction-only; an empty targets list in a dependency package's declaration adds no package-side restriction (req-mf-030), while a null targets value, both fields, an empty singular target, or a non-canonical token is rejected before target-scoped deployment"
   - id: req-tg-009
     keyword: MUST
     section: "8.5.1"

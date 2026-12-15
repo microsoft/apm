@@ -1,0 +1,5 @@
+# Negative control for req-mf-030 / req-tg-008: a null `targets:` value
+# is neither an omitted field nor an empty team; it stays invalid.
+name: null-targets
+version: 1.0.0
+targets:

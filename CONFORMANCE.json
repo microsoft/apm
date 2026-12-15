@@ -1464,6 +1464,23 @@
       ]
     },
     {
+      "behavioral_tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-mf-030",
+      "keyword": "MUST",
+      "section": "4.2.1",
+      "status": "active",
+      "test_count": 3,
+      "tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team",
+        "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema"
+      ]
+    },
+    {
       "behavioral_tests": [],
       "conformance_class": "consumer",
       "id": "req-na-001",
@@ -3604,7 +3621,7 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
+      "active": 111,
       "partial": 3,
       "skipped": 2,
       "text-only": 3,
@@ -3636,5 +3653,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 153
+  "total_requirements": 154
 }

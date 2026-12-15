@@ -98,6 +98,64 @@ def test_manifest_target_enum_is_pinned():
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
 
 
+@pytest.mark.req("req-mf-030")
+def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
+    """0.1.89: `targets: []` is valid and means no team harness; null stays invalid."""
+    empty_team = load_yaml_fixture("manifest", "valid-empty-targets.yml")
+    assert empty_team["targets"] == []
+    validate_against("manifest-v0.1.schema.json", empty_team)
+    with pytest.raises(jsonschema.ValidationError):
+        validate_against(
+            "manifest-v0.1.schema.json", load_yaml_fixture("manifest", "invalid-null-targets.yml")
+        )
+    # Compatibility: the frozen pre-amendment schema still refuses the empty list.
+    with pytest.raises(jsonschema.ValidationError):
+        validate_against("manifest-v0.1.41.schema.json", empty_team)
+    assert_spec_contains(
+        "an empty list declares no team harness (see [req-mf-030](#req-mf-030))",
+        "an empty list under `targets:` in a project manifest as a declared,",
+        "the empty list as an omitted field: it MUST NOT select a team target",
+        "output: every `deployed_files`, `local_deployed_files`,",
+        "is personal output: the consumer MUST NOT record it in the lockfile and",
+        "empty `targets:` list states that package's own team choice under",
+        "a null `targets:` value, a `targets:` token that is not",
+        "consumers built to that text (APM 0.41.0 and",
+    )
+
+
+@pytest.mark.req("req-mf-030")
+@pytest.mark.xfail(
+    strict=True,
+    reason="#6609 step 3: parse_targets_field still raises EmptyTargetsListError for []",
+)
+def test_consumer_reads_empty_targets_as_a_declared_empty_team(tmp_path: Path) -> None:
+    """`targets: []` is a declared selection of no target, never omission (None)."""
+    package = APMPackage.from_mapping(
+        {"name": "app", "version": "1.0.0", "targets": []},
+        package_path=tmp_path,
+        manifest_path=tmp_path / "apm.yml",
+        create_config=False,
+    )
+
+    assert package.target_declaration.selection == []
+    assert package.target_declaration.canonical == ()
+    assert package.target_declaration.spelling == "targets"
+
+
+@pytest.mark.req("req-mf-030")
+def test_absent_targets_keeps_its_omitted_field_meaning(tmp_path: Path) -> None:
+    """Negative control: no `targets:` key is omission (None), not an empty team."""
+    package = APMPackage.from_mapping(
+        {"name": "app", "version": "1.0.0"},
+        package_path=tmp_path,
+        manifest_path=tmp_path / "apm.yml",
+        create_config=False,
+    )
+
+    assert package.target_declaration.selection is None
+    assert package.target_declaration.spelling is None
+
+
 # --- req-mf-006..013, 016..020: consumer parsing -----------------------
 
 
