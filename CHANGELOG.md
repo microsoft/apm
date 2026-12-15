@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Highlights
 
 - Gemini CLI agents, personal skill profiles, and JSON reports for `apm outdated`, `apm deps list` and `apm update`. (#4593, #6358, #6357, #6369)
-- Policy authors get `APM_POLICY_SOURCE`, per-rule attribution, SARIF warnings and `manifest.require_explicit_targets`. (#6344, #6343, #6532, #6565)
+- Policy authors get `APM_POLICY_SOURCE`, per-rule attribution and `manifest.require_explicit_targets`. (#6344, #6343, #6565)
 - Unchanged `apm install` runs take the fast no-op path for more project shapes, and still verify every deployed file. (#6359, #6370, #6376)
 - Switching `targets:`, interrupting an install and upgrading from 0.39.x no longer lose or block your files. (#6553, #6398, #6446)
+
+### Upgrade notes
+
+- `apm audit --ci` SARIF now includes `enforcement: warn` checks at level warning; Code Scanning may show new warning alerts after upgrading -- filter by level if needed. (#6532, #6671)
 
 ### Added
 
@@ -26,7 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm outdated`, `apm deps list` and `apm update` take `--format json` for one versioned JSON report; `apm update` never prompts in JSON mode. (#6357, #6369)
 - Personal skill profiles (pilot): `apm profile save`, `apply` (with `--dry-run`) and `reset` add your own skills to one checkout without changing team files. (#6358, #6507)
 - `apm pack` warns when a remote marketplace entry commit differs from `apm.lock.yaml`; opt-in `--strict-lock` fails with exit 6 before writing. (closes #5763, #6362)
-- `apm audit --ci --format sarif --sarif-include-warnings` also reports checks under `enforcement: warn` as SARIF warnings; default output and exit code are unchanged. (#6532)
 - Org policy can set `manifest.require_explicit_targets: true` so `apm audit --ci` fails when `apm.yml` does not declare its targets. (closes #1882, #6565)
 
 ### Changed
