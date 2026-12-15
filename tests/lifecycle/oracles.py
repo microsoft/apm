@@ -525,8 +525,22 @@ def _scope_of(args: tuple[str, ...]) -> str:
             resolved = getattr(command, "resolved", None)
             command = resolved() if callable(resolved) else command
     except click.ClickException:
-        return "unobserved"  # a usage error runs at no scope
-    return "project" if scoped else ""
+        return "user" if _asks_user_scope(args) else "project"
+    if scoped:
+        return "project"
+    # A command with no scope option refuses one (``audit -g``: no such option): a
+    # refusal cell then exercised the user scope it was asked for.
+    return "user" if _asks_user_scope(args) else ""
+
+
+def _asks_user_scope(args: tuple[str, ...]) -> bool:
+    """A user-scope token before ``--``: ``-g``, ``--global``, ``--user`` or a group like ``-gv``."""
+    asked = args[: args.index("--")] if "--" in args else args
+    return any(
+        token in _USER_SCOPE_OPTS
+        or (token.startswith("-") and not token.startswith("--") and "g" in token[1:])
+        for token in asked
+    )
 
 
 def _observed_served(result: CommandResult | None) -> str:
