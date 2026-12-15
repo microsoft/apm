@@ -135,6 +135,13 @@ def redact_mcp_registry_url(url: str) -> str:
         return "<invalid registry URL>"
 
 
+def is_default_mcp_registry_url(url: object) -> bool:
+    """Whether *url* is the built-in public MCP registry."""
+    return isinstance(url, str) and normalize_mcp_registry_url(url) == normalize_mcp_registry_url(
+        _DEFAULT_REGISTRY_URL
+    )
+
+
 def normalize_mcp_registry_url(url: str) -> str:
     """Normalize a registry URL for validation, storage, and grouping."""
     normalized = url.strip()

@@ -10,7 +10,10 @@ of its own payload.
 Shape notation: a dict pins its exact key set (a key ending in ``?`` is
 optional); ``[spec]`` is a list whose every element matches *spec*; ``list``
 is a list with unconstrained elements; a tuple is a union of types; ``None``
-is JSON null.
+is JSON null; any other value (``1``) pins that exact value and type.
+
+Every document whose top level is an object carries ``"schema_version": 1``;
+the two top-level arrays keep their bare shape with an implicit version 1.
 
 SARIF (``apm audit --format sarif``) and the SBOM documents of
 ``apm lock export`` follow external standards and are not pinned here.
@@ -49,6 +52,7 @@ pytestmark = [
 ]
 
 _STR_OR_NULL = (str, None)
+_V1 = {"schema_version": 1}
 
 TARGET_ROW = {
     "target": str,
@@ -65,6 +69,7 @@ EXPERIMENTAL = [
 ]
 
 POLICY_STATUS = {
+    **_V1,
     "cache_age_human": str,
     "cache_age_seconds": (int, float, None),
     "cache_stale": bool,
@@ -110,6 +115,7 @@ _REPLACEMENT = {
     ],
 }
 WHY = {
+    **_V1,
     "package": {
         "repo_url": str,
         "version": _STR_OR_NULL,
@@ -121,9 +127,9 @@ WHY = {
         {"chain": [{"repo_url": str, "constraint": _STR_OR_NULL, "is_direct": bool}]},
     ],
 }
-WHY_NO_LOCKFILE = {"error": str}
-WHY_AMBIGUOUS = {"error": str, "query": str, "matches": [str]}
-WHY_NOT_INSTALLED = {"error": str, "query": str}
+WHY_NO_LOCKFILE = {**_V1, "error": str}
+WHY_AMBIGUOUS = {**_V1, "error": str, "query": str, "matches": [str]}
+WHY_NOT_INSTALLED = {**_V1, "error": str, "query": str}
 
 _PACK_ERROR = {"code": str, "message": str}
 _MARKETPLACE_OUTPUT = {
@@ -150,6 +156,7 @@ _DRIFT_OUTPUT = {
     "metadata_warnings": [str],
 }
 _PACK_COMMON = {
+    **_V1,
     "ok": bool,
     "dry_run": bool,
     "warnings": [str],
@@ -207,6 +214,7 @@ _PRIMITIVE = {
     "owned_entry": bool,
 }
 AUDIT_SCAN = {
+    **_V1,
     "version": str,
     "passed": bool,
     "exit_code": int,
@@ -222,6 +230,7 @@ AUDIT_SCAN = {
 }
 _REMEDIATION = {"id": str, "command": str, "fixes": str, "before?": str, "then?": str}
 AUDIT_CI_REFUSAL = {
+    **_V1,
     "passed": bool,
     "checks": [
         {
@@ -256,7 +265,7 @@ AUDIT_CI = {
         "chain?": [str],
     },
 }
-AUDIT_ERROR = {"ok": bool, "errors": [{"code": str, "message": str}]}
+AUDIT_ERROR = {**_V1, "ok": bool, "errors": [{"code": str, "message": str}]}
 
 _LIST_HEADER = {"schema_version": int, "command": str, "apm_version": str, "ok": bool}
 _LIST_SOURCE = {
@@ -374,6 +383,7 @@ LIST_GLOBAL = {**LIST, "context": {**LIST["context"], "roots": {"user": str}}}
 LIST_ERROR = {**_LIST_HEADER, "errors": [{"code": str, "message": str}]}
 
 DISCOVERY = {
+    **_V1,
     "scope": str,
     "root": str,
     "manifest": str,
@@ -423,10 +433,14 @@ def _mismatches(value: Any, spec: Any, where: str = "$") -> list[str]:
     return _leaf_mismatches(value, spec, where)
 
 
-def _leaf_mismatches(value: Any, spec: type | None, where: str) -> list[str]:
-    """Check a JSON type or null, keeping booleans distinct from integers."""
+def _leaf_mismatches(value: Any, spec: Any, where: str) -> list[str]:
+    """Check a JSON type, null or pinned value, keeping booleans distinct from integers."""
     if spec is None:
         return [] if value is None else [f"{where}: expected null, got {type(value).__name__}"]
+    if not isinstance(spec, type):
+        if type(value) is type(spec) and value == spec:
+            return []
+        return [f"{where}: expected {spec!r}, got {value!r}"]
     if spec is int and isinstance(value, bool):
         return [f"{where}: expected int, got bool"]
     return [] if isinstance(value, spec) else [f"{where}: expected {_type_name(spec)}"]

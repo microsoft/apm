@@ -1546,8 +1546,6 @@ RENDERING_CHANGED = _entry(
     "rendering-changed",
     "apm install",
     "adopt the new rendering",
-    # A lockfile hash does not prove APM wrote the files, so install keeps them (#4360).
-    before="move the files aside",
     then="commit the result",
 )
 CONTENT_HASH_UNVERIFIED = _entry(
@@ -1651,6 +1649,17 @@ NATIVE_MCP_OWNERSHIP_UNRECORDED = _entry(
     "apm install",
     "record the native MCP entries' ownership in apm.lock.yaml",
     before="make each entry match its declaration or remove it",
+)
+SHARED_MCP_ENTRY_MISSING = _entry(
+    "shared-mcp-entry-missing",
+    "apm install",
+    "write each missing MCP entry to the shared user-wide config again",
+)
+SHARED_MCP_CONFIG_UNUSABLE = _entry(
+    "shared-mcp-config-unusable",
+    "apm install",
+    "write this project's MCP entries to the shared user-wide config again",
+    before="fix or remove the unreadable shared MCP config",
 )
 NATIVE_MCP_ENTRY_EDITED = _entry(
     "native-mcp-entry-edited",
