@@ -1,8 +1,9 @@
-"""A subdirectory dependency from a SHA-256 repository fails with one clear error (#6503).
+"""A dependency from a SHA-256 repository fails with one clear error (#6503).
 
 PROMISE: P-OWN-git-ref-freshness -- install refuses a dependency whose repository
-uses the SHA-256 object format before any fetch, naming the dependency and the
-local ``path`` workaround, and writes nothing; a SHA-1 repository installs as before.
+uses the SHA-256 object format, as a subdirectory or a whole repository, naming the
+dependency and the local ``path`` workaround, and writes nothing; a SHA-1
+repository installs as before.
 """
 
 from __future__ import annotations
@@ -29,7 +30,11 @@ def _git(*args: str, cwd: Path, env: dict) -> None:
     subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
 
 
-def _world(tmp_path: Path, object_format: str) -> tuple[Path, dict]:
+# Where the package sits in the source repository, and the manifest line that names it.
+_LAYOUTS = {"subdirectory": ("pkg", "      path: pkg\n"), "whole-repository": ("", "")}
+
+
+def _world(tmp_path: Path, object_format: str, layout: str) -> tuple[Path, dict]:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -60,11 +65,13 @@ def _world(tmp_path: Path, object_format: str) -> tuple[Path, dict]:
         )
     except subprocess.CalledProcessError:
         pytest.skip(f"git cannot create a {object_format} repository here")
-    skill = source / "pkg" / ".apm" / "skills" / "probe"
+    subdir, path_line = _LAYOUTS[layout]
+    package = source / subdir if subdir else source
+    skill = package / ".apm" / "skills" / "probe"
     skill.mkdir(parents=True)
-    (source / "pkg" / "apm.yml").write_text("name: probe\nversion: 0.1.0\n", encoding="utf-8")
+    (package / "apm.yml").write_text("name: probe\nversion: 0.1.0\n", encoding="utf-8")
     (skill / "SKILL.md").write_text(_SKILL, encoding="utf-8")
-    _git("add", "pkg", cwd=source, env=env)
+    _git("add", "-A", cwd=source, env=env)
     _git(
         "-c",
         "user.name=T",
@@ -81,7 +88,7 @@ def _world(tmp_path: Path, object_format: str) -> tuple[Path, dict]:
     _git("init", "-q", cwd=consumer, env=env)
     (consumer / "apm.yml").write_text(
         "name: consumer\nversion: 0.1.0\ntargets: [agent-skills]\ndependencies:\n  apm:\n"
-        f"    - git: {_URL}\n      path: pkg\n      ref: main\n",
+        f"    - git: {_URL}\n{path_line}      ref: main\n",
         encoding="utf-8",
     )
     return consumer, env
@@ -138,10 +145,11 @@ def _install(apm: Path, consumer: Path, env: dict) -> subprocess.CompletedProces
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("layout", sorted(_LAYOUTS))
 def test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing(
-    tmp_path, apm_binary_path
+    tmp_path, apm_binary_path, layout
 ) -> None:
-    consumer, env = _world(tmp_path, "sha256")
+    consumer, env = _world(tmp_path, "sha256", layout)
     before = _files(consumer)
 
     result = _install(apm_binary_path, consumer, env)
@@ -154,8 +162,9 @@ def test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing(
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_a_sha1_repository_dependency_still_installs(tmp_path, apm_binary_path) -> None:
-    consumer, env = _world(tmp_path, "sha1")
+@pytest.mark.parametrize("layout", sorted(_LAYOUTS))
+def test_a_sha1_repository_dependency_still_installs(tmp_path, apm_binary_path, layout) -> None:
+    consumer, env = _world(tmp_path, "sha1", layout)
 
     result = _install(apm_binary_path, consumer, env)
 
