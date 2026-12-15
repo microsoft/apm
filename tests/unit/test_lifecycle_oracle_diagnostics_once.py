@@ -24,11 +24,10 @@ _WARNING = (
 )
 
 
-def _i9(stdout: str, stderr: str = "") -> list[str]:
-    result = CommandResult(("apm", "install"), 0, stdout, stderr, Path("."))
-    return [
-        violation.message for violation in oracles._CHECKS["I9"](None, None, result, None, None)
-    ]
+def _i9(stdout: str, stderr: str = "", command: str = "install") -> list[str] | None:
+    result = CommandResult(("apm", command), 0, stdout, stderr, Path("."))
+    found = oracles._CHECKS["I9"](None, None, result, None, None)
+    return None if found is None else [violation.message for violation in found]
 
 
 def test_a_warning_repeated_per_target_is_reported_once() -> None:
@@ -65,3 +64,23 @@ def test_a_warning_once_on_each_stream_is_reported() -> None:
 
 def test_the_law_maps_to_its_ledger_property() -> None:
     assert oracles.ORACLE_LAWS["I9"].ledger_properties == ("outcome.diagnostics_once",)
+
+
+_DRIFT = "[!] Drift detected: 2 file(s)"
+
+
+def test_an_owned_duplicate_earns_no_pass_receipt() -> None:
+    """The known audit drift repeat (#6552) is excused, but I9 is withheld, never passed."""
+    assert _i9(_DRIFT, _DRIFT, command="audit") is None
+
+
+def test_an_owned_duplicate_never_hides_an_unrelated_one() -> None:
+    stdout = "\n".join([_DRIFT, _WARNING, "[*] next", _WARNING])
+
+    assert _i9(stdout, _DRIFT, command="audit") == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_a_known_cell_whose_duplicate_is_gone_fails() -> None:
+    (message,) = _i9(_DRIFT, command="audit")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
