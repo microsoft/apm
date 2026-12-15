@@ -18,14 +18,12 @@ if TYPE_CHECKING:
 
 def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     """Keep only the team's deployment records (declared mode)."""
-    from apm_cli.core.target_detection import lock_records_for, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.core.target_detection import lock_records_for
+    from apm_cli.install.team_split import team_split
 
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
+    split = team_split(ctx)
+    if split is None:
         return records
-    override = getattr(ctx, "target_override", None)
-    split = split_declared_targets(package_target_selection(package), override)
     return lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
 
 

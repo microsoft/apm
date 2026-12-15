@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
 pytestmark = [
@@ -26,12 +25,6 @@ pytestmark = [
 
 # Today a project marker for one harness selects only that harness, so a teammate
 # whose machine runs another harness gets nothing his harness reads.
-_ONBOARDING = KnownFailure(
-    "#5955",
-    "a teammate's own harness gets no team skill",
-    r"gemini has no review/SKILL\.md",
-    kind="deferred-design",
-)
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 
 
@@ -50,7 +43,6 @@ def _team_project(world: TeamWorld):
     return ana
 
 
-@_ONBOARDING.mark()
 def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
