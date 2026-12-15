@@ -70,6 +70,7 @@ from .export_common import (
 from .formats import BundleFormat, agent_plugin_warning
 from .lockfile_enrichment import enrich_lockfile_for_pack
 from .packer import PackResult
+from .plugin_exporter import skill_source_roots
 from .reproducible_archive import write_reproducible_archive
 
 
@@ -178,7 +179,7 @@ def _archive_cleanup_is_disjoint_from_sources(
         resolved_project = resolve_path(project_root)
         if filesystem_containment(resolved_project, resolved_bundle) is not False:
             return False
-        for source_root in (project_root / ".apm" / "skills", project_root / "skills"):
+        for source_root in skill_source_roots(project_root):
             skills_root = resolve_path(source_root)
             if skills_root.is_dir() and (
                 filesystem_containment(skills_root, resolved_bundle) is not False
