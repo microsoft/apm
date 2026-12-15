@@ -5696,8 +5696,17 @@ The schemas below define this specification's normative structural contract.
 | Policy (`apm-policy.yml`) | [`schemas/policy-v0.1.schema.json`](/apm/specs/schemas/policy-v0.1.schema.json) (JSON Schema 2020-12).   |
 | Proposed replacement manifest | [`schemas/manifest-source-replacements-v1.schema.json`](/apm/specs/schemas/manifest-source-replacements-v1.schema.json), distinct opt-in candidate, not ratified. |
 | Proposed replacement lock version 3 | [`schemas/lockfile-source-replacements-v1.schema.json`](/apm/specs/schemas/lockfile-source-replacements-v1.schema.json), distinct candidate, not ratified. |
+| OpenAPM 1.0.0-rc.1 manifest (proposed) | [`schemas/manifest-1.0.0-rc.1.schema.json`](/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json), the 1.0.0 release-candidate resource; its constraints equal the 0.1.48 candidate. No compatibility guarantee; see the note below. |
 | Claude-Code marketplace (informational, emitted output) | `tests/fixtures/schemas/claude-code-marketplace.schema.json`         |
 | Claude-Code plugin (informational, emitted output)      | `tests/fixtures/schemas/claude-code-plugin.schema.json`              |
+
+> **PROPOSED for OpenAPM 1.0.0-rc.1.** The versioning decision on issue #6299
+> publishes OpenAPM 1.0.0-rc.1 as an immutable file set and starts the
+> compatibility guarantee at 1.0.0. `manifest-1.0.0-rc.1.schema.json` is that
+> release candidate's manifest resource. Its constraints equal the 0.1.48
+> candidate; only its `$id`, title and description differ. It does not change
+> what this v0.1 Working Draft requires, carries no compatibility guarantee,
+> and adopting it in `$schema` needs an APM release that recognises its `$id`.
 
 Consumers checking the structural constraints for [req-mf-025](#req-mf-025)
 can use the 0.1.41 resources (noting their known rejections of valid dependency
