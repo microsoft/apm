@@ -70,7 +70,7 @@ _END = ",;.:)"
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
 # {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r).
 # A literal "%%" (printed as "%") is never a slot, so "%%s" is not one either.
-_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>")
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>|(?<!%)%(?:\(\w+\))?[sdr]")
 # Interpolated command words the AST cannot read, resolved by reading the code.
 # Each entry is checked: an unresolved "apm {...}" fails the scan, and an entry
 # no template uses any more is stale.
@@ -186,6 +186,7 @@ class _Walker(ast.NodeVisitor):
         return ".".join(self.scope) or "<module>"
 
     def _scoped(self, node: ast.AST) -> None:
+        self.tails.update(_argv_tails(node))
         self.scope.append(node.name)  # type: ignore[attr-defined]
         body = node.body  # type: ignore[attr-defined]
         # A docstring is documentation, never output.

@@ -1250,7 +1250,7 @@ class JourneyRun:
         # line or a " (" aside, so 'apm install' is not the head of 'apm install
         # --no-frozen' and no trailing argument is dropped.
         regex = rf"(?<![\w./-]){regex}(?=['\"`]|[.,;)]?(?:[ \t]*$|[ \t]+\())"
-        found = re.search(regex, self._text(hint["from"]), re.M)
+        found = re.search(regex, self._printed(hint["from"]), re.M)
         if found is None:
             return None, f"step {hint['from']} does not print the advice {advice!r}"
         return _hint_filled(found.group(0), hint), ""
