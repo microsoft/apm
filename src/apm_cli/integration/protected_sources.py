@@ -223,27 +223,26 @@ def _physical(root: Path, rel: str) -> str | None:
 
     A harness folder such as ``~/.agents/skills`` may link to ``~/.claude/skills``, or a
     folder deeper inside a deployed skill may link into a source (#5578), so a claim
-    names a source through that alias. Every ancestor directory is checked once per
-    command (a memoized lstat shared across claims); only a claim with a link on its
-    path resolves its directory (one memoized realpath). A false match only releases.
+    names a source through that alias. The walk follows the physical path: each
+    ancestor costs one lstat per command (memoized, shared across claims) and each
+    distinct link one realpath (memoized). ``None`` when no link lies on the path.
+    A false match only releases a claim.
     """
     parts = [part for part in rel.split("/") if part]
     memo = invocation_memo("protected_sources")
-    prefix = str(root)
+    prefix, linked = str(root), False
     for part in parts[:-1]:
         prefix = os.path.join(prefix, part)
         if _is_link(prefix, memo):
-            break
-    else:
-        return None
-    parent = os.path.join(str(root), *parts[:-1])
-    key = ("physical", parent)
-    real = None if memo is None else memo.get(key)
-    if real is None:
-        real = os.path.realpath(parent)
-        if memo is not None:
-            memo[key] = real
-    return _key(os.path.join(real, parts[-1]))
+            linked = True
+            key = ("link-target", prefix)
+            target = None if memo is None else memo.get(key)
+            if target is None:
+                target = os.path.realpath(prefix)
+                if memo is not None:
+                    memo[key] = target
+            prefix = target
+    return _key(os.path.join(prefix, parts[-1])) if linked and parts else None
 
 
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
