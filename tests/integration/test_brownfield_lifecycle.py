@@ -24,6 +24,10 @@ from tests.utils.artifact_snapshot import (
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_github_https_fixture import (
+    local_github_https_fixture,
+    openssl_executable,
+)
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -524,3 +528,94 @@ def test_apply_records_and_pins_untracked_list_skills_in_one_step(
     settled = onboarding.artifacts()
     onboarding.run(_APPLY, "apply-rerun")
     assert_snapshot_set_unchanged(settled, onboarding.artifacts())
+
+
+def test_declined_apply_writes_nothing(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#5755 slice 1 condition 2: apply without consent leaves every byte, lock included."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    _two_harness_skills(onboarding)
+    before = onboarding.artifacts()
+
+    result = onboarding.runner.run(
+        ("init", "--discover", "--apply"),
+        scenario_id="onboarding-declined",
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "requires consent" in result.stdout + result.stderr, result.stdout + result.stderr
+    assert not (onboarding.root / "apm.yml").exists()
+    assert not (onboarding.root / "apm.lock.yaml").exists()
+    assert_snapshot_set_unchanged(before, onboarding.artifacts())
+
+
+def test_colliding_skills_are_refused_and_nothing_is_pinned(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5755 slice 1 condition 3: two same-name skills are refused; no manifest or lock."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    twin = onboarding.root / ".agents" / "skills" / "review"
+    twin.mkdir(parents=True)
+    (twin / "SKILL.md").write_bytes(_SKILL)
+    before = onboarding.artifacts()
+
+    report = json.loads(onboarding.run(_DISCOVER, "collision-discover").stdout)
+    statuses = {item["path"]: item["status"] for item in report["findings"]}
+    assert statuses.get(".claude/skills/review") == "unsafe", statuses
+    assert statuses.get(".agents/skills/review") == "unsafe", statuses
+    refused = onboarding.runner.run(
+        _APPLY,
+        scenario_id="onboarding-collision-apply",
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "collision" in (refused.stdout + refused.stderr).lower(), refused.stderr
+    assert not (onboarding.root / "apm.lock.yaml").exists()
+    assert_snapshot_set_unchanged(before, onboarding.artifacts())
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+def test_apply_pins_only_recorded_skills_and_never_fetches_pending_dependencies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5755 slice 1 condition 4: an unrelated declared dependency is not fetched or deployed."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    pending_source = onboarding.isolated.package_root / "pending"
+    pending_source.mkdir(parents=True)
+    (pending_source / "apm.yml").write_text("name: pending\nversion: 1.0.0\n", encoding="ascii")
+    repositories = LocalGitRepositoryFactory(
+        onboarding.isolated.repository_root, env=onboarding.isolated.subprocess_env()
+    )
+    pending = repositories.create("pending", source_tree=pending_source)
+    repositories.commit(pending, message="pending")
+    (onboarding.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - contoso/pending\n",
+        encoding="ascii",
+    )
+
+    with local_github_https_fixture(tmp_path / "certs", {"contoso/pending": pending}) as fx:
+        result = onboarding.runner.run(
+            _APPLY,
+            scenario_id="onboarding-pending-apply",
+            cwd=onboarding.root,
+            env=fx.child_environment(onboarding.isolated.subprocess_env()),
+        )
+        requests = [seen for seen in fx.observations if "/contoso/" in seen.path]
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert requests == [], requests
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert lock_path.is_file(), "apply must pin the recorded skill"
+    lock = LockFile.read(lock_path)
+    assert lock is not None
+    locked = {
+        dependency.local_path or dependency.repo_url for dependency in lock.dependencies.values()
+    }
+    assert locked == {_REFERENCE}, locked
+    assert all(not dependency.deployed_files for dependency in lock.dependencies.values())
+    assert not (onboarding.root / "apm_modules" / "contoso").exists()
+    assert "contoso/pending" in (onboarding.root / "apm.yml").read_text(encoding="ascii")
