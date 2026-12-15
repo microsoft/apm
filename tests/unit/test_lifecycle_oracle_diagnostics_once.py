@@ -174,7 +174,8 @@ def test_a_text_file_report_is_still_a_text_report() -> None:
 def test_a_script_warning_forwarded_by_run_is_not_judged() -> None:
     warning = "[!] No cache configured"
 
-    assert _i9(f"[>] Running script: checks\n{warning}", warning, command="run checks") == []
+    for command in ("run checks", "--verbose run checks"):
+        assert _i9(f"[>] Running script: checks\n{warning}", warning, command=command) == []
 
 
 @pytest.mark.parametrize(

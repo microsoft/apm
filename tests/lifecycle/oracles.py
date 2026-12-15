@@ -1242,7 +1242,8 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     from tests.utils.lifecycle_evidence import _logical_lines
 
     # apm run forwards a script's own output, so its warnings are not APM's.
-    texts = () if _apm_argv(result.command)[:1] == ("run",) else (result.stdout, result.stderr)
+    subcommand = next((arg for arg in _apm_argv(result.command) if not arg.startswith("-")), "")
+    texts = () if subcommand == "run" else (result.stdout, result.stderr)
     warnings = [
         line.strip()
         for text in texts
