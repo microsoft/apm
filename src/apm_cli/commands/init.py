@@ -810,7 +810,8 @@ def _has_install_target(project_root: Path) -> bool:
 
 
 # The one remedy init prints for an undeclared team set. It names only what
-# runs today; the owner of ``apm targets add`` (#6609) flips it here.
+# runs today; the owner of ``apm targets add`` (#6609) flips it here. It moves
+# into core/remediation.py's catalog after that file's split (#6619).
 TEAM_TARGETS_UNDECLARED_ADVICE = "declare them under 'targets:' in apm.yml"
 
 
