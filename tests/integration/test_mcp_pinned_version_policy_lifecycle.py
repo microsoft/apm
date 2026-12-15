@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -39,6 +41,8 @@ _POLICY_REMOTE = "https://dev.azure.com/contoso/project/_git/pinned-policy"
 _CHECK = "mcp-pinned-version"
 _SERVER = "io.example/pinned"
 _HOST = "pinned.example.test"
+_ENDPOINT = (_HOST, None)  # (hostname, port) of the server's remote URL
+_URL = re.compile(r"https?://[^\s\"'<>,\]}]+")
 _FIX = "declare an exact version such as 1.2.3"
 _EXACT = {"exact": "1.2.3", "pre-release": "2.0.0-rc.1"}
 # Each moving form, the version apm.yml declares (None: no version key) and its reason.
@@ -174,15 +178,18 @@ class _Project:
         checks = {c["name"]: c for c in json.loads(result.stdout)["checks"]}
         return result, checks.get(_CHECK, {})
 
-    def mcp_config_text(self) -> str:
-        return "\n".join(
-            path.read_text(encoding="utf-8")
+    def mcp_config_endpoints(self) -> set[tuple[str | None, int | None]]:
+        """(hostname, port) of every URL the runtime MCP configs hold, parsed, not substring-matched."""
+        return {
+            (parsed.hostname, parsed.port)
             for base in (self.root, self.isolated.home)
             for path in base.rglob("*")
             if path.is_file()
             and path.name in ("mcp.json", ".mcp.json", "settings.json", "config.toml")
             and "apm_modules" not in path.parts
-        )
+            for url in _URL.findall(path.read_text(encoding="utf-8"))
+            for parsed in (urlparse(url),)
+        }
 
 
 def _every_form() -> list[dict[str, object]]:
@@ -236,7 +243,7 @@ def test_install_and_update_refuse_a_moving_version_and_admit_an_exact_pin(
         assert refused.returncode != 0, output
         assert f"{_SERVER} -- version range '^1.2.3' ({_FIX})" in output
         assert (project.root / "apm.yml").read_bytes() == manifest
-        assert _HOST not in project.mcp_config_text()
+        assert _ENDPOINT not in project.mcp_config_endpoints()
 
     # warn: the install proceeds; the warning is the audit's (an MCP-only install
     # renders no warn-level policy findings for any mcp rule today).
@@ -246,7 +253,7 @@ def test_install_and_update_refuse_a_moving_version_and_admit_an_exact_pin(
     assert check["details"] == [f"{_SERVER}: 'latest' moves ({_FIX})"], seeded.stdout
     warned = project.run("install", scenario="pinned-version-install-warn")
     assert warned.returncode == 0, warned.stdout + warned.stderr
-    assert _HOST in project.mcp_config_text()
+    assert _ENDPOINT in project.mcp_config_endpoints()
 
     project.set_policy(_policy(require_pinned_version=True))
     for form, version in _EXACT.items():
@@ -275,7 +282,7 @@ def test_install_judges_every_root_declaration_of_a_server_as_audit_does(
     assert refused.returncode != 0, output
     assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
     assert (project.root / "apm.yml").read_bytes() == manifest
-    assert _HOST not in project.mcp_config_text()
+    assert _ENDPOINT not in project.mcp_config_endpoints()
 
     project.write_manifest([_entry(_SERVER, "1.2.3")], dev_mcp=[_entry(_SERVER, "1.2.3")])
     project.audit("pinned-version-duplicate-control-seed")
@@ -305,7 +312,7 @@ def test_install_mcp_with_an_exact_mcp_version_passes_the_pin_rule(
         "install", "--mcp", _SERVER, "--mcp-version", "1.2.3", scenario="pinned-version-mcp-flag"
     )
     assert pinned.returncode == 0, pinned.stdout + pinned.stderr
-    assert _HOST in project.mcp_config_text()
+    assert _ENDPOINT in project.mcp_config_endpoints()
 
 
 def test_install_mcp_judges_only_the_server_it_adds(
@@ -323,7 +330,7 @@ def test_install_mcp_judges_only_the_server_it_adds(
         "install", "--mcp", _SERVER, "--mcp-version", "1.2.3", scenario="pinned-version-named"
     )
     assert added.returncode == 0, added.stdout + added.stderr
-    assert _HOST in project.mcp_config_text()
+    assert _ENDPOINT in project.mcp_config_endpoints()
 
     audited, check = project.audit("pinned-version-named-audit")
     assert check["details"] == [f"{other}: 'latest' moves ({_FIX})"], audited.stdout
@@ -359,7 +366,7 @@ def test_install_mcp_judges_the_server_as_apm_yml_will_declare_it(
     assert refused.returncode != 0, output
     assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
     assert (project.root / "apm.yml").read_bytes() == manifest
-    assert _HOST not in project.mcp_config_text()
+    assert _ENDPOINT not in project.mcp_config_endpoints()
 
     project.write_manifest([_entry(_SERVER, "1.2.3")])
     project.audit("pinned-version-prospective-control-seed")
@@ -390,7 +397,7 @@ def test_a_dry_run_previews_the_pin_rule_without_a_pipeline(
     assert "Traceback" not in output, output
     assert f"Would be blocked by policy: {_SERVER} -- 'latest' moves ({_FIX})" in output, output
     assert (project.root / "apm.yml").read_bytes() == manifest
-    assert _HOST not in project.mcp_config_text()
+    assert _ENDPOINT not in project.mcp_config_endpoints()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pty.openpty is POSIX-only")
@@ -413,7 +420,7 @@ def test_a_declined_mcp_replacement_judges_the_declaration_it_keeps(
     assert returncode != 0, output
     assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
     assert (project.root / "apm.yml").read_bytes() == manifest
-    assert _HOST not in project.mcp_config_text()
+    assert _ENDPOINT not in project.mcp_config_endpoints()
 
 
 def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(

@@ -25,7 +25,6 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
-from .mcp_version_pinning import check_mcp_pinned_version, root_mcp_policy_inputs
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -1825,6 +1824,8 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
         # Pins judge the root declarations themselves, never the merged set (#6590).
+        from .mcp_version_pinning import check_mcp_pinned_version
+
         if root_mcp_deps is None:
             raise TypeError("root_mcp_deps is required when mcp_deps is judged")
         mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
@@ -1972,6 +1973,7 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .mcp_version_pinning import root_mcp_policy_inputs
     from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
