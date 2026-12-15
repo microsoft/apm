@@ -31,10 +31,11 @@ steps:
     exit: 0
     files: []
 known_cells:
-  # #6617: argument_variable_notice prints 'apm install -g' with no server, so the
-  # printed user-scope install never configures the skipped server (fix: owner PR).
+  # #6673: argument_variable_notice prints 'apm install -g' with no server, so the
+  # printed user-scope install never configures the skipped server; #6673 fixes
+  # the remedy and removes this mark.
   - id: argument-notice-user-install-omits-server
     law: KEY
-    tracking: "#6617"
+    tracking: "#6673"
     step: 2
     match: "codex/config\\.toml"
