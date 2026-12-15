@@ -76,8 +76,9 @@ def test_only_a_valid_nonempty_declaration_satisfies_the_requirement(shape: str)
     assert check.name == "explicit-targets"
     assert check.passed is satisfied, check
     if not satisfied:
-        assert "targets:" in check.message and "apm.yml" in check.message, check.message
-        assert check.details, check
+        assert "apm.yml" in check.message, check.message
+        assert len(check.details) == 1, check
+        assert "add 'targets: [" in check.details[0] and "apm.yml" in check.details[0], check
 
 
 def test_the_check_passes_any_manifest_when_not_required() -> None:

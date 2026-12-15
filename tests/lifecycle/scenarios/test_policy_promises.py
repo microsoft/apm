@@ -1007,7 +1007,8 @@ def test_require_explicit_targets_in_audit(lifecycle_world, shape) -> None:
         return
     assert audit.returncode == 1, _text(audit)
     assert check is not None and not check["passed"], (shape, audit.stdout)
-    assert "targets:" in check["message"] and "apm.yml" in check["message"], check
+    assert "apm.yml" in check["message"], check
+    assert any("add 'targets: [" in detail for detail in check["details"]), check
 
 
 def test_recorded_targets_do_not_satisfy_require_explicit_targets(lifecycle_world) -> None:
@@ -1085,6 +1086,7 @@ def test_require_explicit_targets_sarif_names_the_manifest(lifecycle_world) -> N
         for loc in r["locations"]
     }
     assert uris == {"apm.yml"}, results
+    assert all("add 'targets: [" in r["message"]["text"] for r in results), results
 
 
 # -- G4: registry_source (policy-schema.md, registry_source section) ---------------

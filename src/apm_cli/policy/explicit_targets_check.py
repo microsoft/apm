@@ -18,10 +18,8 @@ from .schema import ManifestPolicy
 
 CHECK_NAME = "explicit-targets"
 _RULE = "manifest.require_explicit_targets"
-_REMEDY = (
-    "Policy requires explicit targets, but apm.yml does not declare them. "
-    "Add 'targets: [<target>, ...]' to apm.yml with the harnesses this project deploys to."
-)
+_HEADLINE = "Policy requires explicit targets, but apm.yml does not declare them"
+_REMEDY = "add 'targets: [<target>, ...]' to apm.yml with the harnesses this project deploys to"
 
 
 def _declaration_problem(raw_yml: Mapping | None) -> str | None:
@@ -64,7 +62,8 @@ def check_explicit_targets(raw_yml: Mapping | None, policy: ManifestPolicy) -> C
     return CheckResult(
         name=CHECK_NAME,
         passed=False,
-        message=_REMEDY,
-        details=[f"{problem}, require_explicit_targets: true"],
+        message=_HEADLINE,
+        # SARIF and JSON readers take the detail, so it carries the remedy.
+        details=[f"{problem}, require_explicit_targets: true -- {_REMEDY}"],
         rule_hits=(value_hit(0, _RULE, True),),
     )
