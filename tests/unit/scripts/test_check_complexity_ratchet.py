@@ -470,3 +470,38 @@ def test_a_hand_rewritten_baseline_still_needs_a_proven_move(tmp_path: Path) -> 
         "declared move rejected: src/service.py::wide_a -> src/moved.py::wide_a: the body differs"
     ) in checked.stderr
     assert "src/moved.py::wide_a PLR0913" in checked.stderr
+
+
+def test_a_declaration_of_a_function_that_was_never_grandfathered_is_rejected(
+    tmp_path: Path,
+) -> None:
+    """RED: only a key the base baseline lists can move; a declaration cannot mint one."""
+    _moved_world(
+        tmp_path,
+        _WIDE_A + "\n\n" + _WIDE_B,
+        [*_BOTH_MOVED, ("src/service.py::ok", "src/moved.py::ok")],
+    )
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert (
+        "declared move rejected: src/service.py::ok -> src/moved.py::ok: "
+        "the old key is not grandfathered at HEAD"
+    ) in applied.stderr
+    assert _baseline(tmp_path) == _BASE_BASELINE
+
+
+def test_rewriting_an_earlier_declaration_is_rejected(tmp_path: Path) -> None:
+    """RED: the manifest is append-only; an entry the base ref holds cannot change."""
+    _scaffold(tmp_path)
+    _write_module(tmp_path, CLEAN_MODULE)
+    _write_baseline(tmp_path, {})
+    _write_moves(tmp_path, [("src/old.py::f", "src/new.py::f")])
+    _commit_all(tmp_path)
+    _write_moves(tmp_path, [("src/old.py::f", "src/other.py::f")])
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 2
+    assert "complexity move manifest is append-only" in checked.stderr
