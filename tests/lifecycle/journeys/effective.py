@@ -35,17 +35,38 @@ _SEGMENT = re.compile(r"&&|\|\||[;|]")
 _APM_CALL = re.compile(r"(?:^|\s)apm\s+(\S+)(.*)$")
 
 
-def _argvs(step: Step) -> list[list[str]]:
-    """Each command line of *step*: its ``argv``, else the ``apm`` calls in ``cmd``."""
-    argvs = [list(argv) for argv in step.get("argv") or () if argv]
-    if argvs:
-        return argvs
+def apm_calls(text: str) -> list[list[str]]:
+    """The ``apm`` argv of each command in the command line *text*."""
     calls = []
-    for segment in _SEGMENT.split(str(step.get("cmd") or "")):
+    for segment in _SEGMENT.split(text):
         match = _APM_CALL.search(segment)
         if match:
             calls.append(["apm", match.group(1), *match.group(2).split()])
     return calls
+
+
+def _argvs(step: Step) -> list[list[str]]:
+    """Each command line of *step*: its ``argv``, else the ``apm`` calls in ``cmd``."""
+    argvs = [list(argv) for argv in step.get("argv") or () if argv]
+    return argvs or apm_calls(str(step.get("cmd") or ""))
+
+
+def omitted_commands(journey: Journey, step: Step, run: list[str]) -> list[str]:
+    """Commands an executable step runs that *step* (its catalogue entry) derives no oracle for.
+
+    An executable step must never be silently omitted: each ``apm`` subcommand it
+    runs needs an ``apm`` argv in the catalogue, and a step that runs anything
+    needs a command step there.
+    """
+    derived = {argv[1] for argv in _argvs(step) if argv[0] == "apm" and len(argv) > 1}
+    omitted = [
+        line
+        for line in run
+        if any(call[1] not in derived for call in apm_calls(line) if len(call) > 1)
+    ]
+    if run and not omitted and not command_step(journey, step):
+        omitted = list(run)
+    return omitted
 
 
 def apm_step(journey: Journey, step: Step) -> bool:
@@ -75,8 +96,8 @@ def mutating_step(journey: Journey, step: Step) -> bool:
 
 
 def golden_step(journey: Journey, step: Step) -> bool:
-    """An ``apm`` step of a golden journey (its transcript is a reviewed golden)."""
-    return bool(journey.get("golden")) and apm_step(journey, step)
+    """A command step of a golden journey (its transcript is a reviewed golden)."""
+    return bool(journey.get("golden")) and command_step(journey, step)
 
 
 # Oracles the runner checks on every step it applies to: derived and credited.

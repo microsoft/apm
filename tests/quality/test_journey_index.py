@@ -266,6 +266,28 @@ def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones()
     assert effective.pending_oracles(journey, consumer) == {"O1", "O6", "O9"}
     assert effective.effective_oracles(journey, git_only) == {"O5"}
     assert effective.effective_oracles(journey, wrapped) == {"O3", "O4", "O5"}
+    # O1 covers every command of a golden journey, a plain process included.
+    assert effective.pending_oracles(journey, shell) == {"O1"}
+    assert effective.pending_oracles(journey, git_only) == {"O1"}
+    assert effective.pending_oracles({"id": "J98"}, shell) == frozenset()
+
+
+def test_an_executable_step_never_runs_a_command_its_catalogue_entry_omits() -> None:
+    """#5510: a step whose run the catalogue derives no command for is reported, not dropped."""
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99", "golden": True}
+    prose = {"n": 1, "kind": "manual", "cmd": "copy docs CI workflow snippet"}
+    run = ["apm install --frozen", "apm audit --ci"]
+    assert effective.omitted_commands(journey, prose, run) == run
+    partial = {"n": 2, "kind": "apm", "argv": [["apm", "audit"]]}
+    assert effective.omitted_commands(journey, partial, ["apm audit", "apm list p"]) == [
+        "apm list p"
+    ]
+    assert effective.omitted_commands(journey, prose, ["git clone x"]) == ["git clone x"]
+    covered = {"n": 3, "kind": "apm", "argv": [["apm", "install", "--frozen"], ["apm", "audit"]]}
+    assert effective.omitted_commands(journey, covered, run) == []
+    assert effective.omitted_commands(journey, prose, []) == []
 
 
 def test_every_derived_oracle_is_a_catalog_oracle() -> None:

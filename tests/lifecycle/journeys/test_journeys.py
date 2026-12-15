@@ -117,7 +117,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import normalize as norm
-from tests.lifecycle.journeys.effective import effective_oracles
+from tests.lifecycle.journeys.effective import effective_oracles, omitted_commands
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import (
@@ -268,6 +268,13 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
             if promise not in catalog
         ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
+        spec = next((c for c in entry["steps"] if c["n"] == step.get("n")), None)
+        if spec is not None:
+            problems += [
+                f"{jid} step {step['n']}: runs {line!r} but index.yaml derives no command "
+                "for it, so its oracles would be silently omitted (#5510)"
+                for line in omitted_commands(entry, spec, list(step.get("run") or ()))
+            ]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
             problems.append(f"{jid}: known cell {cell.get('id')} needs tracking '#<n>'")
