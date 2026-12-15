@@ -881,13 +881,15 @@ def test_a_withheld_declaration_adopts_nothing(tmp_path: Path, apm_binary_path: 
     manifest = load_yaml(projects.project("delta") / "apm.yml")
     manifest["dependencies"]["mcp"] = [{**_SERVER, "url": _PERSONAL}]
     dump_yaml(manifest, projects.project("delta") / "apm.yml")
-    projects.run("delta", "install", "--no-policy")
-    assert "notes" not in _named(_evidence(projects, "delta").get("adopted"))
+    installed = projects.run("delta", "install", "--no-policy")
+    evidence = _evidence(projects, "delta")
+    assert "notes" not in _named(evidence.get("adopted")), installed.stdout + installed.stderr
     _alpha_removes_notes(projects)
 
-    _, output = _audit(projects, "delta")
+    audit = projects.run("delta", "audit", "--ci", "--no-policy", "--no-fail-fast")
 
-    assert "missing from" not in output, output
+    assert "shared-mcp-entries" not in audit.stdout + audit.stderr, audit.stdout
+    assert "missing from" not in audit.stdout + audit.stderr, audit.stdout
 
 
 @pytest.mark.parametrize("lock", ["kept", "deleted"])

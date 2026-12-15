@@ -1628,6 +1628,12 @@ def test_an_adopted_shared_entry_is_recorded_apart_from_the_writes(project: Path
     assert (adopted.runtime, adopted.name, adopted.key) == (_SHARED_RUNTIME, SERVER, SERVER)
     assert adopted.config == config.absolute().as_posix()
     assert store.writes == {}
+    # On disk: an adopted row with no fingerprint, and no write row.
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    assert data["writes"] == []
+    assert data["adopted"] == [
+        {"runtime": _SHARED_RUNTIME, "name": SERVER, "config": adopted.config, "key": SERVER}
+    ]
 
 
 def test_an_identical_workspace_entry_is_never_adopted(project: Path) -> None:
@@ -1678,3 +1684,6 @@ def test_an_adoption_this_project_then_writes_becomes_its_write(project: Path) -
     store = McpWriteReceipts.open(project, user_scope=False)
     assert store.adopted == {}
     assert [write.name for write in store.writes.values()] == [SERVER]
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    assert "adopted" not in data
+    assert [row["name"] for row in data["writes"]] == [SERVER]
