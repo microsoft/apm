@@ -1346,3 +1346,61 @@ def test_the_printed_remedy_for_an_unknown_profile_runs(lifecycle_world: World) 
     assert len(printed) == 1, output
     remedy = _run(a, *shlex.split(printed[0])[1:], ok=False)
     assert remedy.returncode == 0, (printed[0], remedy.stdout, remedy.stderr)
+
+
+# -- T8: audit verdict and output never depend on personal state (#6490) ----------
+
+_HIDDEN = ("hidden" + chr(0xE0061) + "\n").encode("utf-8")
+
+
+def _audits(world: World) -> list[tuple[int, str, str]]:
+    """``(rc, stdout, stderr)`` of plain ``apm audit`` and ``apm audit --ci``."""
+    runs = (_run(world, "audit", ok=False), _run(world, "audit", "--ci", ok=False))
+    return [(r.returncode, r.stdout, r.stderr) for r in runs]
+
+
+def test_audit_output_is_identical_with_and_without_personal_state(
+    lifecycle_world: World,
+) -> None:
+    """Plain and --ci audit: exit code, stdout and stderr byte-identical after an apply,
+    even when a personal copy was edited afterwards to carry a hidden character."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    without = _audits(a)
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    copy = a.project / ".claude" / "skills" / "my-a" / "SKILL.md"
+    copy.write_bytes(copy.read_bytes() + _HIDDEN)
+    assert _audits(a) == without
+
+
+def test_audit_still_scans_a_hand_authored_file_beside_a_personal_copy(
+    lifecycle_world: World,
+) -> None:
+    """Only the exact recorded personal paths leave the scan: a file next to them stays."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    authored = a.project / ".claude" / "skills" / "my-hand" / "SKILL.md"
+    authored.parent.mkdir()
+    authored.write_bytes(_skill("my-hand", "HAND") + _HIDDEN)
+    flagged = _run(a, "audit", ok=False)
+    assert flagged.returncode != 0
+    assert ".claude/skills/my-hand/SKILL.md" in flagged.stdout + flagged.stderr
+
+
+def test_an_unreadable_personal_record_excludes_nothing_from_audit(
+    lifecycle_world: World,
+) -> None:
+    """A record audit cannot read never hides a file: the edited personal copy is flagged."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    copy = a.project / ".claude" / "skills" / "my-a" / "SKILL.md"
+    copy.write_bytes(copy.read_bytes() + _HIDDEN)
+    record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
+    record.write_text("{not json", encoding="ascii")
+    flagged = _run(a, "audit", ok=False)
+    assert ".claude/skills/my-a/SKILL.md" in flagged.stdout + flagged.stderr

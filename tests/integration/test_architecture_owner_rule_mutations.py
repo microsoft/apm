@@ -4886,6 +4886,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm pack starts reading the private per-checkout personal skill record.",
     ),
     MutationCase(
+        guard_id="registry-delegation-personal-state-readers-audit",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/audit.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm audit reads the personal record directly instead of through the scanner's exclusion.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-policy-target-projection",
         rule_id="registry_delegation.policy_target_projection",
         path="src/apm_cli/policy/policy_checks.py",

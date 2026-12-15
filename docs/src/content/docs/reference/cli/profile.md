@@ -133,10 +133,14 @@ stay until `apm profile reset NAME`.
 
 Each checkout has its own record, so applying or resetting in one worktree
 never touches another. A record copied to another checkout is ignored.
-`apm install`, `apm audit`, `apm pack` and CI never read either file: an
-ordinary `apm install` leaves personal copies in place without fetching or
-refreshing them, and a bundle never contains a personal skill or its
-metadata.
+`apm install`, `apm pack` and CI never read either file: an ordinary
+`apm install` leaves personal copies in place without fetching or refreshing
+them, and a bundle never contains a personal skill or its metadata. The
+verdict and output of `apm audit` (with or without `--ci`) never depend on
+personal state: it reads this checkout's record only to leave out exactly the
+personal copies the team lock does not record, and still scans every other
+file, hand-authored ones included. Personal copies are content-scanned when
+they are applied. If the record cannot be read, audit scans them too.
 
 ## Related
 

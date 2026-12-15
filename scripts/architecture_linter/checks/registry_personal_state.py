@@ -2,12 +2,13 @@
 
 Personal selections (``apm_cli/personal``) and the checkout record they write
 are private to one developer and one checkout. CI, ``apm install``,
-``apm audit`` and ``apm pack`` must never read them. This rule keeps the
-static shape that promise depends on: only ``apm profile``
+``apm audit`` and ``apm pack`` must never depend on them. This rule keeps
+the static shape that promise depends on: only ``apm profile``
 (``commands/profile.py``), the ``apm list`` personal layer
-(``lens/personal_layer.py``) and the ``personal`` package itself import
-``apm_cli.personal``, and only ``lens/inventory.py`` imports the personal
-layer.
+(``lens/personal_layer.py``), the audit scanner's exclusion of exactly the
+recorded personal copies (``security/file_scanner.py``, #6490) and the
+``personal`` package itself import ``apm_cli.personal``, and only
+``lens/inventory.py`` imports the personal layer.
 """
 
 from __future__ import annotations
@@ -24,7 +25,12 @@ _RULE_ID = "registry_delegation.personal_state_readers"
 _SRC = "src/apm_cli/"
 _PACKAGE = "src/apm_cli/personal/"
 _PERSONAL_READERS = frozenset(
-    {"src/apm_cli/commands/profile.py", "src/apm_cli/lens/personal_layer.py"}
+    {
+        "src/apm_cli/commands/profile.py",
+        "src/apm_cli/lens/personal_layer.py",
+        # Only to leave this checkout's personal copies out of audit (#6490).
+        "src/apm_cli/security/file_scanner.py",
+    }
 )
 _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
 

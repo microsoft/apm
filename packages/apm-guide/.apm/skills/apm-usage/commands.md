@@ -609,7 +609,7 @@ drift check without starting Codex or changing native state.
 
 ## Personal profiles (pilot)
 
-Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore rules; `apm install`, `apm audit`, `apm pack` and CI never read profile state.
+Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore rules; `apm install`, `apm pack` and CI never read profile state; `apm audit` leaves out exactly the recorded personal copies, so its verdict and output never depend on them.
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|

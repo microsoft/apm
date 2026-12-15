@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -246,6 +247,28 @@ def read_snapshot(path: Path) -> bytes:
 
     with open_regular_file(path) as handle:
         return handle.read()
+
+
+def audit_exclusions(project: Path, team_claims: Iterable[str]) -> tuple[frozenset[str], bool]:
+    """Exact project-relative paths audit leaves out, and whether the record was unreadable.
+
+    Audit's verdict and output never depend on personal state: it skips exactly
+    the files this checkout's personal record claims that the team lock does
+    not. Offline, one record read. A record that cannot be trusted, or one
+    from another checkout, excludes nothing (fail toward scanning).
+    """
+    team = set(team_claims)
+    try:
+        checkout = find_checkout(project)
+    except ProfileError:
+        return frozenset(), True
+    if checkout is None:
+        return frozenset(), False
+    record = read_record(checkout)
+    if record.problem is not None:
+        return frozenset(), record.problem != "foreign"
+    claimed = {rel for applied in record.profiles.values() for rel in applied.paths()}
+    return frozenset(claimed - team), False
 
 
 def presence(path: Path) -> str:
