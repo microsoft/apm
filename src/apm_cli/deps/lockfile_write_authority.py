@@ -545,6 +545,16 @@ def flush_lockfile_writes() -> None:
         _commit(scope)
 
 
+def _unpublish(published: list[tuple[Path, bytes | None]]) -> None:
+    """A commit stopped between keys: put each written key back, so none of them commits."""
+    for key, before in reversed(published):
+        if before is None:
+            key.unlink(missing_ok=True)
+            forget_lockfile_read(key)
+        else:
+            restore_lockfile_bytes(key, before)
+
+
 def _commit(scope: _WriteScope) -> None:
     from ..utils.atomic_io import atomic_write_text, umask_file_mode
     from .lockfile import ensure_lockfile_writable
@@ -567,16 +577,21 @@ def _commit(scope: _WriteScope) -> None:
         rendered.append((key, document, on_disk))
     # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
     raise_if_terminated()
-    for key, document, on_disk in rendered:
-        if not isinstance(document, _Removed) and not on_disk:
-            ensure_lockfile_writable(key)
-            try:
-                atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
-            except OSError as exc:
-                raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
-        note_durable_commit()  # on disk: from here nothing rolls back (#6457)
-        del scope.pending[key]
-        forget_lockfile_read(key)
+    published: list[tuple[Path, bytes | None]] = []
+    try:
+        for key, document, on_disk in rendered:
+            if not isinstance(document, _Removed) and not on_disk:
+                ensure_lockfile_writable(key)
+                published.append((key, key.read_bytes() if key.exists() else None))
+                try:
+                    atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
+                except OSError as exc:
+                    raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+            del scope.pending[key]
+            forget_lockfile_read(key)
+    except BaseException:
+        _unpublish(published)
+        raise
     # The lockfile is on disk: a later failing action must not undo the deploys it records,
     # and a later SIGTERM lets the command finish instead of rolling it back (#6457).
     scope.if_uncommitted.clear()

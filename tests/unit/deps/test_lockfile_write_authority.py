@@ -333,6 +333,61 @@ def test_a_second_scope_keeps_its_own_safe_points_after_a_first_commit(lock: Pat
     assert lock.read_text(encoding="utf-8") == DOC_A
 
 
+def _two_locks(tmp_path: Path) -> tuple[Path, Path]:
+    first, second = tmp_path / "a" / "apm.lock.yaml", tmp_path / "b" / "apm.lock.yaml"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(DOC_A.encode("utf-8"))
+    return first, second
+
+
+def test_a_commit_failing_on_its_second_lockfile_puts_the_first_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing commits until every lockfile is published (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, published = os.replace, []
+
+    def fail_second(source: str, destination: str) -> None:
+        published.append(destination)
+        if len(published) == 2:
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    with pytest.raises(LockfileCommitError), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+    with pytest.raises(KeyboardInterrupt):  # not durable: a SIGTERM still rolls back
+        request_termination()
+
+
+def test_a_sigterm_between_two_lockfiles_restores_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SIGTERM after the first lockfile publishes, before the second: the command rolls
+    back to its pre-command lockfiles and exits as interrupted (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, published = os.replace, []
+
+    def signal_after_first(source: str, destination: str) -> None:
+        replace(source, destination)
+        published.append(destination)
+        if len(published) == 1:
+            request_termination()
+
+    monkeypatch.setattr(os, "replace", signal_after_first)
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+
+
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:
     target = tmp_path / "real.yaml"
     target.write_text(DOC_B, encoding="utf-8")

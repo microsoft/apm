@@ -16,6 +16,8 @@ Reading the flags costs no syscall.
 
 from __future__ import annotations
 
+import sys
+
 _requested = False
 _durable = False
 _deferred = False
@@ -65,11 +67,22 @@ def termination_deferred() -> bool:
 
 
 def raise_deferred_termination() -> None:
-    """The command finished: raise the interrupt it deferred; the next command starts clean."""
-    deferred = _deferred
+    """The command finished: a SIGTERM it deferred or dropped ends it as interrupted.
+
+    A failure already on its way out (an interrupt, an error or a non-zero exit)
+    keeps its own exit code; a successful exit becomes the interrupt. The next
+    command starts clean.
+    """
+    requested = _requested
     _forget_termination_request()
-    if deferred:
+    if requested and not _failing(sys.exc_info()[1]):
         raise KeyboardInterrupt
+
+
+def _failing(error: BaseException | None) -> bool:
+    if error is None:
+        return False
+    return getattr(error, "exit_code", getattr(error, "code", 1)) not in (0, None)
 
 
 def _forget_termination_request() -> None:

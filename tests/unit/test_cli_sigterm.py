@@ -92,24 +92,26 @@ def _local_package_project(root: Path) -> None:
     )
 
 
-def _sigterm_after_the_lockfile_publishes(
-    monkeypatch: pytest.MonkeyPatch, *, dropped: bool
-) -> list:
-    """SIGTERM right after apm.lock.yaml is written, delivered or dropped by a finalizer."""
+def _sigterm_after_the_lockfile_commits(monkeypatch: pytest.MonkeyPatch, *, dropped: bool) -> list:
+    """SIGTERM right after apm.lock.yaml commits, delivered or dropped by a finalizer."""
     import apm_cli.deps.lockfile_write_authority as authority
 
-    published = authority.forget_lockfile_read
+    replace = os.replace
     closed: list[str] = []
 
-    def signal_after(key: Path) -> None:
-        published(key)
-        if key.name != "apm.lock.yaml" or closed:
-            return
+    def signal() -> None:
         click.get_current_context().find_root().call_on_close(lambda: closed.append("closed"))
         with contextlib.suppress(KeyboardInterrupt) if dropped else contextlib.nullcontext():
             request_termination()
 
-    monkeypatch.setattr(authority, "forget_lockfile_read", signal_after)
+    def arm_after_commit(source: str, destination: str) -> None:
+        replace(source, destination)
+        key = Path(destination)
+        if key.name == "apm.lock.yaml" and authority.has_staged_lockfile(key) and not closed:
+            closed.append("armed")
+            authority.after_lockfile_commit(signal, first=True)
+
+    monkeypatch.setattr(os, "replace", arm_after_commit)
     return closed
 
 
@@ -129,19 +131,62 @@ def test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one(
         if command == "uninstall":
             assert CliRunner().invoke(cli, ["install", "./pkg"]).exit_code == 0
         with monkeypatch.context() as patch:
-            closed = _sigterm_after_the_lockfile_publishes(patch, dropped=dropped)
+            closed = _sigterm_after_the_lockfile_commits(patch, dropped=dropped)
             result = CliRunner().invoke(cli, [command, "./pkg"])
         manifest = "pkg" in (root / "apm.yml").read_text(encoding="utf-8")
         locked = "pkg" in (root / "apm.lock.yaml").read_text(encoding="utf-8")
         deployed = (root / ".github" / "instructions" / "x.instructions.md").exists()
         assert manifest == locked == deployed == (command == "install"), result.output
-        assert closed == ["closed"]  # other close callbacks still run
+        assert closed == ["armed", "closed"]  # other close callbacks still run
         outcomes.append((result.exit_code, result.stderr.strip().splitlines()[-1]))
         # The next command in the same process starts clean.
         assert CliRunner().invoke(cli, ["install"]).exit_code == 0
 
     assert outcomes[0] == outcomes[1]
     assert outcomes[0][0] != 0
+
+
+def test_a_dropped_sigterm_on_a_command_that_writes_nothing_exits_like_a_delivered_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``apm list`` commits no lockfile: a SIGTERM a finalizer dropped still ends it as
+    interrupted, with the exit and stderr a delivered one gives (#6457)."""
+    _local_package_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    outcomes = []
+    for dropped in (False, True):
+
+        def signal_on_entry(_mode: object, dropped: bool = dropped) -> None:
+            with contextlib.suppress(KeyboardInterrupt) if dropped else contextlib.nullcontext():
+                request_termination()
+
+        with monkeypatch.context() as patch:
+            patch.setattr("apm_cli.core.output_mode.configure_output_mode", signal_on_entry)
+            result = CliRunner().invoke(cli, ["list"])
+        outcomes.append((result.exit_code, result.stderr.strip().splitlines()[-1:]))
+
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[0][0] != 0
+
+
+def test_a_failing_exit_keeps_its_code_over_a_deferred_sigterm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command already exiting with a failure (a usage error, 2) keeps that code (#6457)."""
+    from apm_cli.core.termination import note_durable_commit
+
+    monkeypatch.chdir(tmp_path)
+
+    def defer_on_entry(_mode: object) -> None:
+        note_durable_commit()  # as after a lockfile commit
+        request_termination()
+
+    monkeypatch.setattr("apm_cli.core.output_mode.configure_output_mode", defer_on_entry)
+    result = CliRunner().invoke(cli, ["list", "--no-such-option"])
+
+    assert result.exit_code == 2, result.output
+    assert "No such option" in result.stderr
 
 
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(
