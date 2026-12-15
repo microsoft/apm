@@ -19,7 +19,7 @@ apm outdated [OPTIONS]
 detect staleness. It does not report locally cached refs as current upstream
 state:
 
-- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag.
+- **Plain tag-pinned deps** (e.g. `v1.2.3` or `1.2.3`): semver compare against the latest matching remote tag. A stable pin compares against the latest stable tag, so pre-release tags such as `v2.0.0-beta.1` are skipped. A pre-release pin (e.g. `v1.0.0-rc.1`) compares against all tags in SemVer order, so `v1.0.0-rc.2` and `v1.0.0` are both newer. Patterned tags follow the same rule, and `--format json` reports the same comparison.
 - **Patterned tag-pinned deps** (e.g. `my-pkg_v1.2.3`, `my-pkg--v1.2.3`, or `my-pkg-v1.2.3`): semver compare against the latest tag matching the package-specific pattern inferred from the locked ref. For virtual subdirectory packages (installed via `path:` in `apm.yml`), `{name}` is derived from the final path segment, so a dep with `path: packages/my-pkg` resolves tags like `my-pkg_v1.2.3`.
 - **Full-SHA revision-pinned deps**: compare the pinned SHA against the commit behind the latest annotated semver tag. Branches and lightweight tags are ignored.
 - **Branch-pinned deps** (e.g. `main`): compare the locked commit SHA against the remote branch tip.
