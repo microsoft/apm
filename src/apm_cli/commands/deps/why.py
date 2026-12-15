@@ -43,6 +43,7 @@ from ...deps.why_walker import (
     resolve_package_query,
 )
 from ...utils.credential_rendering import display_ref
+from ...utils.json_output import with_schema_version
 
 # Exit codes
 _EXIT_OK = 0
@@ -147,7 +148,12 @@ def _render_json(result: WhyResult) -> str:
     }
     if target.replacement is not None:
         payload["package"]["replacement"] = target.replacement.to_dict()
-    return json.dumps(payload, indent=2, sort_keys=True)
+    return json.dumps(with_schema_version(payload), indent=2, sort_keys=True)
+
+
+def _echo_json_error(payload: dict) -> None:
+    """Print a ``--json`` error payload on stderr."""
+    click.echo(json.dumps(with_schema_version(payload)), err=True)
 
 
 # ---------------------------------------------------------------------------
@@ -214,17 +220,14 @@ def why(package: str, global_: bool, as_json: bool) -> None:
     lockfile = _load_lockfile(apm_dir, logger)
     if lockfile is None:
         if as_json:
-            click.echo(json.dumps({"error": "no_lockfile"}), err=True)
+            _echo_json_error({"error": "no_lockfile"})
         sys.exit(_EXIT_NO_LOCKFILE)
 
     try:
         target = resolve_package_query(lockfile, package)
     except AmbiguousPackageError as exc:
         if as_json:
-            click.echo(
-                json.dumps({"error": "ambiguous", "query": exc.query, "matches": exc.matches}),
-                err=True,
-            )
+            _echo_json_error({"error": "ambiguous", "query": exc.query, "matches": exc.matches})
         else:
             logger.error(f"'{exc.query}' matches multiple packages:")
             for match in exc.matches:
@@ -233,10 +236,7 @@ def why(package: str, global_: bool, as_json: bool) -> None:
         sys.exit(_EXIT_NOT_FOUND)
     except PackageNotInstalledError as exc:
         if as_json:
-            click.echo(
-                json.dumps({"error": "not_installed", "query": exc.query}),
-                err=True,
-            )
+            _echo_json_error({"error": "not_installed", "query": exc.query})
         else:
             logger.error(f"'{exc.query}' is not installed (not in apm.lock.yaml).")
             logger.info("Hint: run 'apm deps list' to see installed packages.")

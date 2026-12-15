@@ -600,6 +600,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
@@ -729,6 +730,7 @@ install-deployment-policy-field-types
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
@@ -802,6 +804,7 @@ marketplace-integrations-projection-boundary
 marketplace-integrations-raw-diagnostics
 marketplace-integrations-ref-pin-commit
 marketplace-integrations-removed-plugin-lifecycle
+marketplace-integrations-shared-source
 marketplace-integrations-source-admission
 marketplace-integrations-source-parsing
 marketplace-integrations-tag-pattern

@@ -302,7 +302,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             # Adapter readers return no entries for a config they cannot parse:
             # that is not proof the entries are gone.
             jsonc = bool(getattr(client, "reads_jsonc", False))
-            if entries == {} and not _parses(self._config(runtime), jsonc=jsonc):
+            servers_key = getattr(client, "mcp_servers_key", None)
+            if entries == {} and not _parses(
+                self._config(runtime), jsonc=jsonc, servers_key=servers_key
+            ):
                 entries = None
             self._entries[runtime] = entries
         return self._entries[runtime]
@@ -452,6 +455,19 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             if write.untargeted and (write.config or "", write.key) in active:
                 self.writes[ident] = replace(write, kept=False, untargeted=False)
                 self._dirty = True
+
+    def written_to_selected(self) -> dict[str, set[str]]:
+        """Servers recorded written to the config each runtime selects now, by runtime.
+
+        A record without a config path, or naming another profile's config
+        (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
+        about the selected file (#4864).
+        """
+        written: dict[str, set[str]] = {}
+        for write in self.writes.values():
+            if write.config is not None and self._selected(write):
+                written.setdefault(write.runtime, set()).add(write.name)
+        return written
 
     def forget(self, write: McpWrite) -> None:
         if self.writes.pop(_ident(write), None) is not None:

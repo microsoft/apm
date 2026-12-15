@@ -226,10 +226,10 @@ def _resolve_allow_deny(
     deny: tuple[str, ...],
     first_match: Callable[[tuple[str, ...] | None], str | None],
     first_deny_match: Callable[[tuple[str, ...] | None], str | None] | None = None,
-) -> tuple[bool, str]:
-    """Shared allow/deny logic.
+) -> tuple[bool, str, str | None]:
+    """Shared allow/deny logic: ``(allowed, reason, deny entry that matched)``.
 
-    1. If ref matches any deny pattern -> denied.
+    1. If ref matches any deny pattern -> denied (the first match wins).
     2. If allow is ``None`` -> allow (no opinion / deny-only mode).
     3. If allow is ``()`` -> block everything (explicit empty).
     4. If ref matches any allow pattern -> allowed.
@@ -237,15 +237,15 @@ def _resolve_allow_deny(
     """
     denied = (first_deny_match or first_match)(deny)
     if denied is not None:
-        return False, f"denied by pattern: {denied}"
+        return False, f"denied by pattern: {denied}", denied
 
     if allow is None:
-        return True, ""
+        return True, "", None
 
     if first_match(allow) is not None:
-        return True, ""
+        return True, "", None
 
-    return False, "not in allowed sources"
+    return False, "not in allowed sources", None
 
 
 def _first_matching_dependency_pattern(
@@ -308,6 +308,15 @@ def check_dependency_allowed(
     Policy enforcement passes a dependency object so its canonical identity
     authority controls operand normalization.
     """
+    allowed, reason, _denied = dependency_policy_verdict(dependency, policy)
+    return allowed, reason
+
+
+def dependency_policy_verdict(
+    dependency: _DependencyPolicySubject | str,
+    policy: DependencyPolicy,
+) -> tuple[bool, str, str | None]:
+    """:func:`check_dependency_allowed` plus the ``deny`` entry that matched, if any."""
     if isinstance(dependency, str):
         return _resolve_allow_deny(
             policy.allow,
@@ -320,6 +329,13 @@ def check_dependency_allowed(
         lambda patterns: _first_matching_dependency_pattern(dependency, patterns),
         lambda patterns: _first_matching_dependency_pattern(dependency, patterns, deny=True),
     )
+
+
+def dependency_allow_excludes(
+    dependency: _DependencyPolicySubject,
+) -> Callable[[tuple[str, ...]], bool]:
+    """Whether one ``allow`` list, judged alone, rejects *dependency* (attribution)."""
+    return lambda patterns: _first_matching_dependency_pattern(dependency, patterns) is None
 
 
 def dependency_policy_name_matches(
@@ -335,6 +351,12 @@ def check_mcp_allowed(
     policy: McpPolicy,
 ) -> tuple[bool, str]:
     """Check if an MCP server is allowed by policy."""
+    allowed, reason, _denied = mcp_policy_verdict(server_name, policy)
+    return allowed, reason
+
+
+def mcp_policy_verdict(server_name: str, policy: McpPolicy) -> tuple[bool, str, str | None]:
+    """:func:`check_mcp_allowed` plus the ``mcp.deny`` entry that matched, if any."""
     return _resolve_allow_deny(
         policy.allow,
         policy.deny,

@@ -272,6 +272,13 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "journey-oracle-set",
+      "decision": "Which oracles apply to a journey step: derived from each oracle's applies predicate plus the step's hand-listed oracles (additive only), for both the obligation generator and the journey runner",
+      "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
+      "selectors": ["tests/lifecycle/journeys/effective.py"],
+      "guards": ["contracts-tests-journey-oracle-owner"]
     }
   ]
 }

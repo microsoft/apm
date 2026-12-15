@@ -122,33 +122,54 @@ def test_an_authenticated_failure_never_quotes_the_askpass_line() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "secrets", "kept"),
+    ("text", "expected"),
     (
         (
             "fatal: could not read from user:hunter2@example.com:owner/repo.git",
-            ("hunter2",),
-            "***@example.com:owner/repo.git",
+            "fatal: could not read from ***@example.com:owner/repo.git",
         ),
         (
             "fatal: could not read from user:p@ss@host.example:o/r.git",
-            ("p@ss",),
-            "***@host.example:o/r.git",
+            "fatal: could not read from ***@host.example:o/r.git",
         ),
         (
             "fatal: unable to access 'https://user:s3cr3t w0rd@example.com/owner/repo.git/': 401",
-            ("s3cr3t", "w0rd"),
-            "https://***@example.com/owner/repo.git/",
+            "fatal: unable to access 'https://***@example.com/owner/repo.git/': 401",
+        ),
+        (
+            "fatal: https://user:s3cr3t@more w0rd@example.com/o/r failed",
+            "fatal: https://***@example.com/o/r failed",
+        ),
+        (
+            "fatal: user:abc!def:ghi@host.example:o/r.git",
+            "fatal: ***@host.example:o/r.git",
+        ),
+        (
+            "fatal: remote.url=user:hunter2!@h.example:o/r",
+            "fatal: remote.url=***@h.example:o/r",
         ),
     ),
-    ids=("scp-like-user-password", "scp-like-password-with-at", "https-userinfo-with-space"),
+    ids=(
+        "scp-like-user-password",
+        "scp-like-password-with-at",
+        "https-userinfo-with-space",
+        "https-password-with-at-and-space",
+        "scp-password-with-punctuation",
+        "keyed-scp",
+    ),
 )
-def test_diagnostic_redacts_scp_and_spaced_userinfo(
-    text: str, secrets: tuple[str, ...], kept: str
-) -> None:
-    message = redact_git_diagnostic(text)
+def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) -> None:
+    assert redact_git_diagnostic(text) == expected
 
-    assert not [secret for secret in secrets if secret in message]
-    assert kept in message
+
+def test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password() -> None:
+    """A password with '@' and a space looks like a trailing email; redaction wins."""
+    message = redact_git_diagnostic(
+        "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com"
+    )
+
+    assert "pw" not in message
+    assert message.startswith("fatal: https://***@")
 
 
 @pytest.mark.parametrize(
@@ -180,6 +201,7 @@ _LONG_TOKEN_UNITS = {
     "pipes": "|a:",
     "stars": "*a:",
     "no-at": "u:p!",
+    "keyed-punctuation": "k=u:a!b:",
 }
 
 

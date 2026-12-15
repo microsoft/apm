@@ -107,7 +107,8 @@ def _deployment_rows(path: Path) -> set[tuple]:
 
 
 def _project_files(project: Path) -> dict[str, str]:
-    return tree_snapshot(project, exclude=(".git", "apm_modules", ".apm-local"))
+    # .gitattributes: the generated-marking block has its own cells (#3207).
+    return tree_snapshot(project, exclude=(".git", "apm_modules", ".apm-local", ".gitattributes"))
 
 
 _RETIRED_MCP_FILES = frozenset({".github/mcp.json", ".vscode/mcp.json"})

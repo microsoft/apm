@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Literal
 
 # The native plugin activation keys are spelled once, by their settings owner.
+from apm_cli.native_plugins import CLAUDE_MANAGED_ROOTS
 from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
 
 DOC_CHECKED = "2026-12-02"
@@ -225,11 +226,8 @@ _AGENTSKILLS = "https://agentskills.io/client-implementation/adding-skills-suppo
 # claude ----------------------------------------------------------------------
 _CL = "https://code.claude.com/docs/en/"
 _CLH = "${CLAUDE_CONFIG_DIR:-~/.claude}"
-_CL_MANAGED = (
-    ("macos", "/Library/Application Support/ClaudeCode"),
-    ("linux", "/etc/claude-code"),
-    ("windows", "%ProgramFiles%/ClaudeCode"),
-)
+# Claude's managed roots have one owner, shared with the managed-policy reader.
+_CL_MANAGED = CLAUDE_MANAGED_ROOTS
 
 
 def _claude_managed() -> tuple[ReaderSource, ...]:
