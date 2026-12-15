@@ -61,6 +61,8 @@ def test_no_text_interpolates_a_raw_source(module: str) -> None:
         ("https://u:a/b@host/o/r", "https://host/o/r"),
         ("https://u:a#b@host/o/r", "https://host/o/r"),
         ("https://u:p@ss@host/o/r#ref=x", "https://host/o/r#ref=x"),
+        ("https://alice:PRIVATE\tCANARY@host.example/o/r", "https://host.example/o/r"),
+        ("https://alice:PRIVATE\nCANARY@host.example/o/r", "https://host.example/o/r"),
         ("https://host:8443/o/r@v1#release=2", "https://host:8443/o/r@v1#release=2"),
         ("https://host/o/r@v1", "https://host/o/r@v1"),
         ("acme/review#release=2", "acme/review#release=2"),
@@ -116,6 +118,44 @@ def test_a_ref_after_any_host_round_trips_byte_identical(
     assert store.load_profile("round-trip").sources == (source,)
     assert recorded == source
     assert reread.skills["s"].source == source
+
+
+@pytest.mark.parametrize(
+    ("given", "kept", "secret"),
+    [
+        ("//alice:SECRET@host.example/o/r#v1", "//host.example/o/r#v1", "SECRET"),
+        ("https://alice:CAN[ARY@host.example/o/r#v1", "https://host.example/o/r#v1", "CAN[ARY"),
+        ("https://alice:PRIVATE\tCANARY@host.example/o/r", "https://host.example/o/r", "CANARY"),
+    ],
+    ids=["network-path", "unparseable-authority", "tab-in-password"],
+)
+def test_a_credential_never_reaches_the_saved_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str, kept: str, secret: str
+) -> None:
+    """Userinfo goes wherever its shape is, even where ``urlsplit`` cannot parse the
+    URL or drops a byte of it; the host, path and ref are kept byte for byte."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+    from apm_cli.personal import store
+    from apm_cli.personal.plan import _parse
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+
+    saved = CliRunner().invoke(cli, ["profile", "save", "mine", given])
+    on_disk = store.profile_path("mine").read_bytes()
+    recorded = _parse(given, None, ref=SimpleNamespace(is_local=False)).source
+    reread = store._parse_profile(
+        {"skills": {"s": {"source": given, "dirs": {}}}, "files": {}, "state": "applied"}
+    )
+
+    assert saved.exit_code == 0, saved.output
+    assert b"alice" not in on_disk and secret.encode() not in on_disk, on_disk
+    assert secret not in saved.output, saved.output
+    assert store.load_profile("mine").sources == (kept,)
+    assert recorded == kept and reread.skills["s"].source == kept
+    shown = store.display_source(given)
+    assert "alice" not in shown and secret not in shown, shown
 
 
 @pytest.mark.parametrize(
