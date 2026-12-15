@@ -372,9 +372,17 @@ def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str
 
 
 def _enforce_policy_without_changes(
-    apm_package: Any, scope: InstallScope, logger: InstallLogger, dry_run: bool
+    apm_package: Any,
+    scope: InstallScope,
+    logger: InstallLogger,
+    dry_run: bool,
+    verified_sources: Any = None,
 ) -> None:
-    """Apply org policy to the declared dependencies when an update changes nothing."""
+    """Apply org policy to the declared dependencies when an update changes nothing.
+
+    A marketplace declaration is judged as the verified source its resolution
+    selected, as install judges it (#6321).
+    """
     from apm_cli.core.scope import InstallScope as _Scope
     from apm_cli.core.scope import get_deploy_root, manifest_root
     from apm_cli.install.pipeline_entry import enforce_declared_policy
@@ -387,6 +395,7 @@ def _enforce_policy_without_changes(
         list(apm_package.get_all_mcp_dependencies()) or None,
         logger,
         dry_run=dry_run,
+        verified_sources=verified_sources,
     )
 
 
@@ -1007,6 +1016,7 @@ def _handle_unchanged_plan_no_op(
     scope: Any,
     logger: Any,
     dry_run: bool,
+    verified_sources: Any = None,
 ) -> bool:
     if retained_count:
         noun = "pin" if retained_count == 1 else "pins"
@@ -1019,7 +1029,7 @@ def _handle_unchanged_plan_no_op(
             "All dependencies already at their latest matching refs.",
             symbol="check",
         )
-    _enforce_policy_without_changes(apm_package, scope, logger, dry_run)
+    _enforce_policy_without_changes(apm_package, scope, logger, dry_run, verified_sources)
     return False
 
 
@@ -1370,6 +1380,7 @@ def _run_dep_update_locked(
                     scope,
                     logger,
                     dry_run,
+                    plan.verified_sources,
                 )
             if not has_pin_repairs:
                 plan_state.cache_rehydration_requested = True

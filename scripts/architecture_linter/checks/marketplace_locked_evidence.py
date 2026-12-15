@@ -11,6 +11,13 @@ _ROUTES = (
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "marketplace_ref_mismatch"),
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "dep_ref.get_display_name"),
     ("src/apm_cli/install/orphans.py", "_intent_keys", "lockfile.get_dependency"),
+    # Declaration labels associate through one rule (#6321).
+    ("src/apm_cli/deps/lockfile.py", "marketplace_index", "index_marketplace_labels"),
+    (
+        "src/apm_cli/install/pipeline_entry.py",
+        "verified_marketplace_sources",
+        "index_marketplace_labels",
+    ),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "lockfile.get_dependency"),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "dep.get_display_name"),
     ("src/apm_cli/drift.py", "detect_ref_change", "marketplace_ref_mismatch"),
