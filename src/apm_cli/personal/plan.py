@@ -212,6 +212,27 @@ class _Policy:
 
     def __init__(self, project: Path, logger) -> None:
         self.policy = _project_policy(project, logger)
+        self.logger = logger
+
+    def unpinned(self, refs: list) -> list[str]:
+        """``require_pinned_constraint`` findings on the selection's own declarations.
+
+        The check install runs on direct dependencies (``_check_pinned_constraints``);
+        judged before any fetch. ``warn`` reports through install's renderer.
+        """
+        from ..policy.policy_checks import _check_pinned_constraints
+
+        if self.policy is None or self.policy.enforcement == "off" or not refs:
+            return []
+        check = _check_pinned_constraints(refs, self.policy.dependencies)
+        if check.passed:
+            return []
+        if self.policy.enforcement == "warn":
+            from ..policy.install_preflight import emit_check_violations
+
+            emit_check_violations(self.logger, check, severity="warn", source=None)
+            return []
+        return [f"blocked by project policy ({check.name}): {d}" for d in check.details]
 
     def denial(self, pkg: _Package) -> str | None:
         from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
@@ -299,6 +320,7 @@ def _walk_tree(
     sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
 ) -> list[_Package]:
     queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
+    problems.extend(policy.unpinned([_parse(source, None, None).ref for source in sources]))
     seen: dict[str, _Package] = {}
     refs: dict[str, str | None] = {}
     order: list[_Package] = []
