@@ -19,6 +19,7 @@ exits right before or after the first call of one journal phase
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -259,3 +261,20 @@ def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
     assert "run the command again" in output, evidence(recovery)
     assert deployed.read_bytes() == written, "recovery put the pre-install bytes back"
     assert lock.read_text(encoding="utf-8") == flipped
+
+    # The user's decision: run the printed step, then the command again (I-hints).
+    step = re.search(r'run "(rm -r [^"]+)"', output)
+    assert step is not None, evidence(recovery)
+    removed = subprocess.run(step.group(1), shell=True, capture_output=True, text=True)
+    assert removed.returncode == 0, removed.stderr
+    again = world.install()
+    assert again.returncode == 0, evidence(again)
+    assert deployed.read_bytes() == written  # the package's new bytes stay deployed
+    assert lock.read_text(encoding="utf-8") != flipped, "the lockfile still holds the rewrite"
+    hashes = {
+        path: digest
+        for dep in yaml.safe_load(lock.read_text(encoding="utf-8"))["dependencies"]
+        for path, digest in (dep.get("deployed_file_hashes") or {}).items()
+    }
+    assert hashes[f".claude/skills/{skill}"] == compute_file_hash(deployed)  # vouches the bytes
+    world.assert_converges()  # a further install changes no bytes; audit --ci agrees
