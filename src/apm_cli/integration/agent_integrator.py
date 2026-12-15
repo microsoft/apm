@@ -1453,13 +1453,9 @@ class AgentIntegrator(BaseIntegrator):
                 or not entry.is_file()
             ):
                 continue
-            try:
-                text = entry.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
             # Unresolved scalars from a mapping or a remote-agent list, as
             # Gemini's YAML 1.2 loader reads them (an unquoted off is "off").
-            for name in frontmatter_scalar_texts(text, "name"):
+            for name in frontmatter_scalar_texts(entry, "name"):
                 index.setdefault(name, set()).add(entry.name)
         return index
 

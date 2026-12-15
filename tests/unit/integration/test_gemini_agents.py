@@ -8,6 +8,7 @@ cannot carry without changing their access.
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -384,8 +385,9 @@ def test_gemini_declared_name_of_unmanaged_agent_blocks_deploy(tmp_path: Path) -
             "---\n- kind: remote\n  name: a-reviewer\n"
             "  agent_card_url: https://example.com/card.json\n---\n",
         ),
+        ("a-reviewer", "---\n<<: {name: a-reviewer}\ndescription: Mine\n---\nMine.\n"),
     ],
-    ids=["yaml11-boolean-name", "remote-agent-list"],
+    ids=["yaml11-boolean-name", "remote-agent-list", "merge-key-name"],
 )
 def test_gemini_name_as_gemini_reads_it_blocks_deploy(
     tmp_path: Path, stem: str, user_text: str
@@ -403,6 +405,23 @@ def test_gemini_name_as_gemini_reads_it_blocks_deploy(
     assert user_agent.read_text(encoding="utf-8") == user_text
     [message] = _warnings(diagnostics)
     assert f"'{stem}' is already declared by z-custom.md" in message
+
+
+def test_gemini_explicit_name_wins_over_a_merged_name(tmp_path: Path) -> None:
+    for stem in ("a-reviewer", "x"):
+        _write_agent(tmp_path, f"{stem}.agent.md", f"---\ndescription: {stem}\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "z-custom.md").write_text(
+        "---\n<<: {name: x}\nname: a-reviewer\ndescription: Mine\n---\nMine.\n", "utf-8"
+    )
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert (result.files_integrated, result.files_skipped) == (1, 1)
+    assert sorted(p.name for p in agents.iterdir()) == ["x.md", "z-custom.md"]
+    [message] = _warnings(diagnostics)
+    assert "'a-reviewer' is already declared by z-custom.md" in message
 
 
 def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path) -> None:
@@ -429,14 +448,14 @@ def test_gemini_declared_names_are_read_once_per_run(tmp_path: Path, monkeypatch
     for stem in ("u1", "u2"):
         (agents / f"{stem}.md").write_text(f"---\nname: {stem}\ndescription: u\n---\nU\n", "utf-8")
     reads: list[str] = []
-    real_read_text = Path.read_text
+    real_open = os.open
 
-    def counting_read_text(self: Path, *args, **kwargs) -> str:
-        if self.parent == agents:
-            reads.append(self.name)
-        return real_read_text(self, *args, **kwargs)
+    def counting_open(path, *args, **kwargs):
+        if Path(path).parent == agents:
+            reads.append(Path(path).name)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    monkeypatch.setattr(os, "open", counting_open)
 
     result, _ = _integrate(tmp_path, managed_files=set())
 

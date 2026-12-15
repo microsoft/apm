@@ -777,22 +777,49 @@ def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
     return block
 
 
-def frontmatter_scalar_texts(text: str, key: str) -> list[str]:
-    """Every *key* value's scalar text in Markdown *text*'s frontmatter, unresolved.
+def _mapping_scalar_text(node: yaml.MappingNode, key: str, seen: set[int]) -> str | None:
+    """*key*'s unresolved scalar text in *node*: an explicit key wins over ``<<`` merges.
 
-    Reads the top-level mapping, or each mapping in a top-level sequence. The
-    bounded composer builds nodes without constructing values, so YAML 1.1
+    Merged mappings are read in order (the first that has *key* wins), as
+    YAML merge keys resolve; *seen* stops an anchor cycle.
+    """
+    if id(node) in seen:
+        return None
+    seen.add(id(node))
+    merged: list[yaml.MappingNode] = []
+    for name, value in node.value:
+        if not isinstance(name, yaml.ScalarNode):
+            continue
+        if name.tag == "tag:yaml.org,2002:merge":
+            items = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
+        elif name.value == key:
+            return value.value if isinstance(value, yaml.ScalarNode) else None
+    for mapping in merged:
+        found = _mapping_scalar_text(mapping, key, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
+    """Every *key* value's scalar text in Markdown file *path*'s frontmatter, unresolved.
+
+    The block comes from :func:`read_frontmatter_block` (BOM, fence and
+    regular-file rules stay there). Reads the top-level mapping, or each
+    mapping in a top-level sequence, including ``<<`` merge keys. The bounded
+    composer builds nodes without constructing values, so YAML 1.1
     resolution never applies: an unquoted ``off`` stays ``"off"``, as a YAML
-    1.2 reader such as Gemini CLI's js-yaml reads it. Text without readable
+    1.2 reader such as Gemini CLI's js-yaml reads it. A file without readable
     frontmatter yields ``[]``.
     """
-    text = text.removeprefix("\ufeff")
-    if not _BOUNDED_FRONTMATTER_HANDLER.detect(text):
-        return []
     try:
-        block, _ = _BOUNDED_FRONTMATTER_HANDLER.split(text)
-        node = yaml.compose(block, Loader=_BoundedSafeLoader)
-    except (yaml.YAMLError, ValueError, IndexError, RecursionError):
+        block = read_frontmatter_block(path)
+        if not block:
+            return []
+        document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(block)
+        node = yaml.compose(document, Loader=_BoundedSafeLoader)
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError, IndexError, RecursionError):
         return []
     if isinstance(node, yaml.MappingNode):
         mappings = [node]
@@ -800,14 +827,8 @@ def frontmatter_scalar_texts(text: str, key: str) -> list[str]:
         mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
     else:
         mappings = []
-    return [
-        value.value
-        for mapping in mappings
-        for name, value in mapping.value
-        if isinstance(name, yaml.ScalarNode)
-        and name.value == key
-        and isinstance(value, yaml.ScalarNode)
-    ]
+    found = (_mapping_scalar_text(mapping, key, set()) for mapping in mappings)
+    return [value for value in found if value is not None]
 
 
 def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
