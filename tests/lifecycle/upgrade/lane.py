@@ -251,6 +251,7 @@ class Cell:
     producer_state: Mapping[str, bytes] = field(default_factory=dict)
     back: dict[tuple[str, ...], Step] = field(default_factory=dict)
     candidate_state: Mapping[str, bytes] = field(default_factory=dict)
+    prep: Step | None = None
     lock_version_advanced: bool = False
 
 
@@ -276,8 +277,10 @@ def run_upgrade_cell(root: Path, world_name: str, producer: Engine, candidate: E
         cell.producer_state = snapshot(world.state_roots)
         cell.baseline = run_sequence(world, producer, env)
         cell.upgraded = run_sequence(world, candidate, env)
-        # Step 4 needs the candidate's state; a failed install is already a U3 finding.
-        if run_command(world, candidate, ("install",), env).returncode == 0:
+        # Step 4 needs the candidate's state: without it the cell probes nothing,
+        # so a failed preparation is a finding, never a skipped U4.
+        cell.prep = run_command(world, candidate, ("install",), env)
+        if cell.prep.returncode == 0:
             cell.candidate_state = snapshot(world.state_roots)
             cell.lock_version_advanced = _lock_version(cell.producer_state) != _lock_version(
                 cell.candidate_state
@@ -318,6 +321,15 @@ def findings(cell: Cell) -> list[str]:
         for where, label, step in probes
         if step.oracle_error
     ]
+    if cell.prep is None or cell.prep.returncode != 0:
+        exit_code = "not run" if cell.prep is None else f"exit {cell.prep.returncode}"
+        out.append(
+            f"U4 not probed: the candidate's 'install' preparing the downgrade probes {exit_code}"
+        )
+    elif cell.prep.oracle_error:
+        out.append(
+            f"U3 'install' output oracle (prep, {cell.candidate.label}): {cell.prep.oracle_error}"
+        )
     if ("install", "--frozen") in cell.back:
         out += oracles.u4a_frozen_tolerance(
             cell.back[("install", "--frozen")],

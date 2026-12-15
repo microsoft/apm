@@ -295,4 +295,7 @@ def u4b_audit_certification(
     unreviewed = [name for name in named if name not in additive]
     if unreviewed:
         return [f"U4b producer cannot certify unreviewed lock fields: {', '.join(unreviewed)}"]
+    if before is not None and _durable(before) != _durable(step.after):
+        # The refusal says "Nothing was changed": any durable byte that moved is a write.
+        return ["U4b producer 'audit --ci' refused on reviewed fields but changed durable state"]
     return []

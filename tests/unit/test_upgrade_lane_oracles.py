@@ -164,7 +164,7 @@ def test_a_reviewed_allowlist_row_keeps_its_review() -> None:
     assert oracles.Delta(**row).review == "#1"
 
 
-def _cell(*, control_rc: int = 0, back_error: str | None = None) -> lane.Cell:
+def _cell(*, control_rc: int = 0, back_error: str | None = None, prep_rc: int = 0) -> lane.Cell:
     """A cell whose every state is identical, so only the seeded fault can speak."""
     state = dict(_STATE)
 
@@ -182,6 +182,9 @@ def _cell(*, control_rc: int = 0, back_error: str | None = None) -> lane.Cell:
     cell.producer_state = cell.candidate_state = state
     cell.roots = ("/w1", "/w2")
     cell.back = {("install", "--frozen"): step(("install", "--frozen"), 0, back_error)}
+    cell.prep = step(("install",), prep_rc)
+    if prep_rc != 0:
+        cell.back = {}
     return cell
 
 
@@ -237,3 +240,31 @@ def test_a_deployed_file_named_like_a_record_is_still_compared() -> None:
     )
     state = {key: b"x" for key in lookalikes}
     assert oracles._durable(state) == state
+
+
+def test_a_failed_downgrade_preparation_is_a_finding_not_a_skipped_probe() -> None:
+    found = lane.findings(_cell(prep_rc=1))
+    assert found == [
+        "U4 not probed: the candidate's 'install' preparing the downgrade probes exit 1"
+    ]
+
+
+def test_a_reviewed_refusal_that_writes_is_a_finding() -> None:
+    text = (
+        "[x] 'apm audit --ci' cannot certify apm.lock.yaml: it records fields this "
+        "APM does not know: dependencies[].skill_paths. Nothing was changed.\n"
+    )
+    additive = (
+        oracles.Delta(
+            reason="r",
+            release="0.40.2",
+            field="dependencies[].skill_paths",
+            additive_lock_field=True,
+        ),
+    )
+    clean = _step(1, text, after=_STATE)
+    assert oracles.u4b_audit_certification(clean, allowlist=additive, before=_STATE) == []
+    rewrote = _step(1, text, after={"project/apm.lock.yaml": LOCK + b"# touched\n"})
+    assert oracles.u4b_audit_certification(rewrote, allowlist=additive, before=_STATE) == [
+        "U4b producer 'audit --ci' refused on reviewed fields but changed durable state"
+    ]
