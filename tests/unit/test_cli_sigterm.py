@@ -221,6 +221,27 @@ def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
     assert result.exit_code == 1
 
 
+def test_a_sigterm_while_its_owner_is_still_importing_interrupts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM landing mid-import of the termination owner still interrupts (#6457)."""
+    from apm_cli.cli import _interrupt_on_sigterm
+
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", None)  # import fails
+    previous = signal.getsignal(signal.SIGTERM)
+    raised: BaseException | None = None
+    try:
+        _interrupt_on_sigterm(signal.SIGTERM, None)
+    except BaseException as exc:
+        raised = exc
+    finally:
+        disposition = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, previous)
+
+    assert type(raised) is KeyboardInterrupt
+    assert disposition == signal.SIG_DFL  # a second SIGTERM still terminates
+
+
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

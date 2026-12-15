@@ -750,9 +750,11 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     request is recorded, so install raises the interrupt again at its next safe
     point if Python drops this one inside a finalizer (#6457).
     """
-    from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
-
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        raise KeyboardInterrupt from None
     request_termination()
 
 
