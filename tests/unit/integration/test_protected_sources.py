@@ -171,3 +171,38 @@ def test_a_stale_parent_skill_directory_keeps_a_nested_declared_source(
 
     assert (parent / "inner").is_dir() is declared, result
     assert not (parent / "SKILL.md").exists(), result
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "control"])
+def test_a_user_scope_source_inside_the_cowork_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    """A cowork:// claim decodes through the cowork locator: a declared source there stays."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    cowork = tmp_path / "cowork-skills"
+    skill = cowork / "review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("review\n", encoding="utf-8")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    entry = f"    - path: {skill.parent.as_posix()}\n" if declared else "    []\n"
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: u\nversion: 1.0.0\ndependencies:\n  apm:\n{entry}", encoding="utf-8"
+    )
+    stale = "cowork://skills/review/SKILL.md"
+
+    result = remove_stale_deployed_files(
+        [stale],
+        home,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(cowork, deploy_root=home),
+        user_scope=True,
+    )
+
+    assert skill.exists() is declared, result
+    assert (stale in result.released) is declared, result

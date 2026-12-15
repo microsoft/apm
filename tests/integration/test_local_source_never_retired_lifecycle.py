@@ -408,3 +408,33 @@ def test_uninstalling_an_in_place_local_dependency_keeps_its_source(
     assert not (world.root / _COPY).exists(), _evidence(removed)
     assert _SOURCE not in (world.root / "apm.yml").read_text(encoding="ascii")
     assert _SOURCE not in (world.root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+def test_an_uninstalled_source_that_was_a_deployment_survives_a_later_prune(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """APM deploys packages/review to .claude/skills/review; the user adopts that folder as
+    a local source, then uninstalls it while another dependency stays. Neither a later
+    prune nor an install may delete it through its earlier deployment receipts."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    keep = world.root / "packages" / "keep"
+    keep.mkdir()
+    (keep / "SKILL.md").write_bytes(b"---\nname: keep\ndescription: Keep\n---\nKeep\n")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed before it is adopted"
+    (world.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        f"dependencies:\n  apm:\n    - path: ./{_SOURCE}\n    - path: ./packages/keep\n",
+        encoding="ascii",
+    )
+    world.apm("install")
+
+    removed = world.apm("uninstall", f"./{_SOURCE}")
+    assert _tree(deployed) == original, _evidence(removed)
+    for command in (("prune",), ("install",)):
+        result = world.apm(*command)
+        assert result.returncode == 0, _evidence(result)
+        assert _tree(deployed) == original, _evidence(result)
