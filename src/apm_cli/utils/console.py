@@ -276,6 +276,10 @@ class OutputHold:
         setattr(module, attribute, holding)
         self._swapped.append((module, attribute, real, holding))
 
+    @property
+    def has_warnings(self) -> bool:
+        return any("yellow" in str(kwargs.get("style") or "") for _, _, kwargs in self._entries)
+
     def stop(self) -> None:
         """Print to the real consoles again; held lines wait for a replay."""
         with _console_lock:

@@ -443,6 +443,9 @@ class InstallLogger(CommandLogger):
         self._selection_line: str | None = None
         self._harness_rows: tuple = ()
         self._locked_packages: int | None = None
+        self._writes_reported = False
+        self._withheld: list[tuple[str, str, str, int]] = []
+        self._exclude_notice = False
 
     # --- Team transcript (locked replay, S7) ---
 
@@ -454,13 +457,54 @@ class InstallLogger(CommandLogger):
 
         self._hold = hold_output()
 
-    def record_harness_rows(self, rows) -> None:
-        """What each harness received this run (``install.transcript_rows``)."""
+    def record_harness_rows(self, rows, *, reported_only: bool = False) -> None:
+        """What each harness received; *reported_only*: every write is in a row, none removed."""
         self._harness_rows = tuple(rows)
+        self._writes_reported = reported_only
+
+    def record_withheld(self, harness: str, path: str, kind: str, count: int) -> None:
+        """A personal harness's *kind* ("mcp"/"hooks") was kept out of team file *path*."""
+        self._withheld.append((harness, path, kind, count))
+
+    def record_exclude_notice(self) -> None:
+        """This run added personal files to the clone's .git/info/exclude block."""
+        self._exclude_notice = True
+
+    def _render_notices(self) -> None:
+        """The withheld and exclude notices, each said once with its fix."""
+        from apm_cli.adapters.client._remote_shapes import harness_label
+
+        for harness, path, kind, count in self._withheld:
+            label = harness_label(harness)
+            if kind == "mcp":
+                noun = "MCP server" if count == 1 else "MCP servers"
+                what, where = f"{count} {noun} not added for you", "MCP"
+            else:
+                what, where = f"your {harness} hooks not added", "hook"
+            _rich_warning(
+                f"{path} is committed by the team; {what}\n"
+                f"Fix: ask the team to add {harness} (apm targets add {harness}), "
+                f"or use {label}'s user {where} settings",
+                symbol="warning",
+            )
+        if self._exclude_notice:
+            _rich_info(
+                "Personal files are ignored only in this clone (.git/info/exclude)",
+                symbol="info",
+            )
+        self._withheld, self._exclude_notice = [], False
 
     def record_lock_unchanged(self, dependencies) -> None:
         """The run left apm.lock.yaml as it was, locking these *dependencies*."""
         self._locked_packages = len(dependencies)
+
+    def _cleanup_changed_state(self) -> bool:
+        return bool(
+            self._local_content_updated
+            or self._stale_cleaned_total
+            or self._hook_entries_retired
+            or self._mcp_removed
+        )
 
     def release_transcript(self) -> None:
         """Print every held line as it would have printed (a run that changed things)."""
@@ -480,12 +524,28 @@ class InstallLogger(CommandLogger):
             and succeeded
             and self._locked_packages is not None
             and not self._lockfile_written
+            # Only writes the harness rows report, nothing removed (the deploy journal);
+            # cleanup and local-content changes keep their own summary line.
+            and self._writes_reported
+            and not self._cleanup_changed_state()
         )
         if not compact:
             self.release_transcript()
+            self._render_notices()
             return False
         self._hold = None
         hold.stop()
+        # A converged run restates nothing: the withheld notice was said when it first applied.
+        quiet = not (hold.has_warnings or self._exclude_notice)
+        if quiet and not (diagnostics is not None and diagnostics.has_diagnostics):
+            if not any(row.written for row in self._harness_rows):
+                hold.replay_warnings()
+                _rich_echo(
+                    up_to_date_line(self._locked_packages, self._harness_rows, elapsed_seconds),
+                    color="green",
+                    symbol="check",
+                )
+                return True
         if self._selection_line:
             _rich_info(self._selection_line, symbol="info")
         count = self._locked_packages
@@ -497,6 +557,7 @@ class InstallLogger(CommandLogger):
         )
         for row in self._harness_rows:
             _rich_echo(f"  {row.text()}")
+        self._render_notices()
         hold.replay_warnings()
         if diagnostics is not None and diagnostics.has_diagnostics:
             diagnostics.render_summary()
@@ -1492,9 +1553,10 @@ class InstallLogger(CommandLogger):
         elif self._lockfile_written:
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
         else:
-            _rich_info(
-                f"No changes -- install state already up to date{timing_suffix}.",
-                symbol="info",
+            _rich_echo(
+                up_to_date_line(self._locked_packages, self._harness_rows, elapsed_seconds),
+                color="green",
+                symbol="check",
             )
 
     def install_interrupted(self, elapsed_seconds: float):
@@ -1519,3 +1581,24 @@ class InstallLogger(CommandLogger):
             f"Install failed after {elapsed_seconds:.1f}s.",
             symbol="error",
         )
+
+
+def up_to_date_line(packages: int | None, rows, elapsed_seconds: float | None) -> str:
+    """The one line of a converged install: what is locked, where it went, how long.
+
+    *rows* are ``(harness, personal)`` pairs or ``install.transcript_rows``
+    rows. Every no-op install prints this line, through this function only.
+    """
+    text = "Up to date"
+    if packages is not None:
+        text += f": {packages} {'package' if packages == 1 else 'packages'}"
+    names = [
+        f"{getattr(row, 'harness', row[0] if isinstance(row, tuple) else row)} "
+        f"({'yours' if (row[1] if isinstance(row, tuple) else row.personal) else 'team'})"
+        for row in rows
+    ]
+    if names:
+        text += " -> " + ", ".join(names)
+    if elapsed_seconds is not None:
+        text += f"  {elapsed_seconds:.1f}s"
+    return text

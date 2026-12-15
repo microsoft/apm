@@ -11,6 +11,7 @@ only when git tracks every file it covers; a personal row is never committed
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +115,13 @@ def _count(harness: str, paths: Iterable[str]) -> tuple[tuple[str, int, str], ..
     )
 
 
+def _touches(value: str, touched: frozenset[str]) -> bool:
+    """*value* (a file or skill folder) changed: it, a path in it, or the new folder
+    holding it is in *touched* (the journal records a new folder, not its files)."""
+    value = value.rstrip("/")
+    return value in touched or any(_reported(path, (value,)) for path in touched)
+
+
 def harness_rows(
     project_root: Path,
     records: Mapping[str, object],
@@ -121,8 +129,14 @@ def harness_rows(
     receipt: Mapping[str, object],
     team: Iterable[str],
     personal: Iterable[str],
+    touched: frozenset[str] | None = None,
 ) -> tuple[HarnessRow, ...]:
-    """One row per harness in *team* then *personal* order, from this run's records."""
+    """One row per harness in *team* then *personal* order, from this run's records.
+
+    With *touched* (the install's own write journal), a record is written when
+    the journal touched it; without one, when its bytes differ from the prior
+    lock or the personal receipt.
+    """
     from apm_cli.core.target_detection import canonical_target_token
     from apm_cli.install.harness_overlay import file_digest, tracked_paths
 
@@ -136,7 +150,9 @@ def harness_rows(
             continue
         value = record.locator.value
         paths[target].append(value)
-        if target in mine:
+        if touched is not None:
+            fresh = _touches(value, touched)
+        elif target in mine:
             entry = receipt.get(value)
             fresh = entry is None or entry.sha256 != file_digest(project_root / value)
         else:
@@ -162,13 +178,70 @@ def record_rows(ctx, records: Mapping[str, object], prior_ledger) -> None:
 
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     team = [t.name for t in getattr(ctx, "targets", ()) if t.name not in personal]
-    logger.record_harness_rows(
-        harness_rows(
-            ctx.project_root,
-            records,
-            prior_ledger.records if prior_ledger is not None else {},
-            load_receipt(ctx.project_root) if personal else {},
-            team,
-            personal,
-        )
+    touched, removed = _journal(ctx)
+    rows = harness_rows(
+        ctx.project_root,
+        records,
+        prior_ledger.records if prior_ledger is not None else {},
+        load_receipt(ctx.project_root) if personal else {},
+        team,
+        personal,
+        touched,
     )
+    values = [r.locator.value.rstrip("/") for r in records.values()]
+    unreported = removed or touched is None or any(not _reported(p, values) for p in touched)
+    logger.record_harness_rows(rows, reported_only=not unreported)
+
+
+# APM's own bookkeeping, never a harness output.
+_BOOKKEEPING = ("apm_modules", ".apm-local", ".git", "apm.lock.yaml")
+
+
+def _reported(path: str, values: Iterable[str]) -> bool:
+    """A changed *path* is a row's output, inside one, or a folder holding one."""
+    return any(
+        path == value or path.startswith(value + "/") or value.startswith(path + "/")
+        for value in values
+    )
+
+
+def _changed(unit) -> bool:
+    """The journaled path differs from what it held before the install touched it."""
+    import filecmp
+
+    path = Path(unit.path)
+    if unit.kind == "absent":
+        return os.path.lexists(path)
+    if unit.kind == "file" and unit.copy is not None:
+        return not (path.is_file() and filecmp.cmp(unit.copy, path, shallow=False))
+    if unit.kind == "symlink":
+        return not (path.is_symlink() and os.readlink(path) == unit.link)
+    return False
+
+
+def _journal(ctx) -> tuple[frozenset[str] | None, bool]:
+    """``(changed project paths, anything removed)`` from the install's deploy journal.
+
+    The journal records every path the install wrote or removed, with its
+    prior bytes, before the write (``install/deploy_snapshot.py``); a rewrite
+    with the same bytes is no change. ``(None, False)`` without a journal.
+    """
+    transaction = getattr(ctx, "transaction", None)
+    journal = getattr(transaction, "_deploy_journal", None)  # live until commit
+    if journal is None:
+        return None, False
+    root = Path(ctx.project_root).resolve()
+    touched: set[str] = set()
+    removed = False
+    for unit in journal.units:
+        try:
+            relative = Path(unit.path).resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if relative.split("/", 1)[0] in _BOOKKEEPING:
+            continue
+        if unit.kind != "absent" and not os.path.lexists(unit.path):
+            removed = True
+        elif _changed(unit):
+            touched.add(relative)
+    return frozenset(touched), removed

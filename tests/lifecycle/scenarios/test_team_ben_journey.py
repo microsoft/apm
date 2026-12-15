@@ -166,7 +166,6 @@ def _lines(stdout: str) -> list[str]:
     return [line.strip() for line in stdout.splitlines() if line.strip()]
 
 
-@_FIRST_RUN.mark()
 def test_j_ben_first_run_on_a_claude_team_reads_as_printed(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -295,7 +294,6 @@ _SHARED_ROOT = KnownFailure(
 )
 
 
-@_SHARED_ROOT.mark()
 def test_j_ben_control_r1_a_team_read_root_never_gets_personal_files(tmp_path: Path) -> None:
     """R1: Copilot reads the skill root Cursor deploys to; Ben's Cursor adds nothing there.
 
