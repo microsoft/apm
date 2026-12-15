@@ -49,7 +49,7 @@ _RICH_TAG = re.compile(
 # The command word: a subcommand, a root option ("apm --version") or an
 # interpolated name ("apm {verb}"), which must resolve through RESOLUTIONS.
 _COMMAND = re.compile(
-    r"(?<![\w./-])apm (?P<name>--?[a-z][a-z-]*|[a-z][a-z-]*|\{[^{}]*\})"
+    r"(?<![\w./-])apm (?P<name>--?[a-z][\w-]*|[a-z][\w-]*|\{[^{}]*\})"
     r"(?P<glue>(?:\{[^{}]*\})*)"  # f"apm uninstall{scope} ...": a value glued to the word
 )
 # One argument after the command: a shell-quoted string or a bare word. A
@@ -70,6 +70,7 @@ _END = ",;.:)"
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
 # {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r);
 # an escaped %% is a literal percent, never a slot (#6462).
+_LOGGING_SLOT = re.compile(r"(?<!%)%(?:\(\w+\))?[sdr]")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>|(?<!%)%(?:\(\w+\))?[sdr]")
 # Interpolated command words the AST cannot read, resolved by reading the code.
 # Each entry is checked: an unresolved "apm {...}" fails the scan, and an entry
@@ -615,6 +616,8 @@ def asserts_outcome(outcome: Mapping | None) -> bool:
 
 def _pattern(command: str) -> re.Pattern[str]:
     parts = _PLACEHOLDER.split(command)
+    if _LOGGING_SLOT.search(command):  # a logging template prints %% as one %
+        parts = [part.replace("%%", "%") for part in parts]
     return re.compile(".*?".join(re.escape(part) for part in parts))
 
 
