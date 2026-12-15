@@ -25,6 +25,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -564,7 +565,7 @@ def test_another_operation_holding_the_shared_locks_never_makes_a_dead_record_li
     half = _state(world)
     holder = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
@@ -896,7 +897,7 @@ def _hold_owner(world: FaultWorld, owner: Path, cwd: Path) -> subprocess.Popen:
     """Another live process holding *owner*'s lock, as a running install would."""
     holder = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import fcntl, os, sys\n"
             f"fd = os.open({str(owner)!r}, os.O_RDWR)\n"
@@ -1157,7 +1158,7 @@ def test_a_reader_waiting_for_the_lock_while_the_install_dies_is_still_gated(
     owner = _hold_owner(world, record.with_name(record.name + ".owner"), tmp_path)
     lock = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
@@ -1224,7 +1225,7 @@ def test_a_reader_that_found_no_journal_checks_again_once_it_holds_the_lock(
     snapshots.rename(aside)  # no journal anywhere when the reader starts
     lock = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
@@ -1323,7 +1324,7 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
     snapshots.rename(aside)  # no journal anywhere when compile starts
     lock = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
