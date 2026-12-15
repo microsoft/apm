@@ -402,14 +402,20 @@ def merge(
 def _journey_steps() -> dict[str, dict]:
     """Every journey step, with the runner's facts about it.
 
-    ``_oracles`` is the step's oracle set in ``index.yaml``; ``_in_place`` is
-    true when a later step applies its ``remediate`` (``remediate_from``).
+    ``_oracles`` is the step's oracle set from the one owner the runner uses,
+    ``tests/lifecycle/journeys/effective.py`` :func:`effective_oracles`;
+    ``_in_place`` is true when a later step applies its ``remediate``
+    (``remediate_from``).
     """
     import yaml
 
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tests.lifecycle.journeys.effective import effective_oracles
+
     index = yaml.safe_load((JOURNEYS / "index.yaml").read_text(encoding="ascii"))
     oracles = {
-        f"{journey['id']}:{spec['n']}": frozenset(spec.get("oracles") or ())
+        f"{journey['id']}:{spec['n']}": effective_oracles(journey, spec)
         for journey in index["journeys"]
         for spec in journey["steps"]
     }

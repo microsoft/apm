@@ -1,11 +1,16 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 862,
+  "unmapped_ceiling": 866,
   "ceiling_history": [
     {
       "from": 848,
       "to": 862,
       "reason": "The one net raise in #6417 (the base ref holds no inventory; 848 was this PR's first recorded start). QL round 2 at 76d7238a, threads PRRT_kwDOPyZEpc7EKjry, PRRT_kwDOPyZEpc7EKjsB, PRRT_kwDOPyZEpc7EKjsV, PRRT_kwDOPyZEpc7EKjsn, PRRT_kwDOPyZEpc7EKjs4: the scan missed root options, quoted arguments, path placeholders and interpolated command words (862 -> 868 sites, ceiling 848 -> 854). Round 3, PRRT_kwDOPyZEpc7EK9FP: catalog before/then follow-ups count at each render site (+24 per-site rows, -17 definition-only rows: 868 -> 876 sites); PRRT_kwDOPyZEpc7EK9Fi: in-place remediation failures fail the executing step (no credit change). Result: 14/876 mapped, 862 unmapped. Shrink-only from here."
+    },
+    {
+      "from": 862,
+      "to": 866,
+      "reason": "Rebase onto main with T-042 (f3cc6830) and T-043 (82255c19): #6405 (install/errors.py::NonRegularPackageFileError.__init__, apm install), #6355 (install/helpers/gitattributes.py::marking_drift, apm install) and #6430 (marketplace/shared_source.py::shared_source_message, apm install and apm update) add 4 remedy sites, counted unmapped; #6344 moves the registry-source remedy from policy/policy_checks.py to policy/registry_source_check.py (no count change). 14/880 mapped, 866 unmapped."
     }
   ],
   "unrendered_catalog": [],
@@ -3413,6 +3418,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/errors.py::NonRegularPackageFileError.__init__ | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "package-file-not-regular"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/errors.py::frozen_install_tip | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -3536,6 +3549,14 @@
       "placeholders": [],
       "catalog": [
         "absence-unconfirmed"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/helpers/gitattributes.py::marking_drift | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "drift-resync"
       ]
     },
     {
@@ -5405,6 +5426,22 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "marketplace-shared-source"
+      ]
+    },
+    {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "marketplace-shared-source"
+      ]
+    },
+    {
       "id": "src/apm_cli/marketplace/source_identity.py::_reject_conflicting_host | apm marketplace add {source}",
       "command": "apm marketplace add {source}",
       "placeholders": [
@@ -5905,14 +5942,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_registry_source | apm config set registry.{req_name}.url <url>",
-      "command": "apm config set registry.{req_name}.url <url>",
-      "placeholders": [
-        "<url>",
-        "{req_name}"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve --recommended",
       "command": "apm approve --recommended",
       "placeholders": []
@@ -5947,6 +5976,14 @@
       ],
       "catalog": [
         "bundle-packages-unrecorded"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/registry_source_check.py::check_registry_source | apm config set registry.{req_name}.url <url>",
+      "command": "apm config set registry.{req_name}.url <url>",
+      "placeholders": [
+        "<url>",
+        "{req_name}"
       ]
     },
     {
