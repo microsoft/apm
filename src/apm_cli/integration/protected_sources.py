@@ -107,10 +107,11 @@ def _declared_source_keys(anchor: Path, manifest_anchor: Path | None = None) -> 
     for lockfile in views:
         try:
             if lockfile is not None:
-                resolved = resolve_local_dep_dirs(lockfile, anchor).values()
+                # Lock rows are spelled from the source root (install --root keeps it apart).
+                resolved = resolve_local_dep_dirs(lockfile, manifest_anchor).values()
                 keys.update(_key(str(path)) for path in resolved)
                 keys.update(
-                    _lexical(anchor, row.local_path)
+                    _lexical(manifest_anchor, row.local_path)
                     for row in lockfile.get_package_dependencies()
                     if row.source == "local" and row.local_path and not row.resolved_by
                 )

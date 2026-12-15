@@ -693,3 +693,37 @@ def test_a_nested_packages_sibling_dependency_keeps_the_folder_it_adopts(
 
     assert switched.returncode == 0, _evidence(switched)
     assert _tree(deployed) == original, _evidence(switched)
+
+
+def test_an_install_root_source_dropped_from_the_manifest_survives(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """`install --root out`: the working manifest adopts out/.claude/skills/review, then
+    drops it while another dependency stays. The lock row (relative to the working
+    directory) still names the source, so orphan cleanup keeps it."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    keep = world.root / "packages" / "keep"
+    keep.mkdir()
+    (keep / "SKILL.md").write_bytes(b"---\nname: keep\ndescription: Keep\n---\nKeep\n")
+    out = world.root / "out"
+    out.mkdir()
+    world.manifest("claude")
+    world.apm("install", "--root", str(out))
+    deployed = out / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed under --root before it is adopted"
+
+    def declare(*paths: str) -> None:
+        entries = "".join(f"    - path: {path}\n" for path in paths)
+        (world.root / "apm.yml").write_text(
+            f"name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n{entries}",
+            encoding="ascii",
+        )
+
+    declare(f"./out/{_SOURCE}", "./packages/keep")
+    world.apm("install", "--root", str(out))
+    declare("./packages/keep")
+    dropped = world.apm("install", "--root", str(out))
+
+    assert dropped.returncode == 0, _evidence(dropped)
+    assert _tree(deployed) == original, _evidence(dropped)
