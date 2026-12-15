@@ -154,9 +154,11 @@ class TestInstallTargetConfig:
         assert config_mod.get_install_target() is None
 
     def test_set_refuses_removed_agents_alias(self, isolated_config):
-        with pytest.raises(ValueError) as caught:
+        from apm_cli.core.errors import UnknownTargetError
+
+        with pytest.raises(UnknownTargetError) as caught:
             config_mod.set_install_target("agents")
-        assert str(caught.value) == (
+        assert caught.value.message == (
             "'apm config set target agents' was removed in v1.0.0: it meant 'copilot' "
             "(.github/), not '.agents/'. Use 'apm config set target copilot' for .github/ "
             "or 'apm config set target agent-skills' for .agents/skills/."
