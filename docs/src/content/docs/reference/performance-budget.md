@@ -90,7 +90,7 @@ base and new (ABAB) on the same runner, three runners with five pairs each
 | FAIL | p50 > 1 + T. Final. |
 | PASS | p50 <= 1 + T and the band's upper end <= 1 + T + 1%. |
 | INCONCLUSIVE | Anything else. It triggers exactly one rerun. |
-| VOID | The entry-point proof or the negative control failed. Never PASS. |
+| VOID | The entry-point proof or the negative control failed, or a gated cell was not measured. Never PASS. |
 | REPORTED | A cell that is not gated (see the journey table, or T above 15%). |
 
 A cell with no published T is INCONCLUSIVE and never PASS.
@@ -98,10 +98,11 @@ A cell with no published T is INCONCLUSIVE and never PASS.
 **One rerun, never rerun-until-pass.** An INCONCLUSIVE run gets one rerun of
 the whole matrix at 30 pairs with the same T values. The rerun's p50 alone is
 final: FAIL above 1 + T, PASS otherwise. Cells settled in the first attempt
-keep their verdict. Both attempts are published, and no later run replaces
+keep their verdict and their first-attempt numbers. Both attempts are published, and no later run replaces
 them.
 
-A release counts toward APM 1.0 only with a PASS on every gated cell.
+A release counts toward APM 1.0 only with a PASS on every gated cell and a
+report that exited 0 for every population.
 
 ## Thresholds
 
