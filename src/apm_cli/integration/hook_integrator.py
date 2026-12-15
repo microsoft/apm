@@ -256,7 +256,7 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
         "sessionStart": "SessionStart",
         "sessionEnd": "SessionEnd",
-        "Stop": "AfterAgent",
+        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "AfterAgent"),
     },
     "kiro": {
         # Portable and legacy spellings -> Kiro v1 PascalCase triggers.

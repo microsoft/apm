@@ -3570,32 +3570,52 @@ class TestGeminiHookIntegration:
         for bad in ("UserPromptSubmit ", "Before-Tool"):
             assert out.count(f"event '{bad}' is not a Gemini CLI hook event") == 1, out
 
-    def test_an_older_apms_own_undocumented_entry_is_retired_on_reinstall(
-        self, temp_project, monkeypatch
-    ):
+    def test_an_older_apms_own_undocumented_entry_is_retired_on_reinstall(self, temp_project):
         """#6644 review: APM's SubagentStop entry goes once no longer produced; the user's stays."""
-        from apm_cli.integration import hook_native_formats
         from apm_cli.integration.targets import KNOWN_TARGETS
 
         pkg_dir = temp_project / "apm_modules" / "pkg"
         (pkg_dir / "hooks").mkdir(parents=True)
         hook = [{"hooks": [{"type": "command", "command": "echo apm"}]}]
-        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {"SubagentStop": hook}}))
+        source = pkg_dir / "hooks" / "h.json"
+        source.write_text(json.dumps({"hooks": {"PreToolUse": hook}}))
         info = _make_package_info(pkg_dir, "pkg")
-        older = hook_native_formats.GEMINI_HOOK_EVENTS | {"SubagentStop"}
-        with monkeypatch.context() as patch:  # an older APM wrote SubagentStop as is
-            patch.setattr(hook_native_formats, "GEMINI_HOOK_EVENTS", older)
-            HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+        # Seed what an older APM wrote: its own entry, and its sidecar claim, under SubagentStop.
         path = temp_project / ".gemini" / "settings.json"
-        settings = json.loads(path.read_text())
-        assert len(settings["hooks"]["SubagentStop"]) == 1
+        sidecar = temp_project / ".gemini" / "apm-hooks.json"
+        settings, claims = json.loads(path.read_text()), json.loads(sidecar.read_text())
+        settings["hooks"]["SubagentStop"] = settings["hooks"].pop("BeforeTool")
+        claims["SubagentStop"] = claims.pop("BeforeTool")
         mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
         settings["hooks"]["SubagentStop"].append(mine)
         path.write_text(json.dumps(settings))
+        sidecar.write_text(json.dumps(claims))
+        source.write_text(json.dumps({"hooks": {"SubagentStop": hook}}))
 
         HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
 
-        assert json.loads(path.read_text())["hooks"]["SubagentStop"] == [mine]
+        assert json.loads(path.read_text())["hooks"] == {"SubagentStop": [mine]}
+        assert "SubagentStop" not in (json.loads(sidecar.read_text()) if sidecar.exists() else {})
+
+    @pytest.mark.parametrize("spelling", ["Stop", "AgentStop", "agentStop"])
+    def test_every_documented_stop_alias_runs_as_after_agent(self, temp_project, capsys, spelling):
+        """#6644 review: Stop's documented aliases (package-authoring.md) are not rejected."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo stop"}]}]
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {spelling: hook}}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert list(settings["hooks"]) == ["AfterAgent"]
+        assert settings["hooks"]["AfterAgent"][0]["hooks"][0]["command"] == "echo stop"
+        assert "is not a Gemini CLI hook event" not in capsys.readouterr().out
 
     def test_flat_copilot_entries_become_nested_gemini(self, temp_project):
         """Flat Copilot hook entries (bash, timeoutSec) are transformed to Gemini format."""
