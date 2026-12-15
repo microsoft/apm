@@ -435,6 +435,7 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         (("approve", "-g", "delta"), True),
         (("deny", "-g", "delta"), True),
         (("lock", "-g"), True),
+        (("lifecycle", "validate"), True),
     ],
     ids=[
         "user-scope",
@@ -446,6 +447,7 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         "approve-g",
         "deny-g",
         "lock-g",
+        "lifecycle-validate",
     ],
 )
 def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
