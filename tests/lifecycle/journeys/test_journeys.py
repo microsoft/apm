@@ -37,6 +37,9 @@ Journey YAML schema (``schema: 1``)
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
           - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
              dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
+          - {released_record: user, text: <text>}  # the released-source record's bytes
+                                         # (its roots list kept, or written empty)
+          - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
@@ -599,6 +602,13 @@ class JourneyRun:
                 continue
             if "unreachable" in edit:
                 _unreachable(self.world.services).add(edit["unreachable"])
+                continue
+            if "released_record" in edit:
+                _corrupt_released_record(self.world, edit["released_record"], edit["text"])
+                continue
+            if "drop_receipts" in edit:
+                for receipt in Path(self.world.apm_home).glob("deployment-receipts/*.json"):
+                    receipt.unlink()
                 continue
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
@@ -1664,8 +1674,9 @@ def harness_variant_problems(journey: dict) -> list[str]:
 def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
     """The durable state a remediation advice promises, checked after it runs (#6277).
 
-    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration and
-    ``$HOME/<path>`` a user-scope file outside it (``~/.codex/AGENTS.md``).
+    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration,
+    ``$HOME/<path>`` a user-scope file outside it (``~/.codex/AGENTS.md``) and
+    ``$RELEASED_RECORD/<user|project>`` the released-source record.
     """
     if outcome is None:
         return []
@@ -1705,8 +1716,35 @@ def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
     return found
 
 
+def _released_record(world, scope: str) -> Path:
+    """The *scope* (``user`` or ``project``) released-source record of *world* (#6571)."""
+    from unittest import mock
+
+    from apm_cli.core.released_sources import _record_path
+
+    home = Path(world.env["HOME"])
+    env = {"HOME": str(home), "APM_HOME": world.env.get("APM_HOME") or str(world.apm_home)}
+    with mock.patch.dict(os.environ, env):
+        return _record_path(home if scope == "user" else world.project, scope == "user")
+
+
+def _corrupt_released_record(world, scope: str, text: str) -> None:
+    """Write *text* as the *scope* released-source record, keeping a valid roots list (#6571)."""
+    from apm_cli.core.released_sources import _roots_path
+
+    record = _released_record(world, scope)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(text, encoding="utf-8")
+    roots = _roots_path(record)
+    if not roots.is_file():
+        roots.write_text('{"roots": [], "version": 1}\n', encoding="utf-8")
+
+
 def _world_path(world, path: str) -> Path:
-    """A journey path: project-relative, ``$APM_HOME/<path>`` or ``$HOME/<path>``."""
+    """A journey path: project-relative, ``$APM_HOME/<path>``, ``$HOME/<path>`` or
+    ``$RELEASED_RECORD/<user|project>`` (the released-source record)."""
+    if path.startswith("$RELEASED_RECORD/"):
+        return _released_record(world, path.removeprefix("$RELEASED_RECORD/"))
     for prefix, root in (("$APM_HOME/", "apm_home"), ("$HOME/", "home")):
         if path.startswith(prefix):
             return getattr(world, root) / path.removeprefix(prefix)

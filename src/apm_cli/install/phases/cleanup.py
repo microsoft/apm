@@ -87,7 +87,7 @@ def rebuild_unreadable_released_record(ctx) -> None:
 
     user_scope = is_user_scope(getattr(ctx, "scope", None))
     if load_released(ctx.project_root, user_scope=user_scope) is None:
-        from apm_cli.integration.cleanup import rebuild_released_record
+        from apm_cli.integration.released_rebuild import rebuild_released_record
 
         rebuild_released_record(ctx.project_root, deployment_evidence(ctx), user_scope=user_scope)
 

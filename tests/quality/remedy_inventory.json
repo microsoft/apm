@@ -3110,6 +3110,13 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/remediation.py::<module> | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:11",
+      "outcome": "with the user released-source record unreadable (its roots list kept) and no deployment receipts, 'apm uninstall -g' refuses and keeps the skill; 'apm install -g' as printed rewrites the record readable (no longer '{not json') and ~/.claude/skills/p-skill/SKILL.md is kept"
+    },
+    {
       "id": "src/apm_cli/core/remediation.py::dependency_not_allowed_advice | apm uninstall {packages}",
       "command": "apm uninstall {packages}",
       "placeholders": [

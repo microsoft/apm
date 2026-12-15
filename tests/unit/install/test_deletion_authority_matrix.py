@@ -39,11 +39,8 @@ from apm_cli.install.skill_path_migration import (
     execute_migration,
     migrate_bundle_legacy_skills,
 )
-from apm_cli.integration.cleanup import (
-    DeploymentEvidence,
-    rebuild_released_record_from_receipts,
-    remove_stale_deployed_files,
-)
+from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+from apm_cli.integration.released_rebuild import rebuild_released_record_from_receipts
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -248,7 +245,6 @@ def test_a_released_source_in_any_deployment_root_survives_a_record_rebuild(
     in a legacy, current or user-scope deployment root: whether the record is readable or
     rebuilt fail-closed from an unreadable one, no locked render authorizes deleting it."""
     from apm_cli.core.released_sources import _record_path, load_released, record_released
-    from apm_cli.integration.cleanup import rebuild_released_record_from_receipts
 
     rel, user_scope = _ROOT_KINDS[root_kind]
     home = tmp_path / "home"
@@ -433,8 +429,8 @@ def test_a_fresh_clone_inherits_no_release_and_deletes_nothing_it_did_not_deploy
 def test_a_dynamic_user_root_that_resolves_to_nothing_leaves_the_record_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An unreadable user-scope record meets a dynamic user root (Copilot App) that resolves to
-    nothing: the root may still hold released sources, so the rebuild writes nothing, the
+    """Control: an unreadable user-scope record with no roots list beside it (written before
+    the list, or planted) meets a dynamic user root (Copilot App) that resolves to nothing: the root may still hold released sources, so the rebuild writes nothing, the
     record bytes stay as they were and no render proves a former source (#6571)."""
     from apm_cli.core.released_sources import _record_path, load_released
 
@@ -545,4 +541,77 @@ def test_a_rebuild_after_a_config_dir_switch_keeps_a_release_under_the_old_root(
 
     assert rebuilt is True
     assert is_released(released, source / "SKILL.md"), released
+    assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_dynamic_root_unavailable_later_is_walked_from_the_recorded_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source released under the cowork root while it resolved; later the cowork root
+    resolves to nothing and the record turns unreadable. The roots it was written under
+    name the cowork root, so 'apm install -g' rebuilds the record and the former source
+    stays recorded (the None-resolver refusal covers only a record with no roots list)."""
+    from apm_cli.core.released_sources import (
+        _record_path,
+        is_released,
+        load_released,
+        record_released,
+    )
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    _resolve_dynamic_roots(monkeypatch, home, app=False)
+    source = home / "cowork" / "skills" / "review"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(_INNER)
+    record_released(home, [source], user_scope=True)
+    monkeypatch.setattr(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+        lambda: None,
+    )
+    _record_path(home, True).write_text("{not json", encoding="utf-8")
+
+    with invocation_scope():
+        rebuilt = rebuild_released_record_from_receipts(home, user_scope=True)
+    released = load_released(home, user_scope=True)
+
+    assert rebuilt is True
+    assert is_released(released, source / "SKILL.md"), released
+    assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_corrupted_roots_list_fails_closed(tmp_path: Path) -> None:
+    """The roots list beside an unreadable record is corrupted too: the rebuild cannot name
+    every root a release happened under, so it writes nothing, both files keep their bytes
+    and no render proves a former source (#6571)."""
+    from apm_cli.core.released_sources import (
+        _record_path,
+        _roots_path,
+        load_released,
+        record_released,
+    )
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    source = _checkout_with_source(root, root, render_root, rel)
+    record_released(root, [source], user_scope=False)
+    record = _record_path(root, False)
+    roots = _roots_path(record)
+    assert roots.is_file()
+    record.write_bytes(b"{not json")
+    roots.write_bytes(b'{"version": 1, "roots": [')
+
+    with invocation_scope():
+        rebuilt = rebuild_released_record_from_receipts(root, user_scope=False)
+        authorized = _render_evidence(root, render_root).authorizes(rel, source)
+
+    assert rebuilt is False
+    assert record.read_bytes() == b"{not json"
+    assert roots.read_bytes() == b'{"version": 1, "roots": ['
+    assert load_released(root, user_scope=False) is None
+    assert authorized is False
     assert (source / "SKILL.md").read_bytes() == _INNER

@@ -36,8 +36,6 @@ def record_writes() -> int:
     return _writes
 
 
-
-
 def _record_path(project_root: Path, user_scope: bool) -> Path:
     """Where the record lives; raises ``CheckoutError`` for a checkout marker not followed."""
     from apm_cli.core.deployment_ledger import materialization_evidence_paths
@@ -105,6 +103,16 @@ def recorded_roots(project_root: Path, *, user_scope: bool) -> frozenset[str] | 
     return _read_paths(_roots_path(record), "roots", project_root)
 
 
+def roots_listed(project_root: Path, *, user_scope: bool) -> bool:
+    """Whether a roots list sits beside the record (a record this version wrote)."""
+    from apm_cli.core.git_checkout import CheckoutError
+
+    try:
+        return _roots_path(_record_path(project_root, user_scope)).is_file()
+    except CheckoutError:
+        return False
+
+
 def _write_list(target: Path, key: str, paths: Iterable[str], project_root: Path) -> None:
     from apm_cli.utils.atomic_io import atomic_write_text
     from apm_cli.utils.paths import portable_relpaths
@@ -120,7 +128,7 @@ def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> boo
     """Write the record holding exactly *paths*, and add this scope's deployment roots to
     the roots kept beside it; ``False`` when its location is not followed."""
     from apm_cli.core.git_checkout import CheckoutError
-    from apm_cli.integration.cleanup import deployment_roots
+    from apm_cli.integration.released_rebuild import deployment_roots
 
     try:
         target = _record_path(project_root, user_scope)
@@ -129,7 +137,8 @@ def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> boo
     target.parent.mkdir(parents=True, exist_ok=True)
     earlier = _read_paths(_roots_path(target), "roots", project_root)
     if earlier is not None:  # an unreadable list stays as it is: a rebuild then fails closed
-        current = deployment_roots(project_root, user_scope=user_scope) or []
+        current = deployment_roots(project_root, user_scope=user_scope, skip_unavailable=True)
+        current = current or []
         roots = earlier | {Path(root).as_posix() for root in current}
         _write_list(_roots_path(target), "roots", roots, project_root)
     _write_list(target, "released", paths, project_root)
@@ -147,7 +156,7 @@ def record_released(project_root: Path, paths: Iterable[Path], *, user_scope: bo
     if current is None:
         # Never overwrite an unreadable record with a partial set (it would drop every
         # tombstone): rebuild it fail-closed first; if that fails, keep the file as it is.
-        from apm_cli.integration.cleanup import rebuild_released_record_from_receipts
+        from apm_cli.integration.released_rebuild import rebuild_released_record_from_receipts
 
         if not rebuild_released_record_from_receipts(project_root, user_scope=user_scope):
             return
@@ -205,11 +214,10 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
         if memo.get(("warned", str(path))):
             return
         memo[("warned", str(path))] = True
-    command = "apm install -g" if user_scope else "apm install"  # the scope's own rebuild
-    message = (
-        f"{path} could not be read; running '{command}' rebuilds it conservatively "
-        "(nothing is deleted)."
-    )
+    from apm_cli.core.remediation import RELEASED_RECORD_RECOVERY, RELEASED_RECORD_RECOVERY_USER
+
+    recovery = RELEASED_RECORD_RECOVERY_USER if user_scope else RELEASED_RECORD_RECOVERY
+    message = f"{path} could not be read; {recovery}"
     if diagnostics is not None:
         diagnostics.warn(message)
     else:
