@@ -646,17 +646,25 @@ def _seam_user_bytes(step: dict, log: Path) -> dict[str, str]:
 def _personal_copies(project: Path) -> set[str]:
     """Checkout-only copies an applied profile recorded in .git/apm (I1 owner: the record).
 
-    A copy counts only while it holds exactly the recorded bytes, so a lock
-    regression that leaves an APM-managed file unrecorded is still caught.
+    The record is read through its owner (personal/store.py), which rejects a
+    record that is unreadable, linked or another checkout's (#6668 review). A
+    copy counts only while it holds exactly the recorded bytes and no link is
+    on its path, so a lock regression that leaves an APM-managed file
+    unrecorded is still caught.
     """
-    record = project / ".git" / "apm" / "personal-skills.json"
-    if not record.is_file():
+    from apm_cli.personal.store import STATE_APPLIED, find_checkout, read_record
+
+    checkout = find_checkout(project)
+    if checkout is None:
+        return set()
+    record = read_record(checkout)
+    if record.problem is not None:
         return set()
     copies: set[str] = set()
-    for applied in json.loads(record.read_text(encoding="utf-8"))["profiles"].values():
-        if applied.get("state") != "applied":
+    for applied in record.profiles.values():
+        if applied.state != STATE_APPLIED:
             continue
-        for relative, digest in applied.get("files", {}).items():
+        for relative, digest in applied.files.items():
             path = project / relative
             if _crosses_link(project, relative):
                 continue  # a copy reached through a link is never the record's (#6668 review)
