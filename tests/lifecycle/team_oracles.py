@@ -233,11 +233,11 @@ def archive_team_only(
     *entries* are project-relative paths, optionally under one bundle folder
     (``web-1.0.0/.cursor/...``), as ``archive_entries`` lists them.
     """
-    owned = _minus(_owned(personal), _owned(team))
+    mine, shared = _owned(personal), _owned(team)
     violations = [
         f"archive holds {entry}"
         for entry in entries
-        if _in(entry, owned) or _in(entry.partition("/")[2], owned)
+        if _only(entry, mine, shared) or _only(entry.partition("/")[2], mine, shared)
     ]
     _fail("archive.team_only", violations, args)
 
