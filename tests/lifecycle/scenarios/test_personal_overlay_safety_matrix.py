@@ -61,31 +61,10 @@ _INFERRED_OFF = KnownFailure(
     r"PRECONDITION the personal overlay did not deploy",
     kind="deferred-design",
 )
-_TRACKED_RECEIPTED = _thread(
-    ":969", "a tracked skill with identical bytes is receipted personal", r"TRACKED receipted"
-)
-_TRACKED_DELETED = _thread(
-    ":969", "targets remove --local deletes a tracked skill", r"TRACKED deleted"
-)
-_SYMLINK_OUT = _thread(
-    ":679", "retirement follows a linked harness folder out of the project", r"OUTSIDE changed"
-)
-_HOOK_OVERLAP = _thread(
-    ":969 [P1]",
-    "personal Cursor hooks fail the team install (overlap with Claude); the hook config"
-    " receipt/exclude gap sits behind it",
-    r"TEAM-INSTALL-FAILED.*Cursor native hooks overlap Claude",
-)
 
 # Observed at #6608 737d80f4: (op, path, mode) -> the thread each red row proves.
 _KNOWN: dict[tuple[str, str, str], KnownFailure] = {
     **{(op, path, "inferred"): _INFERRED_OFF for op in OPS for path in PATHS if path != "tracked"},
-    ("apply", "tracked", "declared"): _TRACKED_RECEIPTED,
-    ("update", "tracked", "declared"): _TRACKED_RECEIPTED,
-    ("uninstall", "tracked", "declared"): _TRACKED_RECEIPTED,
-    ("retire", "tracked", "declared"): _TRACKED_DELETED,
-    ("retire", "symlink-out", "declared"): _SYMLINK_OUT,
-    **{(op, "hook-config", "declared"): _HOOK_OVERLAP for op in OPS},
 }
 
 
@@ -305,13 +284,7 @@ def test_user_scope_has_no_personal_overlay(tmp_path: Path, mode: str) -> None:
     _check(bob, world, tracked_before, _snapshot_tree(_outside(world)), args)
 
 
-_SEAM_RETIRE = _thread(
-    ":975", "personal retirement is not journaled: a failed commit keeps it", r"SEAM"
-)
-
-
 @pytest.mark.parametrize("mode", ["declared"])
-@_SEAM_RETIRE.mark()
 def test_a_failed_commit_after_a_retire_restores_personal_state(tmp_path: Path, mode: str) -> None:
     """SEAM probe: the team swaps its package, so install retires the old personal copy,
     then the lock write fails. The retired personal file and the receipt must be as before the run."""
@@ -350,11 +323,6 @@ def test_a_failed_commit_after_a_retire_restores_personal_state(tmp_path: Path, 
     healed = bob.apm("install")
     assert healed.returncode == 0, _args(bob, healed)
     assert not personal.exists(), f"control: the stale personal copy was not retired: {args}"
-
-
-_POLICY_BYPASS = _thread(
-    "targets.py:455", "personal targets bypass the target policy gate", r"POLICY"
-)
 
 
 def _govern(world: TeamWorld, dev: Dev, org: str, allow: list[str]) -> None:
@@ -400,7 +368,6 @@ def test_a_denied_team_target_is_refused(tmp_path: Path, lifecycle_world) -> Non
     assert not (bob.project / _PERSONAL_SKILL).exists(), args
 
 
-@_POLICY_BYPASS.mark()
 def test_a_denied_personal_target_is_refused_like_a_team_target(
     tmp_path: Path, lifecycle_world
 ) -> None:

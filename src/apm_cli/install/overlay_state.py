@@ -112,6 +112,8 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
 
+# How the exclude file is named to the developer (the transcript renders it).
+EXCLUDE_DISPLAY = ".git/info/exclude"
 BLOCK_START = "# >>> APM-managed personal harness files: "
 BLOCK_END = "# <<< APM-managed personal harness files: "
 _PATTERN_SPECIALS = frozenset("*?[\\")

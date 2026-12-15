@@ -53,14 +53,11 @@ def run(ctx: InstallContext) -> None:
     # 3. Judge the shared EffectiveTargetDecision (--target, apm.yml,
     #    apm config target, or auto-detect) through its canonical projection.
     # ------------------------------------------------------------------
-    target_decision = ctx.target_decision
-    from apm_cli.install.harness_overlay import policy_targets
+    from apm_cli.install.harness_overlay import policy_decision
 
     # A personal harness is judged exactly like a team one (S4).
-    effective = policy_targets(
-        ctx, target_decision.canonical_targets if target_decision is not None else None
-    )
-    if effective is None:
+    target_decision = policy_decision(ctx, ctx.target_decision)
+    if target_decision is None or target_decision.canonical_targets is None:
         return  # no target to check -- trivially passes
 
     # ------------------------------------------------------------------
@@ -76,8 +73,8 @@ def run(ctx: InstallContext) -> None:
         ctx.deps_to_install,
         lockfile=ctx.existing_lockfile,
         policy=policy,
-        effective_target=effective,
-        effective_target_source=target_decision.source if target_decision else "personal",
+        effective_target=target_decision.canonical_targets,
+        effective_target_source=target_decision.source,
         fetch_outcome=ctx.policy_fetch.outcome,
         fail_fast=False,  # ensure target check runs even if dep checks re-pass
         registries=registries_map,

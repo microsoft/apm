@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public surface)
     BLOCK_END,
     BLOCK_START,
+    EXCLUDE_DISPLAY,
     WITHHELD_EDITED,
     ReceiptEntry,
     RetireResult,
@@ -531,6 +532,29 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
     return harnesses
 
 
+# Harness pairs where one imports the other's hooks (Cursor reads Claude hook
+# files: integration/hook_cursor_preflight.py), so a hook in both runs twice.
+_HOOK_IMPORT_PAIRS: tuple[frozenset[str], ...] = (frozenset({"cursor", "claude"}),)
+
+
+def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...]) -> None:
+    """Withhold a personal harness's hooks when a team harness imports them: the
+    team wins, and a personal harness never fails or changes the team install."""
+    team_set = set(team)
+    for name in harnesses:
+        clash = sorted(
+            other
+            for pair in _HOOK_IMPORT_PAIRS
+            if name in pair
+            for other in pair - {name}
+            if other in team_set
+        )
+        if not clash:
+            continue
+        withheld = getattr(ctx, "personal_withheld", {}) or {}
+        ctx.personal_withheld = {**withheld, name: withheld.get(name, frozenset()) | {"hooks"}}
+
+
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
     """Hand a withheld merge to the install transcript as a fact (its renderer
     words it); a logger without that API prints the one [!] line itself."""
@@ -624,6 +648,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()
+    _withhold_imported_hooks(ctx, split.team, harnesses)
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
@@ -724,15 +749,45 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         digest = file_digest(ctx.project_root / record.locator.value)
         if digest is not None:
             produced[record.locator.value] = ReceiptEntry(target, digest)
-    previous = load_receipt(ctx.project_root)
-    keep = {path for path, entry in previous.items() if entry.harness not in personal}
-    # Local .apm/ outputs of this run are routed next (route_personal_local).
-    keep |= set(getattr(ctx, "local_deployed_files", ()) or ())
-    retire_personal(ctx.project_root, keep | set(produced))
-    current = load_receipt(ctx.project_root)
-    current.update(personal_entries(ctx.project_root, produced))
-    save_receipt(ctx.project_root, current)
+    root = ctx.project_root
+    local = set(getattr(ctx, "local_deployed_files", ()) or ())
+    _note_exclude(ctx, produced)
+
+    def publish() -> None:
+        previous = load_receipt(root)
+        keep = {path for path, entry in previous.items() if entry.harness not in personal}
+        # Local .apm/ outputs of this run are routed next (route_personal_local).
+        retire_personal(root, keep | local | set(produced))
+        current = load_receipt(root)
+        current.update(personal_entries(root, produced))
+        save_receipt(root, current)
+
+    _after_commit(ctx, publish)
     return team
+
+
+def _note_exclude(ctx, produced: Mapping[str, ReceiptEntry]) -> None:
+    """Tell the transcript once when new personal files join this clone's exclude block."""
+    new = set(personal_entries(ctx.project_root, produced)) - set(load_receipt(ctx.project_root))
+    notice = getattr(ctx.logger, "record_exclude_notice", None) if ctx.logger else None
+    if new and notice is not None:
+        notice(EXCLUDE_DISPLAY)
+
+
+def _after_commit(ctx, action) -> None:
+    """Queue a personal retire/publish step for :func:`publish_personal`."""
+    ctx.personal_publish = [*(getattr(ctx, "personal_publish", None) or ()), action]
+
+
+def publish_personal(ctx) -> None:
+    """Retire and publish personal state only once the install's lockfile commits:
+    a failed run leaves the personal files and receipt as they were (#6608 :975).
+    Called once the run's lockfile is staged."""
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    for action in getattr(ctx, "personal_publish", None) or ():
+        after_lockfile_commit(action)
+    ctx.personal_publish = []
 
 
 def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
@@ -763,9 +818,15 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         for path in sorted(mine)
         if (digest := file_digest(ctx.project_root / path)) is not None
     }
-    receipt = load_receipt(ctx.project_root)
-    receipt.update(personal_entries(ctx.project_root, produced))
-    save_receipt(ctx.project_root, receipt)
+    root = ctx.project_root
+    _note_exclude(ctx, produced)
+
+    def publish() -> None:
+        receipt = load_receipt(root)
+        receipt.update(personal_entries(root, produced))
+        save_receipt(root, receipt)
+
+    _after_commit(ctx, publish)
     records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}
     kept = [path for path in files if path not in mine]
     return (
@@ -813,10 +874,14 @@ def team_service_decision(ctx, decision, package):
     )
 
 
-def policy_targets(ctx, canonical: tuple[str, ...] | None) -> tuple[str, ...] | None:
-    """The targets policy judges: the team decision plus this run's personal harnesses."""
+def policy_decision(ctx, decision):
+    """The target decision policy judges: the team's plus this run's personal harnesses."""
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     if not personal:
-        return canonical
-    team = tuple(canonical or ())
-    return (*team, *(name for name in personal if name not in team))
+        return decision
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    value = decision.value if decision is not None else None
+    team = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    names = [*team, *(name for name in personal if name not in team)]
+    return EffectiveTargetDecision(names, decision.source if decision else "personal")

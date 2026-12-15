@@ -1,6 +1,7 @@
 """Closed-world guard: one owner for a developer's personal harness (S4, #5955).
 
-``install/harness_overlay.py`` owns every overlay decision. Outside it:
+``install/harness_overlay.py`` owns every overlay decision and
+``install/overlay_state.py`` the files they are recorded in. Outside the latter:
 
 * (a) no code names git's ``info/exclude`` file, the one APM keeps personal
   files out of git with, so a second writer cannot rewrite the managed block
@@ -22,7 +23,8 @@ from scripts.architecture_linter.groups.common import violation
 from scripts.architecture_linter.models import Violation
 
 GUARD_HARNESS_OVERLAY = "install-deployment-harness-overlay-owner"
-_OWNER = "src/apm_cli/install/harness_overlay.py"
+# The overlay decides in install/harness_overlay.py; its files live here.
+_OWNER = "src/apm_cli/install/overlay_state.py"
 _STATE_FILES = frozenset({"'harness-overlay'"})
 _STATE_STORE = "src/apm_cli/personal/store.py"
 
