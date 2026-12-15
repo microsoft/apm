@@ -93,3 +93,35 @@ def test_an_mcp_install_for_a_declared_target_keeps_the_team_behaviour(tmp_path:
     assert "p-inline" in lock, lock
     assert "p-inline" in (ana.project / ".mcp.json").read_text(encoding="utf-8"), output
     assert ".mcp.json" not in _receipt(ana), sorted(_receipt(ana))
+
+
+def test_an_mcp_install_with_no_declared_targets_takes_any_target(tmp_path: Path) -> None:
+    """Legacy control: apm.yml declares no ``targets:``, so ``--target cursor`` installs the
+    server for cursor exactly as before (no team set, nothing to refuse)."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\n")
+
+    result = ana.apm("install", "--mcp", "p-inline", "--target", "cursor", *_SERVER)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "not a team target" not in output, output
+    assert "p-inline" in (ana.project / ".cursor" / "mcp.json").read_text(encoding="utf-8")
+    assert "p-inline" in (world.lock_bytes(ana) or b"").decode("utf-8"), output
+
+
+def test_a_user_scope_mcp_install_is_never_a_team_refusal(tmp_path: Path) -> None:
+    """``-g`` control: team targets are a project-manifest concept, so a user-scope MCP
+    install for a harness ~/.apm/apm.yml does not declare is not refused."""
+    dev = TeamWorld(tmp_path).dev("ana", harness=("claude", "copilot"))
+    manifest = dev.home / ".apm" / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("name: me\nversion: 1.0.0\ntargets: [copilot]\n", encoding="utf-8")
+
+    result = dev.apm("install", "--mcp", "p-inline", "--target", "claude", *_SERVER, scope="user")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "not a team target" not in output, output
+    assert "p-inline" in manifest.read_text(encoding="utf-8"), output
