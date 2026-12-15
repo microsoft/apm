@@ -312,10 +312,29 @@ def _format_refusal(step: Any, before: Mapping[str, bytes] | None, *, advanced: 
 def u4a_frozen_tolerance(
     step: Any, *, lock_version_advanced: bool, before: Mapping[str, bytes] | None = None
 ) -> list[str]:
-    """U4a: the producer's ``install --frozen`` on the candidate's state passes or refuses as documented."""
-    if step.returncode == 0 or _format_refusal(step, before, advanced=lock_version_advanced):
+    """U4a: the producer's ``install --frozen`` on the candidate's state passes or refuses as documented.
+
+    A pass must leave every lockfile byte for byte: a frozen install that exits
+    0 while rewriting the candidate's lock (dropping fields it does not know)
+    is a finding. *step.after* is captured before the lane restores the state.
+    """
+    if step.returncode == 0:
+        return _frozen_lock_rewrites(step, before)
+    if _format_refusal(step, before, advanced=lock_version_advanced):
         return []
     return [f"U4a producer 'install --frozen' exit {step.returncode}: {step.output[-800:]}"]
+
+
+def _frozen_lock_rewrites(step: Any, before: Mapping[str, bytes] | None) -> list[str]:
+    if before is None:
+        return ["U4a producer 'install --frozen' exit 0: no candidate state to compare the lock to"]
+    locks = sorted(key for key in set(before) | set(step.after) if _is_lock(key))
+    return [
+        f"U4a producer 'install --frozen' exit 0 but "
+        f"{'removed' if key not in step.after else 'rewrote'} {key}"
+        for key in locks
+        if before.get(key) != step.after.get(key)
+    ]
 
 
 def refused_fields(output: str) -> list[str] | None:

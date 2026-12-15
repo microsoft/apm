@@ -372,3 +372,19 @@ def test_the_producer_cache_does_not_follow_a_tests_home(
     assert not str(producers.cache_root()).startswith(str(tmp_path))
     monkeypatch.setenv(producers.CACHE_ENV, str(tmp_path / "shared"))
     assert producers.cache_root() == tmp_path / "shared"
+
+
+def test_a_frozen_downgrade_that_exits_0_but_rewrites_the_lock_is_a_u4a_finding() -> None:
+    """Negative control: a producer that drops the candidate's lock fields gets no credit."""
+    rewritten = _step(
+        0, after={"project/apm.lock.yaml": LOCK.replace(b"  resolved_commit: c1\n", b"")}
+    )
+    assert oracles.u4a_frozen_tolerance(rewritten, lock_version_advanced=False, before=_STATE) == [
+        "U4a producer 'install --frozen' exit 0 but rewrote project/apm.lock.yaml"
+    ]
+    dropped = _step(0, after={})
+    assert oracles.u4a_frozen_tolerance(dropped, lock_version_advanced=False, before=_STATE) == [
+        "U4a producer 'install --frozen' exit 0 but removed project/apm.lock.yaml"
+    ]
+    unchanged = _step(0, after=dict(_STATE))
+    assert oracles.u4a_frozen_tolerance(unchanged, lock_version_advanced=False, before=_STATE) == []
