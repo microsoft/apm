@@ -786,3 +786,42 @@ def test_a_project_source_behind_chained_links_survives_a_switch_away(
     switched = world.runner.run(("install", "--no-policy"), cwd=world.root, env=world.env)
 
     assert _tree(world.root / _SOURCE) == original, _evidence(switched)
+
+
+def test_a_legacy_layout_source_survives_the_skill_path_migration(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``path: ./.github/skills/review`` deployed onto itself by ``--legacy-skill-paths``;
+    the next install without the flag migrates legacy skills to ``.agents/skills`` and
+    must keep the source: the migration deletes through the same source owner."""
+    world = _World(tmp_path, apm_binary_path, ".github/skills/review")
+    world.manifest("copilot")
+    world.apm("install", "--legacy-skill-paths")
+    original = world.source()
+    assert original.get("SKILL.md"), "the source skill must exist before the migration"
+
+    migrated = world.apm("install")
+
+    assert migrated.returncode == 0, _evidence(migrated)
+    assert world.source() == original, _evidence(migrated)
+    assert (world.root / _COPY / "SKILL.md").is_file(), _evidence(migrated)
+
+
+def test_the_skill_path_migration_still_retires_a_deployed_legacy_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: a source outside the harness folders deploys a legacy copy to
+    ``.github/skills/review``; the migration still retires that APM-owned copy."""
+    world = _World(tmp_path, apm_binary_path, "pkgs/review")
+    world.manifest("copilot")
+    world.apm("install", "--legacy-skill-paths")
+    legacy = world.root / ".github" / "skills" / "review"
+    assert (legacy / "SKILL.md").is_file(), "the legacy copy must exist before the migration"
+    original = world.source()
+
+    migrated = world.apm("install")
+
+    assert migrated.returncode == 0, _evidence(migrated)
+    assert not legacy.exists(), _evidence(migrated)
+    assert (world.root / _COPY / "SKILL.md").is_file(), _evidence(migrated)
+    assert world.source() == original, _evidence(migrated)

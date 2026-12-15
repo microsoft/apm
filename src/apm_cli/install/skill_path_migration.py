@@ -531,6 +531,9 @@ def run_skill_path_migration(ctx: Any) -> None:
         if not (ctx.project_root / p.src_path).is_dir()
         and p.src_path not in retained.get(p.dep_name, {})
     ]
+    recorded_plans, unrecorded = _without_declared_sources(
+        ctx, user_scope, recorded_plans, unrecorded
+    )
     plans = recorded_plans + unrecorded
     if not plans:
         return
@@ -569,6 +572,31 @@ def run_skill_path_migration(ctx: Any) -> None:
             f"  {len(result.failed)} file(s) could not be deleted (will retry next install)",
             symbol="warning",
         )
+
+
+def _without_declared_sources(
+    ctx: Any, user_scope: bool, *plan_lists: list[MigrationPlan]
+) -> tuple[list[MigrationPlan], ...]:
+    """Drop every plan at or below a local source the project declares (#6553).
+
+    A ``--legacy-skill-paths`` install of ``path: ./.github/skills/review`` deploys
+    the source onto itself; its legacy path is the user's only copy, so the
+    migration releases it through the same owner as every other cleanup caller.
+    """
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
+        protected_source,
+    )
+
+    token = note_resolved_sources(ctx)
+    try:
+        return tuple(
+            [p for p in plans if not protected_source(ctx.project_root, p.src_path, user_scope)]
+            for plans in plan_lists
+        )
+    finally:
+        forget_resolved_sources(token)
 
 
 def _link_target(path: Path) -> str:
