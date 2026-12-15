@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
-import requests
 import yaml
 
 from ..cache.paths import cache_writes_allowed, get_cache_root
@@ -1041,6 +1040,8 @@ def _fetch_from_url(
         result.cache_ref = url
         return result
 
+    import requests  # only a network fetch needs the HTTP stack
+
     fetch_error: str | None = None
     content: str | None = None
 
@@ -1227,6 +1228,7 @@ def _fetch_github_contents(
 
     Returns (content_string, error_string). One will be None.
     """
+    import requests
 
     # Parse repo_ref: "owner/repo" or "host/owner/repo"
     parts = repo_ref.split("/")
@@ -1432,6 +1434,8 @@ def _fetch_ado_contents(
 
     Returns ``(content_string, error_string)``. One will be ``None``.
     """
+    import requests
+
     api_url = build_ado_api_url(
         org,
         project,

@@ -5,18 +5,23 @@ import json
 import logging
 import os
 import re
+import threading
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse, urlunparse
-
-import requests
 
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import canonical_remote_transport
-from ..utils.http_credentials import CredentialScopedSession
+
+if TYPE_CHECKING:
+    import requests
+
+    from ..utils.http_credentials import CredentialScopedSession
 
 _log = logging.getLogger(__name__)
 _CACHE_UNSET = object()
+# Two threads asking a fresh client for its session get the same one.
+_SESSION_BUILD_LOCK = threading.Lock()
 
 # Hard byte ceiling for an MCP registry HTTP body. The registry URL can come
 # from an untrusted cloned apm.yml (``MCPDependency.registry``), so the
@@ -40,7 +45,7 @@ def _safe_headers(response) -> dict[str, str]:
 
 
 def _read_capped_body(
-    response: requests.Response,
+    response: "requests.Response",
     *,
     max_bytes: int = _MAX_REGISTRY_JSON_BYTES,
 ) -> bytes:
@@ -51,6 +56,8 @@ def _read_capped_body(
     ``requests.RequestException`` (the documented contract of this client).
     Always closes the response.
     """
+    import requests
+
     with contextlib.suppress(ValueError, TypeError):
         declared = int(response.headers.get("Content-Length", ""))
         if declared > max_bytes:
@@ -80,6 +87,8 @@ def _decode_registry_json(raw: bytes) -> Any:
     -- including a deep-nest ``RecursionError`` -- is remapped to
     ``requests.RequestException`` so the discovery path never crashes raw.
     """
+    import requests
+
     if not raw:
         return None
     try:
@@ -373,13 +382,32 @@ class SimpleRegistryClient:
         # is unreachable: a network blip against a private registry must not
         # look like a successful install.
         self._is_custom_url = source != "default"
-        # Registry calls send only the credentials APM was given, never ~/.netrc.
-        self.session = CredentialScopedSession(ambient_credentials=False)
+        self._session: CredentialScopedSession | None = None
         self._timeout = _resolve_timeout()
         # Built on the first registry request: constructing an adapter (for
         # example ``apm audit`` comparing native entries) writes nothing
         # under the APM cache.
         self._http_cache_value: Any = _CACHE_UNSET
+
+    @property
+    def session(self) -> "CredentialScopedSession":
+        """The registry HTTP session, built on first use.
+
+        Registry calls send only the credentials APM was given, never ~/.netrc.
+        A no-op install constructs adapters without a registry request, so it
+        never loads the HTTP stack.
+        """
+        if self._session is None:
+            from ..utils.http_credentials import CredentialScopedSession
+
+            with _SESSION_BUILD_LOCK:
+                if self._session is None:
+                    self._session = CredentialScopedSession(ambient_credentials=False)
+        return self._session
+
+    @session.setter
+    def session(self, value: "CredentialScopedSession") -> None:
+        self._session = value
 
     def _refuse_direct_egress_when_proxy_only(self) -> None:
         """Refuse an unsanctioned MCP registry when ``PROXY_REGISTRY_ONLY`` is set.
@@ -708,6 +736,8 @@ class SimpleRegistryClient:
             ServerNotFoundError: If the registry returns 404.
             requests.RequestException: If the request fails for other reasons.
         """
+        import requests
+
         if not is_valid_mcp_server_name(server_name):
             raise ValueError(
                 f"Invalid server name {server_name!r}: expected MCP spec shape "
