@@ -391,14 +391,18 @@ def _claude_record_problem(
 
 
 def _linked_parent(base: str, root: str) -> bool:
-    """Whether a folder between the scope's base and *root* is a link or junction."""
+    """Whether a folder between the scope's base and *root* is a link or junction.
+
+    The boundary is the spelling of the base *root* sits under (the resolved
+    base, or the home as ``~`` expands, as ``_recorded_folder`` accepts), so
+    ``.agents`` itself is always checked; under neither it fails closed.
+    """
     from ..utils.path_security import has_symlink_component
 
-    if _norm(root) != _norm(base) and not _norm(root).startswith(
-        _norm(base).rstrip(os.sep) + os.sep
-    ):
-        base = os.path.dirname(os.path.dirname(root))
-    return has_symlink_component(Path(base), Path(os.path.dirname(root)))
+    for home in (base, os.path.expanduser("~")):
+        if _norm(root).startswith(_norm(home).rstrip(os.sep) + os.sep):
+            return has_symlink_component(Path(home), Path(os.path.dirname(root)))
+    return True
 
 
 # -- the root itself -------------------------------------------------------------

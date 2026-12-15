@@ -186,3 +186,4 @@ def test_a_real_plugin_root_still_hashes(tmp_path: Path) -> None:
 
     first = compute_native_plugin_hash(root)
     assert first.startswith("sha256:") and compute_native_plugin_hash(root) == first
+    assert (root / "skills" / "review" / "SKILL.md").read_bytes() == b"inside"

@@ -120,8 +120,13 @@ _NOFOLLOW_DIR = getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FD_LISTING = os.name == "posix" and os.scandir in os.supports_fd and bool(_NOFOLLOW_DIR)
 
 
-def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool, bool]]:
+def _list_dir(
+    directory: str, *, below_root: bool, allowance: int = MAX_ENTRIES
+) -> list[tuple[str, bool, bool, bool]]:
     """``(name, is_link, is_dir, is_file)`` per entry, sorted by name.
+
+    At most *allowance* + 1 entries are drained, so a huge directory costs only
+    the walk's remaining budget (the extra entry proves the cap was reached).
 
     Below the root, the directory is opened with ``O_NOFOLLOW`` and listed by
     descriptor (POSIX), so a folder swapped for a link after it was listed is
@@ -131,11 +136,11 @@ def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool
         descriptor = os.open(directory, os.O_RDONLY | _NOFOLLOW_DIR)
         try:
             with os.scandir(descriptor) as iterator:
-                return _entries(iterator)
+                return _entries(iterator, allowance)
         finally:
             os.close(descriptor)
     with os.scandir(directory) as iterator:
-        return _entries(iterator)
+        return _entries(iterator, allowance)
 
 
 # Windows junctions are directories to ``DirEntry.is_symlink``; there the
@@ -143,7 +148,8 @@ def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool
 _JUNCTIONS = os.name == "nt"
 
 
-def _entries(iterator) -> list[tuple[str, bool, bool, bool]]:
+def _entries(iterator, allowance: int) -> list[tuple[str, bool, bool, bool]]:
+    """At most *allowance* + 1 entries, sorted by name; the rest are never read."""
     rows = []
     for child in iterator:
         try:
@@ -155,6 +161,8 @@ def _entries(iterator) -> list[tuple[str, bool, bool, bool]]:
         except OSError:
             is_link, is_dir, is_file = False, False, False
         rows.append((child.name, is_link, is_dir, is_file))
+        if len(rows) > allowance:
+            break
     return sorted(rows)
 
 
@@ -180,7 +188,9 @@ def walk(
     while pending:
         directory, prefix, level = pending.pop()
         try:
-            children = _list_dir(directory, below_root=directory != root)
+            children = _list_dir(
+                directory, below_root=directory != root, allowance=max_entries - len(entries)
+            )
         except OSError as exc:
             if directory == root:
                 return WalkResult("unreadable", _os_reason(exc))

@@ -377,6 +377,27 @@ def test_a_root_reached_through_a_linked_folder_is_unverifiable_and_not_read(
     assert not [path for path in opened if path.startswith(str(elsewhere))]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_agents_folder_under_a_linked_home_is_unverifiable_and_not_read(
+    world: World, tmp_path: Path, monkeypatch
+) -> None:
+    """The boundary stays at the matching HOME spelling, so .agents itself is checked."""
+    linked_home = tmp_path / "linked-home"
+    linked_home.symlink_to(world.home, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(linked_home))
+    _plugin(world.root("user"))
+    world.lock("claude", "user", market_path=str(linked_home / ".agents" / "plugins"))
+    world.declare("claude", "user", path=str(linked_home / ".agents" / "plugins"))
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(world.home / ".agents"), str(elsewhere))
+    (world.home / ".agents").symlink_to(elsewhere, target_is_directory=True)
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note[0] == f"{_label('claude', 'user')} unverifiable: the root is reached through a link"
+    assert not [path for path in opened if path.startswith(str(elsewhere))]
+
+
 def test_an_unreadable_claude_marketplace_record_is_unverifiable(world: World) -> None:
     world.install("claude", "project")
     _write(world.home / ".claude" / "plugins" / "known_marketplaces.json", "{not json")
