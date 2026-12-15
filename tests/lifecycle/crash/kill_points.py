@@ -62,6 +62,11 @@ _SIGNATURE = r"neither the pre-state nor the converged state"
 # #6464: the only difference from the pre-state is empty directories APM created.
 # law_problems() classifies the FULL difference before truncating its diagnostics.
 _EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
+# The same #6383 cells in the manifest journal also leave apm.yml's permission
+# bits different from an uninterrupted run after the rerun (QL ruling: #6383's
+# ManifestJournal owner fix restores the mode). A cell still fails on nothing else.
+_MODE_RESIDUE = r"one rerun does not converge: \['differs: project/apm\.yml@mode'\]"
+_SIGNATURE_OR_MODE = rf"{_SIGNATURE}|{_MODE_RESIDUE}"
 _REVIEW_BY = "2027-03-31"
 
 
@@ -79,23 +84,39 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.mark_commit", "before"): (
-        KnownFailure("#6383", "new pin and bytes, old lock", _SIGNATURE),
+        KnownFailure(
+            "#6383", "new pin and bytes, old lock; apm.yml mode after the rerun", _SIGNATURE_OR_MODE
+        ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.mark_commit", "after"): (
-        KnownFailure("#6383", "new pin and bytes, old lock", _SIGNATURE),
+        KnownFailure(
+            "#6383", "new pin and bytes, old lock; apm.yml mode after the rerun", _SIGNATURE_OR_MODE
+        ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.publish", "after"): (
-        KnownFailure("#6383", "apm.yml names the package, nothing deployed", _SIGNATURE),
+        KnownFailure(
+            "#6383",
+            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
+            _SIGNATURE_OR_MODE,
+        ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.seal", "before"): (
-        KnownFailure("#6383", "apm.yml names the package, nothing deployed", _SIGNATURE),
+        KnownFailure(
+            "#6383",
+            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
+            _SIGNATURE_OR_MODE,
+        ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.seal", "after"): (
-        KnownFailure("#6383", "apm.yml names the package, nothing deployed", _SIGNATURE),
+        KnownFailure(
+            "#6383",
+            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
+            _SIGNATURE_OR_MODE,
+        ),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.record", "before"): (
