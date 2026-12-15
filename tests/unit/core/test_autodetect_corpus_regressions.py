@@ -42,6 +42,8 @@ def test_a_single_harness_project_selects_exactly_that_harness(
     materialize(entry, project, home)
     monkeypatch.setenv("HOME", str(home))  # a HOME write lands inside the snapshot
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    assert Path.home() == home
     # Every file and directory of the world (project and HOME), with its bytes.
     before = {
         p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
@@ -65,6 +67,8 @@ def test_workflows_and_prose_are_never_harness_markers(
     materialize(entry, project, home)
     monkeypatch.setenv("HOME", str(home))  # a HOME write lands inside the snapshot
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    assert Path.home() == home
     # Every file and directory of the world (project and HOME), with its bytes.
     before = {
         p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
