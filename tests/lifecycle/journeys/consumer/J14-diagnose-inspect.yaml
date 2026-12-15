@@ -59,7 +59,10 @@ steps:
       - "lifecycle/p-missing"
     forbidden_lines: [Traceback, "Could not connect to github.com (network error"]
     remediate:
-      - {advice: apm uninstall lifecycle/p-missing}
+      - advice: apm uninstall lifecycle/p-missing
+        outcome:
+          lacks: {apm.yml: [lifecycle/p-missing]}
+          has: {apm.yml: [lifecycle/p-skill]}
   - n: 6
     run: [apm list, apm list p-skill, apm list ./.agents/skills, apm list -t claude, apm list -v]
     exit: 0
