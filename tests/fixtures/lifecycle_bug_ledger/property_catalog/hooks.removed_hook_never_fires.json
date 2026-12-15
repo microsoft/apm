@@ -1,0 +1,6 @@
+{
+  "id": "hooks.removed_hook_never_fires",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "After uninstall, no hook APM deployed fires in a real session, the user's own hooks still fire, and a command the removed guard blocked now runs."
+}
