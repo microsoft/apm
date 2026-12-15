@@ -20,6 +20,9 @@ from scripts.architecture_linter.checks.contracts_dependency_replacements import
     RULES as REPLACEMENT_RULES,
 )
 from scripts.architecture_linter.checks.contracts_governance import RULES as GOVERNANCE_RULES
+from scripts.architecture_linter.checks.contracts_journal_kill_points import (
+    RULES as JOURNAL_KILL_POINT_RULES,
+)
 from scripts.architecture_linter.checks.contracts_kept_note import RULES as KEPT_NOTE_RULES
 from scripts.architecture_linter.checks.contracts_lifecycle_script_gate import (
     RULES as LIFECYCLE_SCRIPT_GATE_RULES,
@@ -73,6 +76,7 @@ RULES = (
     *LINTER_CACHE_RULES,
     *CI_SHARD_FILE_LIST_RULES,
     *LOCK_COMMIT_BACKSTOP_RULES,
+    *JOURNAL_KILL_POINT_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]
