@@ -151,3 +151,24 @@ def harness_rows(
             committed = tracked_paths(project_root, paths[name]) == frozenset(paths[name])
         rows.append(HarnessRow(name, name in mine, committed, _count(name, written[name])))
     return tuple(rows)
+
+
+def record_rows(ctx, records: Mapping[str, object], prior_ledger) -> None:
+    """Hand the install's logger what each harness received; before personal routing."""
+    logger = getattr(ctx, "logger", None)
+    if logger is None or not hasattr(logger, "record_harness_rows"):
+        return
+    from apm_cli.install.harness_overlay import load_receipt
+
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    team = [t.name for t in getattr(ctx, "targets", ()) if t.name not in personal]
+    logger.record_harness_rows(
+        harness_rows(
+            ctx.project_root,
+            records,
+            prior_ledger.records if prior_ledger is not None else {},
+            load_receipt(ctx.project_root) if personal else {},
+            team,
+            personal,
+        )
+    )

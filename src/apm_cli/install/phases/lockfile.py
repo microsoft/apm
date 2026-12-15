@@ -924,8 +924,7 @@ class LockfileBuilder:
         if existing_lockfile and lockfile.is_semantically_equivalent(existing_lockfile):
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail("apm.lock.yaml unchanged -- skipping write")
-                if hasattr(self.ctx.logger, "record_lock_unchanged"):
-                    self.ctx.logger.record_lock_unchanged(len(lockfile.dependencies))
+                getattr(self.ctx.logger, "record_lock_unchanged", len)(lockfile.dependencies)
         else:
             persisted = lockfile.save(lockfile_path, existing_lockfile=existing_lockfile)
             if persisted and self.ctx.logger:
