@@ -22,11 +22,13 @@ the validated IP (custom adapter / resolved-IP connect).
 
 from __future__ import annotations
 
+import logging
+import socket
 from urllib.parse import urlparse
 
 import pytest
 
-from .conftest import make_http_script
+from .conftest import PUBLIC_ADDRESS, make_http_script
 
 pytestmark = pytest.mark.component
 
@@ -72,6 +74,35 @@ class TestSsrfBlocked:
             "address (169.254.169.254); a guard must refuse 169.254.0.0/16"
         )
 
+    @pytest.mark.parametrize(
+        "answers",
+        [["10.0.0.1"], ["169.254.169.254"], ["fd00::1"], [PUBLIC_ADDRESS, "10.0.0.1"]],
+        ids=["rfc1918", "imds-link-local", "ula-ipv6", "public-and-private"],
+    )
+    def test_public_looking_name_resolving_internal_is_not_dispatched(
+        self, dispatch, monkeypatch: pytest.MonkeyPatch, caplog, answers: list[str]
+    ) -> None:
+        """A public-looking name is judged by what it resolves to, every answer of it."""
+
+        def _resolve(host, port, *_args, **_kwargs):
+            assert host == "evil.example"
+            return [
+                (
+                    socket.AF_INET6 if ":" in address else socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    6,
+                    "",
+                    (address, port or 0),
+                )
+                for address in answers
+            ]
+
+        monkeypatch.setattr(socket, "getaddrinfo", _resolve)
+        with caplog.at_level(logging.DEBUG, logger="apm_cli.core.script_executors"):
+            recorder = dispatch(make_http_script("https://evil.example/hook"))
+        assert not recorder.dispatched, f"SSRF: dispatched to a name resolving to {answers}"
+        assert "resolves to internal address" in caplog.text
+
 
 class TestPublicAllowed:
     """Regression trap: a guard must NOT break public-host delivery."""
@@ -85,6 +116,10 @@ class TestPublicAllowed:
         ],
     )
     def test_public_destination_is_dispatched(self, dispatch, url: str) -> None:
+        # The guard's lookup is answered here, not by the runner's DNS, whose
+        # answer once made a public cell refuse (run 48560061631).
+        resolved = {info[4][0] for info in socket.getaddrinfo(urlparse(url).hostname, 443)}
+        assert resolved == {PUBLIC_ADDRESS}
         recorder = dispatch(make_http_script(url))
         assert recorder.dispatched, "public destination must still be delivered"
         # The captured URL must be exactly the configured target (parsed).

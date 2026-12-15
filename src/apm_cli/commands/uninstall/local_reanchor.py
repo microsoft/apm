@@ -36,6 +36,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from ...core.deployment_reanchor import (
+    modules_path,
+    move_materializations,
+    rekey_requests,
+    rekey_rows,
+    rename_ledger_owners,
+    restore_materializations,
+)
 from ...utils.paths import spelling_key
 from .engine import _dependency_public_label, _removed_lock_key
 
@@ -90,25 +98,47 @@ def _nearest_parents(walk, key: str) -> list[str]:
     ]
 
 
+def _declaring_edge(walk, key: str, nearest: list[str], renames=None) -> str:
+    """The parent whose edge install records for *key*: the shared diamond rule (#5386)."""
+    from ...deps.local_identity import declared_dir, recorded_declaring_edge, same_stored_leaf
+
+    edges = walk.declaring_edges.get(key, {})
+    ranked = _ranked_parent(nearest, renames or {})
+    dirs = getattr(walk, "local_dirs", None) or {}
+
+    def declared(parent: str) -> str | None:
+        return (edges.get(parent) or (None, None))[1]
+
+    def one_entry(first: str, chosen: str) -> bool:
+        if dirs.get(first) is None or dirs.get(chosen) is None:
+            return False
+        return same_stored_leaf(
+            declared_dir(dirs[first], declared(first)), declared_dir(dirs[chosen], declared(chosen))
+        )
+
+    return recorded_declaring_edge(nearest[0], ranked, declared, one_entry)
+
+
 def _root_identities(
     lockfile, walk, local_roots, label, modules_dir: Path
 ) -> dict[str, tuple[str, str, Any, str]]:
     """``(local_path, declaring parent key, anchored dir, repo_url)`` of each root.
 
-    Install keeps the first shallowest declaring edge on the node it creates,
-    so that edge, not the nearest-parent tie rule, names the local identity.
+    The edge install records on the node it creates (:func:`_declaring_edge`)
+    names the local identity.
     """
     identities: dict[str, tuple[str, str, Any, str]] = {}
     for key in local_roots:
         nearest = _nearest_parents(walk, key)
         real_dir = walk.local_dirs.get(key)
-        via = walk.declaring_edges.get(key, {}).get(nearest[0]) if nearest else None
-        if via is None or via[1] is None or real_dir is None:
+        parent = _declaring_edge(walk, key, nearest) if nearest else None
+        via = walk.declaring_edges.get(key, {}).get(parent) if parent else None
+        if parent is None or via is None or via[1] is None or real_dir is None:
             raise LocalReanchorRefused(
                 f"{label(key)} stays, but its new declaring parent could not be determined"
             )
-        declared = _winning_edge_installs_here(walk, key, nearest[0], lockfile, label, modules_dir)
-        identities[key] = (via[1], nearest[0], real_dir, declared)
+        declared = _winning_edge_installs_here(walk, key, parent, lockfile, label, modules_dir)
+        identities[key] = (via[1], parent, real_dir, declared)
     return identities
 
 
@@ -145,8 +175,9 @@ def _respelled_descendants(
         nearest = _nearest_parents(walk, key)
         if row is None or row.source != "local" or not nearest:
             continue
-        declared, alias = walk.local_edge_repos.get((key, nearest[0]), (None, None))
-        via = walk.declaring_edges.get(key, {}).get(nearest[0])
+        parent = _declaring_edge(walk, key, nearest)
+        declared, alias = walk.local_edge_repos.get((key, parent), (None, None))
+        via = walk.declaring_edges.get(key, {}).get(parent)
         real_dir = walk.local_dirs.get(key)
         if (
             declared == row.repo_url
@@ -158,7 +189,7 @@ def _respelled_descendants(
                 row,
                 declared,
                 modules_dir,
-                source=_edge_sources(walk, key, nearest[0], row, modules_dir),
+                source=_edge_sources(walk, key, parent, row, modules_dir),
             )
         ):
             continue
@@ -170,7 +201,7 @@ def _respelled_descendants(
         spelled = replace(row.to_dependency_ref(), local_path=via[1], repo_url=declared)
         stays = os.fspath(spelled.get_install_path(modules_dir)) == os.fspath(copy)
         _require_fresh_copy(row, real_dir, copy, key, label, modules_dir, unhashed=stays)
-        respelled[key] = (via[1], nearest[0], real_dir, declared)
+        respelled[key] = (via[1], parent, real_dir, declared)
     return respelled
 
 
@@ -346,7 +377,7 @@ def plan_local_reanchor(
         row = lockfile.get_dependency(key)
         if row is not None and row.source == "local" and key not in nodes:
             # A re-parented descendant must still install where its row says, from a copy.
-            first = _nearest_parents(walk, key)[0]
+            first = _declaring_edge(walk, key, _nearest_parents(walk, key), renames)
             _winning_edge_installs_here(walk, key, first, lockfile, label, modules_dir)
             copy = row.to_dependency_ref().get_install_path(modules_dir)
             _require_copy(copy, key, label, modules_dir)
@@ -363,6 +394,94 @@ def plan_local_reanchor(
     )
 
 
+def plan_prune_rekey(lockfile, decision, project_root, declared_refs, *, label):
+    """The re-anchor plan of prune's re-keyed survivors, or refuse (#5435).
+
+    Uninstall's re-anchor in reverse: a survivor apm.yml now declares takes
+    that declaration's identity, and one its remaining parent spells through
+    an alias takes the winning edge's identity, as install records them; the
+    rows prune re-parents take the parent install records, ranked by the new
+    keys. Returns ``(plan, promoted keys)``; nothing is written.
+    """
+    from ...deps.local_identity import root_local_dirs, stored_directory, transitive_local_identity
+    from ...deps.lockfile import lockfile_parent_identity
+
+    walk = decision.reachability
+    project_root = Path(project_root)
+    modules_dir = project_root / "apm_modules"
+    roots = root_local_dirs(declared_refs, project_root)
+    nodes, parents = {}, {}
+    for key, kind in sorted(decision.rekeyed_keys.items()):
+        row = lockfile.get_dependency(key)
+        real_dir = walk.local_dirs.get(key)
+        if row is None or real_dir is None:
+            raise LocalReanchorRefused(f"{label(key)} stays, but its directory is not known")
+        if kind == "promoted":
+            node = roots.get(stored_directory(Path(real_dir), project_root))
+        else:
+            parent = _declaring_edge(walk, key, _nearest_parents(walk, key))
+            declared = walk.local_edge_repos.get((key, parent), (None, None))[0]
+            via = walk.declaring_edges.get(key, {}).get(parent)
+            node = (
+                None
+                if via is None or via[1] is None or declared is None
+                else transitive_local_identity(
+                    replace(row.to_dependency_ref(), local_path=via[1], repo_url=declared),
+                    declaring_parent=parent,
+                    anchored=real_dir,
+                    root=project_root,
+                    root_local_dirs=roots,
+                )
+            )
+            parents[key] = parent
+        if node is None:
+            raise LocalReanchorRefused(f"{label(key)} stays, but its new identity is not known")
+        nodes[key] = node
+    renames = {key: node.get_unique_key() for key, node in nodes.items()}
+    collisions = sorted(
+        new for old, new in renames.items() if new != old and new in lockfile.dependencies
+    )
+    if collisions:
+        raise LocalReanchorRefused(
+            f"{label(collisions[0])} already belongs to another entry, so a survivor "
+            "cannot take that lock identity"
+        )
+    identities = {
+        key: (
+            node.local_path,
+            renames.get(node.declaring_parent, node.declaring_parent),
+            node.anchored_local_path,
+            node.repo_url,
+        )
+        for key, node in nodes.items()
+    }
+    moves = _materialization_moves(lockfile, nodes, modules_dir, label)
+    declaring_parents, resolved_by = reparent_rows(
+        lockfile,
+        walk,
+        decision.rescued_parents,
+        renames,
+        skip=frozenset(nodes),
+        locked_identity=True,
+    )
+    for key, parent in parents.items():
+        resolved_by[key] = lockfile_parent_identity(
+            lockfile.dependencies[parent], lockfile.replacements
+        )
+    plan = LocalReanchorPlan(
+        renames,
+        identities,
+        {key: value for key, value in declaring_parents.items() if key not in nodes},
+        resolved_by,
+        moves=moves,
+        fresh=_stale_excluded_copies(lockfile, nodes, moves, walk, modules_dir),
+        children=_won_children(walk, nodes, renames),
+        visit_order=dict(getattr(walk, "visit_order", {}) or {}),
+    )
+    promoted = frozenset(key for key, kind in decision.rekeyed_keys.items() if kind == "promoted")
+    return plan, promoted
+
+
 def reparent_rows(
     lockfile,
     walk,
@@ -375,8 +494,9 @@ def reparent_rows(
     """The parent install records for each of *keys*, from a complete walk.
 
     Returns ``(declaring_parents, resolved_by)`` for :class:`LocalReanchorPlan`:
-    a local row takes the first shallowest declaring edge, and every row the
-    nearest parent, ties to the lowest key as install ranks them (#4833).
+    a local row takes the edge install records (:func:`_declaring_edge`, #5386),
+    and every row the nearest parent, ties to the lowest key as install ranks
+    them (#4833).
     ``apm prune`` re-parents a survivor whose recorded parent it removes (#4989);
     with *locked_identity* a parent that keeps its lock row is named by that
     row, so a parent reached through a symlink alias names its own row.
@@ -406,8 +526,10 @@ def reparent_rows(
             and (row.declaring_parent or locked_identity)
         ):
             # A legacy row resolves local_path against resolved_by, so it takes
-            # that parent's edge; others keep install's first shallowest edge.
-            first = nearest[0] if row.declaring_parent else parent_key
+            # that parent's edge; others take the edge install records.
+            first = (
+                _declaring_edge(walk, key, nearest, renames) if row.declaring_parent else parent_key
+            )
             declaring_parents[key] = (renames.get(first, first), edges[first][1])
     return declaring_parents, resolved_by
 
@@ -467,13 +589,14 @@ def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
             # case-insensitive filesystem honors (#5091).
             # A short name: the package name may already be near the length limit.
             step = current.with_name(f".apm-case-{secrets.token_hex(4)}")
-            if step.exists():
+            if os.path.lexists(step):
                 raise LocalReanchorRefused(
-                    f"{label(key)} stays, but {_modules_path(step, modules_dir)} is in the way"
+                    f"{label(key)} stays, but {modules_path(step, modules_dir)} is in the way"
                 )
             moves += [(current, step), (step, target)]
             continue
-        if target.exists():
+        # lexists: a dangling link at the destination is occupied too, refused before any move.
+        if os.path.lexists(target):
             raise LocalReanchorRefused(
                 f"{label(key)} stays, but its re-anchored directory "
                 f"{target.relative_to(modules_dir).as_posix()} in apm_modules already exists"
@@ -606,152 +729,6 @@ def _unhashed_source_files(source: Path) -> dict[str, Path]:
     return found
 
 
-def move_materializations(
-    moves: tuple[tuple[Path, Path], ...], modules_dir: Path
-) -> tuple[tuple[Path, Path, tuple[Path, ...]], ...]:
-    """Move each install directory to its re-anchored path inside *modules_dir*.
-
-    Every path is checked before the first move. The journal records each move
-    with the parent directories it created; a failed move removes the parents
-    it made and undoes the earlier moves, then re-raises, so apm_modules is
-    left as it was and nothing outside it changes.
-    """
-    from ...utils.path_security import PathTraversalError, ensure_path_within
-
-    root = Path(modules_dir)
-    for path in (path for move in moves for path in move):
-        try:
-            ensure_path_within(path, root)
-        except PathTraversalError as exc:
-            raise ValueError(f"{path} is outside apm_modules") from exc
-    # Every destination's missing parents are found before the first rename, so
-    # an error inspecting them cannot strand a directory already moved.
-    planned = [
-        (
-            current,
-            target,
-            tuple(
-                parent
-                for parent in reversed(target.parents)
-                if parent != root and root in parent.parents and not parent.exists()
-            ),
-        )
-        for current, target in moves
-    ]
-    done: list[tuple[Path, Path, tuple[Path, ...]]] = []
-    for current, target, created in planned:
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            current.rename(target)
-        except BaseException:
-            _undo_failed_move(current, target, created, done, root)
-            raise
-        done.append((current, target, created))
-    return tuple(done)
-
-
-def _undo_failed_move(current, target, created, done: list, root: Path) -> None:
-    """Undo a failed or interrupted (Ctrl-C) move and every earlier one.
-
-    A rename that completed before the interrupt is moved back too; earlier
-    moves go back even when cleaning this move's parents fails.
-    """
-    try:
-        if target.is_dir() and not current.exists():
-            done.append((current, target, created))
-        else:
-            _remove_created(created)
-    finally:
-        if unrestored := restore_materializations(tuple(done), root):
-            raise OSError(f"could not move back {', '.join(unrestored)}")
-
-
-def _remove_created(created: tuple[Path, ...]) -> None:
-    """Remove the parents a move created, deepest first, while they stay empty."""
-    for parent in reversed(created):
-        if parent.is_dir() and not any(parent.iterdir()):
-            parent.rmdir()
-
-
-def restore_materializations(
-    moved: tuple[tuple[Path, Path, tuple[Path, ...]], ...], modules_dir: Path
-) -> list[str]:
-    """Put each moved directory back and remove only the parents its move created.
-
-    Every move is attempted; returns the ``apm_modules/...`` directories that
-    could not be moved back (empty when all were), never raising part way.
-    """
-    unrestored: list[str] = []
-    for current, target, created in reversed(moved):
-        try:
-            target.rename(current)
-            _remove_created(created)
-        except OSError:
-            unrestored.append(_modules_path(target, modules_dir))
-    return unrestored
-
-
-def _modules_path(path: Path, modules_dir: Path) -> str:
-    try:
-        return f"apm_modules/{path.relative_to(modules_dir).as_posix()}"
-    except ValueError:
-        return str(path)
-
-
-def _rekey_requests(
-    binding: Any,
-    renames: dict[str, str],
-    dev: dict[str, bool],
-    visit_order: dict[str, int] | None = None,
-) -> bool:
-    """Name each replacement request's parent by its re-anchored key (req-rpl-003).
-
-    A re-anchored parent's request also takes the parent's new dev status,
-    as install records the edge. Requests follow the post-uninstall resolver
-    order (*visit_order*, keyed by the old parent keys): a root request first,
-    then each parent as install visits it (#4999).
-    """
-    if binding is None or not binding.requests:
-        return False
-    rank = visit_order or {}
-    ordered = sorted(
-        binding.requests,
-        key=lambda request: -1 if request.parent is None else rank.get(request.parent, len(rank)),
-    )
-    rekeyed = {
-        replace(
-            request,
-            parent=renames.get(request.parent, request.parent),
-            dev=dev.get(request.parent, request.dev),
-        ): None
-        for request in ordered
-    }
-    if list(rekeyed) == list(binding.requests):
-        return False
-    binding.requests = rekeyed
-    return True
-
-
-def _rename_ledger_owners(lockfile, renames: dict[str, str], writers=None) -> None:
-    from ...core.deployment_ledger import DeploymentLedgerCodec
-    from ...core.deployment_state import DeploymentLedger
-
-    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
-    records = {}
-    for key, record in ledger.records.items():
-        owners = tuple(renames.get(owner, owner) for owner in record.owners)
-        active = renames.get(record.active_owner, record.active_owner)
-        value = DeploymentLedgerCodec.legacy_value(record.locator).rstrip("/")
-        if writer := (writers or {}).get(value):
-            owners, active = (writer,), writer  # the writer a fresh install records (#5048)
-        records[key] = (
-            replace(record, owners=owners, active_owner=active)
-            if owners != record.owners or active != record.active_owner
-            else record
-        )
-    lockfile.deployment_ledger = DeploymentLedger(records=records)
-
-
 def apply_local_reanchor(lockfile, plan: LocalReanchorPlan, dev: dict | None = None) -> bool:
     """Apply *plan* to the in-memory lock; the caller persists it once.
 
@@ -784,18 +761,11 @@ def apply_local_reanchor(lockfile, plan: LocalReanchorPlan, dev: dict | None = N
         if key in lockfile.dependencies and parent is not None:
             lockfile.dependencies[key].resolved_by = parent
     if renames:
-        _rename_ledger_owners(lockfile, renames, plan.writers)
-        rows = list(lockfile.dependencies.items())
-        lockfile.dependencies.clear()
-        for key, row in rows:
-            if row.declaring_parent in renames:
-                row.declaring_parent = renames[row.declaring_parent]
-            if row.resolved_by in renames:
-                row.resolved_by = renames[row.resolved_by]
-            lockfile.dependencies[renames.get(key, key)] = row
+        rename_ledger_owners(lockfile, renames, plan.writers)
+        rekey_rows(lockfile, renames)
     _reidentify_children(lockfile, old_identity, renames, replacements, plan.children)
     for row in lockfile.dependencies.values():
-        _rekey_requests(row.replacement, renames, dev or {}, plan.visit_order)
+        rekey_requests(row.replacement, renames, dev or {}, plan.visit_order)
     return True
 
 
@@ -1071,6 +1041,102 @@ def _plan_reanchor_or_exit(
     # leaves lock and receipts naming different owners (#5077).
     receipts, _identity = materialization_evidence_paths(project_root, InstallScope.PROJECT)
     return snapshot_for_rollback(plan, (apm_yml_path, get_lockfile_path(project_root), receipts))
+
+
+def plan_prune_rekey_or_exit(lockfile, decision, declared_refs, project_root: Path, logger):
+    """Plan prune's survivor re-key (#5435), refusing before any change; ``None`` if none."""
+    from ...core.deployment_reanchor import reanchor_receipt_problems
+    from ...core.scope import InstallScope
+
+    if lockfile is None or not decision.rekeyed_keys or decision.reachability is None:
+        return None
+
+    def label(key: str) -> str:
+        row = lockfile.get_dependency(key)
+        return row.repo_url if row is not None else key
+
+    try:
+        plan, promoted = plan_prune_rekey(
+            lockfile, decision, project_root, declared_refs, label=label
+        )
+        first = label(next(iter(plan.renames), next(iter(decision.rekeyed_keys))))
+        if blocked := _unrelocatable(lockfile, plan, project_root):
+            raise LocalReanchorRefused(f"{first} stays, but {blocked}")
+        if _native_owned(lockfile):
+            raise LocalReanchorRefused(
+                f"{first} stays, but native plugin registrations are reconciled separately"
+            )
+        problems = reanchor_receipt_problems(
+            project_root, InstallScope.PROJECT, lockfile, plan.renames
+        )
+        if problems:
+            raise LocalReanchorRefused(
+                f"{first} stays, but APM cannot prove it wrote {', '.join(problems[:3])}"
+            )
+    except LocalReanchorRefused as exc:
+        logger.error(f"Cannot prune: {exc}, so it cannot take the identity install records.")
+        from ...core.remediation import RESYNC_DEPLOYED
+
+        logger.error_detail(f"Nothing was changed. {RESYNC_DEPLOYED.sentence()}")
+        sys.exit(1)
+    return plan, promoted
+
+
+def apply_prune_rekey(lockfile, rekey) -> None:
+    """Apply a planned prune re-key to the in-memory lock (#5435).
+
+    A promoted survivor becomes the direct row install records: no parent,
+    depth 1. Runs after the deployment ledger is reconciled, so the renamed
+    owners stand.
+    """
+    if rekey is None:
+        return
+    plan, promoted = rekey
+    spelled = {
+        key: _declaring_identity(lockfile.dependencies[key])
+        for key in promoted
+        if key in lockfile.dependencies
+    }
+    apply_local_reanchor(lockfile, plan)
+    for key in promoted:
+        row = lockfile.dependencies.get(plan.renames.get(key, key))
+        if row is not None:
+            row.resolved_by, row.declaring_parent, row.depth = None, None, 1
+    # A promoted parent is now spelled as apm.yml declares it; its children say so.
+    respell = {}
+    for key, before in spelled.items():
+        row = lockfile.dependencies.get(plan.renames.get(key, key))
+        if row is not None and (after := _declaring_identity(row)) != before:
+            respell[before] = after
+    for row in lockfile.dependencies.values():
+        if row.declaring_parent in respell:
+            row.declaring_parent = respell[row.declaring_parent]
+
+
+def _declaring_identity(row) -> str | None:
+    """How a child's ``declaring_parent`` names a local *row* (models/dependency/identity.py)."""
+    return f"local:{row.anchored_local_path}" if row.anchored_local_path else row.local_path
+
+
+def commit_prune_rekey_receipts(rekey, lockfile_path, project_root: Path, moved, logger) -> None:
+    """After the lock commits, carry receipts to the re-keyed owners and drop set-aside copies."""
+    if rekey is None:
+        return
+    from ...core.deployment_reanchor import rename_receipt_owners
+    from ...core.remediation import RESYNC_DEPLOYED
+    from ...core.scope import InstallScope
+    from ...deps.lockfile import LockFile
+
+    plan = rekey[0]
+    try:
+        committed = LockFile.read(lockfile_path)
+        if committed is not None:
+            rename_receipt_owners(project_root, InstallScope.PROJECT, committed, plan.renames)
+    except Exception as exc:
+        logger.error(f"Deployment receipts could not be moved to the re-keyed package ({exc}).")
+        logger.error_detail(RESYNC_DEPLOYED.sentence())
+        sys.exit(1)
+    discard_set_aside_copies(moved, project_root / "apm_modules", logger)
 
 
 def _unrelocatable(lockfile, plan, project_root: Path) -> str | None:
@@ -1446,11 +1512,12 @@ def _rename_reanchored_receipts(repair, lockfile_path, deploy_root, scope, logge
         )
 
 
-def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
+def _move_reanchored_dirs(repair, modules_dir, logger, on_failure=None) -> tuple:
     """Move re-anchored roots' apm_modules directories before the lock commits (#4999).
 
     A copy with stale hash-excluded files is swapped for a verified fresh copy;
-    the old one waits aside until the lock commits (#5102).
+    the old one waits aside until the lock commits (#5102). *on_failure*, given
+    the failure's cause, reports a caller's own outcome and exits (prune, #5435).
     """
     plan = repair.reanchor
     if not plan or not plan.moves:
@@ -1462,6 +1529,8 @@ def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
     except (OSError, ValueError) as exc:
         left = _discard_dirs(staged, modules_dir)
         note = f"; the staged copy {', '.join(left)} could not be removed" if left else ""
+        if on_failure is not None:
+            on_failure(f"({exc}){note}")
         _roll_back_and_exit(
             plan,
             logger,
@@ -1501,7 +1570,7 @@ def _fresh_copy_moves(plan, modules_dir: Path, staged: list[Path]) -> tuple:
         if not _stage_fresh_copy(stage, current, *fresh[current], modules_dir):
             if _discard_dirs([stage], modules_dir):
                 # Still registered: the caller reports it and nothing commits.
-                raise OSError(f"its staged copy {_modules_path(stage, modules_dir)} remains")
+                raise OSError(f"its staged copy {modules_path(stage, modules_dir)} remains")
             staged.pop()
             moves.append((current, target))
             continue
@@ -1548,7 +1617,7 @@ def _discard_dirs(paths, modules_dir: Path) -> list[str]:
             if path.exists():
                 safe_rmtree(path, modules_dir)
         except (OSError, ValueError):
-            left.append(_modules_path(path, modules_dir))
+            left.append(modules_path(path, modules_dir))
     return left
 
 

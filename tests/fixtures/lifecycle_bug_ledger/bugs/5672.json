@@ -1,0 +1,21 @@
+{
+  "issue": 5672,
+  "fixed_in": "Unreleased",
+  "summary": "Anonymous-first requests resolved the host's credential (environment, gh, git credential helper) before the anonymous attempt even when it then succeeded; resolution now happens only after the same origin denies the attempt (a 401 challenge, an anonymous 404 that may hide a private repository, or another non-throttle failure), never on a rate limit.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttle_resolves_no_credential_from_any_source",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_denial_resolves_exactly_one_credential_for_the_origin",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_ghes_auth_first_reads_its_credential_once_before_its_first_request",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_private_ghes_repository_resolves_exactly_one_credential",
+    "tests/unit/core/test_lazy_credential_resolution.py::test_an_anonymous_success_resolves_no_credential",
+    "tests/unit/core/test_lazy_credential_resolution.py::test_a_challenge_from_the_origin_resolves_exactly_one_credential",
+    "tests/unit/core/test_lazy_credential_resolution.py::test_a_throttled_anonymous_attempt_resolves_no_credential",
+    "tests/unit/core/test_lazy_credential_resolution.py::test_an_auth_first_attempt_still_resolves_up_front"
+  ]
+}

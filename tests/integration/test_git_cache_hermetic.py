@@ -8,6 +8,7 @@ cleanup helpers are mocked while still exercising real filesystem paths under
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -76,10 +77,15 @@ class TestGitCacheInit:
             ((cache._db_root,), {}),
             ((cache._checkouts_root,), {}),
         ]
-        assert mock_chmod.call_args_list == [
-            ((str(cache._db_root), 0o700), {}),
-            ((str(cache._checkouts_root), 0o700), {}),
-        ]
+        if os.name == "nt":  # no POSIX mode to compare: the plain chmod stays
+            assert mock_chmod.call_args_list == [
+                ((str(cache._db_root), 0o700), {}),
+                ((str(cache._checkouts_root), 0o700), {}),
+            ]
+        else:  # created owner-only: no chmod, so their ctime never moves (#6294)
+            assert mock_chmod.call_args_list == []
+            assert stat.S_IMODE(cache._db_root.stat().st_mode) == 0o700
+            assert stat.S_IMODE(cache._checkouts_root.stat().st_mode) == 0o700
 
     def test_init_reuses_existing_directories(self, tmp_path: Path) -> None:
         db_root = tmp_path / "git" / "db_v1"
@@ -87,14 +93,14 @@ class TestGitCacheInit:
         db_root.mkdir(parents=True)
         checkouts_root.mkdir(parents=True)
 
-        with (
-            patch("apm_cli.cache.git_cache.cleanup_incomplete"),
-            patch("os.chmod"),
-        ):
+        with patch("apm_cli.cache.git_cache.cleanup_incomplete"):
             cache = GitCache(tmp_path)
 
         assert cache._db_root == db_root
         assert cache._checkouts_root == checkouts_root
+        if os.name != "nt":  # a reused, looser root is repaired to owner-only
+            assert stat.S_IMODE(db_root.stat().st_mode) == 0o700
+            assert stat.S_IMODE(checkouts_root.stat().st_mode) == 0o700
 
 
 @trust_cached_repos()
@@ -138,6 +144,7 @@ class TestGetCheckout:
         checkout_dir = cache._checkouts_root / cache_shard_key(url) / sha / "full"
         checkout_dir.mkdir(parents=True)
         recreated = checkout_dir.parent / "recreated"
+        recreated.mkdir()
 
         with (
             patch.object(cache, "_resolve_sha", return_value=sha),
@@ -184,10 +191,14 @@ class TestGetCheckout:
         sha = "d" * 40
         checkout_dir = cache._checkouts_root / cache_shard_key(url) / sha / "full"
 
+        def create(*args, **kwargs):
+            checkout_dir.mkdir(parents=True)
+            return checkout_dir
+
         with (
             patch.object(cache, "_resolve_sha", return_value=sha),
             patch.object(cache, "_ensure_bare_repo") as mock_ensure,
-            patch.object(cache, "_create_checkout", return_value=checkout_dir) as mock_create,
+            patch.object(cache, "_create_checkout", side_effect=create) as mock_create,
         ):
             result = cache.get_checkout(url, None, locked_sha=sha, env={"A": "1"})
 

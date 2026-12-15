@@ -1,7 +1,8 @@
 """OpenCode implementation of MCP client adapter.
 
-OpenCode uses ``opencode.json`` at the project root or
-``~/.config/opencode/opencode.json`` at user scope, with an ``mcp`` key.
+OpenCode uses ``opencode.json`` at the project root or under its user root
+(``$XDG_CONFIG_HOME/opencode``, default ``~/.config/opencode``) at user scope,
+with an ``mcp`` key.
 The schema differs from VSCode/Cursor:
 
 .. code-block:: json
@@ -34,7 +35,6 @@ At project scope APM only writes to ``opencode.json`` when the
 """
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -65,11 +65,6 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     supports_user_scope: bool = True
     target_name: str = "opencode"
     mcp_servers_key: str = "mcp"
-
-    # OpenCode resolves {env:NAME} throughout config strings, including MCP
-    # environment, headers and command args (https://opencode.ai/docs/config/#env-vars).
-    # Keep referenced secrets out of generated configuration; see #3051.
-    _supports_runtime_env_substitution: bool = True
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return OpenCode's native environment reference."""
@@ -108,12 +103,15 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     def config_path_for(project_root: Path, user_scope: bool) -> Path:
         """Return the OpenCode config path for a scope.
 
-        ``~/.config/opencode/opencode.json`` at user scope, else
-        ``opencode.json`` under *project_root*.  Static so stale cleanup can
-        locate the file without constructing an adapter.
+        ``opencode.json`` under OpenCode's user root at user scope
+        (``$XDG_CONFIG_HOME/opencode`` or ``~/.config/opencode``), else under
+        *project_root*.  Static so stale cleanup can locate the file without
+        constructing an adapter.
         """
         if user_scope:
-            return Path.home() / ".config" / "opencode" / "opencode.json"
+            from ...integration.targets import resolve_user_root
+
+            return resolve_user_root("opencode") / "opencode.json"
         return Path(project_root) / "opencode.json"
 
     def get_config_path(self):
@@ -229,7 +227,15 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         A server still in the v1 layout then counts as not installed, so a
         reinstall writes its native entry and retires the v1 one.
         """
-        config = self._read_config_file()
+        return self._native_view(self._read_config_file())
+
+    def config_from_text(self, text: str, path: Path):
+        """The native view of another profile's ``opencode.json`` *text* (#5649)."""
+        from ...integration.user_config_reader import parse_user_json
+
+        return self._native_view(parse_user_json(text, path, require_object=True))
+
+    def _native_view(self, config: dict) -> dict:
         if not self.uses_native_v2(config):
             return config
         return {**config, "mcp": dict(config["mcp"][_V2_SERVERS_KEY])}
@@ -237,13 +243,11 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     def _read_config_file(self) -> dict:
         """Return the parsed config file, or ``{}`` when it is absent or unreadable."""
         config_path = self.get_config_path()
-        if not os.path.exists(config_path):
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def render_server_config(
         self,
@@ -295,6 +299,8 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             written = self.update_config(
                 {config_key: server_config},
                 enabled=opencode_enabled_value(server_info, enabled),

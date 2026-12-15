@@ -157,7 +157,7 @@ def test_copilot_install_merges_duplicate_event_aliases(tmp_path: Path) -> None:
     config = _read_copilot_hooks_config(project_root, package_info.package.name)
     hooks = config["hooks"]
     assert set(hooks) == {"preToolUse"}
-    commands = [entry["hooks"][0]["command"] for entry in hooks["preToolUse"]]
+    commands = [entry["command"] for entry in hooks["preToolUse"]]
     assert commands == ["echo pascal", "echo camel"]
 
 
@@ -167,7 +167,7 @@ def test_copilot_install_scope_controls_script_paths(
     monkeypatch: pytest.MonkeyPatch,
     user_scope: bool,
 ) -> None:
-    """Install dispatch keeps project paths relative and user paths absolute."""
+    """Install dispatch keeps project paths relative; user paths anchor to $HOME on POSIX."""
     project_root = tmp_path / ("home" if user_scope else "project")
     project_root.mkdir(exist_ok=True)
     package_info = _make_hook_package(
@@ -191,16 +191,17 @@ def test_copilot_install_scope_controls_script_paths(
         project_root / target.root_dir / "hooks" / f"{package_info.package.name}-hooks.json"
     )
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    command = config["hooks"]["sessionStart"][0]["hooks"][0]["command"]
+    command = config["hooks"]["sessionStart"][0]["command"]
     installed_script = (
         project_root / target.root_dir / "hooks" / "scripts" / package_info.package.name / "run.sh"
     ).resolve()
     monkeypatch.chdir(package_info.install_path)
     if user_scope:
-        # Copilot CLI hands the cross-platform ``command`` field to PowerShell
-        # too, so only ``bash`` anchors to $HOME; this entry stays absolute.
-        assert Path(command).is_absolute()
-        assert Path(command).resolve() == installed_script
+        # #5904: on a POSIX host the cross-platform ``command`` field anchors to
+        # $HOME as ``bash`` does; a Windows host keeps the absolute path.
+        assert command.startswith("$HOME/") == (os.name != "nt"), command
+        expanded = command.replace("$HOME", str(Path.home().resolve()), 1)
+        assert Path(expanded).resolve() == installed_script
     else:
         assert not Path(command).is_absolute()
         assert command == f"{target.root_dir}/hooks/scripts/{package_info.package.name}/run.sh"

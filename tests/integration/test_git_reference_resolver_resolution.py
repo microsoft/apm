@@ -30,6 +30,8 @@ def _make_host() -> MagicMock:
     host.auth_resolver.build_error_context.return_value = "auth help"
     host.auth_resolver.classify_host.return_value = MagicMock(display_name="Generic Git")
     host.auth_resolver.resolve.return_value = MagicMock(token="mytoken")
+    # #5672: callers read the credential through the per-dependency handle.
+    host.auth_resolver.credential_for_dep.return_value.context.return_value.token = "mytoken"
     host.shared_clone_cache = None
     host._resolve_dep_token.return_value = "mytoken"
     host._resolve_dep_auth_ctx.return_value = MagicMock(auth_scheme="basic", git_env={"CTX": "1"})

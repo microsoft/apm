@@ -193,6 +193,7 @@ def previous_selected_subtree_keys(
     declarations: Sequence[DependencyReference],
     lockfile: LockFile,
     complete_dep_keys: Collection[str] | None,
+    retired: Collection[str] = (),
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Split the selected packages' previously locked descendants for a partial install.
 
@@ -200,12 +201,23 @@ def previous_selected_subtree_keys(
     descendants the complete graph resolved this run no longer contains, and
     those it still reaches through another retained package.
     ``complete_dep_keys`` is ``None`` when resolution was incomplete.
+
+    *retired* are locked roots this run replaced (``apm update`` migrated a
+    marketplace root to its subdirectory, #5669). Each is a removal root too:
+    dropped with its unreached descendants unless the complete graph still
+    reaches it through another package, then rescued.
     """
     from apm_cli.install.orphans import OrphanOperation, decide_orphan_removal
 
+    retired_roots = frozenset(key for key in retired if key in lockfile.dependencies)
+    # The orphan owner decides the retired roots with their descendants, so its
+    # replacement veto keeps a root whose descendant it keeps (#5676 review).
     decision = decide_orphan_removal(
         operation=OrphanOperation.TARGETED_INSTALL,
-        roots=selected_removal_roots(packages, declarations, lockfile),
+        roots=[
+            *selected_removal_roots(packages, declarations, lockfile),
+            *(lockfile.dependencies[key].to_dependency_ref() for key in sorted(retired_roots)),
+        ],
         candidate_universe=lockfile,
         installed_paths=None,
         resolved_keys=complete_dep_keys,
@@ -213,6 +225,7 @@ def previous_selected_subtree_keys(
         materialized=None,
         reachability=None,
         deployment_claims=None,
+        retired_roots=retired_roots,
     )
     return decision.candidate_keys, decision.rescued_keys
 

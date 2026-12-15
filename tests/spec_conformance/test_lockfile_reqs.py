@@ -1732,7 +1732,28 @@ def test_orphan_cleanup_preserves_paths_an_active_dependency_deploys() -> None:
             intended={"owner/kept"},
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(live_files=live_files, retained={}),
         )
         assert decision.removed_files["owner/gone"] == ("gone.md",)
         assert decision.claimed_files["owner/gone"] == ("shared.md",)
+
+
+@pytest.mark.req("req-lk-020")
+def test_spec_states_a_claim_leaves_only_on_a_clean_disproof() -> None:
+    """Proposed amendment 0.1.86 (issue #5865): req-lk-020 admits dropping a
+    preserved prior path only on clean evidence; inconclusive evidence keeps it,
+    and only the current install target's render can disprove a path."""
+    assert_spec_contains(
+        "consumer read its local deployment records without error and they hold",
+        "nothing for the path, the consumer produced the render of the locked",
+        "version of the owning dependency (of every owning dependency, when the",
+        "path has more than one) for the current install target the path is",
+        "attributable to and that render does not produce the path, and",
+        "the file at the path, when the entry records a content hash for it,",
+        "still matches that hash. A render covers only the current install",
+        "(clause (b) or (c) above) is not disproved, and the consumer MUST",
+        "exists but cannot be read or parsed, or a render the consumer could not",
+        "the path, and the consumer MUST preserve it and its hash entry. Removing",
+        "such a path never removes or modifies the file at it; the consumer MUST",
+    )

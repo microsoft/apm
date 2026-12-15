@@ -1,0 +1,15 @@
+{
+  "issue": 5671,
+  "fixed_in": "Unreleased",
+  "summary": "In a project whose apm.yml name equals a local dependency's directory name, the dependency's hook shared the root's _local/<name> marker and apm install silently did not deploy it. The merge owner now tells the dependency apart from the project root by its resolved path, so both hooks deploy and a second install changes nothing.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_dependency_named_like_the_project_deploys_beside_its_root_hooks",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_dependency_whose_marker_and_script_name_spell_the_projects_is_retired"
+  ]
+}

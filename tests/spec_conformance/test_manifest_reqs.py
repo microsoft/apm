@@ -48,6 +48,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -496,7 +497,9 @@ def test_consumer_preserves_registry_identity_on_structured_rewrite(monkeypatch)
     from apm_cli.install.package_resolution import merge_structured_entry_into_current_deps
     from apm_cli.models.dependency.reference import DependencyReference
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
 
     current_deps = [{"id": "acme/demo-pkg", "version": "1.0.0"}]
 
@@ -826,7 +829,7 @@ def test_consumer_routes_vendor_target_identifiers_to_handlers():
 
 @pytest.mark.req("req-tg-005")
 def test_consumer_deploys_antigravity_rules_with_expected_dedup():
-    # Needles updated for the 0.1.56 amendment (issue #3472): `globs` is one
+    # Needles updated for the 0.1.56 amendment (issue #3472) and 0.1.80 (issue #5551): `globs` is one
     # comma-separated double-quoted string and unscoped rules carry
     # `trigger: always_on`. The deduplication-scope needles are unchanged.
     assert_spec_contains(
@@ -836,6 +839,9 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
         "emitted as a single YAML double-quoted string scalar",
         "`globs` MUST NOT be emitted as a YAML",
         "carry a frontmatter block declaring `trigger: always_on`",
+        "universal pattern when it contains exactly one pattern and that pattern,",
+        "two or more patterns is never a sole universal pattern",
+        "compared before the re-encoding below, is exactly the string `**`",
         "names derive from the currently-resolved",
         "MUST NOT be treated as a deployed rule and MUST NOT",
     )
@@ -861,6 +867,17 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
             "---\ndescription: General development principles\n---\n\nBody\n",
             {"trigger": "always_on"},
         ),
+        # A single universal pattern is an always-on rule (0.1.80, issue #5551).
+        ("---\napplyTo: '**'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**/*'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ['**']\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**,'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ' **/* '\n---\n\nBody\n", {"trigger": "always_on"}),
+        # Two or more patterns are never a sole universal pattern (0.1.80).
+        ("---\napplyTo: '**, **'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **"}),
+        ("---\napplyTo: '**, **/*'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **/*"}),
+        # A universal pattern beside another pattern stays a glob rule.
+        ("---\napplyTo: '**, *.py'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, *.py"}),
         # Zero-pattern boundary: separators-only and empty sequence.
         ("---\napplyTo: ','\n---\n\nBody\n", {"trigger": "always_on"}),
         ("---\napplyTo: []\n---\n\nBody\n", {"trigger": "always_on"}),

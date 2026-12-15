@@ -180,7 +180,7 @@ deployments:
 |---|---|---|---|
 | `lockfile_version` | string | yes | `"4"` once a new or promoted lockfile records any `content_hash`; otherwise `"1"` for plain Git projects, `"2"` for registry/Git semver evidence, and candidate `"3"` when a root replacement table is present. |
 | _(Deprecated)_ `generated_at` | ISO 8601 string | no | Legacy write timestamp. New lockfiles omit it; when an existing lockfile carries it, APM refreshes it on substantive writes. Ignored by equivalence checks. |
-| `apm_version` | string | no | APM CLI version that last changed the file; every command that rewrites it records itself. An older APM refuses to install, update, uninstall, prune, lock, compile, audit or pack against it, and read-only commands warn; see [Lockfile written by a newer APM](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm). Missing or `unknown` values are accepted; a duplicate or invalid value is refused. Otherwise it is diagnostic except for a narrow compatibility path: exact APM 0.28 metadata, a locked `marketplace_plugin` type, and a matching content hash together authorize the receipt-less cached-plugin upgrade. It never overrides canonical `apm.yml` precedence or applies to freshly fetched dependencies. A lockfile written before 0.37 that records `copilot` or `vscode` MCP entries keeps its `apm_version` until an install moves those entries to `.mcp.json`. |
+| `apm_version` | string | no | APM CLI version that last changed the file; every command that rewrites it records itself. An older APM that reads the file's `lockfile_version` warns once and runs; APM refuses an unsupported lockfile format, not a newer writer. See [Compatibility](../compatibility/). Missing or `unknown` values are accepted; a duplicate or invalid value is refused. Otherwise it is diagnostic except for a narrow compatibility path: exact APM 0.28 metadata, a locked `marketplace_plugin` type, and a matching content hash together authorize the receipt-less cached-plugin upgrade. It never overrides canonical `apm.yml` precedence or applies to freshly fetched dependencies. A lockfile written before 0.37 that records `copilot` or `vscode` MCP entries keeps its `apm_version` until an install moves those entries to `.mcp.json`. |
 | `manifest_targets` | string list | no | Targets `apm.yml` declared when the lockfile was last changed (`[]` when it declares none and targets are auto-detected). A target this list names and `apm.yml` no longer declares is a dropped target: `apm install --frozen` refuses and `apm audit --ci` fails until `apm install` retires its files. Files of a target only an explicit `--target` deployed are not dropped. Older lockfiles without this field treat every undeclared target as dropped. |
 | `dependencies` | list | yes | Resolved APM packages. See [per-entry fields](#per-entry-fields). |
 | `mcp_servers` | list of strings | no | Names of MCP servers managed as of the last install or update, including transitively contributed servers. |
@@ -196,7 +196,7 @@ deployments:
 | `local_deployed_file_hashes` | map | no | `path -> sha256:<hex>` for `local_deployed_files`. |
 | `local_staged_files` | list | no | Local bundle instructions staged under `apm_modules/<bundle>/.apm/` as `apm compile` input for targets without native instructions (Codex, Gemini, OpenCode). Not deployment claims: `deployed-files-present` does not check them. `apm prune` removes the staging and these rows. |
 | `local_staged_file_hashes` | map | no | `path -> sha256:<hex>` for `local_staged_files`. `apm audit --ci` (`content-integrity`) fails and `apm compile` warns when staged content no longer matches. Paths without a hash (older lockfiles) make no drift claim until the next bundle install records one; a locally edited file that install skips is recorded with the bundle's hash, so the edit shows as drift. |
-| `deployments` | list | no | Canonical deployment ownership rows, additive alongside the legacy `deployed_files`/`local_deployed_files` views. See [Canonical deployment rows](#canonical-deployment-rows). |
+| `deployments` | list | no | Canonical deployment ownership rows, additive alongside the legacy `deployed_files`/`local_deployed_files` views. When `apm.yml` declares no `targets:` and no harness is detected, `apm install` deploys to the targets these rows record. See [Canonical deployment rows](#canonical-deployment-rows). |
 
 ## Canonical deployment rows
 
@@ -302,7 +302,7 @@ on the next lockfile write. No new fields are added for this.
 | `port` | int | no | Non-standard SSH/HTTPS port. Validated to `1..65535` on read. |
 | `registry_prefix` | string | no | URL path prefix when resolved through a registry proxy (e.g. `artifactory/github`). |
 | `resolved_ref` | string | no | The user-supplied ref from `apm.yml` (`main`, `v1.2.0`, a SHA). |
-| `resolved_commit` | string | no | Exact 40-char commit SHA installed. The pin. |
+| `resolved_commit` | string | no | Exact 40-char commit SHA installed. The pin. Every Git-sourced row carries it: when no API or `git ls-remote` names the commit, the install exits non-zero instead of writing the row. Artifactory-routed rows are the one exclusion. |
 | `name` | string | no | Package name as declared in the dependency's own `apm.yml` at resolution time. For `package_type: claude_skill`, the name comes from `SKILL.md` frontmatter with the directory name as fallback. **SELF-ASSERTED** author-claim metadata -- NOT integrity-verified and MUST NOT be used for trust decisions or identity keying. Cross-reference `repo_url` + `resolved_commit` (or `resolved_hash`) for ordinary provenance. [Replacement entries](#root-source-replacement-evidence-candidate) instead use `replacement.source` with the selected commit or content hash; `repo_url` retains original ownership. Omitted when absent. |
 | `version` | string | no | Resolved package version. For registry entries: the exact version selected from the registry for reinstall; `resolved_hash` remains the integrity anchor. For Git-semver selections, including marketplace object-form `version`, this is the selected semver recorded with `constraint` and `resolved_tag`. Otherwise Git/local entries carry the dependency's `apm.yml` version as display/inventory metadata, or `unknown` for `package_type: claude_skill` without `apm.yml`. Replay uses `resolved_ref`/`resolved_commit`, not inventory versions. Inventory metadata is **SELF-ASSERTED**; see `name` above. |
 | `virtual_path` | string | no | Subpath inside the repo for virtual packages (monorepo subpaths). |
@@ -313,6 +313,7 @@ on the next lockfile write. No new fields are added for this.
 | `skill_subset` | list of strings | no | For dependencies that expose selectable skills: the sorted union of the skill names every declaring edge selected (the project's `apm.yml` and any parent package). Empty means "all"; one declaration without `skills:` makes it "all". |
 | `target_subset` | list of strings | no | Sorted union of the canonical target names every declaring edge selected with `targets:` (`vscode` is recorded as `copilot`; older lockfiles that recorded `vscode` read as `copilot`). Empty means "all active install targets"; one declaration without `targets:` makes it "all". |
 | `subset_pairings` | list of mappings | no | Present only when declarations pair different skills with different targets, so `skill_subset` x `target_subset` would over-deploy. Each mapping has optional sorted `skills` and `targets` lists (omitted = all); a skill deploys to a target only when one mapping pairs them. Older lockfiles without it replay as the plain product. See [OpenAPM req-rs-018](../../specs/openapm-v01/#req-rs-018). |
+| `skill_paths` | map | no | `skill name -> folder` inside the package that holds its `SKILL.md`. Written only when the installed skills include one outside a root `SKILL.md` and `skills/<name>/` (for example `.agents/skills/` or `ark/type/skills/`); without `--skill`, a package with `skills/<name>/` folders installs exactly those and records nothing. `install` and `install --frozen` deploy exactly these folders, never skills the source added later; `apm update` finds them again and names each new one. Each name must match its folder, and no folder segment may be a symbolic link. APM 0.40.1 and earlier keep the field but `apm audit --ci` refuses it by name. See [OpenAPM req-lk-025](../../specs/openapm-v01/#req-lk-025). |
 | `deployed_files` | list of strings | no | Sorted project-relative paths APM wrote for this dependency; powers `prune` and `audit`'s file-presence check. Shared paths have one canonical owner; uninstall transfers ownership to a surviving provider. Reinstall preserves other declared, gated, or dynamic targets' entries. On explicit manifest contraction, install/prune removes dropped targets' files only if recorded hashes match; edited files remain tracked on disk. `apm lock` preserves files and their `deployed_files`, `deployed_file_hashes`, and deployment-ledger rows until normal install can verify and perform cleanup. Without `targets:` or `target:` in the consumer's `apm.yml`, reinstall preserves inactive targets' deployed files, merge-hook configuration, and ownership sidecars, even with `--target`. A `--target` override does not declare dropped targets; only explicit manifest contraction permits pruning them. |
 | `deployed_file_hashes` | map | no | `path -> sha256:<hex>` for the files in `deployed_files`. Powers `audit`'s content-integrity check. Hashed over canonical content -- UTF-8 text is normalized CRLF -> LF (bare CR preserved) so the hash is the same whether git checks the file out with Windows or POSIX line endings; binary is hashed raw. Directory entries (trailing `/`) have no hash. |
 | `native_plugin` | map | no | Ownership record for a plugin APM deployed intact: `name`, `root` (`.agents/plugins/<name>`), `fingerprint` (`sha256:<hex>` over each publisher file's path and bytes, plus its exec bit at user scope, excluding APM's root `apm.yml` and `.apm/`) and `marketplace` (`name`, `path`). APM's only evidence for the settings entries and roots it may remove. See [Native plugins](../../consumer/install-plugins/#native-plugins). |
@@ -351,7 +352,19 @@ fields are persisted.
 Lockfile dependency keys keep `github.com` implicit for migration stability:
 existing `github.com` entries remain keyed as `owner/repo`. Local dependencies
 use `local_path` directly. Virtual dependencies append `virtual_path` to the
-base repo key. Entries for non-default hosts prefix the key with the lowercased
+base repo key. A local package declared by another local package is keyed
+`local:<anchored_local_path>`: its directory relative to the project root, with
+`../` for a sibling in the same Git repository (a monorepo), so clones at
+different paths write the same lockfile. A project in no repository (a
+home-directory `~/.git` does not count) also records `../` when the project and
+the package share a parent directory other than `/`, a drive root, or your home
+directory or its parents, as with `/work/app` and `/work/lib` or `~/work/app`
+and `~/work/lib`.
+Otherwise the path is absolute: a package in another repository, or sharing only
+`/`, a drive root, your home directory or one of its parents, or on another
+drive. Lockfiles written before this rule
+keep working with `--frozen`; the next `apm install` re-keys those rows in
+place, keeping their owners. Entries for non-default hosts prefix the key with the lowercased
 host (`host/owner/repo`), so `github.com/team/skills` and
 `gitea.myorg.com/team/skills` can coexist without overwriting each other, and
 host casing cannot create duplicate keys. A non-default `port` names another
@@ -515,7 +528,7 @@ check maps to specific lockfile fields:
 | `ref-consistency` | `resolved_ref` per entry vs. `apm.yml` |
 | `deployed-files-present` | `deployed_files` per entry (and self entry) |
 | `content-integrity` | `deployed_file_hashes` (and `local_deployed_file_hashes`, `local_staged_file_hashes`) |
-| `skill-subset-consistency` | `skill_subset`, `target_subset` and `subset_pairings` per entry, matched against the merge declared by `apm.yml` and the installed packages' manifests, and against the resolved package tree |
+| `skill-subset-consistency` | `skill_subset`, `target_subset`, `subset_pairings` and `skill_paths` per entry, matched against the merge declared by `apm.yml` and the installed packages' manifests, and against the resolved package tree |
 | `config-consistency` | `mcp_configs`, `mcp_config_provenance` and exact `mcp_omissions` evidence |
 | `no-orphaned-packages` | `dependencies` keys vs. `apm.yml` |
 | `lockfile-targets-current` | `deployed_files` per entry vs. `apm.yml` `targets:` |
@@ -547,11 +560,13 @@ documented under [`apm prune`](../cli/prune/#canonical-deployment-ownership).
 - The [Version bumping](#version-bumping) table defines when each version is written. Version `"3"` is an unratified candidate; see [Root source replacement evidence](#root-source-replacement-evidence-candidate).
 - Version `"4"` keeps every earlier field and changes only how `content_hash` is computed (hash framing hardening). APM 0.37 verifies a version `"1"` to `"3"` lockfile as written. A writable `apm install` records `"4"` once every package re-hashes from verified bytes; otherwise the version stays and `--verbose` names the package to reinstall. `apm install --frozen`, `apm audit` and read-only commands never promote or rewrite it. APM 0.36 and earlier refuse version `"4"`, so update CI to APM 0.37 before committing a lockfile it wrote.
 - APM additively extends entries within each version - new optional fields
-  may appear without bumping the version. Older APM clients ignore unknown
-  fields.
+  may appear without bumping the version. Older APM clients keep unknown
+  fields when they rewrite the file, except fields that may describe old
+  content; see [Compatibility](../compatibility/) for the exact rule.
 - Breaking changes (renames, removals, semantic shifts) require bumping
-  `lockfile_version`. APM refuses to operate on a lockfile whose version it
-  does not recognize, and will instruct the user to upgrade or regenerate.
+  `lockfile_version`. APM refuses an unsupported lockfile format before
+  changing any file and tells the user to upgrade. See
+  [Compatibility](../compatibility/) for the format policy.
 
 Invalid YAML, an unsupported explicit version, an empty or non-mapping root,
 malformed container fields, and invalid deployment rows fail closed before APM

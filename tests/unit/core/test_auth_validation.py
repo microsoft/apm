@@ -38,6 +38,7 @@ from apm_cli.core.auth import (
 from apm_cli.core.token_manager import GitHelperCredential, GitHubTokenManager
 from apm_cli.models.dependency.host_virtual import UnsupportedHostQualifiedVirtualPackageError
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.utils.git_env import non_answering_askpass
 
 pytestmark = pytest.mark.unit
 
@@ -478,7 +479,7 @@ class TestBuildGitEnvNoToken:
         with patch.dict(os.environ, {}, clear=True):
             env = AuthResolver._build_git_env(None, scheme="basic", host_kind="github")
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert "GIT_TOKEN" not in env
 
     def test_github_bearer_token_uses_header_transport(self) -> None:
@@ -666,7 +667,8 @@ class TestTryWithFallbackUnauthFirst:
             def _op(token, env):
                 call_count[0] += 1
                 if token is None:
-                    raise RuntimeError("unauth_fail")
+                    # Only an authentication challenge escalates (#5672, AUTH G2).
+                    raise RuntimeError("HTTP 401 Unauthorized")
                 return "auth_result"
 
             result = resolver.try_with_fallback("github.com", _op, unauth_first=True)

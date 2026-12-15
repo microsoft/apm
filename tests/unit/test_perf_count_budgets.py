@@ -8,10 +8,14 @@ counter well under budget into a "tighten" note.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from tests.fixtures.perf.count_budgets import (
+    AA_JITTER,
     JOURNEYS,
+    SKILL_JOURNEYS,
     compare,
     flatten,
     load_budgets,
@@ -56,6 +60,56 @@ def test_slack_is_one_or_five_percent() -> None:
     assert [slack(n) for n in (0, 10, 20, 21, 1000)] == [1, 1, 1, 2, 50]
 
 
+def test_a_jittering_counter_gets_its_aa_jitter_plus_one_as_slack() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=6)}
+    accepted = row_problems(rows)
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=7)}
+
+    rejected = row_problems(rows)
+
+    assert not any(p.startswith("outdated fs.scandir_calls") for p in accepted)
+    assert any(
+        p.startswith("outdated fs.scandir_calls: budget 7 exceeds measured 2 + slack 4")
+        for p in rejected
+    )
+
+
+def test_an_exact_counter_keeps_the_standard_slack() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.realpath_calls": _row(2, budget=4)}
+
+    problems = row_problems(rows)
+
+    assert "fs.realpath_calls" not in AA_JITTER
+    assert any(
+        p.startswith("outdated fs.realpath_calls: budget 4 exceeds measured 2 + slack 1")
+        for p in problems
+    )
+
+
+def test_a_jittering_counter_tightens_only_below_its_aa_jitter_slack() -> None:
+    rows = {"fs.scandir_calls": _row(60, budget=64)}
+
+    within = compare("uninstall", {"fs.scandir_calls": 56}, rows)
+    below = compare("uninstall", {"fs.scandir_calls": 55}, rows)
+
+    assert within == ([], [])
+    assert below == (
+        [],
+        ["uninstall fs.scandir_calls: observed 55, budget 64: tighten to 59 in a PR"],
+    )
+
+
+def test_a_row_level_jitter_field_is_refused() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=6, jitter=3)}
+
+    problems = row_problems(rows)
+
+    assert "outdated fs.scandir_calls: jitter is not a row field; AA_JITTER holds it" in problems
+
+
 def test_over_budget_and_unbudgeted_counters_fail_with_the_diff() -> None:
     rows = {"git.clone": _row(20), "http.requests": _row(41)}
     over, tighten = compare(
@@ -88,3 +142,20 @@ def test_flatten_names_git_verbs_http_and_fs_counters() -> None:
     assert flat["git.clone"] == 2 and flat["http.requests"] == 4 and flat["http.connects"] == 1
     assert flat["fs.files_written"] == 7 and flat["fs.lockfile_reads"] == 0
     assert "http.round_trips" not in flat
+
+
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+@pytest.mark.parametrize("counter", ["fs.stat_calls", "fs.lstat_calls"])
+def test_six_percent_over_v0_39_2_path_calls_fails_the_skill_budget(
+    journey: str, counter: str
+) -> None:
+    """QL R198: the 50-skill rows hold v0.39.2's path calls, so +6% fails and +5% passes."""
+    row = load_budgets()[journey][counter]
+    assert "v0.39.2 7c7f7993" in row["reason"], row
+    measured = int(row["measured"])
+
+    over, _ = compare(journey, {counter: math.ceil(measured * 1.06)}, {counter: row})
+    within, _ = compare(journey, {counter: measured + slack(measured)}, {counter: row})
+
+    assert over and over[0].startswith(f"{journey} {counter}: budget "), over
+    assert within == []

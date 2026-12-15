@@ -370,8 +370,13 @@ This local instruction should override any dependency instruction.
     @pytest.mark.integration
     def test_dependency_network_error_simulation(self):
         """Test handling of network errors during dependency download."""
-        # This test simulates network errors by mocking git operations
-        with patch("apm_cli.deps.github_downloader.Repo") as mock_repo:
+        # Simulates a network error: GitPython clones fail, and every git
+        # subprocess (the ref listing, #6014) goes through a closed proxy port.
+        dead = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}
+        with (
+            patch.dict(os.environ, dead),
+            patch("apm_cli.deps.github_downloader.Repo") as mock_repo,
+        ):
             # Simulate network error
             from git.exc import GitCommandError
 

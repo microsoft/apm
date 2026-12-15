@@ -39,7 +39,11 @@ from pathlib import Path
 
 from ..security.gate import BLOCK_POLICY, ScanVerdict, SecurityGate
 from ..utils.atomic_io import atomic_write_text, umask_file_mode
-from ..utils.path_security import has_symlink_component, symlinked_deploy_refusal
+from ..utils.path_security import (
+    has_symlink_component,
+    refuse_foreign_user_link,
+    symlinked_deploy_refusal,
+)
 from ..utils.paths import portable_relpath
 from .build_id import stabilize_build_id
 from .constants import BUILD_ID_PLACEHOLDER
@@ -91,10 +95,15 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         # Named as spelled: a link's own name, never the file it points to.
         parent = portable_relpath(path.parent, base_dir)
         shown = printable_ascii_text(path.name if parent == "." else f"{parent}/{path.name}")
-        raise CompiledOutputSpecialFileError(
-            f"Refusing to compile: {shown} is not a regular file "
-            "(a FIFO, socket, device or directory), so it was not read."
-        )
+        raise CompiledOutputSpecialFileError(special_file_refusal(shown))
+
+
+def special_file_refusal(shown: str) -> str:
+    """The refusal every compiled output path that is not a regular file shows (#5187)."""
+    return (
+        f"Refusing to compile: {shown} is not a regular file "
+        "(a FIFO, socket, device or directory), so it was not read."
+    )
 
 
 def output_error_message(action: str, path: Path, exc: Exception) -> str:
@@ -175,15 +184,19 @@ class CompiledOutputWriter:
         mapping selects that behavior per output while preserving a single
         validate-then-write batch.
         """
-        if self._base_dir is not None:
-            for path in outputs:
+        for path in outputs:
+            if self._base_dir is not None:
                 _reject_linked_parent(self._base_dir, path)
+            # A FIFO, socket, device or directory is never replaced (#5627).
+            refuse_unsafe_output(path, self._base_dir or path.parent, managed=False)
         prepared, verdict = self.prepare(outputs)
         for path, final in prepared.items():
             if self._base_dir is not None:
                 # Re-checked right before the write: a directory replaced by a
                 # link after the batch preflight must still be refused.
                 _reject_linked_parent(self._base_dir, path)
+            # -g (base_dir None): a link another user owns above it is refused first (#5578).
+            refuse_foreign_user_link(path.parent)
             path.parent.mkdir(parents=True, exist_ok=True)
             preserve = (
                 preserve_line_endings.get(path, False)

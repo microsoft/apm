@@ -1,0 +1,386 @@
+"""A git-hidden anonymous 403 is typed by one anonymous info/refs probe (#5643, D1)."""
+
+from __future__ import annotations
+
+import subprocess
+import urllib.parse
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from apm_cli.core.auth_outcome import hides_forbidden_body
+from apm_cli.deps.github_rate_limit import (
+    ListingProbe,
+    listing_throttle_error,
+    non_auth_failure_advice,
+    probe_listing,
+)
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-github-api-throttle-classification"),
+]
+
+_GIT_403 = (
+    "Cloning into '/tmp/x'...\n"
+    "fatal: unable to access 'https://github.com/o/r.git/': "
+    "The requested URL returned error: 403\n"
+)
+
+
+def _rest_status_403() -> RuntimeError:
+    """A REST error with its own status and no body (validation, the commits API)."""
+    error = RuntimeError("GitHub API returned HTTP 403: Forbidden")
+    error.status_code = 403
+    return error
+
+
+@pytest.mark.parametrize(
+    ("host", "remedy"),
+    [
+        (
+            "github.com",
+            "Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up front "
+            "(recommended for batch and CI runs), or retry after the rate limit resets.",
+        ),
+        (
+            "acme.ghe.com",
+            "Provide a token for acme.ghe.com (GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a "
+            "git credential helper) if the repository needs access, or retry after the rate "
+            "limit resets.",
+        ),
+        (
+            "ghes.example.com",
+            "Provide a token for ghes.example.com (GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a "
+            "git credential helper) if the repository needs access, or retry after the rate "
+            "limit resets.",
+        ),
+    ],
+    ids=["github", "ghe-cloud", "ghes"],
+)
+def test_a_refused_listing_names_the_remedy_of_its_own_host(
+    monkeypatch: pytest.MonkeyPatch, host: str, remedy: str
+) -> None:
+    """APM_GITHUB_AUTH_FIRST changes github.com only; GHE hosts get their own remedy."""
+    from apm_cli.core.listing_route import ListingThrottledError
+
+    if host == "ghes.example.com":
+        monkeypatch.setenv("GITHUB_HOST", host)
+    else:
+        monkeypatch.delenv("GITHUB_HOST", raising=False)
+    message = str(ListingThrottledError(ListingProbe.THROTTLED, host, "acme/rules"))
+
+    assert message.endswith(remedy)
+    assert message.count("APM_GITHUB_AUTH_FIRST") == (1 if host == "github.com" else 0)
+
+
+def _git_error(stderr: str) -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(128, ["git", "ls-remote"], stderr=stderr)
+
+
+def _answer(status: int, headers: dict[str, str] | None = None, body: bytes = b""):
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers or {})
+    response._content = body
+    response._content_consumed = True
+    return response
+
+
+@pytest.fixture(autouse=True)
+def _no_url_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git applies no url.insteadOf rewrite unless a test says so."""
+    monkeypatch.setattr("apm_cli.utils.git_env.effective_git_url", lambda url, _env: url)
+
+
+@pytest.fixture
+def wire(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Every request the probe sends (``wire.sent``); the answer is set per test."""
+    state = SimpleNamespace(sent=[], answer=None)
+
+    def send(self, request, **kwargs):
+        state.sent.append(request)
+        if isinstance(state.answer, Exception):
+            raise state.answer
+        state.answer.request = request
+        state.answer.url = request.url
+        return state.answer
+
+    monkeypatch.setattr(requests.Session, "send", send)
+    return state
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_answer(403, body=b"You have exceeded a secondary rate limit"), ListingProbe.THROTTLED),
+        (_answer(403, {"X-RateLimit-Remaining": "0"}), ListingProbe.THROTTLED),
+        (_answer(403, {"Retry-After": "30"}), ListingProbe.THROTTLED),
+        (_answer(429), ListingProbe.THROTTLED),
+        (_answer(200), ListingProbe.OPEN),
+        (_answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}), ListingProbe.CHALLENGE),
+        (_answer(401), ListingProbe.CHALLENGE),
+        (_answer(403, body=b"Repository access blocked"), ListingProbe.UNKNOWN),
+        (_answer(404), ListingProbe.UNKNOWN),
+        (requests.exceptions.Timeout("read timed out"), ListingProbe.UNKNOWN),
+        (requests.exceptions.ConnectionError("refused"), ListingProbe.UNKNOWN),
+    ],
+    ids=[
+        "body-throttle",
+        "remaining-zero",
+        "retry-after",
+        "429",
+        "open",
+        "www-authenticate",
+        "401",
+        "403-no-signal",
+        "404",
+        "timeout",
+        "network",
+    ],
+)
+def test_the_probe_types_the_anonymous_answer_and_never_sends_a_credential(
+    wire: SimpleNamespace, answer: object, expected: ListingProbe
+) -> None:
+    wire.answer = answer
+
+    assert probe_listing("github.com", None, "o/r") is expected
+
+    (request,) = wire.sent
+    assert "Authorization" not in request.headers
+    parts = urllib.parse.urlsplit(request.url)
+    assert (parts.scheme, parts.netloc, parts.path) == ("https", "github.com", "/o/r.git/info/refs")
+    assert urllib.parse.parse_qs(parts.query) == {"service": ["git-upload-pack"]}
+
+
+@pytest.mark.parametrize("host", ["github.com.", "GITHUB.COM", "GitHub.Com."])
+def test_the_probe_asks_the_normalised_origin_for_every_host_form(
+    wire: SimpleNamespace, host: str
+) -> None:
+    wire.answer = _answer(403, body=b"API rate limit exceeded")
+
+    assert probe_listing(host, None, "/o/r.git/") is ListingProbe.THROTTLED
+
+    (request,) = wire.sent
+    assert urllib.parse.urlsplit(request.url).netloc == "github.com"
+    assert "Authorization" not in request.headers
+
+
+def test_a_probe_without_an_owner_and_repo_sends_nothing(wire: SimpleNamespace) -> None:
+    assert probe_listing("github.com", None, "only-one") is ListingProbe.UNKNOWN
+    assert wire.sent == []
+
+
+@pytest.mark.parametrize(
+    ("error", "hidden"),
+    [
+        (_git_error(_GIT_403), True),
+        (_git_error("fatal: HTTP 403 from https://github.com/o/r.git\n"), True),
+        (_git_error(_GIT_403.replace("403", "401")), False),
+        (_git_error("remote: API rate limit exceeded\n" + _GIT_403), False),
+        (_git_error("fatal: unable to access 'https://github.com/team-403/r.git/': x\n"), False),
+        (requests.HTTPError("403", response=_answer(403)), False),
+        (listing_throttle_error(ListingProbe.THROTTLED, "github.com"), False),
+        (_rest_status_403(), False),
+        (RuntimeError("fatal: The requested URL returned error: 403"), False),
+    ],
+    ids=[
+        "git-403",
+        "http-403",
+        "git-401",
+        "throttle-text",
+        "403-in-url",
+        "http-response",
+        "typed",
+        "rest-status",
+        "not-a-git-child",
+    ],
+)
+def test_only_a_git_403_without_its_body_needs_the_probe(error: object, hidden: bool) -> None:
+    assert hides_forbidden_body(error) is hidden
+
+
+_NON_CHALLENGE = (ListingProbe.THROTTLED, ListingProbe.OPEN, ListingProbe.UNKNOWN)
+
+
+@pytest.mark.parametrize("probe", _NON_CHALLENGE)
+def test_a_non_challenge_probe_stands_for_a_typed_throttle(probe: ListingProbe) -> None:
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    error = listing_throttle_error(probe, "github.com")
+
+    assert classify_auth_outcome(host_kind="github", error=error).kind is AuthOutcomeKind.THROTTLED
+    assert error.throttle.signal == f"listing-probe-{probe.value}"
+
+
+@pytest.mark.parametrize(
+    ("probe", "cause"),
+    [
+        (ListingProbe.THROTTLED, "GitHub rate-limited the anonymous request to github.com (HTTP"),
+        (ListingProbe.UNKNOWN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
+        (ListingProbe.OPEN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
+    ],
+)
+def test_a_withheld_listing_names_its_cause_and_the_auth_first_opt_in(
+    probe: ListingProbe, cause: str
+) -> None:
+    """D1(b): never "network error, not an auth failure"; never a rate limit it did not see."""
+    advice = non_auth_failure_advice(listing_throttle_error(probe, "github.com"), "github.com")
+
+    assert advice.startswith(cause)
+    assert "Set APM_GITHUB_AUTH_FIRST=1" in advice
+    assert "network error" not in advice
+
+
+def test_a_connectivity_failure_keeps_the_network_advice() -> None:
+    advice = non_auth_failure_advice(requests.exceptions.ConnectionError("refused"), "github.com")
+
+    assert advice.startswith("Could not connect to github.com (network error, not an auth failure)")
+
+
+def test_a_throttled_origin_withholds_every_later_repository_without_a_new_probe(
+    wire: SimpleNamespace,
+) -> None:
+    """QL third leg: an origin-wide rate limit covers the origin for the whole command."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    wire.answer = _answer(403, {"X-RateLimit-Remaining": "0"})
+    with invocation_scope():
+        first = probe_listing("github.com", None, "o/r")
+        later = probe_listing("GITHUB.COM.", None, "other/repo")
+
+    assert (first, later) == (ListingProbe.THROTTLED, ListingProbe.THROTTLED)
+    assert len(wire.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "throttled"),
+    [
+        (_answer(403, body=b"You have exceeded a secondary rate limit"), True),
+        (_answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}), False),
+    ],
+    ids=["throttle", "challenge"],
+)
+def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
+    wire: SimpleNamespace, answer: object, throttled: bool
+) -> None:
+    """RT clone leg: never "needs network access once" for a rate limit (D1(b))."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    wire.answer = answer
+    url, sha = "https://github.com/o/r.git", "a" * 40
+
+    message = _throttled_listing(sha, url, url, _git_error(_GIT_403))
+
+    (request,) = wire.sent
+    assert "Authorization" not in request.headers
+    if not throttled:
+        assert message is None
+        return
+    assert message.startswith(
+        f"GitHub rate-limited the anonymous request to github.com while verifying that "
+        f"commit {sha} of {url} is reachable (HTTP 403 rate limit)"
+    )
+    assert message.count("APM_GITHUB_AUTH_FIRST") == 1
+    assert "network access" not in message
+
+
+def test_a_throttle_git_printed_on_the_reachability_listing_needs_no_probe(
+    wire: SimpleNamespace,
+) -> None:
+    """RT: "remote: You have exceeded a secondary rate limit" is a throttle as printed."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    url, sha = "https://github.com/o/r.git", "b" * 40
+    printed = _git_error("remote: You have exceeded a secondary rate limit\n" + _GIT_403)
+
+    message = _throttled_listing(sha, url, url, printed)
+
+    assert wire.sent == []
+    assert message.startswith("GitHub rate-limited the anonymous request to github.com")
+    assert f"commit {sha} of {url}" in message
+    assert message.count("APM_GITHUB_AUTH_FIRST") == 1
+
+
+def test_a_body_only_throttle_never_masks_another_repositorys_challenge(
+    wire: SimpleNamespace,
+) -> None:
+    """R160 M2: repository A's body-only throttle is A's alone; repository B on the same
+    origin is probed and its own 401 is a challenge (one credential, same origin)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    answers = iter(
+        [
+            _answer(403, body=b"You have exceeded a secondary rate limit"),
+            _answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}),
+        ]
+    )
+    with invocation_scope():
+        wire.answer = next(answers)
+        first = probe_listing("github.com", None, "o/a")
+        wire.answer = next(answers)
+        later = probe_listing("github.com", None, "o/b")
+        again = probe_listing("github.com", None, "o/a")
+
+    assert (first, later, again) == (
+        ListingProbe.THROTTLED,
+        ListingProbe.CHALLENGE,
+        ListingProbe.THROTTLED,
+    )
+    assert [urllib.parse.urlsplit(r.url).path for r in wire.sent] == [
+        "/o/a.git/info/refs",
+        "/o/b.git/info/refs",
+    ]
+
+
+def test_an_auth_challenge_is_typed_before_any_throttle_header(wire: SimpleNamespace) -> None:
+    """R160 M1: a URL's own 401 is a challenge even when it carries rate-limit headers."""
+    wire.answer = _answer(
+        401, {"WWW-Authenticate": 'Basic realm="GitHub"', "X-RateLimit-Remaining": "0"}
+    )
+
+    assert probe_listing("github.com", None, "o/r") is ListingProbe.CHALLENGE
+
+
+def test_the_reachability_probe_asks_the_url_git_contacts(
+    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R160 M4: a url.insteadOf rewrite moves the reachability probe to the mirror."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    monkeypatch.setattr(
+        "apm_cli.utils.git_env.effective_git_url",
+        lambda url, _env: url.replace("github.com/o/", "github.com/mirror/", 1),
+    )
+    wire.answer = _answer(403, {"X-RateLimit-Remaining": "0"})
+    url, sha = "https://github.com/o/r.git", "c" * 40
+
+    message = _throttled_listing(sha, url, url, _git_error(_GIT_403))
+
+    (request,) = wire.sent
+    assert urllib.parse.urlsplit(request.url).path == "/mirror/r.git/info/refs"
+    assert "Authorization" not in request.headers
+    assert message is not None and message.count("APM_GITHUB_AUTH_FIRST") == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _answer(403, {"WWW-Authenticate": 'Basic realm="GitHub"', "X-RateLimit-Remaining": "0"}),
+        _answer(429, {"WWW-Authenticate": 'Basic realm="GitHub"'}),
+        _answer(
+            403,
+            {"WWW-Authenticate": 'Basic realm="GitHub"'},
+            body=b"You have exceeded a secondary rate limit",
+        ),
+    ],
+    ids=["403-remaining-zero", "429", "403-body"],
+)
+def test_a_throttle_with_an_auth_header_stays_a_throttle(
+    wire: SimpleNamespace, answer: object
+) -> None:
+    """D1(a): a rate-limit answer never unlocks a credential, even with WWW-Authenticate."""
+    wire.answer = answer
+
+    assert probe_listing("github.com", None, "o/r") is ListingProbe.THROTTLED

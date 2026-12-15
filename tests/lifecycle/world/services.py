@@ -79,10 +79,10 @@ _ADO_POLICY_REPOS = {("apm", "apm-policy"), ("_apm", "_apm")}
 # API base per GitHub-family host: GHE Cloud uses an api. subdomain, GHES /api/v3.
 _API_HOSTS = {API_HOST: "", f"api.{HOST_ALIASES['ghe'][0]}": ""}
 _GHES_API_PREFIX = "/api/v3"
-# Hosts that also answer ``https://<host>/api/v3``: GHES, and GHE Cloud, whose
-# contents and commits APM reads there (deps/download_strategies.py,
-# policy/discovery.py).
-_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0], HOST_ALIASES["ghe"][0]})
+# Hosts that answer ``https://<host>/api/v3``: GHES only. GHE Cloud serves its
+# API only at ``api.<subdomain>.ghe.com`` (#5575), so a request APM sends to
+# ``<subdomain>.ghe.com/api/v3`` is not answered.
+_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0]})
 _GITLAB_HOST = HOST_ALIASES["gitlab"][0]
 _GITLAB_API_PREFIX = "/api/v4/projects/"
 _GENERIC_HOST = HOST_ALIASES["generic"][0]
@@ -109,6 +109,11 @@ POLICY_VARIANTS = (
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
+    "unmanaged-deny-kiro",
+    "unmanaged-deny-lsp",
+    "unmanaged-warn-lsp",
+    "unmanaged-deny-lsp-excluded",
+    "unmanaged-deny-mcp-excluded",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -121,6 +126,8 @@ ALLOWED_PACKAGE = "p-skill"
 # serves denies nothing.
 RECOMMENDED_ONLY = f"{ORG}/p-recommended"
 _CHAIN_PEER = "chain-cycle-peer"
+# The directories holding the LSP config files an install writes (#4956).
+_LSP_GOVERNED = [".github", ".claude", "opencode.json"]
 
 
 def policy_org(variant: str) -> str:
@@ -205,6 +212,42 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             **base,
             "unmanaged_files": {"action": "deny", "directories": ["governed"]},
         },
+        # A governed entry that may be a directory link (#5507).
+        "unmanaged-deny-kiro": {
+            "name": "unmanaged-deny-kiro",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": [".kiro/settings"]},
+        },
+        # The three LSP config files an install writes are governed (#4956).
+        "unmanaged-deny-lsp": {
+            "name": "unmanaged-deny-lsp",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-warn-lsp": {
+            "name": "unmanaged-warn-lsp",
+            **base,
+            "unmanaged_files": {"action": "warn", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-deny-lsp-excluded": {
+            "name": "unmanaged-deny-lsp-excluded",
+            **base,
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": _LSP_GOVERNED,
+                "exclude": [".github/lsp.json", "opencode.json", ".claude/skills/apm-lsp/**"],
+            },
+        },
+        # The Kiro MCP config is allow-listed; every other governed file is denied (#4956).
+        "unmanaged-deny-mcp-excluded": {
+            "name": "unmanaged-deny-mcp-excluded",
+            **base,
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": [".github", ".kiro"],
+                "exclude": [".kiro/settings/mcp.json"],
+            },
+        },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {
             "name": "fields-warn",
@@ -281,6 +324,8 @@ class WorldServices:
         self._overridden: dict[str, Path] = {}
         self._directory: Path | None = None
         self.registry_proxy = routes.RegistryProxy(self._slug_repository)
+        # Extra MCP registry server documents a scenario publishes, by name.
+        self.mcp_servers: dict[str, dict] = {}
 
     @property
     def proxy(self) -> ScriptedHttpsProxy:
@@ -448,10 +493,15 @@ class WorldServices:
             raise KeyError(f"{slug!r} is not unserved")
         self._repositories[slug] = self._unserved.pop(slug)
 
-    def start(self, directory: Path) -> WorldServices:
-        """Start the proxy; ``directory`` receives its private CA material."""
+    def start(self, directory: Path, *, crl_url: str | None = None) -> WorldServices:
+        """Start the proxy; ``directory`` receives its private CA material.
+
+        *crl_url* puts a CRL distribution point on the proxy's leaf certificate.
+        """
         stack = contextlib.ExitStack()
-        self._proxy = stack.enter_context(local_scripted_https_proxy(directory, self.handlers()))
+        self._proxy = stack.enter_context(
+            local_scripted_https_proxy(directory, self.handlers(), crl_url=crl_url)
+        )
         self._directory = directory
         self._stack = stack
         return self
@@ -643,6 +693,18 @@ class WorldServices:
         )
         return result.stdout.strip() if result.returncode == 0 else None
 
+    def _head_branch(self, repository: Path) -> str:
+        """The branch the bare repository's HEAD names (the served default branch)."""
+        git = shutil.which("git") or "git"
+        result = subprocess.run(
+            (git, "--git-dir", str(repository), "symbolic-ref", "--short", "HEAD"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        return result.stdout.strip() if result.returncode == 0 else "main"
+
     def _api(self, request: ScriptedRequest, path: str | None = None) -> ScriptedResponse:
         parts = unquote(path or request.path).lstrip("/").split("/", 4)
         if len(parts) < 3 or parts[0] != "repos":
@@ -654,7 +716,10 @@ class WorldServices:
         if repository is None:
             return _not_found()
         if len(parts) == 3:
-            return _json(200, {"full_name": f"{owner}/{repo}", "default_branch": "main"})
+            return _json(
+                200,
+                {"full_name": f"{owner}/{repo}", "default_branch": self._head_branch(repository)},
+            )
         if len(parts) == 5 and parts[3] == "commits":
             return self._api_commit(request, repository, parts[4])
         if len(parts) == 5 and parts[3] == "contents":
@@ -709,11 +774,16 @@ class WorldServices:
             "version": "1.0.0",
             "remotes": [{"transport_type": "http", "url": REGISTRY_REMOTE}],
         }
+        documents = {REGISTRY_SERVER: document, **self.mcp_servers}
         path = urlsplit(request.target).path
         if path == "/v0.1/servers":
-            summary = {"name": REGISTRY_SERVER, "description": document["description"]}
-            return _json(200, {"servers": [{"server": summary}], "metadata": {}})
-        detail = f"/v0.1/servers/{quote(REGISTRY_SERVER, safe='')}/versions/latest"
-        if path in (detail, f"/v0.1/servers/{REGISTRY_SERVER}/versions/latest"):
-            return _json(200, {"server": document})
+            summaries = [
+                {"server": {"name": name, "description": doc.get("description", "")}}
+                for name, doc in documents.items()
+            ]
+            return _json(200, {"servers": summaries, "metadata": {}})
+        for name, doc in documents.items():
+            detail = f"/v0.1/servers/{quote(name, safe='')}/versions/latest"
+            if path in (detail, f"/v0.1/servers/{name}/versions/latest"):
+                return _json(200, {"server": doc})
         return _not_found()

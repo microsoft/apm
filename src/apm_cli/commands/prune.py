@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import os
 import sys
 from pathlib import Path
 
@@ -20,16 +21,19 @@ from ..constants import APM_MODULES_DIR, APM_YML_FILENAME
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import DeploymentLedgerCodec
 from ..core.deployment_state import LocatorKind
+from ..core.receipt_orphans import receipt_orphans, remove_receipt_orphans
 from ..core.scope import InstallScope, manifest_file
 
 # APM Dependencies
 from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+from ..deps.lockfile_regular import read_lockfile_bytes
 from ..deps.lockfile_write_authority import (
     LockfileWriter,
     flush_lockfile_writes,
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
     InstalledPaths,
@@ -79,8 +83,168 @@ def _orphan_decision(
             ),
             dev_refs=tuple(dev_refs),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
+
+
+def _retire_on_dropped_targets(hook_stats: dict, apm_package, project_root: Path, logger) -> dict:
+    """Retire the pruned packages' proven entries on targets dropped from targets: (R149).
+
+    An unproven entry left there is named once (R161a).
+    """
+    from ..core.invocation_memo import invocation_memo
+    from ..integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    markers = frozenset(invocation_memo("hook_retiring_markers") or ())
+    return retire_removed_on_dropped_targets(
+        hook_stats, project_root, None, targets, user_scope=False, markers=markers, logger=logger
+    )
+
+
+def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
+    """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
+    from ..core.remediation import kept_file_message
+
+    root = project_root.resolve().as_posix().rstrip("/") + "/"
+    shown = sorted(
+        {
+            path[len(root) :] if path.startswith(root) else path
+            for path in (Path(p).resolve().as_posix() for p in hook_stats.get("failed_paths", []))
+        }
+    )
+    subject = ", ".join(shown) or f"hook entries of {hook_errors} pruned dependency(ies)"
+    reason = "it could not be read or rewritten safely, so its hook entries stay"
+    return kept_file_message(subject, reason, HOOK_CONFIG_STALE)
+
+
+def _drop_pruned_rows(lockfile: LockFile, pruned_keys, project_root: Path) -> None:
+    """Drop the pruned rows, noting their hook markers first (#5595).
+
+    Hook reconciliation runs after the lock commit; a config shared with the
+    other install scope still tells this scope's retired entries apart.
+    """
+    from ..integration.hook_shared_scope import note_retiring_dependencies
+
+    note_retiring_dependencies(
+        [lockfile.dependencies[key] for key in pruned_keys if key in lockfile.dependencies],
+        project_root,
+    )
+    for dep_key in pruned_keys:
+        lockfile.dependencies.pop(dep_key, None)
+
+
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, decision=None) -> bool:
+    """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
+
+    Prune's hook reconciliation runs after the lock commit, so a link it must
+    refuse would leave a partial prune; the refusal comes first instead. The
+    caller runs it only when :func:`_prune_may_rewrite_hooks` says this prune can
+    rewrite one (R132r); *decision* is the pre-pass decision.
+    A config holding the pruned packages' entries that cannot be read (a
+    directory, FIFO, malformed JSON, no permission) refuses too, through
+    uninstall's owner (R171a, #5663): its scripts would go while its entries
+    stayed.
+    """
+    from ..integration.hook_ownership import refused_hook_config_links
+    from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+    from ..integration.targets import active_targets, resolve_targets
+    from ..utils.path_security import PathTraversalError, SymlinkedDeployError
+
+    explicit = list(apm_package.canonical_targets) or None
+    try:
+        targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except SymlinkedDeployError:
+        # A linked primitive directory (.agents/skills, .claude/skills) is no
+        # hook config; v0.39.2 pruned past it. Only each merged config's own
+        # path, ancestors included, is judged below (#5674 review).
+        try:
+            targets = [
+                scoped
+                for target in active_targets(project_root, explicit, create_config=False)
+                if (scoped := target.for_scope(user_scope=False)) is not None
+            ]
+        except Exception:
+            return False
+    except PathTraversalError as exc:
+        if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
+            return True  # an unknown selection checks every shared config (fail closed)
+        # A target root escaping the project is the same refusal (#5587).
+        logger.error(f"Prune stopped: {exc} Nothing was changed.")
+        return True
+    except Exception:
+        # The reconciliation below reports an unresolvable target; fail closed meanwhile.
+        return refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False)
+    names = {target.name for target in targets}
+    # Only the configs prune reconciles: another target's shared file never blocks it (#5595).
+    if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
+        return True
+    # A link holding nothing APM recorded is left alone by cleanup too (#5653 review).
+    from ..install.local_bundle_hook_trust import bundle_hook_recheck_targets
+
+    # One target set (zp T1): the bundle re-check's own, dropped targets included.
+    judged = bundle_hook_recheck_targets(targets, root=project_root, user_scope=False)
+    owned = [target for target in judged if _holds_apm_hook_entries(project_root, target)]
+    refused = refused_hook_config_links(project_root, owned)
+    for shown in refused:
+        logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
+    if refused:
+        logger.error(
+            "Prune stopped: project scope never writes through a linked hook config. "
+            "Replace the link with a regular file or remove it, then retry; nothing was changed."
+        )
+        return True
+    if decision is not None:
+        pruned = frozenset(decision.removed_keys) | frozenset(decision.stale_keys)
+        if pruned:
+            _refuse_unreadable_pruned_hooks(project_root, targets, pruned, logger)
+    return False
+
+
+def _holds_apm_hook_entries(project_root: Path, target) -> bool:
+    """Whether *target*'s merged hook config may hold an entry prune's cleanup rewrites.
+
+    The cleanup's own rule (``sidecar_records_nothing``): a config whose
+    ``apm-hooks.json`` records nothing, and whose readable bytes carry no inline
+    ``_apm_source`` marker, is never touched, so a link there never blocks. A
+    config that cannot be read (no permission, a dangling link) may hold APM's
+    entries, so it counts as held: the refusal stays (fail closed).
+    """
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from ..integration.hook_ownership import sidecar_records_nothing
+    from ..utils.path_security import open_regular_file
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return False
+    root = project_root / target.root_dir
+    if not sidecar_records_nothing(root / _APM_HOOKS_SIDECAR):
+        return True
+    try:  # never blocks: a FIFO or other special file raises (#5561)
+        with open_regular_file(root / config.config_filename, follow_links=True) as handle:
+            return b'"_apm_source"' in handle.read()
+    except OSError:
+        return True  # unreadable: it may hold APM's entries (fail closed)
+
+
+def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
+    """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
+    from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
+    from ..integration.hook_ownership import refused_uninstall_hook_configs
+    from .uninstall.recorded_targets import stop_refused_uninstall
+
+    unparseable: list[str] = []  # the parse owner's own line names that config once (#5609)
+    unreadable = refused_uninstall_hook_configs(project_root, targets, unparseable)
+    if unparseable or unreadable:  # uninstall's block: each config named once, one remedy
+        stop_refused_uninstall(
+            logger,
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in unreadable)],
+            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
+            command="Prune",
+        )
 
 
 def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, note: str) -> None:
@@ -107,13 +271,14 @@ def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, not
 def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
     """Read-only pre-pass: decide, and refuse a broken lock graph, before prune changes anything.
 
-    Returns ``(lockfile bytes, decision)`` for the main pass to reuse while the
-    lockfile is unchanged. Anything that stops the check refuses (fail closed).
+    Returns ``(lockfile bytes, decision, lockfile)`` for the main pass to reuse
+    while the lockfile is unchanged. Anything that stops the check refuses
+    (fail closed).
     """
     project_root = Path.cwd()
     lockfile_path = get_lockfile_path(project_root)
     try:
-        before = lockfile_path.read_bytes() if lockfile_path.is_file() else None
+        before = read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
         lockfile = LockFile.read(lockfile_path)
         declared = apm_package.get_all_apm_dependencies()
         decision = _orphan_decision(
@@ -128,7 +293,114 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
         sys.exit(1)
     removed = set(decision.removed_keys) | set(decision.stale_keys)
     _refuse_lock_graph(lockfile, removed, logger, "Nothing was changed.")
-    return before, decision
+    _refuse_a_link_below_the_root(lockfile, removed, project_root, logger)
+    return before, decision, lockfile
+
+
+def _refuse_a_link_below_the_root(lockfile, removed: set[str], project_root: Path, logger) -> None:
+    """R-5720-preflight (A2): a link below the project root on a path prune removes is
+    refused before any change, named once."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.utils.path_security import link_below_root_refusal
+
+    if lockfile is None or not removed:
+        return
+    paths = DeploymentLedgerCodec.cleanup_snapshot(lockfile, removed).paths
+    relative = (p for p in paths if "://" not in p and not Path(p).is_absolute())
+    if refusal := link_below_root_refusal(project_root, relative):
+        logger.error(f"Prune stopped: {refusal} No APM writes were made.")
+        sys.exit(1)
+
+
+def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
+    """Whether this prune can rewrite a merged hook config, so the link preflight applies.
+
+    It can when it removes a package or a stale record, repairs a deployment
+    owner, or re-checks a local bundle's deployed hooks. A prune with nothing
+    to do writes no hook config, so a linked one never stops it (R132r).
+    *ledger* is *lockfile*'s ledger, read once for the whole command; anything
+    that cannot be checked counts as work (fail closed).
+    """
+    if decision.removed_keys or decision.stale_keys:
+        return True
+    bundle_paths: frozenset[str] = frozenset()
+    if lockfile is not None:
+        if ledger is None:
+            return True
+        if DeploymentLedgerCodec.owner_reference_violations(lockfile, ledger=ledger):
+            return True
+        # Only a bundle's deployed hooks are rechecked; a skill-only bundle rewrites none.
+        bundle_paths = DeploymentLedgerCodec.local_bundle_values(ledger)
+    from ..install.local_bundle_hook_trust import (
+        bundle_hook_recheck_targets,
+        deployed_bundle_hook_keys,
+        read_bundle_hook_states,
+        scope_bundle_hook_inputs,
+    )
+
+    try:
+        root, targets, _allow = scope_bundle_hook_inputs(
+            InstallScope.PROJECT, apm_package, no_policy=True, logger=None
+        )
+        targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
+        states = read_bundle_hook_states(root, targets)
+        if deployed_bundle_hook_keys(root, targets, bundle_paths, states):
+            return True
+        return _unreadable_config_holds_a_bundle(root, states, fail_closed=bool(bundle_paths))
+    except Exception:
+        return True
+
+
+def _unreadable_config_holds_a_bundle(root: Path, states, *, fail_closed: bool) -> bool:
+    """Whether a merged config prune cannot read may still run a local bundle's hook (zp).
+
+    A linked or unreadable config proves no approval, so deployed_bundle_hook_keys skips it;
+    its sidecar still records the bundle entry, and a withdrawn approval must stop the
+    prune at the link refusal; an inline-only bundle records no path, so the sidecar
+    decides alone. An existing sidecar that cannot be read fails closed (*fail_closed*,
+    when the lock records a local bundle).
+    """
+    from ..install.local_bundle_hook_states import _markers
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR
+    from ..integration.hook_ownership import parse_local_bundle_hook_source
+
+    for state in states.merged:
+        if not state.config_unreadable:
+            continue
+        if state.sidecar_unreadable:
+            if not fail_closed:
+                continue
+            sidecar = root / Path(state.label).parent / _APM_HOOKS_SIDECAR
+            if os.path.lexists(sidecar):
+                return True
+            continue
+        if any(parse_local_bundle_hook_source(m) for m in _markers(state.sidecar)):
+            return True
+    return False
+
+
+def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: bool):
+    """Exit 1 when this prune would rewrite a linked hook config; return the early ledger.
+
+    *early* is :func:`_decide_before_any_change`'s ``(bytes, decision, lockfile)``.
+    """
+    early_ledger = _read_ledger(early[2])
+    # A dry run previews the same refusal through the same gate (RT F2): read-only.
+    if _prune_may_rewrite_hooks(
+        apm_package, early[1], early[2], early_ledger
+    ) and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1]):
+        sys.exit(1)
+    return None if dry_run else early_ledger
+
+
+def _read_ledger(lockfile):
+    """*lockfile*'s deployment ledger, or ``None`` when absent or unreadable."""
+    if lockfile is None:
+        return None
+    try:
+        return DeploymentLedgerCodec.from_lockfile(lockfile)
+    except Exception:
+        return None
 
 
 def _preflight_prune_survivors(
@@ -174,6 +446,7 @@ def _preflight_prune_survivors(
 )
 @click.pass_context
 @serialized_lifecycle_unless("dry_run")
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.PRUNE)
 def prune(ctx, dry_run):
     """Remove orphaned packages and repair stale deployment ownership.
@@ -210,6 +483,9 @@ def prune(ctx, dry_run):
             sys.exit(1)
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
+        # Before the first change, including the bundle-hook re-check below (#5587).
+        # Read once: the main pass reuses it while the lockfile is unchanged.
+        early_ledger = _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run)
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks
         # rewrites apm.lock.yaml, and prune must not write a stale copy back.
@@ -226,6 +502,9 @@ def prune(ctx, dry_run):
             reconcile_scope_bundle_hooks(
                 InstallScope.PROJECT, apm_package, logger=logger, dry_run=dry_run
             )
+            # Lockfile writes are staged: commit the re-check's rows now, or the main
+            # pass compares stale disk bytes and writes the retired rows back (IT1).
+            flush_lockfile_writes()
         except BundleHookTargetsUnresolved as e:
             logger.warning(
                 f"Local bundle hooks were NOT re-checked: target resolution failed ({e}). "
@@ -268,7 +547,7 @@ def prune(ctx, dry_run):
         try:
             # Reconciliation that left the lockfile as it was cannot change the decision.
             unchanged = not native_retired and early[0] == (
-                lockfile_path.read_bytes() if lockfile_path.is_file() else None
+                read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
             )
             decision = (
                 early[1]
@@ -293,7 +572,9 @@ def prune(ctx, dry_run):
         _warn_retained_rows(decision, lockfile, logger)
         missing_orphaned_keys = list(decision.stale_keys)
         deployment_ledger = (
-            DeploymentLedgerCodec.from_lockfile(lockfile) if lockfile is not None else None
+            early_ledger
+            if unchanged and early_ledger is not None
+            else (DeploymentLedgerCodec.from_lockfile(lockfile) if lockfile is not None else None)
         )
         owner_violations = (
             DeploymentLedgerCodec.owner_reference_violations(
@@ -310,12 +591,19 @@ def prune(ctx, dry_run):
             lockfile.absent_staging_slugs(apm_modules_dir) if lockfile is not None else []
         )
 
+        # Receipted files no lock entry claims any more, e.g. after a pull
+        # dropped their package (#3188); they go only if the prune succeeds.
+        unclaimed_targets = _harness_targets(project_root, apm_package)
+        unclaimed, prior_lockfile = _unclaimed_receipted_files(
+            project_root, lockfile, unclaimed_targets
+        )
         if (
             not orphaned_packages
             and not missing_orphaned_keys
             and not owner_violations
             and not absent_staging
             and not native_retired
+            and prior_lockfile is None
         ):
             logger.nothing_to_prune()
             _resync_native_plugins(
@@ -369,6 +657,7 @@ def prune(ctx, dry_run):
                 logger.dry_run_notice(
                     f"forget {len(absent_staging)} stale local bundle staging record(s)"
                 )
+            _preview_unclaimed(logger, unclaimed)
             planned_owner_repairs = (
                 DeploymentLedgerCodec.owner_reference_violations(
                     lockfile,
@@ -404,11 +693,11 @@ def prune(ctx, dry_run):
             return
 
         # Again on the lockfile reconciliation left, right before the first removal.
-        _refuse_lock_graph(
+        rekey = _refuse_graph_then_plan_rekey(
             lockfile,
             planned_pruned_keys | set(missing_orphaned_keys),
             logger,
-            "No package directory was removed.",
+            (decision, declared_deps, project_root),
         )
 
         # Deletion evidence (#3701): receipts, or the locked render, which is
@@ -519,11 +808,13 @@ def prune(ctx, dry_run):
                         "manually if it is no longer needed."
                     )
 
-            for dep_key in pruned_keys:
-                lockfile.dependencies.pop(dep_key, None)
+            _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
-            DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)
+            rekey = _apply_ledger_and_rekey(
+                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
+            )
+            _depths_from_recorded_parents(lockfile)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
                 lockfile,
@@ -540,7 +831,7 @@ def prune(ctx, dry_run):
                 else:
                     remove_lockfile(lockfile_path)
             except Exception as e:
-                logger.render_summary()
+                _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
                 logger.error(f"Failed to update apm.lock.yaml: {e}")
                 if removed_packages:
                     logger.error_detail(
@@ -551,6 +842,15 @@ def prune(ctx, dry_run):
                 )
                 sys.exit(1)
 
+        receipt_cleaned = (
+            0
+            # A failed removal or LSP reconciliation fails the prune: delete nothing more.
+            if failed_count or lsp_cleanup_error is not None or prior_lockfile is None
+            else _remove_unclaimed(
+                project_root, lockfile, prior_lockfile, logger, unclaimed_targets
+            )
+        )
+
         _resync_native_plugins(
             project_root,
             apm_modules_dir,
@@ -558,6 +858,7 @@ def prune(ctx, dry_run):
             logger,
             dry_run,
             native_before,
+            rekey=rekey,
         )
 
         logger.render_summary()
@@ -581,13 +882,12 @@ def prune(ctx, dry_run):
                 hook_stats = HookIntegrator().reconcile_after_removal(
                     apm_package, project_root, lockfile=lockfile
                 )
+                hook_stats = _retire_on_dropped_targets(
+                    hook_stats, apm_package, project_root, logger
+                )
                 hook_errors = hook_stats.get("errors", 0)
                 if hook_errors:
-                    logger.warning(
-                        f"Hook reconciliation incomplete for {hook_errors} "
-                        "dependency(ies) -- some hook entries may be stale. "
-                        f"{HOOK_CONFIG_STALE.sentence()}"
-                    )
+                    logger.warning(_kept_hook_files(hook_stats, project_root, hook_errors))
                 elif hook_stats.get("merged_hooks_changed"):
                     logger.progress("Reconciled merged hook ownership for pruned package(s)")
             except Exception as e:
@@ -608,23 +908,133 @@ def prune(ctx, dry_run):
             logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_INCOMPLETE.sentence()}")
             sys.exit(1)
 
-        if removed_count > 0:
-            message = f"Pruned {removed_count} orphaned package(s)"
-            if owner_violations:
-                message += f" and repaired {len(owner_violations)} deployment ownership record(s)"
-            logger.success(message)
-        elif pruned_keys:
-            logger.success(f"Repaired {len(pruned_keys)} stale dependency record(s)")
-        elif owner_violations:
-            logger.success(f"Repaired {len(owner_violations)} deployment ownership record(s)")
-        else:
-            logger.warning("No packages were removed")
+        _report_prune(
+            logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
+        )
 
     except Exception as e:
         logger.error(f"Error pruning packages: {e}")
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
+    """Refuse a broken lock graph, then plan the survivor re-key (#5435); before any removal."""
+    from .uninstall.local_reanchor import plan_prune_rekey_or_exit
+
+    _refuse_lock_graph(lockfile, keys, logger, "No package directory was removed.")
+    decision, declared_deps, project_root = planning
+    return plan_prune_rekey_or_exit(lockfile, decision, declared_deps, project_root, logger)
+
+
+def _apply_ledger_and_rekey(
+    ledger, lockfile, rekey, apm_modules_dir: Path, logger, removed_packages: list[str]
+):
+    """Apply the reconciled ledger, re-key survivors so the renamed owners stand, and move
+    their apm_modules copies before the lock commits. Returns ``(plan, promoted, moved)``."""
+    from types import SimpleNamespace
+
+    from .uninstall.local_reanchor import _move_reanchored_dirs, apply_prune_rekey
+
+    DeploymentLedgerCodec.apply_to_lockfile(ledger, lockfile)
+    if rekey is None:
+        return None
+    apply_prune_rekey(lockfile, rekey)
+
+    def move_failed(cause: str) -> None:
+        # The moves were undone and the lock never written, but the orphan
+        # directories are already gone: say so, never "every file is kept" (I7).
+        logger.render_summary()
+        logger.error(
+            f"The re-keyed package's apm_modules directory could not be moved {cause}; "
+            "apm.lock.yaml was not changed."
+        )
+        if removed_packages:
+            logger.error_detail(
+                f"Package directories already removed: {', '.join(removed_packages)}."
+            )
+        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
+        sys.exit(1)
+
+    moved = _move_reanchored_dirs(
+        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
+    )
+    return (*rekey, moved)
+
+
+def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
+    """The lock did not commit: move re-keyed copies back, then render the summary."""
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import _report_unrestored, _restore_reanchored_dirs
+
+        _report_unrestored(_restore_reanchored_dirs(rekey[2], apm_modules_dir), logger)
+    logger.render_summary()
+
+
+def _harness_targets(project_root: Path, apm_package) -> list:
+    """The harnesses apm.yml deploys; none (keep every file) when they cannot be resolved."""
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    try:
+        return resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except Exception:
+        return []
+
+
+def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, targets):
+    """Receipted files no lock entry claims (#3188), and the lock they were judged against.
+
+    The lock is ``None`` when there is no receipt work: neither a file to remove
+    nor a stale receipt (its file already gone) to retire.
+    """
+    missing: list[Path] = []
+    unclaimed = receipt_orphans(
+        project_root, InstallScope.PROJECT, lockfile, targets=targets, missing=missing
+    )
+    return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
+
+
+def _preview_unclaimed(logger, unclaimed) -> None:
+    for orphan in unclaimed:
+        verb = "remove" if orphan.held else "keep edited"
+        logger.dry_run_notice(f"{verb} {orphan.path}: no package in apm.lock.yaml claims it")
+
+
+def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> int:
+    """Delete the receipted files a successful prune leaves unclaimed; return how many."""
+    return logger.receipt_orphan_cleanup(
+        remove_receipt_orphans(
+            project_root,
+            InstallScope.PROJECT,
+            lockfile,
+            diagnostics=logger.diagnostics,
+            targets=targets,
+            prior=prior,
+        )
+    )
+
+
+def _report_prune(
+    logger, removed_count: int, pruned_keys, owner_violations, unclaimed, receipt_cleaned: int
+) -> None:
+    """The one summary line of a prune that ran to completion."""
+    if removed_count > 0:
+        message = f"Pruned {removed_count} orphaned package(s)"
+        if owner_violations:
+            message += f" and repaired {len(owner_violations)} deployment ownership record(s)"
+        logger.success(message)
+    elif pruned_keys:
+        logger.success(f"Repaired {len(pruned_keys)} stale dependency record(s)")
+    elif owner_violations:
+        logger.success(f"Repaired {len(owner_violations)} deployment ownership record(s)")
+    elif unclaimed and receipt_cleaned:
+        logger.success(f"Cleaned {receipt_cleaned} deployed file(s) no package claims")
+    elif unclaimed:
+        logger.warning("No files were removed")
+    else:
+        logger.warning("No packages were removed")
 
 
 def _keep_failed_chains(
@@ -736,21 +1146,75 @@ def _reparent_survivors(lockfile, decision) -> None:
             lockfile.dependencies[key].resolved_by = parent
 
 
+def _depths_from_recorded_parents(lockfile) -> None:
+    """Each row prune writes sits one below the parent it records (#6421).
+
+    One pass over the rows in memory: a row's depth becomes its recorded
+    parent's depth plus one (a direct row counts as 1), cascading top-down.
+    The recorded parent is never changed; which parent wins stays install's
+    (#5435). A row whose depth already agrees is left untouched, and so is one
+    whose recorded parent identity several rows share (ambiguous).
+    """
+    from ..deps.lockfile import lockfile_parent_identity
+    from ..deps.reachability import parent_identity_counts
+    from .uninstall.local_reanchor import _declaring_identity
+
+    rows = list(lockfile.dependencies.values())
+    declaring = {_declaring_identity(row): row for row in rows}
+    shared = parent_identity_counts(lockfile)
+    resolving = {
+        identity: row
+        for row in rows
+        if shared[identity := lockfile_parent_identity(row, lockfile.replacements)] == 1
+    }
+    settled: dict[int, int] = {}
+
+    def depth_of(row, trail: frozenset[int]) -> int:
+        if id(row) in settled:
+            return settled[id(row)]
+        parent = None
+        if row.declaring_parent is not None:
+            parent = declaring.get(row.declaring_parent)
+        if parent is None and row.resolved_by is not None:
+            parent = resolving.get(row.resolved_by)
+        if parent is None or parent is row or id(parent) in trail:
+            depth = row.depth or 1
+        else:
+            depth = depth_of(parent, trail | {id(row)}) + 1
+            if row.depth != depth:
+                row.depth = depth
+        settled[id(row)] = depth
+        return depth
+
+    for row in rows:
+        depth_of(row, frozenset())
+
+
 def _native_ownership(lockfile, lockfile_path):
     """Native ownership and lock bytes before prune mutates the lock (req-na-004)."""
     from ..claude_plugins.registrar import native_ownership
 
     if lockfile is None:
         return None, None
-    return native_ownership(lockfile), lockfile_path.read_bytes()
+    return native_ownership(lockfile), read_lockfile_bytes(lockfile_path)
 
 
 def _resync_native_plugins(
-    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before
+    project_root, apm_modules_dir, lockfile, logger, dry_run: bool, native_before, rekey=None
 ) -> None:
-    """Retire pruned and gate-retired native plugins through the shared owner."""
+    """Retire pruned and gate-retired native plugins through the shared owner.
+
+    A committed survivor re-key (#5435) first carries its receipts.
+    """
     from ..claude_plugins.admission import ClaudeNativePluginError
     from ..native_plugins.uninstall import reconcile_after_uninstall
+
+    if rekey is not None and len(rekey) == 3:
+        from .uninstall.local_reanchor import commit_prune_rekey_receipts
+
+        commit_prune_rekey_receipts(
+            rekey[:2], get_lockfile_path(project_root), project_root, rekey[2], logger
+        )
 
     ownership, lock_bytes = native_before
     try:

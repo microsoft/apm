@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import math
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,115 @@ from apm_cli.hook_contract import (
 from apm_cli.utils.diagnostics import printable_ascii_text
 
 _ANTIGRAVITY_NESTED_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse"})
+
+# https://antigravity.google/docs/hooks ("Supported tools"): matcher targets.
+# Its Matcher note (checked 2026-12-10): "Hook matchers compare against the
+# active tool name verbatim (read_file, write_file, edit_file) and do not
+# rewrite retired legacy names (view_file, write_to_file, replace_file_content)."
+# The retired names are never admitted or written (#5922).
+ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "write_file",
+        "edit_file",
+        "multi_replace_file_content",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+        "search_web",
+        "read_url_content",
+        "run_command",
+        "manage_task",
+        "schedule",
+        "list_permissions",
+        "ask_permission",
+        "invoke_subagent",
+        "define_subagent",
+        "send_message",
+        "manage_subagents",
+        "ask_question",
+        "generate_image",
+    }
+)
+
+# Claude tool names mapped by APM to tools whose semantics the same doc documents.
+_ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
+    "Bash": ("run_command",),
+    "Read": ("read_file",),
+    "Write": ("write_file",),
+    "Edit": ("edit_file",),
+    "MultiEdit": ("edit_file",),
+    "LS": ("list_dir",),
+    "Grep": ("grep_search",),
+    "WebFetch": ("read_url_content",),
+    "WebSearch": ("search_web",),
+    "Task": ("invoke_subagent",),
+}
+
+
+# Regex matchers the hooks doc itself shows as valid ("Match any tool starting with browser_").
+_ANTIGRAVITY_DOCUMENTED_PATTERNS: frozenset[str] = frozenset({"browser_.*"})
+
+ANTIGRAVITY_TARGETS_DOC = (
+    "https://microsoft.github.io/apm/reference/targets-matrix/#antigravity-hooks"
+)
+
+
+def _antigravity_matcher(matcher: object) -> str | None:
+    """Translate tool-name alternatives to Antigravity names (#5551).
+
+    Raises HookContractError for a matcher with no documented Antigravity
+    equivalent; the renderer skips that one entry (R63), never the install.
+    """
+    if matcher is not None and not isinstance(matcher, str):
+        raise HookContractError("Antigravity matcher must be a string")
+    if matcher in (None, "", "*", ".*"):
+        return matcher
+    names: list[str] = []
+    for name in matcher.split("|"):
+        if name in ANTIGRAVITY_TOOL_NAMES or name in _ANTIGRAVITY_DOCUMENTED_PATTERNS:
+            names.append(name)
+        elif name in _ANTIGRAVITY_CLAUDE_TOOLS:
+            names.extend(_ANTIGRAVITY_CLAUDE_TOOLS[name])
+        else:
+            raise HookContractError(f"no documented Antigravity tool for {name!r}")
+    return "|".join(dict.fromkeys(names))
+
+
+def antigravity_refuses_every_entry(documents: list[object], event_map: dict[str, str]) -> bool:
+    """True when the hook documents hold entries and Antigravity renders none of them (R63).
+
+    This is the refusal fact a caller may act on; an entry skipped for any other
+    reason (a user-owned file, a collision) never makes this True.
+    """
+    seen = False
+    for document in documents:
+        hooks = document.get("hooks") if isinstance(document, dict) else None
+        kept, _ = representable_hooks(document, "antigravity", event_map)
+        for event, entries in (hooks or {}).items() if isinstance(hooks, dict) else ():
+            if not isinstance(entries, list) or not entries:
+                continue
+            seen = True
+            if _to_antigravity_hook_entries(kept.get(event, []), event_map.get(event, event)):
+                return False
+    return seen
+
+
+def warn_skipped_antigravity_entry(
+    package: str, hook_file: str, event: str, matcher: object
+) -> None:
+    """Announce one refused Antigravity hook entry; the install continues (R63)."""
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"Hook entry not supported by Antigravity: package '{printable_ascii_text(package)}' "
+        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+        f"{printable_ascii_text(str(matcher))!r} names no documented Antigravity tool, so "
+        "this entry was not added to .agents/hooks.json. Other entries and targets are "
+        f"unaffected. See {ANTIGRAVITY_TARGETS_DOC}",
+        symbol="warning",
+    )
+
 
 # https://cursor.com/docs/hooks (native events, not case-derived aliases).
 CURSOR_NATIVE_EVENTS = frozenset(
@@ -73,11 +185,15 @@ def is_hook_module_type_metadata(document: object) -> bool:
     )
 
 
+# Matchers that select every tool or event, so a target without matchers can drop them.
+MATCH_ALL_MATCHERS = (None, "", "*", ".*")
+
+
 def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | None:
     """Translate only explicitly representable Claude tool-name alternatives."""
     if matcher is not None and not isinstance(matcher, str):
         raise HookContractError("Cursor matcher must be a string")
-    if not foreign or matcher in (None, "", "*", ".*"):
+    if not foreign or matcher in MATCH_ALL_MATCHERS:
         return matcher
     if event not in {"preToolUse", "postToolUse"}:
         raise HookContractError("Claude event matcher has no verified Cursor equivalent")
@@ -444,8 +560,13 @@ def _to_gemini_hook_entries(entries: list) -> list:
     )
 
 
-def _legacy_hook_entries(entries: list, target: str) -> list:
+def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
     """Render old native shapes for ownership matching, never for deployment."""
+    if target == "antigravity" and event in _ANTIGRAVITY_NESTED_EVENTS:
+        # v0.39.2 nested the entries with their untranslated Claude matchers (#5551).
+        return _render_nested_document(
+            _entries_to_ir(entries, event), timeout_milliseconds=False, default_matcher="*"
+        )
     if target == "claude":
         return _to_claude_hook_entries(entries, default_handler_type=False)
     if target == "codex":
@@ -508,7 +629,13 @@ def require_claude_native_events(
             continue
         for event in hooks:
             native = claude_map.get(event, event)
-            if not isinstance(native, str) or not native[:1].isupper():
+            # A malformed name (control bytes, punctuation) is refused here, before
+            # any retire or write; a well-formed unknown one is skipped (#5584).
+            if (
+                not isinstance(native, str)
+                or not native[:1].isupper()
+                or not _EVENT_NAME.fullmatch(native)
+            ):
                 invalid.setdefault(hook_file.name, set()).add(str(event))
     if not invalid:
         return
@@ -523,6 +650,220 @@ def require_claude_native_events(
         "PreToolUse, or limit this package to targets that support them with "
         "'target:' in its apm.yml or dependency 'targets:' in yours"
     )
+
+
+# https://code.claude.com/docs/en/hooks ("Hook lifecycle" event table). Update this
+# one list when the reference documents a new event (#5584).
+CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "Setup",
+        "UserPromptSubmit",
+        "UserPromptExpansion",
+        "PreSkillShellCommand",
+        "PreToolUse",
+        "PermissionRequest",
+        "PermissionDenied",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PostToolBatch",
+        "Notification",
+        "MessageDisplay",
+        "SubagentStart",
+        "SubagentStop",
+        "TaskCreated",
+        "TaskCompleted",
+        "Stop",
+        "StopFailure",
+        "TeammateIdle",
+        "InstructionsLoaded",
+        "ConfigChange",
+        "CwdChanged",
+        "DirectoryAdded",
+        "FileChanged",
+        "WorktreeCreate",
+        "WorktreeRemove",
+        "PreCompact",
+        "PostCompact",
+        "PreModelSwitch",
+        "PostModelSwitch",
+        "Elicitation",
+        "ElicitationResult",
+        "SessionEnd",
+    }
+)
+CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+# A well-formed event name; anything else (control bytes, punctuation) fails closed.
+_EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+
+
+# Hook targets whose documented formats hold only objects under an event (#5577).
+_OBJECT_ENTRY_TARGETS: dict[str, str] = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "gemini": "Gemini CLI",
+    "antigravity": "Antigravity",
+    "windsurf": "Windsurf",
+    "cursor": "Cursor",
+    "copilot": "GitHub Copilot",
+    "kiro": "Kiro",
+}
+
+
+def _warn_unrepresentable(target: str, warn_for: tuple[str, Path], what: str) -> None:
+    from apm_cli.utils.console import _rich_warning
+
+    package, hook_file = printable_ascii_text(warn_for[0]), printable_ascii_text(warn_for[1].name)
+    _rich_warning(
+        f"Hook entry not supported by {_OBJECT_ENTRY_TARGETS[target]}: package '{package}' "
+        f"({hook_file}) {what}, so it was not added to the {_OBJECT_ENTRY_TARGETS[target]} "
+        "hook configuration. Other entries and targets are unaffected.",
+        symbol="warning",
+    )
+
+
+def representable_hooks(
+    document: object,
+    target: str,
+    event_map: dict[str, str],
+    warn_for: tuple[str, Path] | None = None,
+    keep_events: set[str] | None = None,
+) -> tuple[dict, str]:
+    """Return *document*'s hooks without entries *target* cannot represent, and whether any.
+
+    A non-object entry (#5577) and, for Claude, an event the Claude Code hooks
+    reference does not document (#5584) are skipped for this target only, with
+    one warning each when *warn_for* = (package, hook file path) is given. A refused
+    Claude event is added to *keep_events*, so entries the package already owns
+    under that name are never retired because of the refusal. The second value
+    is "" (nothing dropped), "entries" or "events": a refused event's earlier
+    entries may still run the file's scripts, so the caller keeps deploying them.
+    A malformed event name is left in place for the caller to refuse.
+    """
+    hooks = document.get("hooks", {}) if isinstance(document, dict) else {}
+    if not isinstance(hooks, dict) or target not in _OBJECT_ENTRY_TARGETS:
+        return (hooks if isinstance(hooks, dict) else {}), ""
+    result: dict = {}
+    dropped = ""
+    for raw_event, entries in hooks.items():
+        event = event_map.get(raw_event, raw_event)
+        safe_event = printable_ascii_text(str(raw_event))
+        if (
+            target == "claude"
+            and isinstance(event, str)
+            and event[:1].isupper()
+            and _EVENT_NAME.fullmatch(event)
+            and event not in CLAUDE_HOOK_EVENTS
+        ):
+            dropped = "events"
+            if keep_events is not None:
+                keep_events.add(event)
+            if warn_for is not None:
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not a documented Claude Code hook event "
+                    f"(see {CLAUDE_HOOKS_DOC})",
+                )
+            continue
+        if not isinstance(entries, list):
+            result[raw_event] = entries
+            continue
+        kept = [entry for entry in entries if isinstance(entry, dict)]
+        if len(kept) != len(entries):
+            dropped = dropped or "entries"
+            if warn_for is not None:
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        shown = printable_ascii_text(json.dumps(entry))[:120]
+                        _warn_unrepresentable(
+                            target,
+                            warn_for,
+                            f"{safe_event} entry {shown} is not a hook object",
+                        )
+        if kept or not entries:
+            result[raw_event] = kept
+    return result, dropped
+
+
+def warn_skipped_copilot_groups(
+    package: str, hook_file: str, skipped: list[tuple[str, str, int]]
+) -> None:
+    """One warning per (event, matcher) that :func:`to_copilot_hook_entries` skipped.
+
+    The integrator calls this only when it (re)writes the Copilot hook file, so a
+    no-op install prints nothing and settles (#6061).
+    """
+    from apm_cli.utils.console import _rich_warning
+
+    for event, matcher, groups in skipped:
+        counted = f" ({groups} groups)" if groups > 1 else ""
+        _rich_warning(
+            f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
+            f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+            f"'{printable_ascii_text(matcher)}'{counted} has no Copilot equivalent, because "
+            "Copilot hook entries take no matcher. Claude and other targets keep it.",
+            symbol="warning",
+        )
+
+
+def to_copilot_hook_entries(
+    entries: list, event: str, skipped: list[tuple[str, str, int]] | None = None
+) -> list:
+    """Render one event's entries in Copilot's flat per-entry shape (#6061).
+
+    Copilot CLI skips an entry that wraps its handlers in a ``hooks`` group.
+    A group with no matcher or a match-all matcher becomes one flat entry per
+    handler (``timeout`` -> ``timeoutSec``); a group with any other matcher
+    is skipped for Copilot only and recorded in *skipped* as one
+    ``(event, matcher, groups)`` row per distinct matcher, for
+    :func:`warn_skipped_copilot_groups`. An entry that is already flat is
+    kept as written.
+    """
+    flat: list = []
+    counts: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            flat.append(copy.deepcopy(entry))
+            continue
+        matcher = entry.get("matcher")
+        if matcher not in MATCH_ALL_MATCHERS:
+            counts[str(matcher)] = counts.get(str(matcher), 0) + 1
+            continue
+        for handler in entry["hooks"]:
+            rendered = copy.deepcopy(handler)
+            if isinstance(rendered, dict):
+                if "timeout" in rendered and "timeoutSec" not in rendered:
+                    rendered["timeoutSec"] = rendered.pop("timeout")
+                if "_apm_source" in entry:
+                    rendered.setdefault("_apm_source", entry["_apm_source"])
+            flat.append(rendered)
+    if skipped is not None:
+        skipped.extend((event, matcher, groups) for matcher, groups in counts.items())
+    return flat
+
+
+def validate_copilot_payload(payload: dict) -> list[str]:
+    """Return native payload shape errors before any filesystem mutation."""
+    errors: list[str] = []
+    if payload.get("version") != 1:
+        errors.append("top-level version must equal 1")
+    hooks = payload.get("hooks")
+    if not isinstance(hooks, dict):
+        return [*errors, "top-level hooks must be an object"]
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            errors.append(f"hook event {event!r} must contain a list")
+            continue
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                errors.append(f"hook event {event!r} entry {index} must be an object")
+                continue
+            if "hooks" in entry:
+                errors.append(
+                    f"hook event {event!r} entry {index} must be a flat handler, not a hooks group"
+                )
+    return errors
 
 
 def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) -> list:
@@ -540,12 +881,28 @@ def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) 
     )
 
 
-def _to_antigravity_hook_entries(entries: list, event_name: str) -> list:
-    """Render portable bindings in Antigravity's event-dependent schema."""
+def _to_antigravity_hook_entries(
+    entries: list, event_name: str, warn_for: tuple[str, str] | None = None
+) -> list:
+    """Render portable bindings in Antigravity's event-dependent schema.
+
+    A tool matcher Antigravity cannot express skips only its own entry (R63);
+    *warn_for* = (package, hook file) announces each skip once.
+    """
     document = _entries_to_ir(entries, event_name)
     if event_name in _ANTIGRAVITY_NESTED_EVENTS:
+        kept: list = []
+        for binding in document.bindings:
+            if "raw_entry" in binding.metadata:
+                kept.append(binding)
+                continue
+            try:
+                kept.append(replace(binding, matcher=_antigravity_matcher(binding.matcher)))
+            except HookContractError:
+                if warn_for is not None:
+                    warn_skipped_antigravity_entry(*warn_for, event_name, binding.matcher)
         return _render_nested_document(
-            document,
+            HookDocument(tuple(kept)),
             timeout_milliseconds=False,
             default_matcher="*",
         )

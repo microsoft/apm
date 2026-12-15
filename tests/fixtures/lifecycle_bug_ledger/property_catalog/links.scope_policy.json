@@ -1,0 +1,6 @@
+{
+  "id": "links.scope_policy",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Project scope refuses linked configs and parents. User scope writes through user-owned links and keeps them links. Scope is the declared install scope (HOME-root included). A followed link is never a deletion root."
+}

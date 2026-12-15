@@ -201,7 +201,7 @@ def test_uninstall_preview_matches_real_run_and_rescues_shared_dependency(
 def test_install_preview_keeps_files_a_retained_owner_still_claims(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Safety retention: an orphan's file the project's own content also deploys survives."""
+    """An orphan never takes the files of the project skill that shadows its own (#5962)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     environment["APM_NO_CACHE"] = "1"
@@ -221,9 +221,60 @@ def test_install_preview_keeps_files_a_retained_owner_still_claims(
         ApmLifecycleRunner((str(apm_binary_path),)), environment, root, {"claimed": package}
     )
     project.install(str(package.root))
-    shared = set(project.lock()["claimed"]["deployed_files"])
-    assert shared
+    # The project's skill shadows the dependency's: the project owns its files.
+    assert not project.lock()["claimed"].get("deployed_files")
+    local = load_yaml(root / "apm.lock.yaml")["local_deployed_files"]
+    shared = {path for path in local if path.startswith(".claude/skills/claimed")}
+    assert ".claude/skills/claimed" in shared
     project.undeclare("claimed")
+
+    preview = project.run("install", "--dry-run", "--verbose", *_INSTALL_FLAGS)
+    assert preview.returncode == 0, preview.stderr
+    assert "Files that would be removed" not in preview.stdout
+
+    project.install()
+    assert "claimed" not in project.lock()
+    assert all((root / path).exists() for path in shared)
+    assert "# local" in (root / ".claude" / "skills" / "claimed" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_install_preview_keeps_files_a_remaining_dependency_co_claims(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Safety retention: an orphan's file a remaining dependency also claims survives."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    environment["APM_NO_CACHE"] = "1"
+    environment["COLUMNS"] = "500"
+    environment.pop("CLAUDE_CONFIG_DIR", None)
+    factory = LocalPackageFactory(isolated.package_root)
+    packages = {}
+    for name in ("first", "second"):
+        packages[name] = factory.create(name)
+        factory.add_skill(
+            packages[name], "shared", f"---\nname: shared\ndescription: {name}\n---\n# {name}\n"
+        )
+    root = isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    project = _Project(ApmLifecycleRunner((str(apm_binary_path),)), environment, root, packages)
+    project.install(str(packages["first"].root), str(packages["second"].root))
+    # A lock in which both dependencies claim the same skill, as an earlier
+    # release could record it: the claim the orphan shares must keep the file.
+    lock_path = root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    entries = {entry["name"]: entry for entry in lock["dependencies"]}
+    owner = next(entry for entry in entries.values() if entry.get("deployed_files"))
+    orphan = next(name for name, entry in entries.items() if entry is not owner)
+    shared = set(owner["deployed_files"])
+    assert ".claude/skills/shared" in shared
+    entries[orphan]["deployed_files"] = sorted(shared)
+    entries[orphan]["deployed_file_hashes"] = dict(owner.get("deployed_file_hashes") or {})
+    dump_yaml(lock, lock_path)
+    before = (root / ".claude" / "skills" / "shared" / "SKILL.md").read_bytes()
+    project.undeclare(orphan)
 
     preview = project.run("install", "--dry-run", "--verbose", *_INSTALL_FLAGS)
     assert "Files that would be removed" not in preview.stdout
@@ -235,11 +286,59 @@ def test_install_preview_keeps_files_a_retained_owner_still_claims(
     assert kept == shared
 
     project.install()
-    assert "claimed" not in project.lock()
+    assert orphan not in project.lock()
     assert all((root / path).exists() for path in shared)
-    assert "# local" in (root / ".claude" / "skills" / "claimed" / "SKILL.md").read_text(
-        encoding="utf-8"
+    assert (root / ".claude" / "skills" / "shared" / "SKILL.md").read_bytes() == before
+
+
+def test_install_preview_names_an_edited_orphan_it_would_keep(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132c(3): the preview names a predicted keep once, exits 0, and the real run keeps it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    environment["APM_NO_CACHE"] = "1"
+    environment["COLUMNS"] = "500"
+    environment.pop("CLAUDE_CONFIG_DIR", None)
+    factory = LocalPackageFactory(isolated.package_root)
+    package = factory.create("edited")
+    factory.add_instruction(
+        package, "style", "---\ndescription: style\napplyTo: '**'\n---\n# style\n"
     )
+    root = isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    project = _Project(
+        ApmLifecycleRunner((str(apm_binary_path),)), environment, root, {"edited": package}
+    )
+    project.install(str(package.root))
+    hashed = sorted(project.lock()["edited"].get("deployed_file_hashes") or {})
+    assert hashed, project.lock()["edited"]
+    edited = hashed[0]
+    target = root / edited
+    target.write_text(target.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
+    edited_bytes = target.read_bytes()
+    project.undeclare("edited")
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    preview = project.run("install", "--dry-run", *_INSTALL_FLAGS)
+    assert preview.returncode == 0, preview.stdout
+    named = [line for line in preview.stdout.splitlines() if f"Would keep {edited}:" in line]
+    assert len(named) == 1, preview.stdout
+    assert named[0].lstrip().startswith("[!]"), named[0]
+    assert "Move it aside or restore it, or delete it if you no longer need it." in named[0]
+    if "Files that would be removed" in preview.stdout:
+        assert edited not in _listed(preview.stdout, "Files that would be removed")
+    assert target.read_bytes() == edited_bytes
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+    real = project.install()
+    assert real.returncode == 0, real.stdout
+    assert target.read_bytes() == edited_bytes
+    output = real.stdout + real.stderr
+    kept = [line for line in output.splitlines() if edited in line and "[!]" in line]
+    assert len(kept) == 1, output
+    assert "Move it aside or restore it, or delete it if you no longer need it" in kept[0], kept[0]
 
 
 def test_audit_reports_the_direct_entry_projection(tmp_path: Path, apm_binary_path: Path) -> None:

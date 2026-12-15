@@ -20,6 +20,7 @@ import pytest
 from apm_cli.claude_plugins.registrar import marketplace_name
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
@@ -487,7 +488,7 @@ def test_installed_hook_source_reinstall_and_removal(
         corrupt_settings()
     output = run("uninstall", "--global", package_argument, expected=1 if fails_removal else 0)
     lock_path = isolated.config_root / "apm.lock.yaml"
-    assert lock_path.exists() is fails_removal
+    assert is_empty_lock(lock_path) or (fails_removal and lock_path.exists())
     assert load_yaml(isolated.config_root / "apm.yml")["dependencies"]["apm"] == []
     if fails_removal:
         # The lock is restored, so the retry still owns what it must retire.

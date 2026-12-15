@@ -52,7 +52,9 @@ ENVS = ("normal", "worktree", "headless")
 # project`, then the user plugin state wiped to simulate a fresh clone).
 # Worktree diagnostics: apm installs only on the worktree's branch (main checkout
 # has no .agents/plugins), or a session runs in the main checkout before the
-# first session in a worktree.
+# first session in a worktree. headless-subdir starts the session in a project
+# subdirectory: Claude Code reads .claude/settings.json only from the start
+# directory, so it loads none of the project's plugins there (#6443).
 DIAG_ENVS = (
     "tui-untrusted",
     "headless-rerun",
@@ -61,13 +63,30 @@ DIAG_ENVS = (
     "headless-native",
     "headless-wt-branch",
     "headless-wt-after-main",
+    "headless-subdir",
 )
 _AUTH_BLOCKERS = ("could not be validated", "rate limit exceeded", "No authentication")
 TOOL_PROMPT = (
     "Call the MCP tool rh_probe_tool exactly once, then reply with the exact text it returned."
 )
 SCOPES = ("user", "project")
-HARNESSES = ("claude", "copilot")
+HARNESSES = ("claude", "copilot", "pi")
+# Pi (#2908): the oracle is Pi's own RPC `get_commands` listing; no model, no network.
+PI_ENVS = ("normal", "worktree")
+PI_PROMPT = "rh-pi-prompt"
+# Where Pi must report loading each resource from, per scope: relative to the
+# session cwd (project) or to PI_CODING_AGENT_DIR (user). Pi's standard dirs
+# (docs/skills.md, docs/prompt-templates.md); APM writes no Pi package.
+PI_DIRS = {
+    "project": {
+        "skill": f".agents/skills/{SKILL}/",
+        "prompt": ".pi/prompts/",
+        "mcp": ".pi/mcp.json",
+    },
+    "user": {"skill": f"skills/{SKILL}/", "prompt": "prompts/", "mcp": "mcp.json"},
+}
+# `pi mcp list --json` names the user scope "global".
+PI_MCP_SCOPES = {"project": "project", "user": "global"}
 # #1120: two packages whose native plugins share a skill (and command) name.
 # "distinct": different plugin names; "same": one plugin name from two packages.
 COLLISION_ENVS = ("collision-distinct", "collision-same")
@@ -162,6 +181,10 @@ class Cell:
         self.agent_plugin = harness == "copilot" and scope == "user"
         self.install_root = self.project
 
+    @property
+    def fixture(self) -> str:
+        return "agent-plugin" if self.agent_plugin else "claude-plugin"
+
     # -- process plumbing ---------------------------------------------------
 
     def base_env(self) -> dict[str, str]:
@@ -188,6 +211,9 @@ class Cell:
                 DISABLE_TELEMETRY="1",
                 DISABLE_ERROR_REPORTING="1",
             )
+        elif self.harness == "pi":
+            # No credential reaches Pi, and no startup network operation runs.
+            env["PI_OFFLINE"] = "1"
         else:
             # Pin the npm-installed version: never run a newer downloaded CLI.
             env["COPILOT_AUTO_UPDATE"] = "false"
@@ -201,16 +227,18 @@ class Cell:
         *,
         extra_env: dict[str, str] | None = None,
         timeout: int = 180,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess:
         env = self.base_env()
         env.update(extra_env or {})
         started = time.monotonic()
+        feed = {"stdin": subprocess.DEVNULL} if stdin_text is None else {"input": stdin_text}
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv, pinned harness
                 argv,
                 cwd=str(cwd),
                 env=env,
-                stdin=subprocess.DEVNULL,
+                **feed,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -368,6 +396,10 @@ class Cell:
     def run_dir(self) -> Path:
         if self.env == "worktree" or self.env.startswith("headless-wt"):
             return self.worktree
+        if self.env == "headless-subdir":
+            subdir = self.project / "src"
+            subdir.mkdir(exist_ok=True)
+            return subdir
         return self.project
 
     def marketplace(self) -> str:
@@ -651,7 +683,8 @@ class Cell:
         ):
             # A crashed or absent TUI must not pass as proof of the trust gate.
             return "ERROR", "the TUI did not launch or did not show the folder-trust prompt"
-        if self.env == "headless-untrusted" and "init" not in self.evidence:
+        # Negative cells: a session that never started must not pass as proof of the rule.
+        if self.env in ("headless-untrusted", "headless-subdir") and "init" not in self.evidence:
             return "ERROR", "claude -p emitted no init event, so the session never started"
         runtime = [sig["mcp_initialized"], sig["mcp_tools_listed"]]
         if not self.agent_plugin:
@@ -723,7 +756,7 @@ class Cell:
             "harness": self.harness,
             "env": self.env,
             "scope": self.scope,
-            "fixture": "agent-plugin" if self.agent_plugin else "claude-plugin",
+            "fixture": self.fixture,
             "harness_version": self.harness_version(),
             "verdict": verdict,
             "reason": reason,
@@ -960,7 +993,7 @@ class CollisionCell(Cell):
             "harness": self.harness,
             "env": self.env,
             "scope": self.scope,
-            "fixture": "agent-plugin" if self.agent_plugin else "claude-plugin",
+            "fixture": self.fixture,
             "harness_version": self.harness_version(),
             "verdict": verdict,
             "reason": reason,
@@ -970,6 +1003,177 @@ class CollisionCell(Cell):
         }
         _json(self.root / "cell.json", result)
         return result
+
+
+class PiCell(Cell):
+    """#2908: does the real Pi CLI load the skill, prompt template and MCP server apm deploys?
+
+    The fixture is a plain APM package (one skill, one command, one stdio MCP
+    server: the local probe.js). After ``apm install --target pi``:
+
+    * Pi's RPC ``get_commands`` (no model, no credential, ``--offline``) must
+      list ``skill:<skill>`` and the prompt at the cell's scope, from Pi's
+      standard dirs (``PI_DIRS``); ``--approve`` grants project trust for that run;
+    * ``pi mcp list --json`` (no session, no model, no network) must list the
+      server from the scope's mcp.json, connected, with its tool, and the probe
+      marker must record Pi's own ``initialize`` and ``tools/list``. That command
+      has no ``--approve``: the probe saves a trust decision in the sandbox after
+      apm ran, since apm must never write Pi's ``trust.json``.
+
+    User scope is sandboxed in ``PI_CODING_AGENT_DIR``.
+    """
+
+    fixture = "apm-package"
+
+    @property
+    def agent_dir(self) -> Path:
+        return self.root / "pi-agent"
+
+    def base_env(self) -> dict[str, str]:
+        return {**super().base_env(), "PI_CODING_AGENT_DIR": str(self.agent_dir)}
+
+    def write_fixture(self) -> Path:
+        source = self.root / "src" / PLUGIN
+        probe_js = self.root / "mcp" / "probe.js"
+        _write(probe_js, _PROBE_JS)
+        server = {
+            "name": MCP,
+            "registry": False,
+            "transport": "stdio",
+            "command": "node",
+            "args": [str(probe_js), str(self.mcp_marker)],
+        }
+        manifest = {"name": PLUGIN, "version": "1.0.0", "dependencies": {"mcp": [server]}}
+        _write(source / "apm.yml", json.dumps(manifest, indent=2) + "\n")
+        _write(
+            source / ".apm" / "skills" / SKILL / "SKILL.md",
+            f"---\nname: {SKILL}\ndescription: RH_PROBE_SKILL marker skill\n---\n\nReply RH_PROBE.\n",
+        )
+        _write(
+            source / ".apm" / "prompts" / f"{PI_PROMPT}.prompt.md",
+            "---\ndescription: RH_PROBE_PROMPT marker prompt\n---\n\nReply RH_PROBE_PROMPT.\n",
+        )
+        return source
+
+    def seed_harness(self) -> None:
+        """Pi needs no seed: its config dir is empty and trust comes from ``--approve``."""
+
+    def apm_install(self, plugin: Path) -> bool:
+        ok = super().apm_install(plugin)
+        self.evidence["trust_json_after_apm"] = (self.agent_dir / "trust.json").exists()
+        return ok
+
+    def list_probes(self, cwd: Path) -> None:
+        argv = ["pi", "--mode", "rpc", "--no-session", "--offline", "--approve"]
+        request = json.dumps({"id": "rh", "type": "get_commands"}) + "\n"
+        proc = self.run("pi-get-commands", argv, cwd, timeout=90, stdin_text=request)
+        commands = []
+        for line in proc.stdout.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("id") == "rh" and record.get("type") == "response":
+                commands = (record.get("data") or {}).get("commands") or []
+        self.evidence["get_commands"] = [
+            {"name": c.get("name"), "source": c.get("source"), "sourceInfo": c.get("sourceInfo")}
+            for c in commands
+            if c.get("source") != "extension"
+        ]
+        self.evidence["get_commands_stderr"] = _tail(proc.stderr, 1500)
+        self.save_trust(cwd)
+        mcp = self.run("pi-mcp-list", ["pi", "mcp", "list", "--json"], cwd, timeout=90)
+        try:
+            listed = json.loads(mcp.stdout or "{}")
+        except ValueError:
+            listed = {}
+        self.evidence["mcp_list"] = {
+            "exit": mcp.returncode,
+            "servers": [
+                {k: server.get(k) for k in ("name", "scope", "source", "state", "tools", "error")}
+                for server in listed.get("servers") or []
+            ],
+            "note": listed.get("note"),
+            "stderr": _tail(mcp.stderr, 800),
+        }
+
+    def save_trust(self, cwd: Path) -> None:
+        """Pi's own saved trust decision for *cwd* (canonical path), written by the probe."""
+        trust = self.agent_dir / "trust.json"
+        data = json.loads(_read(trust) or "{}")
+        data[os.path.realpath(cwd)] = True
+        _json(trust, data)
+
+    def interactive(self, cwd: Path) -> None:
+        """The RPC listing in ``list_probes`` is Pi's own discovery; no TUI is needed."""
+
+    def _listed(self, name: str, kind: str) -> list[dict]:
+        base = self.run_dir() if self.scope == "project" else self.agent_dir
+        root = os.path.realpath(base)
+        want = f"{root}/{PI_DIRS[self.scope][kind]}"
+        return [
+            command
+            for command in self.evidence.get("get_commands", [])
+            if command["name"] == name
+            and command["source"] == kind
+            and (command.get("sourceInfo") or {}).get("scope") == self.scope
+            and os.path.realpath((command.get("sourceInfo") or {}).get("path", "")).startswith(want)
+        ]
+
+    def _mcp_listed(self) -> bool:
+        base = self.run_dir() if self.scope == "project" else self.agent_dir
+        want = os.path.realpath(base / PI_DIRS[self.scope]["mcp"])
+        return any(
+            server["name"] == MCP
+            and server["scope"] == PI_MCP_SCOPES[self.scope]
+            and os.path.realpath(server.get("source") or "") == want
+            and server["state"] == "connected"
+            and "rh_probe_tool" in (server.get("tools") or [])
+            for server in self.evidence.get("mcp_list", {}).get("servers", [])
+        )
+
+    def signals(self) -> dict:
+        skills = self._listed(f"skill:{SKILL}", "skill")
+        prompts = self._listed(PI_PROMPT, "prompt")
+        handshake = self.evidence.get("list_mcp_marker", _read(self.mcp_marker)).split()
+        return {
+            "skill_listed": len(skills) == 1,
+            "prompt_listed": len(prompts) == 1,
+            "mcp_listed": self._mcp_listed(),
+            "mcp_handshake": "initialize" in handshake and "tools/list" in handshake,
+            "no_trust_json": self.evidence.get("trust_json_after_apm") is False,
+        }
+
+    def contract(self) -> tuple[str, str]:
+        """Pi's side alone: list hand-placed files in its standard dirs (no apm)."""
+        base = self.project if self.scope == "project" else self.agent_dir
+        dirs = PI_DIRS[self.scope]
+        skill = "---\nname: " + SKILL + "\ndescription: RH_PROBE_SKILL marker skill\n---\n\nx\n"
+        _write(base / dirs["skill"] / "SKILL.md", skill)
+        _write(base / dirs["prompt"] / f"{PI_PROMPT}.md", "---\ndescription: RH\n---\n\nx\n")
+        probe_js = self.root / "mcp" / "probe.js"
+        _write(probe_js, _PROBE_JS)
+        server = {"command": "node", "args": [str(probe_js), str(self.mcp_marker)]}
+        _json(base / dirs["mcp"], {"mcpServers": {MCP: server}})
+        self.git("init", "-q")
+        self.evidence["trust_json_after_apm"] = False
+        self.list_probes(self.project)
+        return self.verdict(self.signals())
+
+    def verdict(self, sig: dict) -> tuple[str, str]:
+        error = self.evidence.get("apm_error")
+        if error:
+            lines = error.splitlines()
+            line = next((x for x in lines if x.startswith(("Error:", "[x]"))), lines[0])
+            reason = f"apm install: {lines[0].split(':')[0]}: {line[:160]}"
+            return "ERROR", reason
+        listed = ", ".join(k for k, v in sig.items() if v) or "none"
+        if all(sig.values()):
+            return "LOADS", listed
+        missing = "missing: " + ", ".join(k for k, v in sig.items() if not v)
+        if any(sig[k] for k in ("skill_listed", "prompt_listed", "mcp_listed")):
+            return "PARTIAL", missing
+        return "DOES NOT LOAD", missing
 
 
 def secret_needles(token: str) -> tuple[list[bytes], list[bytes]]:
@@ -1010,12 +1214,34 @@ def scan(paths: list[Path], token: str) -> list[Path]:
     return hits
 
 
-def check(out: Path, expected_path: Path) -> list[str]:
+def unauthenticated_session(row: dict) -> str | None:
+    """Why a Copilot session cell lacks proof of an authenticated session, or None.
+
+    Startup signals alone can make a user-scope cell LOADS without any model
+    call, so only the plugin tool's reply proves the session authenticated.
+    """
+    signals = row.get("signals") or {}
+    if "model_reply_tool_ok" not in signals:
+        return None
+    evidence = row.get("evidence") or {}
+    output = evidence.get("headless_tail", "") + evidence.get("screen_tail", "")
+    auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
+    if auth:
+        return f"harness auth failed ({auth})"
+    if not signals["model_reply_tool_ok"]:
+        return "no authenticated model reply (RH_PROBE_TOOL_OK)"
+    return None
+
+
+def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
-    BLOCKED (no credential, rate limit) is reported but never fails. Any other
-    divergence fails, including a known bug cell that now LOADS: flip its
-    expectation and close the linked issue in the fixing PR.
+    BLOCKED (no credential, rate limit) is reported but does not fail, unless
+    ``fail_blocked`` is set: a run that holds a Copilot token must authenticate
+    every Copilot session, so BLOCKED and any session cell without proof of an
+    authenticated session fail. Any other divergence fails, including a known
+    bug cell that now LOADS: flip its expectation and close the linked issue
+    in the fixing PR.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
@@ -1024,8 +1250,14 @@ def check(out: Path, expected_path: Path) -> list[str]:
         cell, verdict = row["cell"], row["verdict"]
         want = expected.get(cell)
         if verdict == "BLOCKED":
-            print(f"[!] {cell}: BLOCKED ({row['reason']})")
+            if fail_blocked:
+                problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
+            else:
+                print(f"[!] {cell}: BLOCKED ({row['reason']})")
             continue
+        unproven = unauthenticated_session(row) if fail_blocked else None
+        if unproven:
+            problems.append(f"{cell}: {verdict}, but {unproven} although a token was provided")
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"
@@ -1051,6 +1283,11 @@ def main() -> int:
     chk = sub.add_parser("check")
     chk.add_argument("out", type=Path)
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    chk.add_argument(
+        "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
+    )
+    ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
+    ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
     scn.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
@@ -1060,16 +1297,26 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected)
+        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0
+    if args.command == "pi-contract":
+        verdicts = [PiCell(args.out, "pi", "contract", scope).contract() for scope in SCOPES]
+        for scope, (verdict, reason) in zip(SCOPES, verdicts, strict=True):
+            print(f"pi-contract-{scope}: {verdict} ({reason})")
+        return 0 if all(v == "LOADS" for v, _ in verdicts) else 1
     if args.command == "summarize":
         sys.stdout.write(summarize(args.out))
         return 0
-    for env in args.env or ENVS:
+    if args.harness == "pi" and set(args.env or ()) - set(PI_ENVS):
+        parser.error(f"--harness pi supports --env {', '.join(PI_ENVS)}")
+    for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
-            kind = CollisionCell if env in COLLISION_ENVS else Cell
+            if args.harness == "pi":
+                kind = PiCell
+            else:
+                kind = CollisionCell if env in COLLISION_ENVS else Cell
             result = kind(args.out, args.harness, env, scope).execute()
             print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
     return 0

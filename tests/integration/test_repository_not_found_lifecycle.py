@@ -175,8 +175,10 @@ def test_missing_declared_repository_is_not_found_with_runnable_next_step(
         output = _flat(failed)
         assert "network error" not in output, _evidence(failed)
         assert "protocol-fallback" not in output, _evidence(failed)
-        assert f"Repository {_OWNER}/missing not found on github.com" in output, _evidence(failed)
-        assert "no credential found" in output, _evidence(failed)
+        assert "Authentication failed" not in output, _evidence(failed)
+        not_found = f"Repository {_OWNER}/missing was not found on github.com"
+        assert output.count(not_found) == 1, _evidence(failed)
+        assert "git credential helper" in output, _evidence(failed)
         assert project.manifest_path.read_bytes() == manifest_bytes
         assert _snap(project.root) == before, "I7: a failed install changed durable state"
 

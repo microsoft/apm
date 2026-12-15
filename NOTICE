@@ -372,7 +372,7 @@ Copyright 2019 Kenneth Reitz
 
 ## Component. truststore
 
-- Version requirement: `>=0.10.0`
+- Version requirement: `>=0.10.5`
 - Upstream: https://github.com/sethmlarson/truststore
 - SPDX: `MIT`
 - Notes: Verifies HTTPS against the operating-system trust store by default so `apm` works behind a corporate CA / TLS-inspecting proxy.
@@ -1288,10 +1288,10 @@ _Copyright (c) 2014-2026 Anthon van der Neut, Ruamel bvba_
 
 ## Component. filelock
 
-- Version requirement: `>=4.2.1`
+- Version requirement: `>=4.3.3`
 - Upstream: https://github.com/tox-dev/filelock
 - SPDX: `MIT`
-- Notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.2.10 release; this does not assert that every release admitted by filelock>=4.2.1 uses MIT.
+- Notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.3.3 release; this does not assert that every release admitted by filelock>=4.3.3 uses MIT.
 
 ### Open Source License/Copyright Notice.
 

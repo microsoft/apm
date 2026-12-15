@@ -42,11 +42,16 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.remediation import MARKETPLACE_REF_SWAP_ACCEPT
+from ..core.remediation import (
+    MARKETPLACE_REF_SWAP_ACCEPT,
+    MARKETPLACE_REF_SWAP_ACCEPT_INSTALL,
+    either_sentence,
+)
 from .errors import MarketplaceError
 
 logger = logging.getLogger(__name__)
@@ -85,6 +90,35 @@ class RefPinMismatchError(MarketplaceError):
         super().__init__(
             f"Plugin {plugin}@{marketplace} ref changed: was '{previous_ref}', now "
             f"'{current_ref}'. This may indicate a ref swap attack; refusing to install. "
+            + either_sentence(
+                MARKETPLACE_REF_SWAP_ACCEPT.bind(key=key), MARKETPLACE_REF_SWAP_ACCEPT_INSTALL
+            )
+        )
+
+
+class RefPinConflictError(MarketplaceError):
+    """Legacy ref pins from multiple aliases naming the same catalog conflict."""
+
+    def __init__(
+        self,
+        plugin: str,
+        catalog: str,
+        conflicting_pins: dict[str, str],
+        key: str,
+        version: str = "",
+    ):
+        self.plugin = plugin
+        self.catalog = catalog
+        self.conflicting_pins = conflicting_pins
+        self.key = key
+        self.version = version
+        details = ", ".join(
+            f"'{alias}' pinned '{ref}'" for alias, ref in sorted(conflicting_pins.items())
+        )
+        plugin_desc = f"{plugin}/{version}" if version else plugin
+        super().__init__(
+            f"Plugin {plugin_desc} has conflicting legacy ref pins across aliases "
+            f"naming catalog {catalog}: {details}. Refusing to resolve. "
             f"{MARKETPLACE_REF_SWAP_ACCEPT.bind(key=key).sentence()}"
         )
 
@@ -221,18 +255,19 @@ def _pins_mutation(pins_dir: str | None, *, strict: bool = False) -> Iterator[bo
         lock.release()
 
 
-def save_ref_pins(pins: dict, pins_dir: str | None = None, *, strict: bool = False) -> None:
+def save_ref_pins(pins: dict, pins_dir: str | None = None, *, strict: bool = False) -> bool:
     """Persist *pins* to disk atomically.
 
     Writes to a temporary file first, then uses ``os.replace`` to move
     it into place so readers never see a partial write.  Errors are
     logged and swallowed (advisory system), unless *strict*, which raises
-    :class:`RefPinWriteError`. A preview writes nothing.
+    :class:`RefPinWriteError`. A preview writes nothing. Returns whether the
+    pins were written.
     """
     from apm_cli.config import user_state_writes_suppressed
 
     if user_state_writes_suppressed():
-        return
+        return False
     path = _pins_path(pins_dir)
     tmp_path = path + ".tmp"
     try:
@@ -244,6 +279,8 @@ def save_ref_pins(pins: dict, pins_dir: str | None = None, *, strict: bool = Fal
         if strict:
             raise RefPinWriteError(path, type(exc).__name__) from exc
         logger.debug("Failed to save version-pins: %s", exc)
+        return False
+    return True
 
 
 # ------------------------------------------------------------------
@@ -272,10 +309,21 @@ def check_ref_pin(
         plugin/version or the ref matches.
     """
     pins = load_ref_pins(pins_dir)
-    previous_ref = pins.get(_pin_key(marketplace_name, plugin_name, version, catalog))
-    if previous_ref is None and catalog and _owns_legacy_pins(marketplace_name, catalog):
-        # A legacy alias pin belongs to the catalog the alias's registration names.
-        previous_ref = pins.get(_pin_key(marketplace_name, plugin_name, version))
+    key = _pin_key(marketplace_name, plugin_name, version, catalog)
+    previous_ref = pins.get(key)
+    if previous_ref is None and catalog:
+        aliases = _aliases_naming_catalog(catalog)
+        legacy_pins: dict[str, str] = {}
+        for alias in aliases:
+            legacy_key = _pin_key(alias, plugin_name, version)
+            val = pins.get(legacy_key)
+            if isinstance(val, str):
+                legacy_pins[alias] = val
+        if legacy_pins:
+            unique_refs = set(legacy_pins.values())
+            if len(unique_refs) > 1:
+                raise RefPinConflictError(plugin_name, catalog, legacy_pins, key, version=version)
+            previous_ref = next(iter(unique_refs))
     if previous_ref is None:
         return None
     if not isinstance(previous_ref, str):
@@ -308,28 +356,45 @@ def record_ref_pin(
         save_ref_pins(pins, pins_dir)
 
 
+def _aliases_naming_catalog(catalog: str) -> list[str]:
+    """Return all registered marketplace aliases that name *catalog*."""
+    from .registry import get_registered_marketplaces
+    from .source_identity import catalog_pin_identity
+
+    seen: set[str] = set()
+    aliases: list[str] = []
+    for source in get_registered_marketplaces():
+        try:
+            if catalog_pin_identity(source) == catalog:
+                name = source.name
+                if name.lower() not in seen:
+                    seen.add(name.lower())
+                    aliases.append(name)
+        except ValueError:
+            continue
+    return aliases
+
+
 def _owns_legacy_pins(marketplace_name: str, catalog: str) -> bool:
     """Whether *marketplace_name*'s persisted registration names *catalog*.
 
     Legacy pins are keyed by the alias of a registration; a project map that
     shadows the alias with another catalog never reads or consumes them.
     """
-    from .registry import get_registered_marketplaces
-    from .source_identity import catalog_pin_identity
-
-    for source in get_registered_marketplaces():
-        if source.name.lower() == marketplace_name.lower():
-            try:
-                return catalog_pin_identity(source) == catalog
-            except ValueError:
-                return False
-    return False
+    return any(
+        alias.lower() == marketplace_name.lower() for alias in _aliases_naming_catalog(catalog)
+    )
 
 
 def _put(pins: dict, marketplace: str, plugin: str, version: str, catalog: str, ref: str) -> None:
+    if not ref:
+        return
     pins[_pin_key(marketplace, plugin, version, catalog)] = ref
-    if catalog and _owns_legacy_pins(marketplace, catalog):
-        pins.pop(_pin_key(marketplace, plugin, version), None)
+    if catalog:
+        for alias in _aliases_naming_catalog(catalog):
+            pins.pop(_pin_key(alias, plugin, version), None)
+        if _owns_legacy_pins(marketplace, catalog):
+            pins.pop(_pin_key(marketplace, plugin, version), None)
 
 
 def adopt_alias_ref_pins(alias: str, catalog: str, pins_dir: str | None = None) -> None:
@@ -361,12 +426,38 @@ def adopt_alias_ref_pins(alias: str, catalog: str, pins_dir: str | None = None) 
 # ------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class StagedPinRepair:
+    """Details of a staged marketplace ref-pin repair for display and summary."""
+
+    marketplace_name: str
+    plugin_name: str
+    version: str
+    new_ref: str
+    previous_ref: str | None = None
+    conflicting_pins: tuple[tuple[str, str], ...] = ()
+
+
 class RefPinStage:
     """Ref pins resolved during one install attempt, written only on commit."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, accept_changes: bool = False) -> None:
         self._pins: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self._repairs: dict[tuple[str, str, str], StagedPinRepair] = {}
+        self._same_commits: dict[tuple[str, str, str], str] = {}
         self._lock = threading.Lock()
+        # ``apm install --accept-ref-change``: this attempt accepts changed refs.
+        self.accept_changes = accept_changes
+
+    def same_commit(self, refs: tuple[str, str, str]) -> str | None:
+        """Return the commit a ``(key, recorded, current)`` pair was already matched to."""
+        with self._lock:
+            return self._same_commits.get(refs)
+
+    def remember_same_commit(self, refs: tuple[str, str, str], commit: str) -> None:
+        """Record that ``(key, recorded, current)`` select *commit* in this attempt."""
+        with self._lock:
+            self._same_commits[refs] = commit
 
     def add(
         self,
@@ -375,27 +466,59 @@ class RefPinStage:
         ref: str,
         version: str = "",
         catalog: str = "",
+        repair: bool = False,
+        previous_ref: str | None = None,
+        conflicting_pins: dict[str, str] | None = None,
     ) -> None:
         """Stage one plugin-to-ref mapping for :meth:`commit`."""
         with self._lock:
-            self._pins[(marketplace_name, plugin_name, version)] = (ref, catalog)
+            key = (marketplace_name, plugin_name, version)
+            self._pins[key] = (ref, catalog)
+            if repair:
+                self._repairs[key] = StagedPinRepair(
+                    marketplace_name=marketplace_name,
+                    plugin_name=plugin_name,
+                    version=version,
+                    new_ref=ref,
+                    previous_ref=previous_ref,
+                    conflicting_pins=tuple(sorted((conflicting_pins or {}).items())),
+                )
 
     def keys(self) -> frozenset[tuple[str, str, str]]:
         """Return the ``(marketplace, plugin, version)`` keys staged so far."""
         with self._lock:
             return frozenset(self._pins)
 
+    def repairs(self) -> frozenset[tuple[str, str, str]]:
+        """Return keys of pins that repair a conflict or mismatch."""
+        with self._lock:
+            return frozenset(self._repairs)
+
+    def repair_details(self) -> tuple[StagedPinRepair, ...]:
+        """Return details of pins staged as repairs."""
+        with self._lock:
+            return tuple(self._repairs.values())
+
     def drop(self, keys: frozenset[tuple[str, str, str]]) -> None:
         """Withdraw staged pins of a package that will not install (#4322)."""
         with self._lock:
             for key in keys:
                 self._pins.pop(key, None)
+                self._repairs.pop(key, None)
 
     def commit(self, pins_dir: str | None = None) -> None:
-        """Write every staged pin in one save and close this stage."""
+        """Write every staged pin in one save and close this stage.
+
+        Records which staged repairs the save actually persisted, so a
+        skipped or failed advisory write is never reported as a repair.
+        """
+        global _committed_repairs
         with self._lock:
             staged, self._pins = self._pins, {}
+            repairs = tuple(self._repairs.values())
+            self._repairs.clear()
         self._close()
+        _committed_repairs = ()
         if not staged:
             return
         with _pins_mutation(pins_dir) as held:
@@ -404,12 +527,14 @@ class RefPinStage:
             pins = load_ref_pins(pins_dir)
             for (marketplace_name, plugin_name, version), (ref, catalog) in staged.items():
                 _put(pins, marketplace_name, plugin_name, version, catalog, ref)
-            save_ref_pins(pins, pins_dir)
+            if save_ref_pins(pins, pins_dir):
+                _committed_repairs = repairs
 
     def discard(self) -> None:
         """Drop every staged pin and close this stage."""
         with self._lock:
             self._pins = {}
+            self._repairs.clear()
         self._close()
 
     def _close(self) -> None:
@@ -423,10 +548,24 @@ _stage_lock = threading.Lock()
 _active_stage: RefPinStage | None = None
 
 
-def open_ref_pin_stage() -> RefPinStage:
-    """Open the stage that receives pins resolved by this install attempt."""
-    global _active_stage
-    stage = RefPinStage()
+# Repairs the last committed stage actually wrote (#5243).
+_committed_repairs: tuple[StagedPinRepair, ...] = ()
+
+
+def committed_ref_pin_repairs() -> tuple[StagedPinRepair, ...]:
+    """Return the staged repairs the last commit persisted to the pins file."""
+    return _committed_repairs
+
+
+def open_ref_pin_stage(*, accept_changes: bool = False) -> RefPinStage:
+    """Open the stage that receives pins resolved by this install attempt.
+
+    With *accept_changes* (``apm install --accept-ref-change``), a ref that
+    contradicts its recorded pin is accepted and recorded on commit.
+    """
+    global _active_stage, _committed_repairs
+    _committed_repairs = ()
+    stage = RefPinStage(accept_changes=accept_changes)
     with _stage_lock:
         _active_stage = stage
     return stage
@@ -438,12 +577,77 @@ def stage_ref_pin(
     ref: str,
     version: str = "",
     catalog: str = "",
+    repair: bool = False,
+    previous_ref: str | None = None,
+    conflicting_pins: dict[str, str] | None = None,
 ) -> None:
     """Stage a pin for the open install attempt; no attempt means no write."""
     with _stage_lock:
         stage = _active_stage
     if stage is not None:
-        stage.add(marketplace_name, plugin_name, ref, version, catalog)
+        stage.add(
+            marketplace_name,
+            plugin_name,
+            ref,
+            version,
+            catalog,
+            repair=repair,
+            previous_ref=previous_ref,
+            conflicting_pins=conflicting_pins,
+        )
+
+
+def _same_commit(
+    previous_ref: str, ref: str, commit_of: Callable[[str], str | None] | None
+) -> str | None:
+    """Return the commit SHA *ref* names when the recorded ref selects it now, else ``None``.
+
+    Only a full commit SHA replaces a recorded ref: the download then fetches
+    exactly the commit checked here. A tag replacing a recorded SHA could
+    resolve differently at download time, so it is refused. ``None`` keeps
+    the refusal: a ref with no fixed commit, a lookup that fails (offline,
+    unreachable, no credentials) or two different commits.
+    """
+    from ..utils.github_host import is_full_commit_sha
+
+    if commit_of is None or not is_full_commit_sha(ref):
+        return None
+    try:
+        recorded, current = commit_of(previous_ref), commit_of(ref)
+    except Exception as exc:
+        logger.debug("Could not resolve marketplace ref %r to a commit: %s", previous_ref, exc)
+        return None
+    return recorded if recorded and recorded == current else None
+
+
+def _migrate_same_commit_pin(
+    marketplace_name: str,
+    plugin_name: str,
+    previous_ref: str,
+    ref: str,
+    key: str,
+    commit_of: Callable[[str], str | None] | None,
+) -> str | None:
+    """Return the commit a recorded ref and *ref* share, announcing a moved pin once (#5526)."""
+    with _stage_lock:
+        stage = _active_stage
+    refs = (key, previous_ref, ref)
+    commit = stage.same_commit(refs) if stage is not None else None
+    if commit is not None:
+        return commit
+    commit = _same_commit(previous_ref, ref, commit_of)
+    if commit is None:
+        return None
+    if stage is not None:
+        stage.remember_same_commit(refs, commit)
+    from ..utils.console import _rich_info
+
+    _rich_info(
+        f"{plugin_name}@{marketplace_name}: pin moved from tag '{previous_ref}' to commit "
+        f"{commit[:7]} (same code), recorded.",
+        symbol="info",
+    )
+    return commit
 
 
 def enforce_ref_pin(
@@ -455,23 +659,62 @@ def enforce_ref_pin(
     *,
     accept_change: bool = False,
     catalog: str = "",
+    commit_of: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """Refuse a ref that contradicts the recorded pin; otherwise stage it.
 
     A contradicting ref raises :class:`RefPinMismatchError` unless
-    *accept_change* is set, which only an explicit ``apm update`` of that
-    plugin does. A staged ref is written only when the install commits (#4400).
+    *accept_change* is set (an explicit ``apm update`` of that plugin) or the
+    install attempt accepts changes (``apm install --accept-ref-change``).
+    When *ref* is a full commit SHA and *commit_of* shows the recorded ref
+    selects that commit now (a tag peeled to the SHA a catalog adds), the pin
+    moves to the SHA instead (#5526); a commit that cannot be determined
+    still refuses.
+    A staged ref is written only when the install commits (#4400).
 
     Returns:
         The previously pinned ref when an accepted change replaces it, else ``None``.
     """
-    previous_ref = check_ref_pin(
-        marketplace_name, plugin_name, ref, version, pins_dir, catalog=catalog
-    )
+    with _stage_lock:
+        stage = _active_stage
+    by_install_flag = not accept_change and stage is not None and stage.accept_changes
+    accept_change = accept_change or by_install_flag
+    repair = False
+    conflicting_pins: dict[str, str] | None = None
+    try:
+        previous_ref = check_ref_pin(
+            marketplace_name, plugin_name, ref, version, pins_dir, catalog=catalog
+        )
+    except RefPinConflictError as exc:
+        if not accept_change:
+            raise
+        previous_ref = None
+        conflicting_pins = exc.conflicting_pins
+        repair = True
     if previous_ref is not None and not accept_change:
         key = _pin_key(marketplace_name, plugin_name, version, catalog)
-        raise RefPinMismatchError(plugin_name, marketplace_name, previous_ref, ref, key)
-    stage_ref_pin(marketplace_name, plugin_name, ref, version, catalog)
+        commit = _migrate_same_commit_pin(
+            marketplace_name, plugin_name, previous_ref, ref, key, commit_of
+        )
+        if commit is None:
+            raise RefPinMismatchError(plugin_name, marketplace_name, previous_ref, ref, key)
+        stage_ref_pin(marketplace_name, plugin_name, ref, version, catalog)
+        return None
+    if previous_ref is not None and accept_change:
+        repair = True
+    stage_ref_pin(
+        marketplace_name,
+        plugin_name,
+        ref,
+        version,
+        catalog,
+        repair=repair,
+        previous_ref=previous_ref,
+        conflicting_pins=conflicting_pins,
+    )
+    if conflicting_pins and by_install_flag:
+        # ``apm update`` lists repaired pins in its plan; an install names them here.
+        return ", ".join(f"{alias}={pinned}" for alias, pinned in sorted(conflicting_pins.items()))
     return previous_ref
 
 
@@ -480,6 +723,25 @@ def staged_ref_pin_keys() -> frozenset[tuple[str, str, str]]:
     with _stage_lock:
         stage = _active_stage
     return stage.keys() if stage is not None else frozenset()
+
+
+def staged_ref_pin_repairs() -> frozenset[tuple[str, str, str]]:
+    """Return the pin keys staged as repairs by the open install attempt."""
+    with _stage_lock:
+        stage = _active_stage
+    return stage.repairs() if stage is not None else frozenset()
+
+
+def staged_ref_pin_repair_details() -> tuple[StagedPinRepair, ...]:
+    """Return details of pin repairs staged by the open install attempt."""
+    with _stage_lock:
+        stage = _active_stage
+    return stage.repair_details() if stage is not None else ()
+
+
+def has_pending_pin_repairs() -> bool:
+    """Whether the open install attempt has staged pin repairs."""
+    return bool(staged_ref_pin_repairs())
 
 
 def withdraw_ref_pins(keys: frozenset[tuple[str, str, str]]) -> None:

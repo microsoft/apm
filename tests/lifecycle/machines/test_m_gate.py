@@ -94,9 +94,15 @@ _SPINE: tuple[tuple[object, ...], ...] = (
     ("install", "plain"),
     ("update",),
     ("uninstall", "lsp"),
+    # #5694: the uninstall retired lsp's approval, so it is declared pending ...
     ("declare", "lsp"),
     ("install", "plain"),
     ("decide", "lsp", "approve"),
+    # ... and the allow cells are earned once approved again: re-approve, then an
+    # undeclare (a manifest edit, which keeps the approval) and a declare.
+    ("decide", "lsp", "approve"),
+    ("declare", "lsp"),
+    ("declare", "lsp"),
     ("install", "plain"),
     ("decide", "lsp", "deny"),
     ("install", "plain"),

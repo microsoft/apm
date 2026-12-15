@@ -12,15 +12,17 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_bundle import copy_deployed_hook_bundle
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_integrator import (
     _HOOK_EVENT_MAP,
     HookIntegrationResult,
     _emit_hook_event_diagnostics,
 )
 from apm_cli.integration.hook_ir import HookBinding, HookHandler
-from apm_cli.integration.hook_native_formats import _entries_to_ir
+from apm_cli.integration.hook_native_formats import _entries_to_ir, representable_hooks
 from apm_cli.integration.write_seam import atomic_write_text
 from apm_cli.utils.path_security import ensure_path_within
 from apm_cli.utils.paths import portable_relpath
@@ -94,12 +96,13 @@ def _write_kiro_hook_docs(
     diagnostics,
     target_paths: list[Path],
     display_payloads: list,
+    user_scope: bool = False,
 ) -> tuple[int, int, int]:
     """Write Kiro hook docs from one source hook file."""
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
-    hooks = rewritten.get("hooks", {})
+    hooks, _ = representable_hooks(rewritten, "kiro", {}, (package_name, hook_file))
     _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
     per_event_counts: dict[str, int] = {}
     for raw_event_name, entries in hooks.items():
@@ -128,10 +131,14 @@ def _write_kiro_hook_docs(
                 )
                 target_path = hooks_dir / target_filename
                 ensure_path_within(target_path, hooks_dir)
-                rel_path = portable_relpath(target_path, project_root)
+                # A -g write through a linked ~/.kiro keys by the path the user spelled (#5578).
+                rel_path = user_link_relpath(target_path, project_root) or portable_relpath(
+                    target_path, project_root
+                )
                 rendered = json.dumps(doc, indent=2) + "\n"
 
-                if target_path.exists() and target_path.read_text(encoding="utf-8") == rendered:
+                existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)
+                if existing is not None and existing == rendered.encode("utf-8"):
                     write_seam.chmod(target_path, 0o600)
                     files_adopted += 1
                     target_paths.append(target_path)
@@ -185,6 +192,8 @@ def _display_payload(
     rendered: str,
 ) -> dict:
     """Build install-log metadata for one generated Kiro hook file."""
+    from apm_cli.hook_contract import display_hook_document
+
     summary = (
         integrator._summarize_command({"command": action.get("command", "")})
         if action.get("type") == "command"
@@ -195,7 +204,7 @@ def _display_payload(
         "output_path": target_filename,
         "source_hook_file": hook_file.name,
         "actions": [{"event": event_name, "summary": summary}],
-        "rendered_json": rendered.rstrip("\n"),
+        "rendered_json": display_hook_document(rendered),
     }
 
 
@@ -244,9 +253,11 @@ def integrate_kiro_hooks(
     source_plan=None,
 ) -> HookIntegrationResult:
     """Integrate hooks as one Kiro JSON file per hook action."""
+    from apm_cli.integration.hook_root_rule import hook_writer_reaches
+
     root_dir = target.root_dir if target else ".kiro"
     target_dir = project_root / root_dir
-    if not target_dir.exists():
+    if not hook_writer_reaches("kiro", target_dir, auto_create=False):
         return HookIntegrationResult(0, 0, 0, [])
 
     package_name = integrator._get_package_name(package_info, project_root)
@@ -299,6 +310,7 @@ def integrate_kiro_hooks(
             diagnostics,
             target_paths,
             display_payloads,
+            user_scope,
         )
         files_integrated += written
         files_skipped += skipped

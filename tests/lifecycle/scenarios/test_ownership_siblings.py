@@ -913,7 +913,7 @@ def test_an_edited_hook_outlives_a_closed_gate_announced_and_detected(
         "install",
         credit=[_pair("edited", PRIM="hook", GATE=gate, SRC="local-path")],
         keep={"project": (_HOOK,)},
-        says=[rf"Kept user-edited file {re.escape(_HOOK)}"],
+        says=[rf"Kept {re.escape(_HOOK)}: edited since APM deployed it"],
     )
     # APM's last entry left the .mcp.json it created: the file goes (#4852).
     config = lifecycle_world.project / ".mcp.json"
@@ -927,7 +927,7 @@ def test_an_edited_hook_outlives_a_closed_gate_announced_and_detected(
             "install",
             credit=[_pair("edited", PRIM="hook", GATE="denied-executable", SRC="local-path")],
             keep={"project": (_HOOK,)},
-            says=[rf"Kept user-edited file {re.escape(_HOOK)}"],
+            says=[rf"Kept {re.escape(_HOOK)}: edited since APM deployed it"],
         )
     scenario.finish()
 

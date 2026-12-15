@@ -378,6 +378,13 @@ def test_plugin_declaring_no_skills_says_which_ones_it_shadowed(
     # The declaration is still authoritative -- the note explains, not undoes.
     assert not (consumer / ".claude" / "skills" / "alpha").exists()
 
+    # A re-pass over the unchanged plugin says the same thing (#5838).
+    again = CliRunner().invoke(cli, ["install"])
+    assert again.exit_code == 0, again.output
+    assert "declares no deployable skills" in again.output
+    assert "alpha, beta" in again.output
+    assert not (consumer / ".claude" / "skills" / "alpha").exists()
+
 
 def test_plugin_without_any_skills_stays_quiet(
     tmp_path: Path,
@@ -557,7 +564,11 @@ def test_failed_install_does_not_fire_post_install_hook(
     )
 
     assert result.disposition is InstallDisposition.FAILED
-    assert [call.args[0] for call in runner.fire.call_args_list] == ["pre-install"]
+    # pre-install goes through the runner's deferrable entry point (#6425); a
+    # plain install is not deferrable. post-install never fires.
+    runner.fire_pre_install.assert_called_once()
+    assert runner.fire_pre_install.call_args.kwargs == {"deferrable": False}
+    assert runner.fire.call_args_list == []
 
 
 def test_cancelled_install_skips_mcp_and_lsp(

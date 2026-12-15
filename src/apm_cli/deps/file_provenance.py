@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from apm_cli.utils.credential_rendering import display_ref
+
 from ..core.deployment_ledger import _SHA256_PREFIX, DeploymentLedgerCodec
 from ..core.deployment_state import DeploymentRecord, LocatorKind
 from ..core.remediation import LOCKFILE_MISSING
@@ -159,17 +161,20 @@ def _owner_provenance(owner: str, active: bool, lockfile: LockFile) -> OwnerProv
         name=_safe(dependency.name),
         version=_safe(dependency.version),
         source=_dependency_source(dependency),
-        ref=_safe(dependency.resolved_ref or dependency.resolved_tag),
+        ref=_safe(display_ref(dependency.resolved_ref) or dependency.resolved_tag),
         commit=_safe(dependency.resolved_commit),
         resolved_by=_safe(dependency.resolved_by),
         local_source=dependency.is_local_source,
     )
 
 
-def _current_status(
-    base: Path, file_path: Path, content_hash: str | None
-) -> tuple[FileStatus, str]:
-    """Classify current bytes without following symlinks or adopting content."""
+def classify_file(base: Path, file_path: Path, content_hash: str | None) -> tuple[FileStatus, str]:
+    """Classify one deployed file's current bytes against its recorded hash.
+
+    The one offline byte classifier shared by ``apm view --file`` and
+    ``apm list``. It never follows symlinks (the deploy root included) and
+    never adopts content; the detail names why a file is unverifiable.
+    """
     # The deploy root itself counts: a symlinked $HOME or project root is not followed.
     if base.is_symlink() or has_symlink_component(base, file_path):
         return FileStatus.UNVERIFIABLE, "path crosses a symlink, which is not followed"
@@ -292,7 +297,7 @@ def _record_provenance(
     owners = tuple(
         _owner_provenance(owner, owner == record.active_owner, lockfile) for owner in record.owners
     )
-    status, detail = _current_status(base, base / relative, record.content_hash)
+    status, detail = classify_file(base, base / relative, record.content_hash)
     return RecordProvenance(
         target=_safe(record.locator.target) or "",
         value=record.locator.value,

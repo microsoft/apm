@@ -16,14 +16,18 @@ from __future__ import annotations
 import shlex
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from apm_cli.agent_plugins.errors import (
     AgentPluginDeploymentBoundaryError,
     AgentPluginTargetExcludedError,
 )
+from apm_cli.install.locked_skill_set import bind_locked_skill_set, collect_skill_paths
 from apm_cli.install.outcome import package_install_count
-from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.package_resolution import (
+    effective_dependency_selection,
+    receives_cli_skill_overlay,
+)
 from apm_cli.install.services import (
     IntegratorBundle,
     PackageDeploymentPlan,
@@ -131,7 +135,15 @@ def prepare_integration_materialization(
     with hold() if callable(hold) else nullcontext([]) as held:
         source._held_header_lines = held
         try:
-            return source.acquire(), None
+            materialization = source.acquire()
+            if materialization is not None:
+                bind_locked_skill_set(
+                    getattr(source, "ctx", None),
+                    getattr(materialization, "dep_key", ""),
+                    getattr(source, "dep_ref", None),
+                    materialization,
+                )
+            return materialization, None
         except DeclaredPluginComponentError as exc:
             source.ctx.diagnostics.error(str(exc), package=source.dep_key)
             return None, {}
@@ -163,6 +175,125 @@ def preflight_agent_plugin_materializations(
             continue
 
 
+def _selector_root(ctx: InstallContext, package_info: Any) -> Any:
+    """The root to translate --skill names in: fresh resolution only, never a frozen replay."""
+    from apm_cli.install.service import InstallService
+
+    return None if InstallService.frozen_disposition(ctx).replay else package_info.install_path
+
+
+def _persist_selector_folders(ctx: InstallContext, dep_ref: Any, dep_key: str) -> None:
+    """Record the folders frontmatter names resolved to, in apm.yml and the lock (#5990)."""
+    mapping = ctx.skill_selector_folders.get(dep_key) or {}
+    declared = list(getattr(dep_ref, "skill_subset", None) or ())
+    named = {t for t in (*declared, *(ctx.skill_subset or ())) if t in mapping}
+    if not named:
+        return
+    for name in sorted(named):
+        if ctx.logger:
+            ctx.logger.progress(f"--skill '{name}' -> {mapping[name]}")
+    if declared:
+        dep_ref.skill_subset = sorted({mapping.get(t, t) for t in declared})
+    from apm_cli.install.package_resolution import persist_skill_selector_folders
+
+    persist_skill_selector_folders(ctx, dep_key, mapping)
+
+
+def _selector_aliases(
+    available: frozenset[str], package_info: Any, requested: Any = ()
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The frontmatter names (listed) and the paths and requested name variants (unlisted)
+    --skill accepts (#5990)."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    index = selector_index(package_info.install_path)
+    if index is None:
+        return frozenset(), frozenset()
+    # Only aliases of skills the package's own routing offers: never widen the set.
+    names = frozenset(
+        name
+        for name, skills in index.by_frontmatter.items()
+        if len(skills) == 1 and {skills[0].folder_name, skills[0].subpath} & available
+    )
+    variants = index.offered_aliases(requested or (), available)
+    from apm_cli.models.validation import PackageType
+
+    if getattr(package_info, "package_type", None) is not PackageType.SKILL_BUNDLE:
+        return names, variants  # a plugin's or APM package's own paths already count
+    return names, variants | {p for p in index.subpaths if p.rsplit("/", 1)[-1] in available}
+
+
+def _cli_skill_selectors_unambiguous(
+    diagnostics: Any, package_info: Any, ctx: InstallContext, dep_key: str
+) -> bool:
+    """Refuse a --skill name two skills share; name them and their paths (#5990)."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    index = selector_index(package_info.install_path)
+    ambiguous = index.ambiguous(ctx.skill_subset or ()) if index is not None else {}
+    for selector, subpaths in ambiguous.items():
+        diagnostics.error(
+            f"--skill '{selector}' names more than one skill in '{dep_key}': "
+            f"{', '.join(subpaths)}. Select one by its path, for example: "
+            f"--skill {subpaths[0]}",
+            package=dep_key,
+        )
+    return not ambiguous
+
+
+def dependency_deployment_plan(
+    ctx: InstallContext, source: DependencySource, materialization: Materialization
+) -> PackageDeploymentPlan:
+    """One dependency's authorized deployment plan for this run (preflight and replay)."""
+    return deployment_plan_for(
+        ctx, source.dep_ref, materialization.package_info, materialization.dep_key
+    )
+
+
+def deployment_plan_for(
+    ctx: InstallContext, dep_ref: Any, package_info: Any, dep_key: str
+) -> PackageDeploymentPlan:
+    """The authorized deployment plan of *dep_ref* read from *package_info* (#5541 preview too)."""
+    selection = effective_dependency_selection(
+        dep_ref, ctx, package_root=_selector_root(ctx, package_info)
+    )
+    return prepare_package_deployment(
+        package_info,
+        ctx.project_root,
+        targets=ctx.targets,
+        diagnostics=ctx.diagnostics,
+        package_name=dep_key,
+        logger=ctx.logger,
+        scope=ctx.scope,
+        skill_subset=selection.skill_subset,
+        skill_pairing=selection.skill_pairing,
+        dep_target_subset=selection.target_subset,
+        ctx=ctx,
+        allow_executables=effective_allow_map(ctx),
+        trust_bin=ctx.trust_bin,
+    )
+
+
+def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentPlan:
+    """The project's own content's deployment plan: first party, always trusted."""
+    from apm_cli.security.executables import AUTHORIZED_FIRST_PARTY, authorized_exec_map
+
+    plan = prepare_package_deployment(
+        local,
+        ctx.project_root,
+        targets=ctx.targets,
+        diagnostics=ctx.diagnostics,
+        package_name="_local",
+        logger=ctx.logger,
+        scope=ctx.scope,
+        skill_subset=effective_dependency_selection(None, ctx).skill_subset,
+        ctx=ctx,
+        is_first_party=True,
+        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),
+    )
+    return plan
+
+
 def preflight_skill_materializations(
     ctx: InstallContext,
     prepared: list[tuple[DependencySource, Materialization]],
@@ -175,15 +306,18 @@ def preflight_skill_materializations(
     from apm_cli.integration.skill_preflight import format_skill_conflicts
 
     if not ctx.targets:
+        collect_skill_paths(ctx, prepared)
         return {}, None
     plans: dict[str, PackageDeploymentPlan] = {}
+    pairings: dict[str, object] = {}
+    subsets: dict[str, object] = {}
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
         set(ctx.managed_files) | set(ctx.old_local_deployed)
     )
 
-    def check(package_info, plan: PackageDeploymentPlan) -> None:
+    def check(package_info, plan: PackageDeploymentPlan, skill_pairing=None) -> None:
         if plan.source_plan is None or admits_native_plugin(package_info):
             return
         conflicts.extend(
@@ -195,6 +329,7 @@ def preflight_skill_materializations(
                 managed_files=managed,
                 force=ctx.force,
                 skip_bin=plan.skip_bin,
+                skill_pairing=skill_pairing,
             )
         )
 
@@ -205,43 +340,19 @@ def preflight_skill_materializations(
             enforce_agent_plugin_deployment_boundary(materialization.package_info)
         except AgentPluginTargetExcludedError:
             continue
-        selection = effective_dependency_selection(source.dep_ref, ctx)
-        plan = prepare_package_deployment(
-            materialization.package_info,
-            ctx.project_root,
-            targets=ctx.targets,
-            diagnostics=ctx.diagnostics,
-            package_name=materialization.dep_key,
-            logger=ctx.logger,
-            scope=ctx.scope,
-            skill_subset=selection.skill_subset,
-            skill_pairing=selection.skill_pairing,
-            dep_target_subset=selection.target_subset,
-            ctx=ctx,
-            allow_executables=effective_allow_map(ctx),
-            trust_bin=ctx.trust_bin,
+        selection = effective_dependency_selection(
+            source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
         )
+        plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
-        check(materialization.package_info, plan)
+        pairings[materialization.dep_key] = selection.skill_pairing
+        subsets[materialization.dep_key] = selection.skill_subset
+        check(materialization.package_info, plan, selection.skill_pairing)
 
     local_plan = None
     if ctx.root_has_local_primitives and ctx.targets:
-        from apm_cli.security.executables import AUTHORIZED_FIRST_PARTY, authorized_exec_map
-
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
-        local_plan = prepare_package_deployment(
-            local,
-            ctx.project_root,
-            targets=ctx.targets,
-            diagnostics=ctx.diagnostics,
-            package_name="_local",
-            logger=ctx.logger,
-            scope=ctx.scope,
-            skill_subset=effective_dependency_selection(None, ctx).skill_subset,
-            ctx=ctx,
-            is_first_party=True,
-            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),
-        )
+        local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
@@ -253,6 +364,12 @@ def preflight_skill_materializations(
         ctx.diagnostics.error(conflict.message(), package=conflict.package)
     # Receipt-less replacement is all-or-nothing: refuse before any package writes (#3625).
     ctx.skill_baseline_refused = bool(refused)
+    if not refused:
+        collect_skill_paths(ctx, prepared)  # the skill folders the lockfile records (#5990)
+        from apm_cli.install.skill_winners import install_skill_winners
+
+        # One same-name decision, before any write.
+        install_skill_winners(ctx, prepared, plans, pairings, subsets)
     return plans, local_plan
 
 
@@ -261,8 +378,12 @@ def preflight_agent_plugin_dry_run(
     dependencies: list,
     *,
     apm_package,
-) -> None:
+) -> dict[str, tuple[str, str]]:
     """Reject a cached or local native package without mutating its source.
+
+    Returns ``{dependency unique key: (package key, diagnostic)}`` for each
+    dependency a real install skips under req-tg-011, so the preview reports
+    the same decision and the same diagnostic (#5781).
 
     The native-registration capability is published for the duration of the
     preview so a project whose effective targets exclude ``copilot`` yields
@@ -297,13 +418,16 @@ def preflight_agent_plugin_dry_run(
         )
     except Exception:
         targets = getattr(ctx, "targets", None)
+    skips: dict[str, tuple[str, str]] = {}
     with native_registration_scope(targets):
         for dependency in dependencies:
             if dependency.is_marketplace:
                 # Not resolved by the offline preview: nothing materialized to inspect.
                 continue
             if dependency.is_local and dependency.local_path:
-                package_path = Path(dependency.local_path).expanduser()
+                # A transitive path is anchored where the resolver found it (#5781).
+                local = dependency.anchored_local_path or dependency.local_path
+                package_path = Path(local).expanduser()
                 if not package_path.is_absolute():
                     package_path = (source_root / package_path).resolve()
             else:
@@ -327,17 +451,26 @@ def preflight_agent_plugin_dry_run(
                     read_only=True,
                 )
             if validation.is_valid and validation.package is not None:
+                package_info = PackageInfo(
+                    package=validation.package,
+                    install_path=package_path,
+                    dependency_ref=dependency,
+                    package_type=validation.package_type,
+                )
                 try:
-                    enforce_agent_plugin_deployment_boundary(
-                        PackageInfo(
-                            package=validation.package,
-                            install_path=package_path,
-                            dependency_ref=dependency,
-                            package_type=validation.package_type,
-                        )
+                    enforce_agent_plugin_deployment_boundary(package_info)
+                except AgentPluginTargetExcludedError as exc:
+                    skips[dependency.get_unique_key()] = (
+                        agent_plugin_skip_package_key(dependency),
+                        agent_plugin_target_skip_message(
+                            dependency,
+                            package_info,
+                            exc,
+                            targets=targets,
+                            skill_subset=getattr(ctx, "skill_subset", None),
+                        ),
                     )
-                except AgentPluginTargetExcludedError:
-                    continue
+    return skips
 
 
 def _record_agent_plugin_boundary_diagnostic(
@@ -373,10 +506,10 @@ def _record_agent_plugin_boundary_failure(
     return deltas
 
 
-def _target_names_for_hint(ctx: InstallContext) -> str:
+def _target_names_for_hint(targets) -> str:
     """Return the target argument to use in a recovery command."""
     names: list[str] = []
-    for target in getattr(ctx, "targets", None) or ():
+    for target in targets or ():
         name = getattr(target, "name", target)
         if isinstance(name, str) and name:
             names.append(name)
@@ -416,38 +549,49 @@ def _retry_scope_args(ctx) -> tuple[str, ...]:
     return tuple(args)
 
 
-def _agent_plugin_skill_name_for_hint(
-    source: DependencySource,
-    materialization: Materialization,
-) -> str | None:
+def _agent_plugin_skill_name_for_hint(package_info, skill_subset) -> str | None:
     """Return one skill name that can be installed through the subpath route."""
-    package = getattr(materialization.package_info, "package", None)
+    package = getattr(package_info, "package", None)
     plugin = getattr(package, "agent_plugin", None)
     if plugin is None or not plugin.components.skills:
         return None
-    requested = frozenset(getattr(source.ctx, "skill_subset", None) or ())
+    requested = frozenset(skill_subset or ())
     for skill in plugin.components.skills:
         if skill.directory_name in requested or skill.name in requested:
             return skill.directory_name
     return plugin.components.skills[0].directory_name
 
 
-def _agent_plugin_target_skip_message(
-    source: DependencySource,
-    materialization: Materialization,
+def agent_plugin_skip_package_key(dep_ref, dep_key: str | None = None) -> str:
+    """The package a target-exclusion diagnostic names, as install records it."""
+    if dep_ref.is_local and dep_ref.local_path:
+        return dep_ref.local_path
+    return dep_key if dep_key is not None else dep_ref.get_unique_key()
+
+
+def agent_plugin_target_skip_message(
+    dep_ref,
+    package_info,
     error: AgentPluginTargetExcludedError,
+    *,
+    targets,
+    skill_subset,
 ) -> str:
-    """Return the actionable target-exclusion diagnostic for one package."""
+    """Return the actionable target-exclusion diagnostic for one package.
+
+    The one message both a real install and its ``--dry-run`` preview report
+    for an Agent Plugin the selected targets exclude (req-tg-011, #5781).
+    """
     message = str(error)
-    skill_name = _agent_plugin_skill_name_for_hint(source, materialization)
+    skill_name = _agent_plugin_skill_name_for_hint(package_info, skill_subset)
     if skill_name is None:
         return (
             f"{message} No selected target received this package. "
             "Select --target copilot or install a target-compatible package."
         )
 
-    dep_base, ref_suffix = _dependency_parts_for_skill_subpath(source.dep_ref)
-    target_arg = _target_names_for_hint(source.ctx)
+    dep_base, ref_suffix = _dependency_parts_for_skill_subpath(dep_ref)
+    target_arg = _target_names_for_hint(targets)
     dependency = f"{dep_base}/skills/{skill_name}{ref_suffix}"
     command = f"apm install {shlex.quote(dependency)} --target {shlex.quote(target_arg)}"
     shell_note = " (POSIX shell)" if shlex.quote(dependency) != dependency else ""
@@ -455,6 +599,22 @@ def _agent_plugin_target_skip_message(
         f"{message} No selected target received this package. "
         f"To install available skill '{skill_name}' as a plain skill bundle, "
         f"use{shell_note}: {command}"
+    )
+
+
+def _agent_plugin_target_skip_message(
+    source: DependencySource,
+    materialization: Materialization,
+    error: AgentPluginTargetExcludedError,
+) -> str:
+    """Return the diagnostic for one materialized package a real install skips."""
+    ctx = source.ctx
+    return agent_plugin_target_skip_message(
+        source.dep_ref,
+        materialization.package_info,
+        error,
+        targets=getattr(ctx, "targets", None),
+        skill_subset=getattr(ctx, "skill_subset", None),
     )
 
 
@@ -476,7 +636,7 @@ def _record_agent_plugin_target_skip(
     dep_key = materialization.dep_key
     deltas["installed"] = 0
     ctx.package_deployed_files[dep_key] = []
-    package_key = dep_ref.local_path if (dep_ref.is_local and dep_ref.local_path) else dep_key
+    package_key = agent_plugin_skip_package_key(dep_ref, dep_key)
     ctx.diagnostics.agent_plugin_target_excluded(
         _agent_plugin_target_skip_message(source, materialization, error),
         package=package_key,
@@ -511,20 +671,29 @@ def _integrate_materialization(
     except AgentPluginDeploymentBoundaryError as exc:
         return _record_agent_plugin_boundary_failure(source, m, exc)
 
-    if ctx.skill_subset_from_cli and ctx.skill_subset and not is_implicit_local(dep_ref, ctx):
+    if ctx.skill_subset_from_cli and ctx.skill_subset and receives_cli_skill_overlay(dep_ref, ctx):
         from apm_cli.install.outcome import require_requested_components
         from apm_cli.integration.skill_integrator import SkillIntegrator
 
         available_skills = SkillIntegrator.available_skill_names(m.package_info)
-        if available_skills is not None and not require_requested_components(
-            diagnostics,
-            option="--skill",
-            component="skill",
-            requested=ctx.skill_subset,
-            available=available_skills,
-            package=dep_key,
-            install_spec=_reinstall_spec(dep_ref),
-            retry_args=_retry_scope_args(ctx),
+        names, paths = (
+            _selector_aliases(available_skills, m.package_info, ctx.skill_subset)
+            if available_skills is not None
+            else (frozenset(), frozenset())
+        )
+        if available_skills is not None and (
+            not _cli_skill_selectors_unambiguous(diagnostics, m.package_info, ctx, dep_key)
+            or not require_requested_components(
+                diagnostics,
+                option="--skill",
+                component="skill",
+                requested=ctx.skill_subset,
+                available=available_skills | names,
+                aliases=paths,
+                package=dep_key,
+                install_spec=_reinstall_spec(dep_ref),
+                retry_args=_retry_scope_args(ctx),
+            )
         ):
             ctx.package_deployed_files[dep_key] = []
             return deltas
@@ -555,7 +724,21 @@ def _integrate_materialization(
         # #1786), so the owner unions the persisted apm.yml ``skills:``
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
-        selection = effective_dependency_selection(dep_ref, ctx)
+        selection = effective_dependency_selection(
+            dep_ref, ctx, package_root=_selector_root(ctx, m.package_info)
+        )
+        _persist_selector_folders(ctx, dep_ref, dep_key)
+        from apm_cli.integration.skill_discovery import report_skill_discovery
+
+        if not report_skill_discovery(
+            m.package_info,
+            selection.skill_subset,
+            diagnostics,
+            package=dep_key,
+            install_spec=_reinstall_spec(dep_ref),
+        ):
+            ctx.package_deployed_files[dep_key] = []
+            return deltas
         # When the additive union deploys more skills than the user named on
         # this invocation, name the retained pins so the deployed set is not
         # a silent surprise (verbose only -- the count already renders).
@@ -616,6 +799,16 @@ def _integrate_materialization(
         if int_result.get("parked_native"):
             deltas["installed"] = 0
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
+        if deltas["installed"]:
+            # Only a real integration names a kept-out declared skill; a no-op replay is silent.
+            from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills
+
+            report_shadowed_declared_skills(
+                m.package_info,
+                diagnostics,
+                package=dep_key,
+                deployed_files=int_result["deployed_files"],
+            )
         from apm_cli.core.deployment_state import CompletedReintegration
 
         completed = int_result.get("completed_reintegration")

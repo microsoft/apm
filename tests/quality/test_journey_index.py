@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 25 consumer, producer and enterprise journeys, their
+The index names all 27 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -31,10 +31,10 @@ _ROOT = Path(__file__).parents[2]
 INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
-_ID = re.compile(r"^(J0[1-9]|J1[0-5]|P0[1-4]|E0[1-6])$")
+_ID = re.compile(r"^(J0[1-9]|J1[0-5]|J2[67]|P0[1-4]|E0[1-6])$")
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")
-GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "P01", "E01"})
+GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "J26", "J27", "P01", "E01"})
 KINDS = frozenset({"apm", "shell", "edit", "manual"})
 _JOURNEY_KEYS = {"id", "persona", "title", "golden", "tier", "docs", "fixtures", "steps"}
 _STEP_KEYS = {"n", "cmd", "kind", "exit", "key_lines", "forbidden_lines", "files", "oracles"}
@@ -65,8 +65,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 25 or len(set(ids)) != 25:
-        problems.append(f"expected 25 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 27 or len(set(ids)) != 27:
+        problems.append(f"expected 27 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:
@@ -139,7 +139,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "25 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "27 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),
@@ -238,3 +238,61 @@ def test_advice_kind_follows_the_index(step: dict, laws: set[str], problem: str)
     assert any(problem in p for p in problems), problems
     sound = {"n": 4, "diagnose": {"advice": "apm list", "promises": ["x"]}}
     assert _advice_problems(sound, {4: {"O5", "O8b"}}) == []
+
+
+def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones() -> None:
+    """#5510: the oracle set of a step is derived from the applies predicates; the list adds."""
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99", "golden": True}
+    install = {"n": 1, "argv": [["apm", "install"]], "oracles": ["O7"]}
+    help_step = {"n": 2, "argv": [["apm", "install", "--help"]], "oracles": []}
+    shell = {"n": 3, "argv": [["git", "add", "."]], "oracles": []}
+    manual = {"n": 4, "argv": [], "oracles": ["O13"]}
+    assert effective.effective_oracles(journey, install) == {"O3", "O4", "O5", "O7"}
+    assert effective.pending_oracles(journey, install) == {"O1", "O6", "O9"}
+    assert effective.pending_oracles(journey, help_step) == {"O1"}
+    assert effective.effective_oracles(journey, shell) == {"O5"}
+    assert effective.effective_oracles(journey, manual) == {"O13"}
+    assert effective.pending_oracles({"id": "J98"}, manual) == frozenset()
+    listed = {**install, "oracles": ["O6"]}
+    assert "O6" in effective.effective_oracles(journey, listed)
+    assert "O6" not in effective.pending_oracles(journey, listed)
+    # A step without argv states its command line only in cmd.
+    consumer = {"n": 5, "kind": "apm", "cmd": "consumer: apm install you/skills#v1.0.0"}
+    git_only = {"n": 6, "kind": "shell", "cmd": "git add . && git commit -m 'deps'"}
+    wrapped = {"n": 7, "kind": "shell", "cmd": "GITHUB_HOST=h apm install o/p && apm audit --ci"}
+    assert effective.effective_oracles(journey, consumer) == {"O3", "O4", "O5"}
+    assert effective.pending_oracles(journey, consumer) == {"O1", "O6", "O9"}
+    assert effective.effective_oracles(journey, git_only) == {"O5"}
+    assert effective.effective_oracles(journey, wrapped) == {"O3", "O4", "O5"}
+    # O1 covers every command of a golden journey, a plain process included.
+    assert effective.pending_oracles(journey, shell) == {"O1"}
+    assert effective.pending_oracles(journey, git_only) == {"O1"}
+    assert effective.pending_oracles({"id": "J98"}, shell) == frozenset()
+
+
+def test_an_executable_step_never_runs_a_command_its_catalogue_entry_omits() -> None:
+    """#5510: a step whose run the catalogue derives no command for is reported, not dropped."""
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99", "golden": True}
+    prose = {"n": 1, "kind": "manual", "cmd": "copy docs CI workflow snippet"}
+    run = ["apm install --frozen", "apm audit --ci"]
+    assert effective.omitted_commands(journey, prose, run) == run
+    partial = {"n": 2, "kind": "apm", "argv": [["apm", "audit"]]}
+    assert effective.omitted_commands(journey, partial, ["apm audit", "apm list p"]) == [
+        "apm list p"
+    ]
+    assert effective.omitted_commands(journey, prose, ["git clone x"]) == ["git clone x"]
+    covered = {"n": 3, "kind": "apm", "argv": [["apm", "install", "--frozen"], ["apm", "audit"]]}
+    assert effective.omitted_commands(journey, covered, run) == []
+    assert effective.omitted_commands(journey, prose, []) == []
+
+
+def test_every_derived_oracle_is_a_catalog_oracle() -> None:
+    from tests.lifecycle.journeys import effective
+
+    derived = set(effective.DERIVED) | set(effective.PENDING)
+    assert derived <= set(_load()["oracles"]), sorted(derived - set(_load()["oracles"]))
+    assert not set(effective.DERIVED) & set(effective.PENDING)

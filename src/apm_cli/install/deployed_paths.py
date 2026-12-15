@@ -11,8 +11,11 @@ from apm_cli.utils.path_security import (
     SymlinkedDeployError,
     ensure_path_within,
     resolve_for_containment,
+    resolved_relative_within,
+    user_link_logical_path,
 )
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.realpath import resolve_path
 
 
 def format_target_collapse(paths: list[str], verbose: bool) -> tuple[str, list[str]]:
@@ -63,17 +66,27 @@ def deployed_path_entry(
     target_path: Path,
     project_root: Path,
     targets: Any,
+    resolved_candidate: Path | None = None,
+    resolved_root: Path | None = None,
 ) -> str:
-    """Return the compatibility path view produced by the canonical codec."""
+    """Return the compatibility path view produced by the canonical codec.
+
+    A caller that resolved *target_path* and *project_root* within its own
+    call passes them so they are not resolved again.
+    """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.targets import encode_external_target_locator
 
-    resolved: list[Path] = []
+    resolved: list[Path] = [] if resolved_candidate is None else [resolved_candidate]
 
     def _resolved_candidate() -> Path:
         # Resolved lazily, once per call (external-root targets never need it).
         if not resolved:
+            logical = user_link_logical_path(target_path)
+            if logical is not None:
+                resolved.append(logical)
+                return logical
             try:
                 resolved.append(resolve_for_containment(target_path))
             except (OSError, RuntimeError):
@@ -102,7 +115,8 @@ def deployed_path_entry(
                     pass
                 else:
                     resolved_target = ensure_path_within(target_path, deploy_root)
-                    return portable_relpath(resolved_target, project_root)
+                    logical = user_link_relpath(target_path, project_root)
+                    return logical or portable_relpath(resolved_target, project_root)
             try:
                 locator = DeploymentLedgerCodec.locator_for_path(
                     _resolved_candidate(),
@@ -110,6 +124,7 @@ def deployed_path_entry(
                     target=_t,
                     scope=InstallScope.PROJECT,
                     candidate_resolved=True,
+                    resolved_root=resolved_root,
                 )
             except RuntimeError:
                 continue
@@ -122,7 +137,9 @@ def deployed_path_entry(
             return result
     try:
         project_path = ensure_path_within(target_path, project_root)
-        return portable_relpath(project_path, project_root)
+        return user_link_relpath(target_path, project_root) or portable_relpath(
+            project_path, project_root
+        )
     except (OSError, RuntimeError):
         refuse_symlinked_deploy(target_path, project_root)
         raise
@@ -135,11 +152,23 @@ def deployed_path_entry(
         )
 
 
+def user_link_relpath(target_path: Path, project_root: Path) -> str | None:
+    """The row of a path through a followed -g user link, as the user spelled it (#5578).
+
+    :func:`portable_relpath` resolves its input, which would name the link's
+    target instead; ``None`` when no followed link lies on *target_path*.
+    """
+    logical = user_link_logical_path(target_path)
+    if logical is None:
+        return None
+    return resolved_relative_within(logical, resolve_for_containment(project_root))
+
+
 def refuse_symlinked_deploy(target_path: Path, project_root: Path) -> None:
     """Raise the standard refusal when a directory below *project_root* is a link."""
     linked = _symlinked_component(target_path, project_root)
     if linked is not None:
-        raise SymlinkedDeployError(linked)
+        raise SymlinkedDeployError(linked, project_root)
 
 
 def _symlinked_component(target_path: Path, project_root: Path) -> str | None:
@@ -171,7 +200,7 @@ def skill_dir_entry(physical: Path, root: Path, target_name: str, targets: Any) 
         origin = scoped_profile_or_none(static, user_scope=True)
     if origin is None or not origin.supports("skills"):
         return ()
-    skills_root = origin.skills_deploy_path(root).resolve()
+    skills_root = resolve_path(origin.skills_deploy_path(root))
     try:
         parts = physical.relative_to(skills_root).parts
     except ValueError:
@@ -180,7 +209,7 @@ def skill_dir_entry(physical: Path, root: Path, target_name: str, targets: Any) 
         return ()
     for target in targets:
         destination = target.skills_deploy_path(root) if target.supports("skills") else None
-        if destination is not None and destination.resolve() == skills_root:
+        if destination is not None and resolve_path(destination) == skills_root:
             return (deployed_path_entry(destination / parts[0], root, [target]),)
     return ()
 

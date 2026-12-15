@@ -15,6 +15,7 @@ Covers:
 from __future__ import annotations
 
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -436,3 +437,64 @@ def test_an_interrupted_publish_check_leaves_no_staged_file(tmp_path, interrupt)
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
     assert path.read_text(encoding="utf-8") == "old\n"
+
+
+# -- publish_target: the -g user-link decision (P-LAW-links.scope_policy, #5578) ----------
+
+
+@pytest.fixture
+def linked_world(tmp_path):
+    """A harness root with a dotfiles-linked config, and a HOME link outside every root."""
+    import os
+
+    root = tmp_path / ".cursor"
+    root.mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    real = dotfiles / "mcp.json"
+    real.write_text("{}\n", encoding="utf-8")
+    inside = root / "mcp.json"
+    os.symlink(real, inside)
+    outside = tmp_path / ".bashrc-like"
+    os.symlink(real, outside)
+    return root, real, inside, outside
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_publish_target_follows_only_links_under_a_user_root(linked_world) -> None:
+    import os
+
+    from apm_cli.utils.atomic_io import publish_target
+    from apm_cli.utils.path_security import following_user_links
+
+    root, real, inside, outside = linked_world
+    # Outside -g nothing is followed: callers keep their own refusal.
+    assert publish_target(inside) == inside
+    with following_user_links([root]):
+        assert publish_target(inside) == Path(os.path.realpath(real))
+        with pytest.raises(OSError, match=r"Refusing to replace the link .*bashrc-like -> "):
+            publish_target(outside)
+        atomic_write_text(inside, '{"a": 1}\n')
+    assert inside.is_symlink() and real.read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert outside.is_symlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("kind", ["dangling", "directory", "fifo"])
+def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind) -> None:
+    import os
+
+    from apm_cli.utils.path_security import following_user_links
+
+    root = tmp_path / ".claude"
+    root.mkdir()
+    target = tmp_path / "elsewhere"
+    if kind == "directory":
+        target.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(target)
+    link = root / "settings.json"
+    os.symlink(target, link)
+    with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
+        atomic_write_text(link, "{}\n")
+    assert link.is_symlink() and os.readlink(link) == str(target)

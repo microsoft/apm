@@ -15,6 +15,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
+from apm_cli.utils.realpath_win import release_held
+
 _T = TypeVar("_T")
 
 _lock = threading.Lock()
@@ -36,13 +38,20 @@ def invocation_scope() -> Iterator[None]:
     survives the scopes.
     """
     global _memos, _depth, _overlapped, _generation
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
     with _lock:
         _generation += 1
         _depth += 1
         if _depth == 1:
             _memos, _overlapped = {}, False
+            if registry is not None:
+                registry.reset()
         else:
             _memos, _overlapped = None, True
+    if _overlapped:
+        release_held()  # holds are per invocation: none while scopes overlap
     try:
         yield
     finally:
@@ -51,10 +60,25 @@ def invocation_scope() -> Iterator[None]:
             _depth -= 1
             if _depth == 0:
                 _memos, _overlapped = None, False
+                registry = loaded_sealed_files()  # install may have loaded it meanwhile
+                if registry is not None:
+                    registry.reset()
+        release_held()
+
+
+def invocation_active() -> bool:
+    """Whether exactly one invocation scope is open (per-invocation state is allowed)."""
+    with _lock:
+        return _memos is not None and not _overlapped
 
 
 def invocation_memo(name: str) -> dict[Any, Any] | None:
-    """Return the named memo of the current invocation, or ``None`` outside one."""
+    """Return the named memo of the current invocation, or ``None`` outside one.
+
+    *name* must be a non-empty string: memos are told apart only by name.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"invocation memo name must be a non-empty string, got {name!r}")
     with _lock:
         if _memos is None or _overlapped:
             return None
@@ -66,7 +90,8 @@ def forget_invocation_memos() -> None:
 
     Called after user code (a lifecycle command script) runs mid-command: it
     may have refreshed credentials or changed the git remote, so nothing
-    learned before it may answer a later lookup.
+    learned before it may answer a later lookup. Held directories are released
+    too: user code may rename or delete what APM held.
     """
     global _generation, _forgotten
     with _lock:
@@ -76,6 +101,7 @@ def forget_invocation_memos() -> None:
             for memo in _memos.values():
                 memo.clear()  # a reference captured before the script sees nothing
             _memos.clear()
+    release_held()
 
 
 def forget_epoch() -> int:

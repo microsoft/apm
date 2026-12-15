@@ -41,6 +41,12 @@ _LOCK_CONFLICT = (
     "covered by the immutable requirements unit tests"
 )
 
+_RANGE_CONFLICT = (
+    "needs a live tagged remote and two manifests requiring disjoint version ranges; "
+    "executed by tests/lifecycle/scenarios/test_graph_version.py, whose range-conflict "
+    "scenarios change the range and rerun apm install"
+)
+
 COMPONENT_ONLY: dict[str, str] = {
     "frozen-lockfile-stale": "needs a lockfile row hand-edited away from the resolved graph; "
     "covered by the immutable requirements unit tests",
@@ -53,6 +59,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "under a copilot target; same compile loop as root-context-hand-authored",
     "single-agents-compilation": "alternative mode named in the distributed compile summary, "
     "not a reported state",
+    "version-ranges-conflict": _RANGE_CONFLICT,
+    "version-ranges-conflict-frozen": _RANGE_CONFLICT,
 }
 
 

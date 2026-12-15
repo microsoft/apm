@@ -14,11 +14,14 @@ from apm_cli.utils.file_ops import (
     _is_transient_lock_error,
     _on_readonly_retry,
     _retry_on_lock,
+    retry_on_sharing_violation,
     robust_copy2,
     robust_copytree,
     robust_replace,
     robust_rmtree,
 )
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-rmtree-link-safety")]
 
 # ---------------------------------------------------------------------------
 # _is_transient_lock_error
@@ -557,10 +560,161 @@ class TestOnReadonlyRetry:
         # Pass a path that doesn't exist -- should silently fail
         _on_readonly_retry(os.unlink, str(tmp_path / "nonexistent"), None)
 
+    def test_a_windows_lock_on_a_lookup_keeps_its_winerror(self, tmp_path):
+        """The retry classifier needs ``winerror``: a held directory error is re-raised as is."""
+
+        class SharingViolation(PermissionError):
+            winerror = 32
+
+        held = SharingViolation(errno.EACCES, "being used by another process", "held")
+        with pytest.raises(SharingViolation) as raised:
+            _on_readonly_retry(os.scandir, str(tmp_path), (type(held), held, None))
+
+        assert raised.value is held
+
 
 _SYMLINKS = pytest.mark.skipif(
     sys.platform == "win32", reason="symlink creation needs a privilege on Windows"
 )
+
+
+_POSIX_PERMISSIONS = pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="POSIX directory permissions do not bind root or Windows",
+)
+
+
+def _modes_below(root: Path) -> dict[str, int]:
+    return {
+        path.relative_to(root).as_posix(): stat.S_IMODE(path.lstat().st_mode)
+        for path in [root, *root.rglob("*")]
+    }
+
+
+def _restore_writable(root: Path) -> None:
+    """Make *root* removable again, entering directories an earlier run left unreadable."""
+    if not root.exists() or root.is_symlink():
+        return
+    if root.is_dir():
+        root.chmod(stat.S_IRWXU)
+        for child in root.iterdir():
+            _restore_writable(child)
+    else:
+        root.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@_POSIX_PERMISSIONS
+class TestReadOnlyTreeRemoval:
+    """#5544: a tree copied from a read-only source is removed, or the error says why."""
+
+    def _read_only_tree(self, root: Path) -> Path:
+        skill = root / ".apm" / "skills" / "hello"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("hello\n", encoding="ascii")
+        for path in sorted([root, *root.rglob("*")], reverse=True):
+            path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+        return skill
+
+    def test_a_tree_with_read_only_directories_is_removed(self, tmp_path):
+        tree = tmp_path / "pkg"
+        self._read_only_tree(tree)
+        try:
+            robust_rmtree(tree)
+
+            assert not tree.exists()
+        finally:
+            _restore_writable(tree)
+
+    @pytest.mark.parametrize("func", [os.open, os.scandir, os.lstat], ids=lambda f: f.__name__)
+    def test_an_unreadable_directory_is_removed_without_a_type_error(self, tmp_path, func):
+        """The leftover an earlier run made (``d-w-------``) is entered and removed.
+
+        The walk reports these calls with the path alone; retrying ``os.open``
+        that way raised ``TypeError: open() missing required argument 'flags'``.
+        """
+        tree = tmp_path / "pkg"
+        skill = self._read_only_tree(tree)
+        for path in (skill, tree / ".apm", tree):
+            path.chmod(stat.S_IWUSR)
+        try:
+            _on_readonly_retry(func, str(tree), None)
+
+            assert not tree.exists()
+        finally:
+            _restore_writable(tree)
+
+    def test_a_wrapped_unlink_is_still_retried_as_a_removal(self, tmp_path):
+        """An audit hook or probe that wraps ``os.unlink`` keeps the removal retry."""
+        tree = tmp_path / "pkg"
+        skill_file = self._read_only_tree(tree) / "SKILL.md"
+
+        def wrapped_unlink(path, *args, **kwargs):
+            return os.unlink(path, *args, **kwargs)
+
+        try:
+            _on_readonly_retry(wrapped_unlink, str(skill_file), None, root=str(tree))
+
+            assert not skill_file.exists()
+        finally:
+            _restore_writable(tree)
+
+    @_SYMLINKS
+    @pytest.mark.parametrize(
+        ("func", "entry_name"),
+        [(os.unlink, "inner/kept.txt"), (os.open, "inner"), (os.unlink, "leaf")],
+        ids=["unlink", "open", "link-leaf"],
+    )
+    def test_the_retry_never_follows_a_link_below_the_removal_root(
+        self, tmp_path, func, entry_name
+    ):
+        """A directory swapped for a link mid-walk: nothing outside the root changes."""
+        tree = tmp_path / "pkg"
+        tree.mkdir()
+        outside = tmp_path / "outside"
+        inner = outside / "inner"
+        inner.mkdir(parents=True)
+        kept = inner / "kept.txt"
+        kept.write_text("kept", encoding="ascii")
+        kept.chmod(stat.S_IRUSR)
+        leaf = outside / "leaf"
+        leaf.symlink_to(kept)
+        inner.chmod(stat.S_IWUSR)  # unreadable: a descent would make it searchable
+        # A writable outside directory: only the refusal keeps its link leaf.
+        outside.chmod(stat.S_IRWXU if entry_name == "leaf" else stat.S_IRUSR | stat.S_IXUSR)
+        (tree / "sub").symlink_to(outside, target_is_directory=True)
+        entry = tree / "sub" / entry_name
+        before = {path: stat.S_IMODE(path.lstat().st_mode) for path in (outside, inner)}
+        try:
+            with pytest.raises(OSError, match="link below the removal root"):
+                _on_readonly_retry(func, str(entry), None, root=str(tree))
+
+            assert leaf.is_symlink()
+            assert {path: stat.S_IMODE(path.lstat().st_mode) for path in before} == before
+            outside.chmod(stat.S_IRWXU)
+            inner.chmod(stat.S_IRWXU)
+            assert stat.S_IMODE(kept.lstat().st_mode) == stat.S_IRUSR
+            assert kept.read_text(encoding="ascii") == "kept"
+        finally:
+            _restore_writable(outside)
+
+    def test_an_entry_it_cannot_remove_raises_an_oserror_naming_it(self, tmp_path):
+        outside = tmp_path / "outside"
+        tree = outside / "pkg"
+        self._read_only_tree(tree)
+        outside.chmod(stat.S_IRUSR | stat.S_IXUSR)  # the tree's own parent is not ours to open
+        try:
+            with pytest.raises(PermissionError) as raised:
+                robust_rmtree(tree)
+
+            assert raised.value.filename == str(tree)
+            assert "Permission denied" in str(raised.value)
+            assert str(tree) in str(raised.value)
+            assert not isinstance(raised.value, TypeError)
+            assert tree.is_dir()
+            modes = _modes_below(outside)
+            assert 0o200 not in modes.values(), modes
+        finally:
+            _restore_writable(outside)
 
 
 def _read_only_dir(path: Path) -> int:
@@ -568,6 +722,146 @@ def _read_only_dir(path: Path) -> int:
     (path / "keep.txt").write_text("kept", encoding="utf-8")
     path.chmod(stat.S_IREAD | stat.S_IEXEC)
     return stat.S_IMODE(path.stat().st_mode)
+
+
+_FTYPES = ("file", "dir", "symlink-to-file", "symlink-to-dir", "dangling-link", "loop-link")
+_PARENT_MODES = {
+    "writable": None,
+    "read-only": stat.S_IRUSR | stat.S_IXUSR,
+    "unsearchable": stat.S_IWUSR,  # d-w------- as an earlier APM left it
+}
+
+
+def _outside_state(outside: Path) -> dict[str, tuple[int, bytes | None]]:
+    """Mode and bytes of every entry outside the tree, never following a link."""
+    state = {}
+    for path in [outside, *outside.rglob("*")]:
+        info = path.lstat()
+        data = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+        state[path.relative_to(outside).as_posix()] = (stat.S_IMODE(info.st_mode), data)
+    return state
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+class TestEveryEntryIsRemovedAsItself:
+    """#5568: FTYPE x parent mode. Each entry goes as itself, a link is never followed,
+    and nothing outside the tree changes."""
+
+    @pytest.mark.parametrize("parent_mode", sorted(_PARENT_MODES))
+    @pytest.mark.parametrize("ftype", _FTYPES)
+    def test_entry_in_a_directory_is_removed(self, tmp_path, ftype, parent_mode):
+        outside = tmp_path / "outside"
+        target_dir = outside / "target-dir"
+        target_dir.mkdir(parents=True)
+        (target_dir / "kept.txt").write_text("kept dir\n", encoding="ascii")
+        target_file = outside / "target.txt"
+        target_file.write_text("kept file\n", encoding="ascii")
+        target_file.chmod(stat.S_IRUSR)
+        target_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        tree = tmp_path / "pkg"
+        parent = tree / "d"
+        parent.mkdir(parents=True)
+        entry = parent / "entry"
+        if ftype == "file":
+            entry.write_text("entry\n", encoding="ascii")
+        elif ftype == "dir":
+            entry.mkdir()
+            (entry / "inner.txt").write_text("inner\n", encoding="ascii")
+        elif ftype == "symlink-to-file":
+            entry.symlink_to(target_file)
+        elif ftype == "symlink-to-dir":
+            entry.symlink_to(target_dir, target_is_directory=True)
+        elif ftype == "dangling-link":
+            entry.symlink_to(outside / "missing")
+        else:
+            entry.symlink_to(entry)  # a link to itself: resolving it loops
+        mode = _PARENT_MODES[parent_mode]
+        if mode is not None:
+            for path in sorted(parent.rglob("*"), reverse=True):
+                if not path.is_symlink():
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+            parent.chmod(mode)
+        before = _outside_state(outside)
+        followed = (os.stat(target_file), os.stat(target_dir))
+        try:
+            robust_rmtree(tree)
+
+            assert not os.path.lexists(tree)
+            assert _outside_state(outside) == before
+            for path, info in zip((target_file, target_dir), followed, strict=True):
+                after = os.stat(path)  # follow_symlinks=True: the targets themselves
+                assert (stat.S_IMODE(after.st_mode), after.st_mtime_ns) == (
+                    stat.S_IMODE(info.st_mode),
+                    info.st_mtime_ns,
+                )
+        finally:
+            _restore_writable(tree)
+            _restore_writable(outside)
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+@pytest.mark.parametrize("func", [os.unlink, os.path.islink], ids=lambda f: f.__name__)
+def test_the_retry_removes_a_link_entry_inside_a_read_only_parent(tmp_path, func):
+    """#5568 owner cell: the parent inside the root is made writable, the link goes as itself."""
+    target = tmp_path / "target.txt"
+    target.write_text("kept\n", encoding="ascii")
+    target.chmod(stat.S_IRUSR)
+    tree = tmp_path / "pkg"
+    parent = tree / "d"
+    parent.mkdir(parents=True)
+    link = parent / "link"
+    link.symlink_to(target)
+    parent.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        _on_readonly_retry(func, str(link), None, root=str(tree))
+
+        assert not os.path.lexists(link)
+        assert stat.S_IMODE(target.stat().st_mode) == stat.S_IRUSR
+        assert target.read_text(encoding="ascii") == "kept\n"
+    finally:
+        _restore_writable(tree)
+        target.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+def test_recovery_never_reaches_through_a_root_replaced_mid_walk(tmp_path, monkeypatch):
+    """#5568: the root swapped for a link on the first denial: nothing outside changes."""
+    tree = tmp_path / "pkg"
+    outside = tmp_path / "outside"
+    for base in (tree, outside):
+        (base / "d").mkdir(parents=True)
+        (base / "d" / "file.txt").write_text(base.name, encoding="ascii")
+        (base / "d").chmod(stat.S_IRUSR | stat.S_IXUSR)
+    moved = tmp_path / "pkg-original"
+    real_unlink = os.unlink
+    swapped = []
+
+    def unlink_then_swap_root(path, *args, **kwargs):
+        try:
+            return real_unlink(path, *args, **kwargs)
+        except PermissionError:
+            if not swapped:
+                swapped.append(path)
+                os.rename(tree, moved)
+                tree.symlink_to(outside, target_is_directory=True)
+            raise
+
+    before = _outside_state(outside)
+    monkeypatch.setattr(os, "unlink", unlink_then_swap_root)
+    try:
+        with pytest.raises(OSError, match="replaced removal root"):
+            robust_rmtree(tree)
+        monkeypatch.undo()
+
+        assert swapped, "the walk never hit the read-only directory"
+        assert _outside_state(outside) == before
+    finally:
+        monkeypatch.undo()
+        _restore_writable(moved)
+        _restore_writable(outside)
 
 
 class TestRmtreeNeverFollowsALink:
@@ -832,3 +1126,70 @@ class TestReflinkIntegration:
             mac.assert_not_called()
             lin.assert_not_called()
         assert (tmp_path / "dst" / "a.txt").read_bytes() == b"x"
+
+
+class TestRetryOnSharingViolation:
+    """Bounded retry for a removal blocked by another process's handle (#5441)."""
+
+    @staticmethod
+    def _remover(error: OSError, failures: int):
+        calls = {"n": 0}
+
+        def remove() -> str:
+            calls["n"] += 1
+            if calls["n"] <= failures:
+                raise error
+            return "removed"
+
+        return remove, calls
+
+    @staticmethod
+    def _sharing_violation() -> OSError:
+        exc = OSError(13, "in use", "f")
+        exc.winerror = 32
+        return exc
+
+    @staticmethod
+    def _access_denied() -> OSError:
+        exc = OSError(13, "denied", "f")
+        exc.winerror = 5
+        return exc
+
+    def test_retries_on_windows_until_released(self):
+        remove, calls = self._remover(self._sharing_violation(), failures=2)
+        with (
+            patch("sys.platform", "win32"),
+            patch("time.sleep"),
+        ):
+            assert retry_on_sharing_violation(remove, "unlink") == "removed"
+        assert calls["n"] == 3
+
+    def test_still_held_after_the_budget_raises_the_original_error(self):
+        remove, calls = self._remover(self._sharing_violation(), failures=99)
+        with (
+            patch("sys.platform", "win32"),
+            patch("time.sleep"),
+            pytest.raises(OSError, match="in use"),
+        ):
+            retry_on_sharing_violation(remove, "unlink")
+        assert calls["n"] == 1 + 5
+
+    def test_other_errors_raise_immediately(self):
+        remove, calls = self._remover(self._access_denied(), failures=1)
+        with (
+            patch("sys.platform", "win32"),
+            patch("time.sleep"),
+            pytest.raises(OSError, match="denied"),
+        ):
+            retry_on_sharing_violation(remove, "unlink")
+        assert calls["n"] == 1
+
+    def test_non_windows_does_not_retry(self):
+        remove, calls = self._remover(self._sharing_violation(), failures=1)
+        with (
+            patch("sys.platform", "linux"),
+            patch("time.sleep"),
+            pytest.raises(OSError, match="in use"),
+        ):
+            retry_on_sharing_violation(remove, "unlink")
+        assert calls["n"] == 1

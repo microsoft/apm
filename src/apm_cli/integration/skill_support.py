@@ -41,6 +41,9 @@ def skill_dir_has_content(path: Path) -> bool:
     return bool(errors)
 
 
+PROJECT_SKILLS = ""  # owned_by value of a project's own skill (receipt owner ".")
+
+
 def build_skill_ownership_maps(lockfile_root: Path) -> tuple[dict[str, str], dict[str, str]]:
     """Read sub-skill names and native destinations into full-identity ownership maps."""
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
@@ -62,6 +65,14 @@ def build_skill_ownership_maps(lockfile_root: Path) -> tuple[dict[str, str], dic
             # Another target's same-named skill cannot establish destination ownership.
             if "/skills/" in normalized or normalized.startswith(prefixes):
                 native_owners[normalized] = unique_key
+    # The project's own skill directories, after every dependency (#5399). Their owner
+    # is PROJECT_SKILLS: falsy, so a dependency's overlap still reads "another package".
+    from apm_cli.integration.cleanup import _is_skill_directory_entry
+
+    for deployed_path in lockfile.local_deployed_files or ():
+        if _is_skill_directory_entry(deployed_path):  # every target's layout (grok-bot)
+            name = deployed_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            owned_by.setdefault(name, PROJECT_SKILLS)
     return owned_by, native_owners
 
 
@@ -148,6 +159,17 @@ class SkillIntegrationResult:
         if self.target_paths is None:
             self.target_paths = []
 
+    @classmethod
+    def skipped(cls) -> "SkillIntegrationResult":
+        """A package whose skill routes deploy nothing (plugin bins may still merge in)."""
+        return cls(
+            skill_created=False,
+            skill_updated=False,
+            skill_skipped=True,
+            skill_path=None,
+            references_copied=0,
+        )
+
 
 def skills_integrated(result: SkillIntegrationResult) -> int:
     """Skills one package integrated: changed skills plus adopted ones.
@@ -165,18 +187,25 @@ def skills_integrated(result: SkillIntegrationResult) -> int:
     return root_skill + result.sub_skills_promoted
 
 
-def tree_file_hashes(root: Path, key: Callable[[Path], str]) -> dict[str, str]:
+def tree_file_hashes(
+    root: Path, key: Callable[[Path], str], caches: list[Path] | None = None
+) -> dict[str, str]:
     """Hash the regular files already under *root*, keyed like deployment receipts.
 
     Taken before a skill copy so the integrator can tell a rewrite that changed
     bytes from one that left the destination identical. Links are never read.
+    The same walk appends each outermost ``__pycache__`` it meets to *caches*,
+    so the bytecode prune never walks the folder again (#5838).
     """
     from apm_cli.utils.content_hash import compute_file_hash
 
     hashes: dict[str, str] = {}
     if not root.is_dir() or _is_link_like(root):
         return hashes
-    for directory, _dirs, files in os.walk(root):
+    for directory, dirs, files in os.walk(root):
+        if caches is not None and "__pycache__" in dirs:
+            if "__pycache__" not in Path(directory).relative_to(root).parts:
+                caches.append(Path(directory) / "__pycache__")
         for name in files:
             path = Path(directory) / name
             if not _is_link_like(path) and path.is_file():

@@ -159,18 +159,21 @@ class TestGlobalDirectoryCreation:
         )
 
     def test_global_flag_creates_modules_subdir(self, apm_binary_path, fake_home):
-        """apm install --global should create ~/.apm/apm_modules/."""
+        """A failed apm install --global leaves no empty ~/.apm/apm_modules/ (#6328).
+
+        The first dependency download creates it, as in project scope.
+        """
         _run_apm(apm_binary_path, ["install", "--global"], fake_home, fake_home)
 
         modules = fake_home / ".apm" / "apm_modules"
-        assert modules.is_dir(), "~/.apm/apm_modules/ not created"
+        assert not modules.exists(), "~/.apm/apm_modules/ created before any download"
 
     def test_short_flag_g_creates_apm_dir(self, apm_binary_path, fake_home):
         """-g short flag should behave identically to --global."""
         _run_apm(apm_binary_path, ["install", "-g"], fake_home, fake_home)
 
         assert (fake_home / ".apm").is_dir(), "-g did not create ~/.apm/"
-        assert (fake_home / ".apm" / "apm_modules").is_dir()
+        assert not (fake_home / ".apm" / "apm_modules").exists()
 
     def test_directory_creation_is_idempotent(self, apm_binary_path, fake_home):
         """Running --global twice should not raise or corrupt the directory."""
@@ -178,7 +181,7 @@ class TestGlobalDirectoryCreation:
         _run_apm(apm_binary_path, ["install", "--global"], fake_home, fake_home)
 
         assert (fake_home / ".apm").is_dir()
-        assert (fake_home / ".apm" / "apm_modules").is_dir()
+        assert not (fake_home / ".apm" / "apm_modules").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -636,9 +639,10 @@ class TestGlobalOpenCodeScope:
         )
         assert install.returncode == 0, install.stdout + install.stderr
 
-        native_skill = opencode_root / "skills" / "reviewer" / "SKILL.md"
+        # OpenCode user skills go to the shared ~/.agents/skills it reads (#5831).
+        native_skill = fake_home / ".agents" / "skills" / "reviewer" / "SKILL.md"
         assert native_skill.is_file()
-        assert not (fake_home / ".agents" / "skills" / "reviewer" / "SKILL.md").exists()
+        assert not (opencode_root / "skills" / "reviewer" / "SKILL.md").exists()
 
         compile_result = _run_apm(apm_binary_path, ["compile", "--global"], fake_home, fake_home)
         assert compile_result.returncode == 0, compile_result.stdout + compile_result.stderr
@@ -653,7 +657,7 @@ class TestGlobalOpenCodeScope:
 
         lock_path = fake_home / ".apm" / "apm.lock.yaml"
         first_lock = lock_path.read_bytes()
-        assert ".config/opencode/skills/reviewer/SKILL.md" in first_lock.decode("utf-8")
+        assert ".agents/skills/reviewer/SKILL.md" in first_lock.decode("utf-8")
         first_agents = opencode_agents.encode("utf-8")
         repeat = _run_apm(apm_binary_path, ["compile", "--global"], fake_home, fake_home)
         assert repeat.returncode == 0, repeat.stdout + repeat.stderr

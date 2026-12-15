@@ -86,30 +86,43 @@ def refuse_unmanaged_bundle_files(
     user_scope: bool,
     logger: Any,
     dry_run: bool,
+    service_writes: tuple[Sequence[Any], Sequence[Any], Sequence[str]] = ((), (), ()),
 ) -> None:
-    """Judge ``unmanaged_files.action: deny`` on the claims a bundle install leaves (#4826).
+    """Judge ``unmanaged_files`` on the claims a bundle install leaves (#4826).
 
     *deploy* is the bundle's ``integrate_local_bundle`` call, run here as a
     dry run, which adopts or skips each file as the deploy does. Its claims
     join the current lockfile's, so a governed file none of them claims
-    refuses the install before the bundle writes anything.
+    refuses the install before the bundle writes anything. *service_writes*
+    (MCP dependencies, LSP dependencies, target names) add the MCP and LSP
+    config files the bundle's servers are written to (#4956).
     """
-    if policy is None or policy.enforcement == "off":
-        return
-    if policy.unmanaged_files.effective_action != "deny":
+    from .commit_gate import judges_unmanaged_files
+
+    if not judges_unmanaged_files(policy) or policy.enforcement == "off":
         return
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.scope import InstallScope
     from ..deps.lockfile import LockFile
     from .commit_gate import refuse_unmanaged_files
+    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
+    from .local_bundle_hooks import created_roots
 
     project_root = deploy.args[1]
     # The dry run applies the deploy's own adopt-or-skip decision to every file.
     result = deploy(dry_run=True, logger=None, create_config=False)
     digests = result.get("deployed_file_hashes", {})
     hashes = {record: digests[record] for record in result.get("deployed_files", [])}
+    hook_claims, projected = _hook_config_claims(
+        result.get("hook_config_files", []),
+        result.get("verified_hook_config_files", []),
+        project_root,
+    )
+    hashes.update(hook_claims)
     files = sorted(hashes)
+    # The deploy writes these files first, creating their target roots (#5488).
+    roots = () if user_scope else created_roots(files)
     if user_scope:
         files, hashes = _home_relative_claims(files, hashes, project_root)
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
@@ -117,7 +130,42 @@ def refuse_unmanaged_bundle_files(
     DeploymentLedgerCodec.record_local_bundle_files(lockfile, files, hashes, scope=scope)
     # The project's own entry carries those claims, as it does once read back.
     lockfile.dependencies["."] = lockfile.project_self_entry()
-    refuse_unmanaged_files(logger, policy, project_root, lockfile, dry_run=dry_run)
+    mcp_deps, lsp_deps, runtimes = service_writes
+    projected += mcp_config_files(
+        writing_runtimes(runtimes, mcp_deps, lockfile),
+        project_root=Path(project_root),
+        user_scope=user_scope,
+        materialized_roots=roots,
+    )
+    projected += lsp_config_files(
+        runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
+    )
+    refuse_unmanaged_files(
+        logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected
+    )
+
+
+def _hook_config_claims(
+    configs: Sequence[str], verified: Sequence[str], project_root: Any
+) -> tuple[dict[str, str], list]:
+    """Split the hook files a bundle install writes into claims and files still judged (#4956).
+
+    A merged hook config and its sidecar stay managed once their ownership
+    verifies, as the audit counts them (#5277), so only the *verified* ones
+    are claims here. Any other hook config (Kiro's sidecar, or a config
+    merged beside hooks the bundle does not own) carries no claim and is judged.
+    """
+    from ..utils.content_hash import compute_file_hash
+
+    claims: dict[str, str] = {}
+    projected = []
+    for rel in configs:
+        if rel not in verified:
+            projected.append(rel)
+            continue
+        path = Path(project_root) / rel
+        claims[rel] = compute_file_hash(path) if path.is_file() else "sha256:" + "0" * 64
+    return claims, projected
 
 
 def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
@@ -160,11 +208,12 @@ def locked_package_refs(path: Path | None) -> list[DependencyReference]:
     raises ``ValueError``: org policy cannot judge packages it cannot list.
     """
     from ..deps.lockfile import LockFile
+    from ..deps.lockfile_regular import read_lockfile_text
 
     if path is None or not (path.exists() or path.is_symlink()):
         return []
     try:
-        lockfile = LockFile.from_yaml(path.read_text(encoding="utf-8"))
+        lockfile = LockFile.from_yaml(read_lockfile_text(path))
         return [dep.to_dependency_ref() for dep in lockfile.get_package_dependencies()]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(

@@ -1,6 +1,5 @@
 """GitHub package downloader for APM dependencies."""
 
-import contextlib
 import logging
 import os
 import re
@@ -48,9 +47,11 @@ from ..utils.git_sparse import (
     sparse_checkout_active,
 )
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
+from .artifactory_orchestrator import ArtifactoryRouter
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,
@@ -60,7 +61,7 @@ from .bare_cache import (
 )
 from .carried_license import carry_licenses, checked_license
 from .download_strategies import DownloadDelegate
-from .git_lazy import bind_git_name, git_command_error
+from .git_lazy import bind_git_name, close_repo, git_command_error
 from .git_remote_ops import (
     parse_ls_remote_output,
     semver_sort_key,
@@ -94,14 +95,8 @@ def _debug(message: str) -> None:
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
 
 
-def _close_repo(repo) -> None:
-    """Release GitPython handles so directories can be deleted on Windows."""
-    if repo is None:
-        return
-    with contextlib.suppress(Exception):
-        repo.git.clear_cache()
-    with contextlib.suppress(Exception):
-        repo.close()
+# Moved to git_lazy.close_repo; the name stays for importers and patch targets.
+_close_repo = close_repo
 
 
 def _rmtree(path) -> None:
@@ -532,6 +527,7 @@ class GitHubPackageDownloader:
         file_path: str,
         ref: str,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> bytes:
         """Backward-compat stub -- delegates to download strategies."""
         return self._strategies.download_file_from_artifactory(
@@ -542,6 +538,7 @@ class GitHubPackageDownloader:
             file_path,
             ref,
             scheme=scheme,
+            fold_case=fold_case,
         )
 
     @staticmethod
@@ -782,6 +779,23 @@ class GitHubPackageDownloader:
             sparse_paths=sparse_paths,
         )
 
+    def _require_commit_in_bare(
+        self, bare_path: Path, sha: str | None, dep_ref: "DependencyReference"
+    ) -> None:
+        """Fetch admitted full commit *sha* into a cached bare that predates it (#5199).
+
+        A no-op for a ref that is not a full commit, or when the bare holds it.
+        Raises ``RuntimeError`` when it cannot be fetched, so no other commit is
+        ever checked out in its place.
+        """
+        if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return
+        if not self._fetch_sha_into_bare(bare_path, sha, dep_ref=dep_ref):
+            raise RuntimeError(
+                f"The cached clone of {dep_ref.repo_url} does not hold the admitted "
+                f"commit {sha[:12]} and it could not be fetched."
+            )
+
     def _fetch_sha_into_bare(
         self,
         bare_path: Path,
@@ -822,6 +836,10 @@ class GitHubPackageDownloader:
         """
         return self._refs.list_remote_refs(dep_ref)
 
+    def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+        """Branches and tags through the run's listing memo (one ls-remote per origin)."""
+        return self._refs.memoized_remote_refs(dep_ref)
+
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only without cloning."""
         return self._refs.list_remote_tag_refs(dep_ref)
@@ -842,12 +860,12 @@ class GitHubPackageDownloader:
         return self._refs.resolve(repo_ref)
 
     def _resolve_commit_sha_for_ref(self, dep_ref: DependencyReference, ref: str) -> str | None:
-        """Resolve a Git ref to its 40-char commit SHA via the cheap commits API.
-
-        Delegates to :class:`GitReferenceResolver`. Stub kept on the
-        downloader for backward compatibility with internal callers.
-        """
+        """Resolve *ref* via the commits API (delegates to :class:`GitReferenceResolver`)."""
         return self._refs.resolve_commit_sha_for_ref(dep_ref, ref)
+
+    def unresolved_commit_repositories(self):
+        """Repository -> remedy for commits this run could not resolve (#5552)."""
+        return self._refs.unresolved_commit_repositories()
 
     def download_raw_file(
         self,
@@ -877,31 +895,9 @@ class GitHubPackageDownloader:
         """
         _ = dep_ref.host or default_host()
 
-        # Check if this is Artifactory (Mode 1: explicit FQDN)
-        if dep_ref.is_artifactory():
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                dep_ref.host,
-                dep_ref.artifactory_prefix,
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-            )
-
-        # Check if this should go through Artifactory proxy (Mode 2)
-        art_proxy = self._parse_artifactory_base_url()
-        if art_proxy and self._should_use_artifactory_proxy(dep_ref):
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                art_proxy[0],
-                art_proxy[1],
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-                scheme=art_proxy[2],
-            )
+        proxied = ArtifactoryRouter.download_file_via_proxy(self, dep_ref, file_path, ref)
+        if proxied is not None:
+            return proxied
 
         # Check if this is Azure DevOps
         if dep_ref.is_azure_devops():
@@ -1053,17 +1049,15 @@ class GitHubPackageDownloader:
                 f"Must end with one of: {', '.join(DependencyReference.VIRTUAL_FILE_EXTENSIONS)}"
             )
 
-        # Determine the ref to use
-        ref = dep_ref.reference or "main"
+        # No declared ref: the origin's default branch (HEAD), never a guessed name (#5560).
+        ref = dep_ref.reference or "HEAD"
 
-        # Resolve and admit the commit BEFORE the file download. A declared
-        # ref is fetched by its admitted commit, never by name, and the commit
+        # Resolve and admit the commit BEFORE the file download. A ref is
+        # fetched by its resolved commit, never by name (#5583), and the commit
         # is propagated into PackageInfo so the lockfile records it. A ref
         # that names no origin branch or tag, or an unreachable commit,
-        # raises CommitNotReachableError. An undeclared ref keeps the
-        # default-branch fallback and records the commit when the cheap
-        # commits API returns one.
-        from ..cache.commit_reachability import admit_ref_commit
+        # raises CommitNotReachableError.
+        from ..cache.commit_reachability import admit_ref_commit, fetched_at_commit
 
         fetch_ref, resolved_commit = admit_ref_commit(self, dep_ref, ref)
 
@@ -1092,7 +1086,9 @@ class GitHubPackageDownloader:
                 api_throttle,
             )
             file_content = fetched.content
-            resolved_commit = fetched.resolved_commit
+            resolved_commit = fetched_at_commit(
+                dep_ref, fetch_ref, resolved_commit, fetched.resolved_commit
+            )
 
         # Update progress - processing
         if progress_obj and progress_task_id is not None:
@@ -1187,6 +1183,7 @@ class GitHubPackageDownloader:
                 )
 
                 def _fetch(token: str | None, git_env: dict[str, str]) -> None:
+                    from ..utils.git_credential_origin import run_origin_moved_once
                     from ..utils.git_env import git_network_env
 
                     winning_url = anonymous_url
@@ -1223,11 +1220,11 @@ class GitHubPackageDownloader:
                                 output=remote_result.stdout,
                                 stderr=remote_result.stderr,
                             )
-                    fetch_result = run_git_text(
+                    fetch_result = run_origin_moved_once(
                         [get_git_executable(), "fetch", "origin", ref or "HEAD", "--depth=1"],
                         cwd=str(temp_clone_path),
                         env=git_env,
-                        capture_output=True,
+                        remote_url=winning_url,
                         timeout=120,
                     )
                     if fetch_result.returncode != 0:
@@ -1283,6 +1280,7 @@ class GitHubPackageDownloader:
                 )
                 env = self.auth_resolver.git_env_for_remote(generic_ctx, auth_url)
 
+            from ..utils.git_credential_origin import run_origin_moved_once
             from ..utils.git_env import init_git_remote_worktree
 
             env = init_git_remote_worktree(
@@ -1310,11 +1308,11 @@ class GitHubPackageDownloader:
             ]
 
             for step_name, cmd in checkout_steps:
-                result = run_git_text(
+                result = run_origin_moved_once(
                     cmd,
                     cwd=str(temp_clone_path),
                     env=env,
-                    capture_output=True,
+                    remote_url=auth_url,
                     timeout=120,
                 )
                 if result.returncode != 0:
@@ -1325,6 +1323,8 @@ class GitHubPackageDownloader:
                     return False
 
             return _repair(env)
+        except InvalidGitHubHostError:
+            raise
         except Exception as e:
             _debug(f"Sparse-checkout failed: {git_subprocess_error_text(e)}")
             return False
@@ -1392,8 +1392,8 @@ class GitHubPackageDownloader:
                 # calling get_checkout so the cache skips its internal
                 # ls-remote. Same pattern as the non-subdir path at
                 # line ~1604 which passes locked_sha=resolved.
-                try:  # A declared ref is already its admitted commit; never resolve it again.
-                    _resolved = None if dep_ref.reference else self.resolve_git_reference(dep_ref)
+                try:  # An admitted ref is already its commit; never resolve it again.
+                    _resolved = None if ref else self.resolve_git_reference(dep_ref)
                     _resolved_sha_for_cache = _resolved.resolved_commit if _resolved else ref
                 except Exception:
                     _resolved_sha_for_cache = None
@@ -1471,6 +1471,8 @@ class GitHubPackageDownloader:
                         ref=ref,
                         is_commit_sha=bool(is_commit_sha),
                     )
+                    # Under the cache lock, before the bare is shared (#5199).
+                    self._require_commit_in_bare(bare_target, ref, dep_ref)
 
                 def _shared_bare_fetch_fn(existing_bare: Path, ref_or_sha: str) -> bool:
                     # get_or_clone passes `ref` here; for SHA pins it is the SHA.
@@ -1835,7 +1837,7 @@ class GitHubPackageDownloader:
             # SUBDIRECTORY (the only other virtual type after #1094 dropped
             # the `.collection.yml` form): includes Artifactory modes.
             if dep_ref.is_artifactory():
-                proxy_info = (dep_ref.host, dep_ref.artifactory_prefix, "https")
+                proxy_info = ArtifactoryRouter.explicit_target(dep_ref)
                 return self._download_subdirectory_from_artifactory(
                     dep_ref, target_path, proxy_info, progress_task_id, progress_obj
                 )
@@ -1868,7 +1870,7 @@ class GitHubPackageDownloader:
             )
 
         # Regular package download: a declared commit is admitted before resolution can fetch it.
-        from ..cache.commit_reachability import admit_and_resolve
+        from ..cache.commit_reachability import admit_and_resolve, admitted_full_commit
 
         resolved_ref = admit_and_resolve(self, dep_ref)
 
@@ -1970,8 +1972,9 @@ class GitHubPackageDownloader:
                     verbose_callback=verbose_callback,
                 )
                 checkout_git_worktree(target_path, resolved_ref.resolved_commit, env=self.git_env)
-            elif dep_ref.reference:
-                # A named ref: its admitted commit, fetched shallowly by commit (#5138)
+            elif dep_ref.reference or admitted_full_commit(resolved_ref):
+                # A named ref (#5138) or the default branch (#5199): its admitted
+                # commit, fetched shallowly by commit
                 fetch_commit_worktree(
                     self._execute_transport_plan,
                     dep_ref.repo_url,

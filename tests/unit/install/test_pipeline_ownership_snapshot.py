@@ -209,9 +209,17 @@ def _observe_pipeline(
             assert lock_bytes() == phase_lock_bytes
             evidence.root_checks += 1
             return result
-        assert fixture.deployed.read_bytes() == (fixture.source / "SKILL.md").read_bytes()
         dep_key = fixture.package.get_apm_dependencies()[0].get_unique_key()
-        assert ".agents/skills/shared" in ctx.package_deployed_files[dep_key]
+        if fixture.scope is InstallScope.PROJECT:
+            # The project's skill shadows the dependency's (#5962): never written by it.
+            assert ".agents/skills/shared" not in ctx.package_deployed_files[dep_key]
+            assert not fixture.deployed.exists() or (
+                fixture.deployed.read_bytes() != (fixture.source / "SKILL.md").read_bytes()
+            )
+        else:
+            # Under -g a dependency keeps its claim (#3772).
+            assert fixture.deployed.read_bytes() == (fixture.source / "SKILL.md").read_bytes()
+            assert ".agents/skills/shared" in ctx.package_deployed_files[dep_key]
         assert ctx.local_deployed_files == []
         result = root_project(ctx, deployment_plan=deployment_plan)
         assert lock_bytes() == phase_lock_bytes
@@ -390,7 +398,9 @@ def test_real_template_catches_package_failure_and_retry_gets_fresh_epoch(
     monkeypatch: pytest.MonkeyPatch, local_install_factory: Callable[..., LocalInstall]
 ) -> None:
     """A failed copy is caught by the real template; the failed install restores (#4282)."""
-    fixture = local_install_factory()
+    # User scope: the dependency still deploys the colliding skill there (#3772),
+    # while at project scope the project's skill shadows it (#5962).
+    fixture = local_install_factory(InstallScope.USER)
     later = fixture.source.parent / "zz-later"
     later.mkdir()
     later_content = b"---\nname: zz-later\ndescription: Later package\n---\nStill deployed.\n"
@@ -417,6 +427,7 @@ def test_real_template_catches_package_failure_and_retry_gets_fresh_epoch(
     deployed_before = fixture.deployed.read_bytes() if fixture.deployed.exists() else None
     failed = pipeline.run_install_pipeline(
         fixture.package,
+        scope=fixture.scope,
         target="copilot",
         parallel_downloads=0,
         no_policy=True,
@@ -441,6 +452,7 @@ def test_real_template_catches_package_failure_and_retry_gets_fresh_epoch(
     failed_this_run = False
     retried = pipeline.run_install_pipeline(
         fixture.package,
+        scope=fixture.scope,
         target="copilot",
         force=True,
         parallel_downloads=0,
@@ -617,10 +629,21 @@ def test_install_after_device_only_root_change_succeeds_and_rebinds(
     assert data["root_identity"] == [30, 257]
     assert data.get("root_birth_time") == birth_time
 
+    # #5611: a recreated root (another inode) whose recorded file was edited is refused.
     current["stat"] = root_stat(31, 258)
-    with pytest.raises(RuntimeError, match="installation binding does not match"):
+    deployed = Path(next(iter(data["destinations"].values())))
+    original = deployed.read_bytes()
+    deployed.write_bytes(original + b"\nlocal edit\n")
+    with pytest.raises(RuntimeError, match="appears to have been recreated"):
         _install(fixture)
     assert json.loads(receipt.read_text(encoding="utf-8")) == data
+    assert deployed.read_bytes() == original + b"\nlocal edit\n"
+
+    # Every recorded file holding its bytes proves the root: install rebinds it.
+    deployed.write_bytes(original)
+    recreated = _install(fixture)
+    assert recreated.exit_code == 0
+    assert json.loads(receipt.read_text(encoding="utf-8"))["root_identity"] == [31, 258]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows root identity is not rebound")

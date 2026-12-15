@@ -196,6 +196,32 @@ def build_materialization_path(
     return result
 
 
+def materialization_dir_name(dependency: DependencyReference) -> str:
+    """The last segment of :func:`build_materialization_path`, derived without resolving.
+
+    A name is a lexical fact (an ``alias:``, a local directory, a virtual
+    package or the repository leaf), so it costs no ``realpath``; the builder
+    still guards every write.
+    """
+    dependency = dependency.ownership_reference
+    if dependency.is_marketplace:
+        raise ValueError("an unresolved marketplace dependency has no install directory")
+    alias = parse_alias_override(dependency.alias)
+    if alias is not None:
+        name = PurePosixPath(alias).name
+    elif dependency.is_local and dependency.local_path:
+        name = Path(dependency.local_path).name
+    elif dependency.is_virtual and dependency.is_virtual_subdirectory():
+        name = PurePosixPath(dependency.virtual_path).name
+    elif dependency.is_virtual:
+        name = dependency.get_virtual_package_name()
+    else:
+        name = dependency.repo_url.split("/")[-1]
+    if not name or name in (".", ".."):
+        raise ValueError(f"no install directory name for {dependency.repo_url!r}")
+    return name
+
+
 def nested_materialization_pairs(
     dependencies: Iterable[DependencyReference],
     apm_modules_dir: Path,

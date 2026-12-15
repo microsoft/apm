@@ -15,7 +15,7 @@ PATH = "src/apm_cli/install/phases/integrate.py"
 @pytest.mark.parametrize("mutation", ["none", "bypass", "late", "parallel-selector"])
 def test_skill_preflight_boundary(mutation: str) -> None:
     source = (ROOT / PATH).read_text()
-    gate = "deployment_plans, local_plan = preflight_skill_materializations(ctx, materialized)"
+    gate = "deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)"
     overrides = {}
     if mutation == "bypass":
         overrides[PATH] = source.replace(gate, "deployment_plans, local_plan = {}, None")

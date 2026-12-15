@@ -132,7 +132,7 @@ components:
     upstream: https://github.com/tox-dev/filelock
     spdx: MIT
     copyright_snippet: "Copyright (c) 2025 Bern\u00e1t G\u00e1bor and contributors"
-    notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.2.10 release; this does not assert that every release admitted by filelock>=4.2.1 uses MIT.
+    notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.3.3 release; this does not assert that every release admitted by filelock>=4.3.3 uses MIT.
   - name: watchdog
     pyproject_name: watchdog
     upstream: https://github.com/gorakhargosh/watchdog

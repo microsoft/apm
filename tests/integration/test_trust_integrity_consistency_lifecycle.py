@@ -35,6 +35,7 @@ import pytest
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.security.executables import local_bundle_approval_key
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._lockfile_compat_kit import assert_newer_warning_once
 from tests.integration._policy_scope_kit import (
     ORG,
     PolicyScopeWorld,
@@ -1077,7 +1078,7 @@ def _write_lockfile_case(project: Path, case: str) -> None:
         lock.symlink_to(real.name)
 
 
-@pytest.mark.parametrize("case", ["malformed", "symlink", "newer"])
+@pytest.mark.parametrize("case", ["malformed", "symlink"])
 def test_unpack_refuses_an_unwritable_project_lockfile_before_writing(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
@@ -1102,6 +1103,40 @@ def test_unpack_refuses_an_unwritable_project_lockfile_before_writing(
     assert "Unpacked" not in text, text
     assert tree_snapshot(project) == before, text
     assert not (project / _SKILL).exists()
+
+
+def test_unpack_warns_and_unpacks_over_a_newer_project_lockfile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5549: a project lockfile a newer APM stamped in a readable format only warns.
+
+    unpack runs, records the bundle's files, stamps the running APM and never
+    carries bundle-only keys into the project lockfile.
+    """
+    world = PolicyScopeWorld(tmp_path, dict(os.environ))
+    world.publish_package("pkg-a")
+    world.publish_policy(_POLICY)
+    runner = _runner(apm_binary_path)
+
+    with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fx:
+        env = fx.child_environment(world.git_env())
+        bundle = _packed_skill_bundle(world, runner, env, tmp_path / "out")
+        running = str(load_yaml(bundle / "apm.lock.yaml")["apm_version"])
+        project = _unpack_target(world)
+        _write_lockfile_case(project, "newer")
+        before = tree_snapshot(project)
+
+        result = run_step(runner, _unpack(bundle, project), cwd=project, env=env, step="newer")
+
+    _ascii_output(result)
+    assert_newer_warning_once(result, "999.0.0", running)
+    after = tree_snapshot(project)
+    assert set(after) - set(before) == {_SKILL}
+    assert {k for k in before if after.get(k) != before[k]} == {"apm.lock.yaml"}
+    lock = load_yaml(project / "apm.lock.yaml")
+    assert lock["local_deployed_files"] == [_SKILL]
+    assert str(lock["apm_version"]) == running
+    assert "pack" not in lock, sorted(lock)
 
 
 def test_unpack_verifies_cross_target_mapped_files_under_require_hashes(

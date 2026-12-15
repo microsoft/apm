@@ -21,7 +21,7 @@ from apm_cli.deps.transport_selection import (
     TransportSelector,
 )
 from apm_cli.models.dependency.reference import DependencyReference
-from apm_cli.utils.git_env import get_git_executable, git_network_env
+from apm_cli.utils.git_env import get_git_executable, git_network_env, non_answering_askpass
 
 pytestmark = [
     pytest.mark.component,
@@ -113,7 +113,7 @@ def _poisoned_environment() -> dict[str, str]:
 def _assert_anonymous_attempt_env(env: dict[str, str]) -> None:
     """Assert the complete credential-free anonymous Git call shape."""
     assert env["GIT_TERMINAL_PROMPT"] == "0"
-    assert env["GIT_ASKPASS"] == "echo"
+    assert env["GIT_ASKPASS"] == non_answering_askpass()
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["LC_ALL"] == "C"
     assert env["LANGUAGE"] == "C"
@@ -747,7 +747,7 @@ def test_private_github_subdirectory_cache_retries_with_scoped_credential(
         assert env["LD_LIBRARY_PATH"] == "/user/lib"
         assert "LD_LIBRARY_PATH_ORIG" not in env
         if len(cache_calls) == 1:
-            assert env["GIT_ASKPASS"] == "echo"
+            assert env["GIT_ASKPASS"] == non_answering_askpass()
             assert env["GIT_TERMINAL_PROMPT"] == "0"
             assert dict(_indexed_git_config(env))["credential.helper"] == ""
             git_failure = subprocess.CalledProcessError(

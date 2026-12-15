@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..agent_plugins.errors import AgentPluginError
@@ -343,8 +343,13 @@ def validate_apm_package(
     agent_plugin_detection: AgentPluginDetection | None = None,
     read_only: bool = False,
     create_config: bool | None = None,
+    detected: tuple[PackageType, Path | None] | None = None,
 ) -> ValidationResult:
     """Validate that a directory contains a valid APM package or Claude Skill.
+
+    *detected* is the caller's :func:`detect_package_type` result for
+    *package_path*, taken immediately before this call with nothing written
+    in between; it is consumed before any normalization writes (#5838).
 
     Supports six package types:
     - APM_PACKAGE: Has apm.yml (with .apm/ for own primitives, or
@@ -388,10 +393,13 @@ def validate_apm_package(
     native_detection = agent_plugin_detection
     if native_detection is None:
         native_detection = detect_agent_plugin(package_path)
-    pkg_type, plugin_json_path = detect_package_type(
-        package_path,
-        agent_plugin_detection=native_detection,
-    )
+    if detected is None:
+        pkg_type, plugin_json_path = detect_package_type(
+            package_path,
+            agent_plugin_detection=native_detection,
+        )
+    else:
+        pkg_type, plugin_json_path = detected
     if pkg_type not in {PackageType.AGENT_PLUGIN, PackageType.INVALID}:
         native_detection = None
     result.package_type = pkg_type
@@ -418,12 +426,15 @@ def validate_apm_package(
                     "or add skills/<name>/SKILL.md for a skill bundle."
                 )
         else:
+            from apm_cli.integration.skill_discovery import no_skills_reason
+
+            reason = no_skills_reason(package_path, package_path.name)
             result.add_error(
                 f"Not a valid APM package: no apm.yml, SKILL.md, hooks, or "
                 f"plugin structure found in {package_path.name}. "
                 "Ensure the package has SKILL.md (skill bundle), "
                 "apm.yml + .apm/ (APM package), or plugin.json (Claude plugin) "
-                "at its root."
+                "at its root." + (f" {reason}" if reason else "")
             )
         return result
 
@@ -657,7 +668,11 @@ def _validate_skill_bundle(
     Returns:
         ValidationResult: Updated validation result
     """
-    from ..utils.path_security import ensure_path_within, validate_path_segments
+    from ..utils.path_security import (
+        ensure_path_within_resolved,
+        resolve_for_containment,
+        validate_path_segments,
+    )
     from ..utils.yaml_io import load_frontmatter
     from .apm_package import APMPackage
 
@@ -666,25 +681,57 @@ def _validate_skill_bundle(
 
     apm_yml_path = manifest_file(package_path)
 
-    # Enumerate nested skill dirs
-    nested_dirs = [
-        d for d in sorted(skills_dir.iterdir()) if d.is_dir() and (d / SKILL_MD_FILENAME).exists()
-    ]
+    from apm_cli.integration.skill_discovery import (
+        DEFAULT_LIMITS,
+        package_skills,
+        read_frontmatter_prefix,
+        walks_package,
+    )
+    from apm_cli.utils.yaml_io import loads_frontmatter
+
+    # Enumerate nested skill dirs: the discovery owner for a package without
+    # apm.yml (#5990), APM's own skills/<name>/ layout otherwise.
+    # APM's skills/<name>/ layout fails closed as before; a package without
+    # apm.yml adds the skills the discovery owner finds elsewhere (#5990).
+    nested_dirs = (
+        [d for d in sorted(skills_dir.iterdir()) if d.is_dir() and (d / SKILL_MD_FILENAME).exists()]
+        if skills_dir.is_dir()
+        else []
+    )
+    labels: dict[Path, str] = {}
+    if walks_package(package_path):
+        discovery = package_skills(package_path)
+        for warning in discovery.warnings:
+            result.add_warning(warning)
+        for message in discovery.conflict_messages():
+            result.add_warning(message)
+        # Every skill a selection may name is package content; install picks or refuses.
+        for skill in discovery.path_selectable():
+            if PurePosixPath(skill.subpath).parent.as_posix() != "skills":
+                nested_dirs.append(package_path / skill.subpath)
+                labels[package_path / skill.subpath] = skill.subpath
 
     if not nested_dirs:
         result.add_error(
-            f"SKILL_BUNDLE detected but no valid skills/<name>/SKILL.md found "
+            f"No valid skills found in {package_path.name}. A skill is a folder with a "
+            "SKILL.md whose frontmatter has a name and a description."
+            if labels or not skills_dir.is_dir()
+            else f"SKILL_BUNDLE detected but no valid skills/<name>/SKILL.md found "
             f"in {package_path.name}/skills/"
         )
         return result
 
+    # Read-only loop: the base is observed once here; each SKILL.md is resolved at use.
+    resolved_skills_dir = resolve_for_containment(skills_dir) if skills_dir.is_dir() else None
+    resolved_package_dir = resolve_for_containment(package_path)
     skill_names: list[str] = []
     for skill_dir in nested_dirs:
         name = skill_dir.name
+        label = labels.get(skill_dir, f"skills/{name}")
 
         # Path safety: reject traversal in directory name
         try:
-            validate_path_segments(name, context=f"skills/{name}")
+            validate_path_segments(name, context=label)
         except ValueError as e:
             result.add_error(str(e))
             continue
@@ -692,24 +739,31 @@ def _validate_skill_bundle(
         # Path safety: ensure resolved SKILL.md is within skills/
         skill_md_path = skill_dir / SKILL_MD_FILENAME
         try:
-            ensure_path_within(skill_md_path, skills_dir)
+            ensure_path_within_resolved(
+                skill_md_path,
+                resolved_package_dir if skill_dir in labels else resolved_skills_dir,
+            )
         except ValueError as e:
             result.add_error(str(e))
             continue
 
-        # Validate frontmatter
+        # Validate frontmatter: a discovered skill through the owner's bounded reader.
         try:
-            with open(skill_md_path, encoding="utf-8") as f:
-                post = load_frontmatter(f)
+            if skill_dir in labels:
+                block = read_frontmatter_prefix(skill_md_path, DEFAULT_LIMITS.max_frontmatter_bytes)
+                post = loads_frontmatter(block)
+            else:
+                with open(skill_md_path, encoding="utf-8") as f:
+                    post = load_frontmatter(f)
         except Exception as e:
-            result.add_error(f"skills/{name}/SKILL.md: failed to parse frontmatter: {e}")
+            result.add_error(f"{label}/SKILL.md: failed to parse frontmatter: {e}")
             continue
 
         # Name field must equal directory name (if present)
         fm_name = post.metadata.get("name", "")
         if fm_name and fm_name != name:
             result.add_warning(
-                f"skills/{name}/SKILL.md: frontmatter name '{fm_name}' "
+                f"{label}/SKILL.md: frontmatter name '{fm_name}' "
                 f"does not match directory name '{name}' "
                 f"(APM will use directory name '{name}' for deployment)"
             )
@@ -717,15 +771,14 @@ def _validate_skill_bundle(
         # Description must be present
         fm_desc = post.metadata.get("description", "")
         if not fm_desc:
-            result.add_warning(f"skills/{name}/SKILL.md: missing 'description' in frontmatter")
+            result.add_warning(f"{label}/SKILL.md: missing 'description' in frontmatter")
 
         # ASCII-only check on frontmatter values (warn only -- many real-world
         # packages use non-ASCII descriptions, e.g. i18n skill repos)
         for key, val in post.metadata.items():
             if isinstance(val, str) and not val.isascii():
                 result.add_warning(
-                    f"skills/{name}/SKILL.md: frontmatter field '{key}' "
-                    f"contains non-ASCII characters"
+                    f"{label}/SKILL.md: frontmatter field '{key}' contains non-ASCII characters"
                 )
                 break
 
@@ -904,8 +957,15 @@ def _validate_marketplace_plugin(
         return _validate_codex_plugin(package_path, result, source_path=source_path)
 
     try:
-        # Normalize the plugin directory; plugin.json is optional metadata
-        apm_yml_path = normalize_plugin_directory(package_path, plugin_json_path)
+        from ..core.scope import manifest_file
+        from ..utils.yaml_io import sealed_bytes
+
+        # An image sealed against its unchanged source this run (#5838) is
+        # already normalized; its verified manifest is served from memory.
+        apm_yml_path = manifest_file(package_path)
+        if sealed_bytes(apm_yml_path) is None:
+            # Normalize the plugin directory; plugin.json is optional metadata
+            apm_yml_path = normalize_plugin_directory(package_path, plugin_json_path)
 
         # Load the synthesized apm.yml
         package = APMPackage.from_apm_yml(apm_yml_path, source_path=source_path)

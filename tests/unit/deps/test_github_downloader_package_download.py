@@ -193,7 +193,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(side_effect=RuntimeError("404"))
         with (
             patch.object(downloader, "_parse_artifactory_base_url", return_value=None),
@@ -206,7 +206,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Test\n")
         progress_obj = MagicMock()
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
@@ -220,7 +220,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         content = b'---\ndescription: "My great prompt"\n---\n\n# Content\n'
         downloader._strategies.download_github_file = MagicMock(return_value=content)
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
@@ -232,7 +232,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# No FM\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -244,7 +244,7 @@ class TestDownloadVirtualFilePackageErrors:
         sha = "a" * 40
         dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md", reference=sha)
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Test\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -257,7 +257,7 @@ class TestDownloadVirtualFilePackageErrors:
             is_virtual=True, reference=None, virtual_path="instructions/code.instructions.md"
         )
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Instructions\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -268,7 +268,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="agents/mymode.agent.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Chat\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -279,7 +279,7 @@ class TestDownloadVirtualFilePackageErrors:
     ) -> None:
         dep = _make_dep(is_virtual=True, reference=None, virtual_path="agents/myagent.agent.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Agent\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")

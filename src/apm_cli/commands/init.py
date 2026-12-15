@@ -21,6 +21,7 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.project_name import validate_project_name as _validate_project_name
+from ..core.target_catalog import AUTO_DETECT_ORDER
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
@@ -67,16 +68,8 @@ def _detect_agentrc(project_root: Path) -> tuple[bool, bool]:
     return installed, has_instructions
 
 
-# Display order for the prompt (matches scope S1 UX spec)
-_PROMPT_TARGETS_ORDERED: list[str] = [
-    "copilot",
-    "claude",
-    "cursor",
-    "opencode",
-    "codex",
-    "gemini",
-    "windsurf",
-]
+# Display order for the prompt: every folder-detected target, in detection order.
+_PROMPT_TARGETS_ORDERED: list[str] = list(AUTO_DETECT_ORDER)
 
 
 def _invalid_project_name_message(name: str) -> str:
@@ -194,6 +187,7 @@ def init(
         project_name=project_name,
         yes=yes,
         target_flag=target_flag,
+        name=name,
         description=description,
         version=version,
         author=author,
@@ -232,6 +226,7 @@ def _refuse_removed_init_flags(
     project_name: str | None = None,
     yes: bool = False,
     target_flag: str | list[str] | None = None,
+    name: str | None = None,
     description: str | None = None,
     version: str | None = None,
     author: str | None = None,
@@ -261,6 +256,7 @@ def _refuse_removed_init_flags(
             targets = target_flag if isinstance(target_flag, str) else ",".join(target_flag)
             args += ["--target", targets]
         for option, value in (
+            ("--name", name),
             ("--version", version),
             ("--author", author),
             ("--description", description),
@@ -375,12 +371,8 @@ def _perform_init(
         if target_flag is not None:
             _option_targets_or_exit(target_flag, logger)
 
-        # Determine project directory and name
+        # Determine project name
         if project_name:
-            project_dir = Path(project_name)
-            project_dir.mkdir(exist_ok=True)
-            os.chdir(project_dir)
-            logger.progress(f"Created project directory: {project_name}", symbol="folder")
             final_project_name = project_name
         else:
             project_dir = Path.cwd()
@@ -395,9 +387,8 @@ def _perform_init(
                         f'Using default project name "{final_project_name}" because '
                         f"derived name {derived_project_name!a} is invalid"
                     )
-        project_root = Path.cwd()
 
-        # Validate plugin name early
+        # Validate the plugin name before creating anything (#5404)
         if plugin and not _validate_plugin_name(final_project_name):
             logger.error(
                 f"Invalid plugin name '{final_project_name}'. "
@@ -405,6 +396,12 @@ def _perform_init(
                 "begin and end with a letter or number; and do not use '..' or '--'."
             )
             sys.exit(1)
+
+        if project_name:
+            Path(project_name).mkdir(exist_ok=True)
+            os.chdir(project_name)
+            logger.progress(f"Created project directory: {project_name}", symbol="folder")
+        project_root = Path.cwd()
 
         # Check for existing generated files
         apm_yml_exists = manifest_file(Path(".")).exists()

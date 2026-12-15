@@ -75,6 +75,12 @@ def _commands(entries: list[dict[str, Any]]) -> list[str]:
     return [entry["hooks"][0]["command"] for entry in entries]
 
 
+def _flat_commands(entries: list[dict[str, Any]]) -> list[str]:
+    """Copilot hook entries are flat handlers, never nested groups (#6061)."""
+    assert all("hooks" not in entry for entry in entries), entries
+    return [entry["command"] for entry in entries]
+
+
 def _run_success(
     runner: ApmLifecycleRunner,
     args: tuple[str, ...],
@@ -104,8 +110,8 @@ def _assert_project_native_hooks(
 ) -> None:
     copilot = _read_hooks(project_root / _COPILOT_GENERATED)
     assert list(copilot) == ["agentStop", "sessionStart"]
-    assert _commands(copilot["agentStop"]) == expected_agent_commands
-    assert _commands(copilot["sessionStart"]) == expected_session_commands
+    assert _flat_commands(copilot["agentStop"]) == expected_agent_commands
+    assert _flat_commands(copilot["sessionStart"]) == expected_session_commands
     assert (project_root / _COPILOT_USER).read_bytes() == expected_user_bytes
 
     claude = _read_hooks(project_root / _CLAUDE_SETTINGS)
@@ -214,6 +220,8 @@ def test_claude_install_handles_quoted_and_malformed_plugin_roots(
 
     output = malformed_result.stdout + malformed_result.stderr
     assert "Unresolved plugin-root reference" in output
+    # #5565: the refused entry is named once, by its cause-specific line.
+    assert " ".join(output.split()).count("(SessionStart entry not deployed)") == 1, output
     assert not (
         malformed_consumer.root / ".claude/hooks/malformed-plugin-root/hooks/missing.py"
     ).exists()
@@ -427,8 +435,8 @@ def test_global_hook_events_preserve_user_state(
     assert "may not be recognized" not in first_result.stdout + first_result.stderr
     copilot = _read_hooks(copilot_root / generated_relative)
     assert list(copilot) == ["agentStop", "sessionStart"]
-    assert _commands(copilot["agentStop"]) == ["echo global-stop"]
-    assert _commands(copilot["sessionStart"]) == ["echo global-start"]
+    assert _flat_commands(copilot["agentStop"]) == ["echo global-stop"]
+    assert _flat_commands(copilot["sessionStart"]) == ["echo global-start"]
     claude = _read_hooks(claude_root / "settings.json")
     # The user event keeps its slot; APM-only events sort by name (#5285).
     assert list(claude) == ["stop", "SessionStart", "Stop"]

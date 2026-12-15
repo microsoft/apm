@@ -1,0 +1,17 @@
+{
+  "issue": 5892,
+  "fixed_in": "Unreleased",
+  "summary": "Removing the final declared APM package was reported as a no-op, leaving its deployment and lockfile entry in place.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_retires_the_last_removed_package",
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_keeps_an_edited_skill_from_the_last_removed_package"
+  ]
+}

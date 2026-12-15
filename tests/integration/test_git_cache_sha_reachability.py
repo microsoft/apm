@@ -8,7 +8,9 @@ was then deleted, unmerged.
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib
+import json
 import os
 import shutil
 import stat
@@ -19,6 +21,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import normalize_repo_url
+from apm_cli.utils.console import EMITTED
 from tests.utils.cached_repo_trust import trust_cached_repos
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -172,7 +175,9 @@ class TestReachabilityMarker:
 
         with pytest.raises(RuntimeError, match=origin.m1) as excinfo:
             cache.get_checkout(origin.url, origin.m1)
-        assert "network" in str(excinfo.value)
+        # Git's own error is named, never a guess at the network (#6015).
+        assert "git failed: fatal:" in str(excinfo.value)
+        assert "network access" not in str(excinfo.value)
 
     def test_a_marker_for_one_origin_never_admits_the_same_commit_from_another(
         self, tmp_path: Path, origin: _Origin
@@ -254,7 +259,7 @@ class TestVerdictScope:
         _rewrite(origin, remove=True)
 
         # The upstream itself is now contacted: the mirror's verdict is not reused.
-        with pytest.raises(CommitNotReachableError, match="network"):
+        with pytest.raises(CommitNotReachableError, match="git failed: fatal:"):
             require_reachable_commit(root, _UPSTREAM, cache_shard_key(_UPSTREAM), origin.m1)
 
     def test_an_unknown_contact_url_records_no_verdict(
@@ -331,22 +336,22 @@ class TestCachedBareTrust:
     """Real trust checks (no ``trust_cached_repos``): repositories here are real clones."""
 
     def test_a_mirror_rewritten_clone_completes_without_a_discard(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         origin.bare("tag", "v9", origin.f1)
         _rewrite(origin)
         cache = _cache(tmp_path)
 
-        with caplog.at_level("WARNING"):
-            first = cache.get_checkout(_UPSTREAM, origin.f1)
-            second = cache.get_checkout(_UPSTREAM, origin.m1)
+        emitted_from = len(EMITTED)
+        first = cache.get_checkout(_UPSTREAM, origin.f1)
+        second = cache.get_checkout(_UPSTREAM, origin.m1)
 
         assert (first / "f1.txt").is_file()
         assert (second / "m1.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_the_effective_contact_url_is_kept(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         _rewrite(origin)
         cache = _cache(tmp_path)
@@ -355,25 +360,25 @@ class TestCachedBareTrust:
         # Some git transports record the rewritten URL they contacted.
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", origin.url)
 
-        with caplog.at_level("WARNING"):
-            checkout = cache.get_checkout(_UPSTREAM, origin.m2)
+        emitted_from = len(EMITTED)
+        checkout = cache.get_checkout(_UPSTREAM, origin.m2)
 
         assert (checkout / "m2.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_another_remote_is_discarded(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         cache = _cache(tmp_path)
         cache.get_checkout(origin.url, origin.m2)
         [bare] = [p for p in (tmp_path / "cache" / "git" / "db_v1").iterdir() if p.is_dir()]
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", _UPSTREAM)
 
-        with caplog.at_level("WARNING"):
-            checkout = cache.get_checkout(origin.url, origin.m1)
+        emitted_from = len(EMITTED)
+        checkout = cache.get_checkout(origin.url, origin.m1)
 
         assert (checkout / "m1.txt").is_file()
-        assert "Discarding cached git repository" in caplog.text
+        assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
 
 
 class TestVerdictStorageSafety:
@@ -417,7 +422,7 @@ class TestVerdictStorageSafety:
         assert planted.read_text(encoding="utf-8") == "verdict"
 
     def test_foreign_config_in_the_reachability_repository_is_discarded(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         from apm_cli.cache.commit_reachability import require_reachable_commit
         from apm_cli.cache.url_normalize import cache_shard_key
@@ -434,11 +439,132 @@ class TestVerdictStorageSafety:
         origin.git("checkout", "-q", "main")
         origin.git("push", "-q", str(origin.path), "side")
 
-        with caplog.at_level("WARNING"):
-            require_reachable_commit(root, origin.url, shard, side)
+        emitted_from = len(EMITTED)
+        require_reachable_commit(root, origin.url, shard, side)
 
-        assert "Discarding cached git repository refs.git" in caplog.text
+        [notice] = [m for m in EMITTED[emitted_from:] if "Discarding cached" in m]
+        assert (
+            f"Discarding cached git repository {root / 'reachability' / shard / 'refs.git'} ("
+            in notice
+        )
         assert "sshCommand" not in config.read_text(encoding="utf-8")
+
+
+_MAINTENANCE_OFF = {"gc.auto=0", "maintenance.auto=false"}
+
+
+def _trace2_events(trace: Path) -> list[dict]:
+    return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+def _trace2_fetch_argvs(trace: Path) -> list[list[str]]:
+    starts = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "start"]
+    return [argv for argv in starts if "fetch" in argv]
+
+
+def _trace2_maintenance_children(trace: Path) -> list[list[str]]:
+    children = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "child_start"]
+    return [argv for argv in children if {"gc", "maintenance"} & set(argv)]
+
+
+class TestThrowawayReachabilityScratch:
+    """A read-only check fetches into scratch that is removed once it answers (#5888)."""
+
+    def test_a_throwaway_fetch_starts_no_background_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1, persist=False
+        )
+
+        assert _trace2_fetch_argvs(trace), "the check must fetch into scratch"
+        assert _trace2_maintenance_children(trace) == []
+        assert not (tmp_path / "cache").exists()
+
+    def test_an_install_attempt_fetches_into_its_stage_without_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import open_verdict_stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+        stage = open_verdict_stage()
+        try:
+            require_reachable_commit(
+                tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+            )
+        finally:
+            stage.discard()
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the attempt must fetch into its stage scratch"
+        assert all(set(argv) >= _MAINTENANCE_OFF for argv in fetches), fetches
+        assert _trace2_maintenance_children(trace) == []
+        # A discarded attempt leaves no reachability state in the cache.
+        assert not (tmp_path / "cache").exists()
+
+    def test_the_persisted_reachability_cache_keeps_git_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only scratch turns maintenance off; the long-lived cache must not grow unbounded."""
+        from apm_cli.cache.commit_reachability import _stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        assert _stage() is None
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+        )
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the check must fetch into the persisted cache"
+        assert all(not (_MAINTENANCE_OFF & set(argv)) for argv in fetches), fetches
+        assert (tmp_path / "cache" / "reachability").is_dir()
+
+    @pytest.mark.parametrize("reachable", [True, False], ids=["reached", "unreached"])
+    def test_a_racing_writer_in_scratch_keeps_the_verdict(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch, reachable: bool
+    ) -> None:
+        """A Git process still writing objects makes scratch removal fail with ENOTEMPTY."""
+        from apm_cli.cache.commit_reachability import (
+            CommitNotReachableError,
+            require_reachable_commit,
+        )
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        real_rmdir = os.rmdir
+        raced: list[str] = []
+
+        def racing_rmdir(path, *args, **kwargs):
+            if not raced and os.path.basename(os.fsdecode(path)) == "objects":
+                raced.append(os.fsdecode(path))
+                raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+            return real_rmdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rmdir", racing_rmdir)
+        check = (
+            contextlib.nullcontext()
+            if reachable
+            else pytest.raises(CommitNotReachableError, match=_UNREACHABLE)
+        )
+        with check:
+            require_reachable_commit(
+                tmp_path / "cache",
+                origin.url,
+                cache_shard_key(origin.url),
+                origin.m1 if reachable else origin.f1,
+                persist=False,
+            )
+        assert raced, "the scratch repository must have been removed"
 
 
 class _RefDownloader(_PlanDownloader):
@@ -1304,3 +1430,236 @@ def test_a_failed_download_diagnostic_skips_the_check_when_mirror_rules_cannot_a
 
     assert failed.value is _FETCH_FAILED
     assert listed == []
+
+
+# -- refs that differ only in case (#6015) -------------------------------------
+# Git's files backend cannot store such names on a case-insensitive filesystem
+# (default macOS), so the reachability fetch failed there and was reported as a
+# network problem. The origin keeps them in packed-refs, which any filesystem
+# holds. A commit any of them reaches is admitted; nothing else is.
+
+
+def _pack_refs(origin: _Origin, extra: dict[str, str]) -> None:
+    """Add refs whose names may collide in case to the origin's packed-refs."""
+    origin.bare("pack-refs", "--all", "--prune")
+    packed = origin.path / "packed-refs"
+    lines = [
+        line
+        for line in packed.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith(("#", "^"))
+    ]
+    refs = dict(line.split(" ", 1)[::-1] for line in lines)
+    refs.update(extra)
+    packed.write_text(
+        "# pack-refs with: peeled \n"
+        + "".join(f"{sha} {name}\n" for name, sha in sorted(refs.items())),
+        encoding="utf-8",
+    )
+
+
+def _side_commit(origin: _Origin, label: str) -> tuple[str, str]:
+    """A commit off main and its child: only a ref at the child reaches the commit."""
+    origin.git("checkout", "-qb", f"side-{label}", origin.m1)
+    sha = origin.commit(label)
+    tip = origin.commit(f"{label}-tip")
+    origin.git("checkout", "-q", "main")
+    origin.git("push", "-q", str(origin.path), f"{tip}:refs/heads/tmp-{label}")
+    origin.bare("update-ref", "-d", f"refs/heads/tmp-{label}")
+    return sha, tip
+
+
+@pytest.mark.parametrize(
+    ("upper", "lower"),
+    [
+        ("refs/heads/nwparker/UX-2", "refs/heads/nwparker/ux-2"),
+        ("refs/tags/Release", "refs/tags/release"),
+        ("refs/heads/Foo/bar", "refs/heads/foo/Bar"),
+        ("refs/heads/feature/\u00c4", "refs/heads/feature/\u00e4"),
+    ],
+    ids=["branch", "tag", "nested-directory", "unicode"],
+)
+@trust_cached_repos()
+def test_a_commit_a_case_colliding_ref_reaches_installs(
+    tmp_path: Path, origin: _Origin, upper: str, lower: str
+) -> None:
+    """S1: each commit is admitted through the exact ref that reaches it."""
+    (a, a_tip), (b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(origin, {upper: a_tip, lower: b_tip})
+    cache = _cache(tmp_path)
+
+    assert (cache.get_checkout(origin.url, a) / "a.txt").is_file()
+    assert (cache.get_checkout(origin.url, b) / "b.txt").is_file()
+
+
+@trust_cached_repos()
+def test_case_colliding_refs_never_admit_an_unreachable_commit(
+    tmp_path: Path, origin: _Origin
+) -> None:
+    """S2: a commit only a pull ref holds is still refused beside colliding names."""
+    _a, a_tip = _side_commit(origin, "a")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": a_tip, "refs/heads/nwparker/ux-2": origin.m2})
+    cache_root = tmp_path / "cache"
+
+    with pytest.raises(RuntimeError, match=_UNREACHABLE):
+        GitCache(cache_root).get_checkout(origin.url, origin.f1)
+    assert not list((cache_root / "reachability").rglob("verified-v2/*"))
+
+
+@trust_cached_repos()
+def test_a_deleted_colliding_ref_never_admits_a_commit(tmp_path: Path, origin: _Origin) -> None:
+    """S2: a commit reached only by a since-deleted colliding ref is refused."""
+    (a, a_tip), (b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": b_tip, "refs/heads/nwparker/ux-2": origin.m2})
+    cache = _cache(tmp_path)
+    cache.get_checkout(origin.url, b)
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": a_tip})
+
+    # b's objects are in an earlier check's repository; the deleted name held them.
+    assert (cache.get_checkout(origin.url, a) / "a.txt").is_file()
+    with pytest.raises(RuntimeError, match=_UNREACHABLE):
+        _cache(tmp_path, "fresh").get_checkout(origin.url, b)
+
+
+@trust_cached_repos()
+def test_colliding_names_are_fetched_by_exact_name_only(
+    tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On any filesystem: no colliding name is stored under its own name."""
+    a, a_tip = _side_commit(origin, "a")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": a_tip, "refs/heads/nwparker/ux-2": origin.m2})
+    trace = tmp_path / "trace2.json"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+    _cache(tmp_path).get_checkout(origin.url, a)
+
+    reachability = tmp_path / "cache" / "reachability"
+    assert list(reachability.rglob("verified-v2/*")), "the verdict is recorded"
+    assert not list(reachability.rglob("refs.git")), "no shared ref repository is written"
+    reach = [argv for argv in _trace2_fetch_argvs(trace) if "--filter=tree:0" in argv]
+    assert reach and all("--stdin" in argv for argv in reach), reach
+    assert not any("+refs/heads/*:refs/heads/*" in argv for argv in reach), reach
+
+
+def test_a_failed_reachability_check_names_the_git_error(tmp_path: Path) -> None:
+    """Part 1: git's own error is reported, redacted, not a network guess."""
+    from apm_cli.cache.commit_reachability import require_reachable_commit
+
+    missing = (tmp_path / "gone" / "repo.git").as_uri()
+
+    with pytest.raises(RuntimeError) as excinfo:
+        require_reachable_commit(tmp_path / "cache", missing, "shard", "a" * 40)
+
+    message = str(excinfo.value)
+    assert not (tmp_path / "cache" / "reachability").exists(), "no verdict is written"
+    assert "git failed:" in message, message
+    assert "does not appear to be a git repository" in message, message
+    assert "network access" not in message, message
+
+
+@pytest.mark.parametrize(
+    ("ref", "label"),
+    [("nwparker/UX-2", "a"), ("nwparker/ux-2", "b"), ("Release", "a"), ("release", "b")],
+)
+@trust_cached_repos()
+def test_a_ref_resolves_only_to_its_exact_case(
+    tmp_path: Path, origin: _Origin, ref: str, label: str
+) -> None:
+    """S3/S4: each spelling resolves to its own ref's commit, never the other case."""
+    from apm_cli.cache.commit_reachability import admit_ref_commit
+
+    (_a, a_tip), (_b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(
+        origin,
+        {
+            "refs/heads/nwparker/UX-2": a_tip,
+            "refs/heads/nwparker/ux-2": b_tip,
+            "refs/tags/Release": a_tip,
+            "refs/tags/release": b_tip,
+        },
+    )
+    downloader = _RefDownloader(tmp_path / "cache", [origin.url], predicted=origin.url)
+
+    sha, _ = admit_ref_commit(downloader, _RefDep(), ref)
+
+    assert sha == (a_tip if label == "a" else b_tip)
+    checkout = _cache(tmp_path).get_checkout(origin.url, sha)
+    assert (checkout / f"{label}.txt").is_file()
+    assert not (checkout / f"{'b' if label == 'a' else 'a'}.txt").exists()
+
+
+@trust_cached_repos()
+def test_a_ref_that_matches_only_in_case_is_refused_naming_the_refs(
+    tmp_path: Path, origin: _Origin
+) -> None:
+    """S3: no fold; the refusal names the refs that differ only in case."""
+    from apm_cli.cache.commit_reachability import CommitNotReachableError, admit_ref_commit
+
+    (_a, a_tip), (_b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-3": a_tip, "refs/heads/Nwparker/Ux-3": b_tip})
+    downloader = _RefDownloader(tmp_path / "cache", [origin.url], predicted=origin.url)
+
+    with pytest.raises(CommitNotReachableError) as excinfo:
+        admit_ref_commit(downloader, _RefDep(), "nwparker/ux-3")
+
+    message = str(excinfo.value)
+    assert "refs/heads/Nwparker/Ux-3, refs/heads/nwparker/UX-3" in message, message
+    assert "differ only in letter case" in message, message
+    assert not list((tmp_path / "cache").rglob("verified-v2/*"))
+
+
+@trust_cached_repos()
+def test_a_failed_exact_name_fetch_leaves_no_scratch_and_names_git(
+    tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scratch repository is removed on failure; the refusal names git's error."""
+    import tempfile
+
+    a, a_tip = _side_commit(origin, "a")
+    _pack_refs(
+        origin,
+        {
+            "refs/heads/nwparker/UX-2": a_tip,
+            "refs/heads/nwparker/ux-2": "f" * 40,  # listed, but the object is missing
+        },
+    )
+    scratch_root = tmp_path / "tmp"
+    scratch_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    cache_root = tmp_path / "cache"
+
+    with pytest.raises(RuntimeError) as excinfo:
+        GitCache(cache_root).get_checkout(origin.url, a)
+
+    assert "git failed:" in str(excinfo.value), str(excinfo.value)
+    assert not list(scratch_root.glob("apm-reach-*")), "the scratch repository must be removed"
+    assert not list(cache_root.rglob("verified-v2/*"))
+
+
+@pytest.mark.parametrize("listed", ["held", "other"])
+def test_only_a_ref_holding_the_listed_commit_answers(
+    tmp_path: Path, origin: _Origin, listed: str
+) -> None:
+    """Hold 1: proof by object; a ref that moved since the listing never answers."""
+    import hashlib
+
+    from apm_cli.cache.commit_reachability import _reached_by_refs
+
+    a, a_tip = _side_commit(origin, "a")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": a_tip, "refs/heads/nwparker/ux-2": origin.m2})
+    name = "refs/heads/nwparker/UX-2"
+    local = f"refs/apm-reach/{hashlib.sha256(name.encode()).hexdigest()}"
+    commit = a_tip if listed == "held" else origin.m1
+
+    reached = _reached_by_refs(
+        tmp_path / "scratch",
+        origin.url,
+        "shard",
+        a,
+        None,
+        scratch=True,
+        exact_names={local: (name, commit)},
+    )
+
+    assert reached is (listed == "held")
+    assert (tmp_path / "scratch" / "reachability" / "shard" / "refs.git").is_dir()

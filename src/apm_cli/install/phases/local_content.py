@@ -35,8 +35,9 @@ materialize_local_package
 
 import contextlib
 import shutil
+import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -52,9 +53,12 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    is_link_stat,
+    resolve_for_containment,
     safe_rmtree,
 )
 from apm_cli.utils.yaml_io import load_frontmatter
@@ -76,6 +80,26 @@ def _project_has_root_primitives(project_root) -> bool:
 
     root = _Path(project_root)
     return (root / ".apm").is_dir()
+
+
+def scope_root_has_primitives(source_root, scope, logger=None) -> bool:
+    """Whether this install deploys *source_root*'s ``.apm/`` primitives (#714, #5646).
+
+    At user scope a HOME-rooted project's ``.apm/`` is also ``~/.apm/``; it
+    belongs to project scope only, so ``-g`` leaves it alone and says so once.
+    """
+    from apm_cli.core.scope import home_project_owns_root_local
+
+    if not _project_has_root_primitives(source_root):
+        return False
+    if not home_project_owns_root_local(scope):
+        return True
+    if logger and _populated_primitive_dirs(Path(source_root) / ".apm"):
+        logger.info(
+            "~/.apm/ primitives belong to the project rooted at your home directory "
+            "(~/apm.yml); `apm install -g` leaves them to `apm install` there."
+        )
+    return False
 
 
 _PRIMITIVE_DIRS = (
@@ -119,10 +143,17 @@ def _root_holds_only_hook_primitives(root) -> bool:
     file, so installing such a root records no self-entry (#4837). Every
     other primitive claims files; a lock with no self-entry for a root that
     carries them predates user-root recording (#3772), so audit replay
-    leaves that root out exactly as released audits did.
+    leaves that root out exactly as released audits did. Only the user-scope
+    replay asks (project scope uses :func:`_project_has_root_primitives`), and
+    a HOME project's ``.apm/`` is never user-scope root content: install
+    leaves it to project scope, so the user replay does too (#5646).
     """
     from pathlib import Path as _Path
 
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local
+
+    if home_project_owns_root_local(InstallScope.USER):
+        return False
     return _populated_primitive_dirs(_Path(root) / ".apm") == {"hooks"}
 
 
@@ -210,6 +241,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         PrimitiveKind,
         classify_agent_source_file,
     )
+    from apm_cli.integration.skill_discovery import finds_skills, no_skills_reason
     from apm_cli.utils.helpers import find_plugin_json
 
     selected = Path(dep_ref.local_path).expanduser()
@@ -223,12 +255,14 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 or (local / "SKILL.md").exists()
                 or find_plugin_json(local, include_codex=True) is not None
                 or has_marketplace_deployable_manifest(dep_ref)
+                or finds_skills(local)
             ):
                 return LocalPackageSource(local)
+            reason = no_skills_reason(local, str(dep_ref.local_path))
             raise LocalPackageError(
                 "Local package is not a valid APM package "
                 f"(no apm.yml, SKILL.md, or plugin.json): {dep_ref.local_path}. "
-                "Select a package directory or a supported single-file primitive."
+                + (reason or "Select a package directory or a supported single-file primitive.")
             )
         if not local.is_file():
             raise LocalPackageError(
@@ -284,8 +318,15 @@ def materialize_local_package(
         PathTraversalError: A link escapes the package, is broken or loops;
             *install_path* is removed so no partial copy remains.
     """
+    from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.integration.skill_discovery import forget_walk
+    from apm_cli.utils.sealed_files import unseal_image
+
     source = read_local_package_source(dep_ref, base_dir)
     install_path.parent.mkdir(parents=True, exist_ok=True)
+    unseal_image(install_path)  # this image is rewritten from source (#5838)
+    forget_normalized_image(install_path)
+    forget_walk(install_path)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),
         # but use safe_rmtree for defense-in-depth.
@@ -338,7 +379,7 @@ def _copy_tree_dereferencing_validated(
 
     For every entry in *src*:
 
-    * Regular file  -> ``shutil.copy2`` to *dst*.
+    * Regular file  -> ``shutil.copy2`` to *dst*, made owner-writable.
     * Symlink       -> resolve per-file, validate that the resolved target
                        stays within *pkg_root* via ``ensure_path_within``,
                        then ``shutil.copy2`` the resolved content (or recurse
@@ -347,6 +388,9 @@ def _copy_tree_dereferencing_validated(
                        :class:`~apm_cli.utils.path_security.PathTraversalError`
                        immediately, aborting the copy.
     * Directory     -> recurse.
+
+    Version-control metadata (``.git`` directories and gitlink files, at
+    any depth) is never copied.
 
     Each symlink undergoes a per-file resolve -> validate -> copy2 sequence
     rather than a bulk copytree that resolves and copies in separate passes,
@@ -380,9 +424,13 @@ def _copy_tree_dereferencing_validated(
         ) from exc
 
     for entry in entries:
+        if is_vcs_metadata_name(entry.name):
+            # Repository state (remotes, hooks, objects), never package content.
+            continue
         dst_entry = dst / entry.name
 
-        if entry.is_symlink():
+        # One lstat: a symlink or a Windows directory junction, which is_symlink() misses.
+        if is_link_stat(entry.lstat()):
             try:
                 resolved = entry.resolve(strict=True)
             except OSError as exc:
@@ -393,7 +441,7 @@ def _copy_tree_dereferencing_validated(
                 ) from exc
 
             try:
-                ensure_path_within(resolved, pkg_root)
+                contained = ensure_path_within(resolved, pkg_root)
             except PathTraversalError as _exc:
                 raise PathTraversalError(
                     f"Symlink '{entry}' resolves to '{resolved}', which escapes "
@@ -402,6 +450,10 @@ def _copy_tree_dereferencing_validated(
                     f"Remove the symlink or replace it with a real file copy. "
                     f"Local install aborted."
                 ) from _exc
+
+            if _resolves_into_vcs_metadata(contained, pkg_root):
+                # `info -> .git` or `cfg -> .git/config`: never dereference repository state.
+                continue
 
             if resolved.is_dir():
                 if resolved in _visited:
@@ -414,14 +466,43 @@ def _copy_tree_dereferencing_validated(
                 _copy_tree_dereferencing_validated(
                     resolved, dst_entry, pkg_root, _visited=_visited | {resolved}
                 )
-                shutil.copystat(resolved, dst_entry)
+                _copy_owner_writable(resolved, dst_entry, shutil.copystat)
             else:
-                shutil.copy2(resolved, dst_entry)
+                _copy_owner_writable(resolved, dst_entry, shutil.copy2)
         elif entry.is_dir():
             _copy_tree_dereferencing_validated(entry, dst_entry, pkg_root, _visited=_visited)
-            shutil.copystat(entry, dst_entry)
+            _copy_owner_writable(entry, dst_entry, shutil.copystat)
         else:
-            shutil.copy2(entry, dst_entry)
+            _copy_owner_writable(entry, dst_entry, shutil.copy2)
+
+
+def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
+    """Whether a contained symlink *target* (as resolved for containment) is VCS metadata.
+
+    Checks the target's package-relative components with the same predicate
+    the name check uses. Runs only for symlinks, never on the regular-file path.
+    """
+    try:
+        parts = target.relative_to(resolve_for_containment(pkg_root)).parts
+    except ValueError:
+        # Admitted through a user-level link outside the package: judge every component.
+        parts = target.parts
+    return any(is_vcs_metadata_name(part) for part in parts)
+
+
+def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
+    """Copy with *copy* (``copy2`` / ``copystat``), then grant the owner write access.
+
+    A read-only source (a Nix store path, a read-only mount) must still yield
+    a copy APM can replace and remove (#5544); the other mode bits, such as a
+    script's execute bit, are kept. The source is never modified.
+    """
+    copy(src, dst)
+    info = dst.stat()
+    wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & wanted != wanted:
+        dst.chmod(mode | wanted)
 
 
 def _copy_local_package(dep_ref, install_path, base_dir, *, project_root, logger):
@@ -486,6 +567,57 @@ def _copy_local_package(dep_ref, install_path, base_dir, *, project_root, logger
     except LocalPackageError as exc:
         logger.error(str(exc))
         return None
+
+
+def local_dependency_source_dir(dep_ref, *, declaring_dir, source_root, user_scope):
+    """The admitted source directory of a local dependency, or None (#5838).
+
+    Anchored exactly as :func:`copy_local_dependency` anchors its copy; None
+    for an unanchorable path, an inadmissible source or a single-file package.
+    """
+    from apm_cli.deps.path_anchoring import local_dep_base_dir
+
+    base_dir = local_dep_base_dir(
+        dep_ref.local_path,
+        declaring_dir=declaring_dir,
+        source_root=source_root,
+        user_scope=user_scope,
+    )
+    if base_dir is None:
+        return None
+    try:
+        source = read_local_package_source(dep_ref, base_dir)
+    except LocalPackageError:
+        return None
+    return source.path if source.content is None and source.path.is_dir() else None
+
+
+def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
+    """Whether resolve keeps the existing image of a local dependency.
+
+    Its own staged replacement, or an unchanged local plugin's cached image that
+    proves itself against the source (#5838).
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+
+    if not (dep_ref.is_local and dep_ref.local_path):
+        return False
+    if staging_session.owns_path(install_path):
+        return True
+    source_dir = local_dependency_source_dir(
+        dep_ref,
+        declaring_dir=(
+            parent_pkg.source_path
+            if dep_ref.replacement is None and parent_pkg is not None
+            else None
+        ),
+        source_root=ctx.source_root,
+        user_scope=ctx.scope is InstallScope.USER,
+    )
+    return source_dir is not None and reuse_unchanged_local_plugin(
+        ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
+    )
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

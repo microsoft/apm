@@ -96,7 +96,7 @@ class TestClassifyHost:
         hi = AuthResolver.classify_host("contoso.ghe.com")
         assert hi.kind == "ghe_cloud"
         assert hi.has_public_repos is False
-        assert hi.api_base == "https://contoso.ghe.com/api/v3"
+        assert hi.api_base == "https://api.contoso.ghe.com"
 
     def test_ado(self):
         hi = AuthResolver.classify_host("dev.azure.com")
@@ -355,8 +355,11 @@ class TestResolve:
         assert ctx.token == "cred-token"
         assert ctx.source == "git-credential-fill"
         assert credential_children.gh_hosts == ["github.com"]
-        # Host-level request: no path line, so helpers answer for the host.
-        assert credential_children.fills == [{"protocol": "https", "host": "github.com"}]
+        # Repository-scoped (#5672, AUTH #5679 (1)): a useHttpPath helper answers
+        # the repository's account whatever the call order.
+        assert credential_children.fills == [
+            {"protocol": "https", "host": "github.com", "path": "Devolutions/RDM"}
+        ]
 
     def test_global_var_resolves_for_non_default_host(self):
         """GITHUB_APM_PAT resolves for *.ghe.com (any host, not just default)."""
@@ -1429,13 +1432,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": "test-token"}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         debug_msgs = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
         assert debug_msgs, (
@@ -1448,13 +1453,15 @@ class TestCredentialFallbackOrderRegressionTrap:
         with patch.dict(os.environ, {"GITHUB_APM_PAT": sentinel}, clear=True):
             resolver = AuthResolver()
 
-            def op_fail_on_token(token, env):
+            def op_fail_when_authenticated(token, env):
                 if token is not None:
                     raise Exception("simulated token rejection")
                 return "ok"
 
             with caplog.at_level(logging.DEBUG, logger="apm_cli.core.auth"):
-                resolver.try_with_fallback("github.com", op_fail_on_token, path="owner/repo")
+                resolver.try_with_fallback(
+                    "github.com", op_fail_when_authenticated, path="owner/repo"
+                )
 
         full_log = " ".join(r.message for r in caplog.records)
         assert sentinel not in full_log, "Credential values must not appear in debug log output"

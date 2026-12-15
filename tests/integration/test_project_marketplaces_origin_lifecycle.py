@@ -194,7 +194,7 @@ def test_root_map_wins_over_a_lock_written_through_a_registration(scenario, apm_
     )
     frozen_output = _output(frozen)
     assert _REMOTE_A in frozen_output and _REMOTE_B in frozen_output
-    assert "Drop --frozen" in frozen_output
+    assert "Run 'apm install --no-frozen' to re-resolve it" in frozen_output
     assert (project / "apm.lock.yaml").read_bytes() == before
     (install,) = runner.run_sequence(
         (("install", *_NO_POLICY),),

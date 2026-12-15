@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -28,15 +28,17 @@ from apm_cli.core.deployment_state import (
     validate_deployment_rows,
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
-from apm_cli.core.receipt_history import ReceiptHistory
+from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
+from apm_cli.core.receipt_root import rebinds, receipt_remedy, unbound_receipt_error
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     has_symlink_component,
-    resolve_for_containment,
+    resolve_root_for_containment,
     resolved_relative_within,
 )
+from apm_cli.utils.realpath import resolve_path
 
 if TYPE_CHECKING:
     from apm_cli.core.scope import InstallScope
@@ -56,13 +58,41 @@ _LEGACY_TARGET_PREFIXES = {
     ".gemini/": "gemini",
     ".codex/": "codex",
     ".opencode/": "opencode",
+    # Antigravity's hook scripts; the rest of .agents/ is shared by several targets.
+    ".agents/hooks/": "antigravity",
 }
 _LEGACY_USER_TARGET_PREFIXES = {
     ".copilot/": "copilot",
 }
 _LOCAL_BUNDLE_OWNER = "local-bundle"
+
+
+def _unrecorded_local(lockfile: Any, path: str) -> bool:
+    """A flat local claim whose hash the lock never recorded (R140: older locks).
+
+    A hash key that is present but not one digest (null, another type, bad hex)
+    is a corrupt lock: :class:`MalformedBundleHashError`, never "unrecorded".
+    """
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    hashes = lockfile.local_deployed_file_hashes or {}
+    if path in hashes and not is_canonical_bundle_hash(hashes[path]):
+        raise MalformedBundleHashError(path)
+    return path in (lockfile.local_deployed_files or ()) and path not in hashes
+
+
 UNATTRIBUTED_TARGET = "legacy"
 _SHA256_PREFIX = "sha256:"
+_MCP_MASKED_PREFIX = "sha256r:"
+
+
+def _is_mcp_entry_hash(value: object) -> bool:
+    """A canonical MCP entry fingerprint: ``sha256:`` or masked ``sha256r:`` plus 64 hex."""
+    if isinstance(value, str) and value.startswith(_MCP_MASKED_PREFIX):
+        value = _SHA256_PREFIX + value.removeprefix(_MCP_MASKED_PREFIX)
+    return is_canonical_bundle_hash(value)
+
+
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
 LOCAL_STATE_DIR = ".apm-local"
 """Per-deployment-root directory for local, never-shared APM state."""
@@ -172,6 +202,13 @@ def materialization_evidence_paths(project_root: Path, scope: InstallScope) -> t
     return state_path, root / LOCAL_STATE_DIR / "installation"
 
 
+def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> DeploymentRecord:
+    """*record* with its owners and active owner renamed: the one owner-rename step."""
+    owners = tuple(renames.get(owner, owner) for owner in record.owners)
+    active = renames.get(record.active_owner, record.active_owner)
+    return replace(record, owners=owners, active_owner=active)
+
+
 class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
@@ -198,6 +235,9 @@ class DeploymentMaterializationSession:
         self._kept: set[str] = set()
         self._dirty = False
         self._claims: dict[str, list[DeploymentRecord]] = {}
+        # Receipts a proven owner rename carries, trusted for this run only.
+        self._aliases: dict[str, tuple[DeploymentRecord, list[str]]] = {}
+        self._proven_renames = dict(getattr(lockfile, "proven_identity_renames", None) or {})
         if lockfile is not None:
             for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
                 self._claims.setdefault(
@@ -295,14 +335,14 @@ class DeploymentMaterializationSession:
                 return
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not self.binds(data):
-                raise ValueError("installation binding does not match")
-            # A device-only change is rebound by the next writing session's flush.
+                raise unbound_receipt_error(self, data)
+            # A device-only change or a file-proven recreated root (#5611) rebinds on flush.
             rebind = self._root_identity() != data["root_identity"]
             ledger = DeploymentLedgerCodec.from_rows(data["records"])
             if len(ledger.records) != len(data["records"]):
                 raise ValueError("duplicate rendered-write records")
             destinations = data["destinations"]
-            bindings = data["bindings"]
+            bindings = canonical_bindings(data["bindings"])
             if not isinstance(destinations, dict) or set(destinations) != set(ledger.records):
                 raise ValueError("destination bindings do not match")
             if not isinstance(bindings, dict) or set(bindings) != set(ledger.records):
@@ -329,19 +369,36 @@ class DeploymentMaterializationSession:
         except (ValueError, KeyError, TypeError, UnicodeError) as exc:
             raise ValueError(
                 f"Invalid local materialization evidence at {self.state_path}: {exc}. "
-                "Preserve local skill edits, then remove the invalid receipt file and retry. "
+                f"{receipt_remedy(exc)} "
                 "Existing files without trustworthy evidence will not be overwritten."
             ) from exc
 
     def binds(self, data: Mapping[str, Any]) -> bool:
         """Whether receipt *data* is bound to this root, scope and installation identity."""
-        installation, moved = self._installation, self._root_device_changed_only
-        recorded = [data["version"], data["root"], data["scope"]]
+        installation, recorded = self._installation, [data["version"], data["root"], data["scope"]]
         return not (
             installation is None
             or recorded != [1, self.root.as_posix(), self.scope.value]
             or data["installation"] != installation
-            or (data["root_identity"] != self._root_identity() and not moved(data))
+            or (data["root_identity"] != self._root_identity() and not rebinds(self, data))
+        )
+
+    def another_installation(self, data: Mapping[str, Any]) -> bool:
+        """Whether well-formed receipt *data* for this root path and scope provably belongs to
+        another installation: another (or no) UUID here, or another root inode (a device-only
+        change is ambiguous); :meth:`binds` stays the single binding decision."""
+        recorded, identity = data["installation"], data["root_identity"]
+        return (
+            [data["version"], data["root"], data["scope"]]
+            == [1, self.root.as_posix(), self.scope.value]
+            and isinstance(recorded, str)
+            and uuid.UUID(hex=recorded).hex == recorded
+            and isinstance(identity, list)
+            and len(identity) == 2
+            and all(type(value) is int for value in identity)
+            and type(data.get("root_birth_time", 0.0)) in (int, float)
+            and (self._installation != recorded or identity[1] != self._root_stat().st_ino)
+            and not self.binds(data)
         )
 
     def _encode(
@@ -371,9 +428,13 @@ class DeploymentMaterializationSession:
             and (owner is None or owner in self._records[key].owners)
         }
 
+    def receipt_records(self) -> dict[str, DeploymentRecord]:
+        """Map each receipted physical path to its record: owners and locator (#3188)."""
+        return {path: self._records[key] for path, key in self._physical_keys.items()}
+
     def receipt_held(self, path: Path) -> bool:
         """Return whether *path* still holds the bytes this installation receipted there."""
-        record = self._records.get(self._physical_keys.get(path.resolve().as_posix(), ""))
+        record = self._records.get(self._physical_keys.get(resolve_path(path).as_posix(), ""))
         return record is not None and self._holds(path, record)
 
     def adopt_root_receipts(
@@ -483,8 +544,11 @@ class DeploymentMaterializationSession:
         locator = locate(path, targets)
         if locator is None:
             return None
-        key = self._physical_keys.get(path.resolve().as_posix())
-        record = self._records.get(key)
+        key = self._physical_keys.get(resolve_path(path).as_posix())
+        record, binding = self._aliases.get(key) or (
+            self._records.get(key),
+            self._bindings.get(key),
+        )
         if record is None:
             return None
         from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -512,7 +576,7 @@ class DeploymentMaterializationSession:
         if (
             not self._claims.get(value)
             or record.active_owner not in self._valid_owners
-            or self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]
+            or binding != [record.active_owner, self._claim_signature(value)]
         ):
             return None
         claimed = {claim.content_hash for claim in self._claims[value]} - {None}
@@ -545,7 +609,7 @@ class DeploymentMaterializationSession:
     ) -> bool:
         """Require a real guarded write when a valid same-writer receipt changes target."""
         locator = self._locator(path, targets)
-        key = self._physical_keys.get(path.resolve().as_posix())
+        key = self._physical_keys.get(resolve_path(path).as_posix())
         record = self._records.get(key)
         return (
             locator is not None
@@ -564,6 +628,7 @@ class DeploymentMaterializationSession:
         evidence_only: bool = False,
     ) -> None:
         """Accumulate rendered writes (or, *evidence_only*, earlier ones) for one flush."""
+        from apm_cli.core.deployment_reanchor import move_to_root_explicit_key
         from apm_cli.install.deployed_paths import deployed_path_entry
 
         if not written:
@@ -571,19 +636,20 @@ class DeploymentMaterializationSession:
         prepared: list[tuple[DeploymentRecord, str, str]] = []
         roots = _deployment_queries.CallRoots()  # this call only: each root resolved once
         for path, content_hash in written.items():
-            candidate = resolve_for_containment(path)
+            candidate = _deployment_queries.locator_path(path)
             locator = self._write_locator(path, targets, roots, candidate)
             if locator is None or path.is_symlink() or not is_canonical_bundle_hash(content_hash):
                 raise ValueError(f"Cannot record unverified materialization: {path}")
             prepared.append(
                 (
                     DeploymentRecord(locator, (owner,), owner, content_hash),
-                    path.resolve().as_posix(),
-                    deployed_path_entry(path, self.root, targets),
+                    resolve_path(path).as_posix(),
+                    deployed_path_entry(path, self.root, targets, candidate, roots(self.root)),
                 )
             )
         for record, physical, value in prepared:
             key = record.locator.key
+            move_to_root_explicit_key(self, key, physical)  # another user root's receipt
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
@@ -604,6 +670,27 @@ class DeploymentMaterializationSession:
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
+
+    def admit_proven_renames(self, renames: Mapping[str, str] | None = None) -> None:
+        """Trust, for this run only, receipts an owner rename the caller proved carries.
+
+        The install proves every renamed owner's receipts on the lock under its
+        old keys (``reanchor_receipt_problems``) and carries them after the lock
+        commits; until then each is read as renamed, never persisted so.
+        """
+        if self.verify_only:
+            return  # a frozen replay verifies; it never borrows trust
+        renames = self._proven_renames if renames is None else renames
+        new_owners = set(renames.values())
+        for key, record in self._records.items():
+            value = DeploymentLedgerCodec.legacy_value(record.locator)
+            if record.active_owner in renames and any(
+                owner in new_owners
+                for claim in self._claims.get(value, ())
+                for owner in claim.owners
+            ):
+                renamed = renamed_record(record, renames)
+                self._aliases[key] = (renamed, [renamed.active_owner, self._claim_signature(value)])
 
     def flush(self) -> None:
         """Publish successful writes once, including those preceding another package's failure."""
@@ -1372,7 +1459,8 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             if record.active_owner == _LOCAL_BUNDLE_OWNER:
                 path = DeploymentLedgerCodec.legacy_value(record.locator)
-                require_local_bundle_hash(path, record.content_hash)
+                unrecorded = _unrecorded_local(lockfile, path)
+                require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
                 paths.add(path)
         return frozenset(paths)
 
@@ -1410,7 +1498,7 @@ class DeploymentLedgerCodec(RowProjection):
         """Project retained MCP URI content hashes keyed by ``runtime → server → hash``.
 
         Returns only rows whose ``content_hash`` is a well-formed
-        ``sha256:<64-lowercase-hex>`` envelope.  Malformed or absent
+        ``sha256:<64-lowercase-hex>`` (or masked ``sha256r:``) envelope.  Malformed or absent
         hashes are silently excluded (fail closed).
         """
         ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
@@ -1422,7 +1510,7 @@ class DeploymentLedgerCodec(RowProjection):
                 or locator.target != "mcp"
                 or locator.runtime is None
                 or record.content_hash is None
-                or not is_canonical_bundle_hash(record.content_hash)
+                or not _is_mcp_entry_hash(record.content_hash)
             ):
                 continue
             result.setdefault(locator.runtime, {})[locator.value] = record.content_hash
@@ -1489,7 +1577,7 @@ class DeploymentLedgerCodec(RowProjection):
             ):
                 continue
             supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
-            new_hash = supplied if is_canonical_bundle_hash(supplied) else None
+            new_hash = supplied if _is_mcp_entry_hash(supplied) else None
             if new_hash != record.content_hash:
                 records[key] = DeploymentRecord(
                     locator=locator,
@@ -1577,84 +1665,14 @@ class DeploymentLedgerCodec(RowProjection):
         preferred_locators: dict[str, DeploymentLocator] | None = None,
         bundle_scopes: Mapping[str, str] | None = None,
     ) -> None:
-        """Rebuild compatibility rows and restore surviving bundle provenance.
-
-        A surviving bundle row keeps the scope its unambiguous prior claim
-        recorded (*bundle_scopes*, default: from *prior_ledger*); the path
-        prefix alone cannot tell a user-scope ``.claude/`` path from a project
-        one (#3995).
-        """
-        if bundle_scopes is None and prior_ledger is not None:
-            bundle_scopes = DeploymentLedgerCodec._bundle_scopes((prior_ledger,))
-        lockfile.deployment_ledger = DeploymentLedger(records={})
-        lockfile._deployments_present = False
-        lockfile.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
-        lockfile._deployments_present = True
-        if prior_ledger is not None:
-            previous_by_locator = {
-                (
-                    record.locator.kind,
-                    (record.locator.target if record.locator.kind == LocatorKind.URI else None),
-                    record.locator.value,
-                    record.locator.runtime,
-                    record.locator.scope,
-                ): record
-                for record in prior_ledger.records.values()
-            }
-            records: dict[str, DeploymentRecord] = {}
-            for record in lockfile.deployment_ledger.records.values():
-                locator = record.locator
-                previous = previous_by_locator.get(
-                    (
-                        locator.kind,
-                        locator.target if locator.kind == LocatorKind.URI else None,
-                        locator.value,
-                        locator.runtime,
-                        locator.scope,
-                    )
-                )
-                preferred = (
-                    (preferred_locators or {}).get(locator.value)
-                    if locator.kind == LocatorKind.PROJECT_RELATIVE
-                    else None
-                )
-                if previous is None and preferred is None:
-                    records[locator.key] = record
-                    continue
-                active_owner = (
-                    previous.active_owner
-                    if previous is not None and previous.active_owner in record.owners
-                    else record.active_owner
-                )
-                # URI locators (MCP/LSP servers) are re-synthesized with
-                # content_hash=None by from_lockfile().  Carry forward the
-                # prior hash so a rebuild cycle does not silently drop a
-                # baseline recorded by a successful native write.
-                content_hash = record.content_hash
-                if (
-                    content_hash is None
-                    and previous is not None
-                    and previous.content_hash is not None
-                    and locator.kind is LocatorKind.URI
-                ):
-                    content_hash = previous.content_hash
-                preserved = DeploymentRecord(
-                    locator=preferred or previous.locator,
-                    owners=record.owners,
-                    active_owner=active_owner,
-                    content_hash=content_hash,
-                )
-                records[preserved.locator.key] = preserved
-            lockfile.deployment_ledger = DeploymentLedger(records=records)
-        surviving_paths = prior_bundle_paths.intersection(lockfile.local_deployed_files)
-        DeploymentLedgerCodec._mark_local_bundle_paths(
+        """Rebuild compatibility rows; see :func:`_deployment_legacy.rebuild_from_legacy`."""
+        _deployment_legacy.rebuild_from_legacy(
+            DeploymentLedgerCodec,
             lockfile,
-            surviving_paths,
-            scopes={
-                path: scope
-                for path, scope in (bundle_scopes or {}).items()
-                if path in surviving_paths
-            },
+            prior_bundle_paths,
+            prior_ledger=prior_ledger,
+            preferred_locators=preferred_locators,
+            bundle_scopes=bundle_scopes,
         )
 
     @staticmethod
@@ -1696,7 +1714,8 @@ class DeploymentLedgerCodec(RowProjection):
             path = DeploymentLedgerCodec.legacy_value(record.locator)
             if path not in bundle_paths:
                 continue
-            require_local_bundle_hash(path, record.content_hash)
+            unrecorded = _unrecorded_local(lockfile, path)
+            require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
             owners = tuple(owner for owner in record.owners if owner != _LOCAL_BUNDLE_OWNER)
             scope = (scopes or {}).get(path, record.locator.scope)
             target = (targets or {}).get(path, record.locator.target)
@@ -1741,8 +1760,10 @@ class DeploymentLedgerCodec(RowProjection):
                 scope=scope_value,
             )
 
-        root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
-        candidate = Path(path) if candidate_resolved else resolve_for_containment(Path(path))
+        root = (
+            resolve_root_for_containment(project_root) if resolved_root is None else resolved_root
+        )
+        candidate = Path(path) if candidate_resolved else _deployment_queries.locator_path(path)
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
             return DeploymentLocator(
@@ -1755,7 +1776,9 @@ class DeploymentLedgerCodec(RowProjection):
 
         deploy_root = target.managed_deploy_root
         if deploy_root is not None:
-            relative = resolved_relative_within(candidate, resolve_for_containment(deploy_root))
+            relative = resolved_relative_within(
+                candidate, resolve_root_for_containment(deploy_root)
+            )
             if relative is not None:
                 return DeploymentLocator(
                     kind=LocatorKind.TARGET_RELATIVE,
@@ -1794,18 +1817,17 @@ class DeploymentLedgerCodec(RowProjection):
         for key in sorted(ledger.records):
             record = ledger.records[key]
             locator = record.locator
-            rows.append(
-                {
-                    "kind": locator.kind.value,
-                    "target": locator.target,
-                    "value": locator.value,
-                    "runtime": locator.runtime,
-                    "scope": locator.scope,
-                    "owners": list(record.owners),
-                    "active_owner": record.active_owner,
-                    "content_hash": record.content_hash,
-                }
-            )
+            row = {
+                "kind": locator.kind.value,
+                "target": locator.target,
+                "value": locator.value,
+                "runtime": locator.runtime,
+                "scope": locator.scope,
+                "owners": list(record.owners),
+                "active_owner": record.active_owner,
+                "content_hash": record.content_hash,
+            }
+            rows.append(record.with_extra(row))
         return rows
 
     @staticmethod
@@ -1814,8 +1836,8 @@ class DeploymentLedgerCodec(RowProjection):
         DeploymentLedgerCodec.validate_rows(rows)
         records: dict[str, DeploymentRecord] = {}
         for row in rows:
-            owners = tuple(str(owner) for owner in row.get("owners", ()) if owner)
-            active_owner = str(row.get("active_owner") or "")
+            owners = tuple(owner_key(str(owner)) for owner in row.get("owners", ()) if owner)
+            active_owner = owner_key(str(row.get("active_owner") or ""))
             locator = DeploymentLocator(
                 kind=LocatorKind(str(row["kind"])),
                 target=str(row["target"]),  # architecture-authority-exempt: ledger-row
@@ -1827,9 +1849,8 @@ class DeploymentLedgerCodec(RowProjection):
                 locator=locator,
                 owners=owners,
                 active_owner=active_owner,
-                content_hash=(
-                    str(row["content_hash"]) if row.get("content_hash") is not None else None
-                ),
+                content_hash=None if row.get("content_hash") is None else str(row["content_hash"]),
+                extra=DeploymentRecord.row_extra(row),
             )
         return DeploymentLedger(records=records)
 
@@ -1920,24 +1941,22 @@ class DeploymentLedgerCodec(RowProjection):
     def _resolve_target_relative(ledger: DeploymentLedger, absolute: set[str]) -> dict[str, str]:
         """Map each user target-relative row key to its absolute compatibility value.
 
-        Per target: the path under the target's resolved user root wins, then
-        the one candidate not already taken by another row, then the root path.
-        """
+        Per target: its user-root path, then the one candidate, then the root path;
+        a path another row records absolutely is never a candidate (#5928)."""
         pending = {
             key: record.locator
             for key, record in ledger.records.items()
             if record.locator.scope == "user" and record.locator.kind == LocatorKind.TARGET_RELATIVE
         }
+        kind = LocatorKind.PROJECT_RELATIVE
+        claimed = {r.locator.value for r in ledger.records.values() if r.locator.kind == kind}
         roots = {key: DeploymentLedgerCodec._user_root(loc.target) for key, loc in pending.items()}
-        resolved = {
-            key: f"{roots[key]}/{loc.value}"
-            for key, loc in pending.items()
-            if roots[key] and f"{roots[key]}/{loc.value}" in absolute
-        }
+        preferred = {k: f"{roots[k]}/{loc.value}" for k, loc in pending.items() if roots[k]}
+        resolved = {k: v for k, v in preferred.items() if v in absolute and v not in claimed}
         for key, loc in sorted(pending.items()):
             if key in resolved:
                 continue
-            taken = set(resolved.values())
+            taken = set(resolved.values()) | claimed
             matches = [v for v in absolute if v.endswith(f"/{loc.value}") and v not in taken]
             if len(matches) == 1:
                 resolved[key] = matches[0]

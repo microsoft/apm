@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -342,6 +343,37 @@ def test_a_missing_copy_refuses_even_when_the_install_path_does_not_change(
         _materialization_moves(lockfile, {"./vendor/e": ref}, modules, lambda key: key)
 
 
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_dangling_link_at_the_destination_refuses_before_any_move(tmp_path: Path) -> None:
+    """A link at the re-keyed directory is occupied even when its target is gone (#5435)."""
+    from types import SimpleNamespace
+
+    from apm_cli.commands.uninstall.local_reanchor import (
+        LocalReanchorRefused,
+        _materialization_moves,
+    )
+
+    modules = tmp_path / "apm_modules"
+    current = _package(modules, "p5")
+    target = modules / "_local" / "p5-link"
+    try:
+        target.symlink_to(tmp_path / "gone", target_is_directory=True)
+    except OSError:
+        pytest.skip("needs an unprivileged symlink")
+    before = _tree(modules)
+    ref = SimpleNamespace(get_install_path=lambda _modules: current)
+    node = SimpleNamespace(get_install_path=lambda _modules: target)
+    lockfile = SimpleNamespace(
+        get_dependency=lambda _key: SimpleNamespace(to_dependency_ref=lambda: ref)
+    )
+
+    with pytest.raises(LocalReanchorRefused, match="already exists"):
+        _materialization_moves(lockfile, {"_local/p5": node}, modules, lambda key: key)
+
+    assert _tree(modules) == before
+    assert target.is_symlink() and not target.exists() and current.is_dir()
+
+
 class _InterruptedAfterRename(type(Path())):
     """The rename completes, then Ctrl-C arrives before the journal records it."""
 
@@ -603,7 +635,7 @@ def test_a_staged_copy_that_cannot_be_removed_is_reported_and_nothing_commits(
 def test_a_fresh_swap_rolled_back_after_the_save_restores_the_original_copy(
     tmp_path: Path,
 ) -> None:
-    """#5213: a staged fresh copy (changed .git/HEAD), then binding raises: all restored."""
+    """#5213: a staged fresh copy (changed bytes the content hash ignores), then binding raises: all restored."""
     from unittest.mock import MagicMock
 
     from apm_cli.commands.uninstall.cli import (
@@ -620,14 +652,16 @@ def test_a_fresh_swap_rolled_back_after_the_save_restores_the_original_copy(
 
     modules = tmp_path / "apm_modules"
     current = _package(modules, "e")
-    (current / ".git").mkdir()
+    # __pycache__ is copied but outside the content hash, so the fresh copy differs
+    # only in bytes the hash ignores (a local copy no longer carries .git).
+    (current / "__pycache__").mkdir()
     # Bytes, not text: write_text would add CR on Windows and change the HEADs compared.
-    (current / ".git/HEAD").write_bytes(b"ref: refs/heads/main\n")
+    (current / "__pycache__/HEAD").write_bytes(b"ref: refs/heads/main\n")
     source = tmp_path / "vendor/e"
     source.mkdir(parents=True)
     (source / "apm.yml").write_bytes((current / "apm.yml").read_bytes())
-    (source / ".git").mkdir()
-    (source / ".git/HEAD").write_bytes(b"ref: refs/heads/other\n")
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__/HEAD").write_bytes(b"ref: refs/heads/other\n")
     manifest, lock = tmp_path / "apm.yml", tmp_path / "apm.lock.yaml"
     manifest.write_text("name: proj\n", encoding="utf-8")
     lock.write_text("lockfile_version: '4'\n", encoding="utf-8")
@@ -646,10 +680,12 @@ def test_a_fresh_swap_rolled_back_after_the_save_restores_the_original_copy(
 
     def fail_after_the_swap(*_args, **_kwargs):
         # Recorded, not asserted: the rollback handler would turn a raise here into an exit.
-        aside = modules / "_local" / ".apm-reanchor-aside-e" / ".git/HEAD"
+        aside = modules / "_local" / ".apm-reanchor-aside-e" / "__pycache__/HEAD"
         observed.append(
             (
-                (target / ".git/HEAD").read_bytes() if (target / ".git/HEAD").is_file() else None,
+                (target / "__pycache__/HEAD").read_bytes()
+                if (target / "__pycache__/HEAD").is_file()
+                else None,
                 aside.read_bytes() if aside.is_file() else None,
                 lock.read_bytes(),
             )

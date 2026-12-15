@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import json
 import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse, urlsplit
 
-import requests
 import yaml
 
 from ..cache.paths import cache_writes_allowed, get_cache_root
 from ..core.auth_chain import AdoAuthChainExhaustedError
+from ..core.host_providers import github_api_base
 from ..core.invocation_memo import memoized_per_invocation
 from ..utils.file_ops import robust_replace
 from ..utils.github_host import (
@@ -27,8 +27,8 @@ from ..utils.github_host import (
     is_visualstudio_legacy_hostname,
 )
 from ..utils.path_security import ensure_path_within
-from ..utils.yaml_io import load_yaml_str
 from . import _gitlab
+from . import attribution as _attribution
 from ._cache_verify import (
     _cache_only_policy_result,
     _cached_policy_verified,
@@ -40,18 +40,33 @@ from ._cache_verify import (
     load_cache_meta,
     store_raw_leaf,
 )
+from ._github_family import _is_github_host
 from ._policy_http import policy_get
 from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     AmbiguousGitRemoteError,
+    GitRemoteUnreadableError,
     _extract_org_from_git_remote,
     _extract_org_host_port_from_git_remote,
     _git_remote_origin_url,
     _parse_remote_url,
     _remote_url_parts,
 )
-from .explicit_source import compose_explicit_policy
+from .discovery_support import (
+    PolicyFetchResult,
+    _cache_key,
+    _CacheEntry,
+    _detect_garbage,
+    _expand_policy_path,
+    _github_candidate_refs,
+    _is_policy_empty,
+    _masked_private_policy_hint,
+    _policy_fingerprint,
+    _redact_policy_ref,
+    _strip_source_prefix,
+)
+from .explicit_source import compose_explicit_policy, is_explicit_policy_source
 from .outcome_routing import keep_policy_answer
-from .parser import PolicyValidationError, load_policy
+from .parser import PolicyValidationError, forget_authorship, load_policy
 from .project_config import (
     _DEFAULT_HASH_ALGORITHM,
     ProjectPolicyConfigError,
@@ -78,6 +93,39 @@ _LEGACY_ADO_POLICY_WARNING = (
     "Azure DevOps policy was discovered at legacy _apm/_apm. Move it to apm/apm-policy; "
     "the legacy coordinate is a temporary compatibility fallback."
 )
+
+
+def _derive_leaf_identity(source: str, project_root: Path) -> tuple[str | None, int | None]:
+    """Return the credential-pinned leaf host and optional port."""
+    bare = _strip_source_prefix(source) if source else ""
+    if source.startswith("url:") or bare.startswith(("https://", "http://")):
+        try:
+            parsed = urlparse(bare)
+            return (parsed.hostname.lower(), parsed.port) if parsed.hostname else (None, None)
+        except Exception:
+            return None, None
+    if source.startswith("org:") or (bare and "://" not in bare and "/" in bare):
+        parts = bare.split("/")
+        if len(parts) >= 3:
+            try:
+                parsed = urlsplit(f"//{parts[0]}")
+                return (parsed.hostname.lower(), parsed.port) if parsed.hostname else (None, None)
+            except ValueError:
+                return None, None
+        if len(parts) == 2:
+            return "github.com", None
+    org_and_host = _extract_org_from_git_remote(project_root)
+    if org_and_host is None:
+        return None, None
+    _, host = org_and_host
+    identity = _extract_org_host_port_from_git_remote(project_root)
+    port = identity[2] if identity is not None and identity[1].lower() == host.lower() else None
+    return host.lower(), port
+
+
+def _derive_leaf_host(source: str, project_root: Path) -> str | None:
+    """Derive the credential-pinned host of the leaf policy."""
+    return _derive_leaf_identity(source, project_root)[0]
 
 
 def _policy_repo_candidates(host: str) -> tuple[str, ...]:
@@ -174,78 +222,6 @@ MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
 CACHE_SCHEMA_VERSION = "7"  # Bump when cache format changes to auto-invalidate
 
 
-@dataclass
-class PolicyFetchResult:
-    """Result of a policy fetch attempt.
-
-    The ``outcome`` field takes one of the 11 discovery outcomes in the
-    closed set ``policy.outcome_routing.POLICY_DISCOVERY_OUTCOMES``; the
-    routing owner (``policy/outcome_routing.py``) decides how each is
-    handled, and an outcome outside the set fails closed:
-
-    * ``found``               -- valid policy, enforce per ``enforcement``
-    * ``absent``              -- no policy published (404 / empty repo)
-    * ``cached_stale``        -- served from cache past TTL on refresh failure
-    * ``cache_miss_fetch_fail`` -- no cache, fetch failed
-    * ``malformed``           -- YAML valid but schema invalid
-    * ``disabled``            -- ``--no-policy`` / ``APM_POLICY_DISABLE=1``
-    * ``garbage_response``    -- 200 OK but body is not valid YAML
-    * ``no_git_remote``       -- cannot determine org from git remote
-    * ``empty``               -- valid policy with no actionable rules
-    * ``hash_mismatch``       -- ``policy.hash`` pin in apm.yml does not match
-                                 the fetched policy bytes (always blocks)
-    * ``incomplete_chain``    -- an ancestor or ``extends:`` parent policy
-                                 could not be resolved (always blocks)
-
-    ``absent``, ``no_git_remote``, ``empty``, ``malformed``,
-    ``cache_miss_fetch_fail`` and ``garbage_response`` block only when the
-    project sets ``policy.fetch_failure_default: block``.
-    """
-
-    policy: ApmPolicy | None = None
-    source: str = ""  # "org:contoso/.github", "file:/path", "url:https://..."
-    cache_ref: str | None = field(default=None, repr=False)
-    cached: bool = False  # True if served from cache
-    error: str | None = None  # Error message if fetch failed
-
-    # -- Outcome-matrix fields (W1-cache-redesign) --
-    cache_age_seconds: int | None = None  # Age of cache entry in seconds
-    cache_stale: bool = False  # True if cache was served past TTL
-    fetch_error: str | None = None  # Network/parse error on refresh attempt
-    outcome: str = ""  # See docstring for valid values
-    warnings: list[str] = field(default_factory=list)
-    not_found: bool = field(default=False, repr=False)
-    # Diagnostic for an ``absent`` auto-discovery whose cause may be a
-    # masked private-repo 404 (#3754). Data only: CommandLogger renders it
-    # in verbose output, ``apm policy status`` and fail-closed errors.
-    discovery_hint: str | None = None
-
-    # -- Hash-pin fields (#827 supply-chain hardening) --
-    # raw_bytes_hash is the digest of the leaf policy bytes off the wire,
-    # in canonical "<algo>:<hex>" form. Persisted to the cache so subsequent
-    # cached reads can verify against the project's pin without re-fetching.
-    raw_bytes_hash: str | None = None
-    expected_hash: str | None = None  # The pin that was checked, if any
-
-    # -- GitLab ancestry composition fields (#2753) --
-    # ancestry_parents: discovered ancestor-namespace policies (nearest first)
-    # that the chain owner composes under this leaf; None outside a nested
-    # GitLab discovery walk. chain_sources: ordered (root first), redacted
-    # sources of the composed effective policy. subgroup_scoped: a policy
-    # below the top-level group participates, so the resolved chain is
-    # surfaced at default verbosity.
-    ancestry_parents: list[PolicyFetchResult] | None = field(default=None, repr=False)
-    chain_sources: list[str] = field(default_factory=list)
-    subgroup_scoped: bool = False
-    # Explicit --policy composition (#1925): see policy/explicit_source.py.
-    unavailable_sources: list[PolicyFetchResult] = field(default_factory=list)
-    explicit: bool = False
-
-    @property
-    def found(self) -> bool:
-        return self.policy is not None
-
-
 def policy_disabled_by_env() -> bool:
     """Return True when ``APM_POLICY_DISABLE`` disables org policy for this process.
 
@@ -261,6 +237,7 @@ def discover_policy_with_chain(
     *,
     expected_hash: str | None = None,
     policy_override: str | None = None,
+    additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
 ) -> PolicyFetchResult:
@@ -284,6 +261,9 @@ def discover_policy_with_chain(
         in an ``extends:`` chain are the leaf author's responsibility.
     policy_override:
         Replaces discovery; otherwise an ``install --policy`` source is composed.
+    additive_sources:
+        Ordered, concrete ``audit --ci --policy-add`` sources (req-pl-022).
+        The project pin applies to the selected base, not these layers.
 
     Notes
     -----
@@ -322,17 +302,139 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    fetch_result = _discover_one_with_chain(
-        project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
+    fetch_result, selected_failed = _discover_base(
+        project_root,
+        expected_hash,
+        policy_override,
+        no_cache=no_cache,
+        cache_only=cache_only,
+        tolerate_errors=bool(additive_sources),
     )
-    if policy_override:
+    if selected_failed:
+        # An unusable APM_POLICY_SOURCE blocks; nothing composes over it.
         return fetch_result
-    return compose_explicit_policy(
-        fetch_result,
-        lambda src: _discover_one_with_chain(
-            project_root, None, src, no_cache=no_cache, cache_only=cache_only
-        ),
+    if additive_sources:
+        from .outcome_routing import classify_project_policy
+
+        # A valid addition cannot rescue a missing replacement or a blocked base.
+        if is_explicit_policy_source(policy_override) and not fetch_result.found:
+            return fetch_result
+        if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
+            return fetch_result
+    elif policy_override:
+        return fetch_result
+    # Additions on top of APM_POLICY_SOURCE may not use Git-remote discovery either.
+    selected = not policy_override and _selected_project_source(project_root) is not None
+    token = _SELECTED_CHAIN.set(selected)
+    try:
+        return compose_explicit_policy(
+            fetch_result,
+            lambda src: _discover_one_with_chain(
+                project_root, None, src, no_cache=no_cache, cache_only=cache_only
+            ),
+            additive_sources=additive_sources,
+        )
+    finally:
+        _SELECTED_CHAIN.reset(token)
+
+
+def _discover_base(
+    project_root: Path,
+    expected_hash: str | None,
+    policy_override: str | None,
+    *,
+    no_cache: bool,
+    cache_only: bool,
+    tolerate_errors: bool,
+) -> tuple[PolicyFetchResult, bool]:
+    """The base policy: an explicit override, the selected source, or discovery.
+
+    Returns the result and whether it is an unusable selected source. With
+    *tolerate_errors* (audit additions follow), a discovery error becomes a
+    routed failure result instead of propagating.
+    """
+    selected = None if policy_override else _selected_project_source(project_root)
+    if selected is not None:
+        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
+        # covers its leaf, and an unusable source blocks with no fallback.
+        result = _discover_selected_source(
+            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
+        )
+        return result, result.policy is None
+    from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
+
+    try:
+        result = _discover_one_with_chain(
+            project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
+        )
+    except POLICY_DISCOVERY_ERRORS as exc:
+        if not tolerate_errors:
+            raise
+        result = discovery_failure_result(exc)
+    return result, False
+
+
+# True while the chain of the APM_POLICY_SOURCE selection resolves: its parents
+# may not use Git-remote discovery. A replacing --policy keeps its own rules.
+_SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_selected_policy_chain", default=False
+)
+
+
+def _selected_project_source(project_root: Path) -> str | None:
+    """``APM_POLICY_SOURCE`` for a project command; user scope keeps its own rules."""
+    from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+    from .selected_source import selected_policy_source
+
+    selected = selected_policy_source()
+    if selected is None or not policy_discovery_uses_git_remote(project_root):
+        return None
+    return selected
+
+
+def _discover_selected_source(
+    project_root: Path,
+    ref: str,
+    expected_hash: str | None,
+    *,
+    no_cache: bool,
+    cache_only: bool,
+) -> PolicyFetchResult:
+    """Load the selected source and its chain; anything unusable fails closed."""
+    from dataclasses import replace
+
+    from .outcome_routing import POLICY_DISCOVERY_ERRORS
+    from .selected_source import (
+        is_usable,
+        selected_fetch_ref,
+        selected_source_failure,
+        unsupported_selected_source,
     )
+
+    token = _SELECTED_CHAIN.set(True)
+    try:
+        reason = unsupported_selected_source(ref)
+        if reason is not None:
+            unsupported = PolicyFetchResult(error=reason, outcome="cache_miss_fetch_fail")
+            return selected_source_failure(unsupported, ref)
+        result = _discover_one_with_chain(
+            project_root,
+            expected_hash,
+            selected_fetch_ref(ref),
+            no_cache=no_cache,
+            cache_only=cache_only,
+        )
+    except POLICY_DISCOVERY_ERRORS as exc:
+        # Any load error is a failed selected source, never a discovery miss.
+        failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+        return selected_source_failure(failed, ref)
+    finally:
+        _SELECTED_CHAIN.reset(token)
+    if result.outcome == "hash_mismatch" or not is_usable(result):
+        return selected_source_failure(result, ref)
+    # Named at every verbosity, like an explicit --policy source.
+    return replace(result, explicit=True)
 
 
 def _discover_one_with_chain(
@@ -360,6 +462,10 @@ def _discover_one_with_chain(
         **discovery_kwargs,
     )
 
+    if not fetch_result.cached and getattr(fetch_result, "rule_origins", None) is None:
+        # A freshly parsed single policy proves its own authorship (#6000).
+        fetch_result.rule_origins = _attribution.single_origins(fetch_result.policy)
+
     # -- Chain resolution if leaf has extends: -------------------------
     # Duck-typed results (other discovery callers, test doubles) may predate the
     # GitLab ancestry fields, so read them defensively.
@@ -375,67 +481,6 @@ def _discover_one_with_chain(
             cache_only=cache_only,
         )
     return fetch_result
-
-
-def _strip_source_prefix(src: str) -> str:
-    """Strip 'org:' / 'url:' / 'file:' prefix from a PolicyFetchResult.source."""
-    return src.removeprefix("org:").removeprefix("url:").removeprefix("file:")
-
-
-def _redact_policy_ref(ref: str) -> str:
-    """Return a credential-free policy reference for persistence and output."""
-    prefix = "url:" if ref.startswith("url:") else ""
-    bare_ref = ref.removeprefix(prefix)
-    if not bare_ref.startswith(("http://", "https://")):
-        return ref
-
-    try:
-        parts = urlsplit(bare_ref)
-        host = parts.hostname or ""
-        port = parts.port
-    except (TypeError, ValueError):
-        return f"{prefix}<redacted-url>"
-
-    if not host:
-        return f"{prefix}<redacted-url>"
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{port}" if port is not None else host
-    safe_url = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-    return f"{prefix}{safe_url}"
-
-
-def _derive_leaf_identity(source: str, project_root: Path) -> tuple[str | None, int | None]:
-    """Return the credential-pinned leaf host and optional port."""
-    bare = _strip_source_prefix(source) if source else ""
-    if source.startswith("url:") or bare.startswith(("https://", "http://")):
-        try:
-            parsed = urlparse(bare)
-            return (parsed.hostname.lower(), parsed.port) if parsed.hostname else (None, None)
-        except Exception:
-            return None, None
-    if source.startswith("org:") or (bare and "://" not in bare and "/" in bare):
-        parts = bare.split("/")
-        if len(parts) >= 3:
-            try:
-                parsed = urlsplit(f"//{parts[0]}")
-                return (parsed.hostname.lower(), parsed.port) if parsed.hostname else (None, None)
-            except ValueError:
-                return None, None
-        if len(parts) == 2:
-            return "github.com", None
-    org_and_host = _extract_org_from_git_remote(project_root)
-    if org_and_host is None:
-        return None, None
-    _, host = org_and_host
-    identity = _extract_org_host_port_from_git_remote(project_root)
-    port = identity[2] if identity is not None and identity[1].lower() == host.lower() else None
-    return host.lower(), port
-
-
-def _derive_leaf_host(source: str, project_root: Path) -> str | None:
-    """Derive the credential-pinned host of the leaf policy."""
-    return _derive_leaf_identity(source, project_root)[0]
 
 
 def _extract_extends_host(ref: str, leaf_host: str | None = None) -> str | None:
@@ -556,6 +601,42 @@ def _resolve_ado_parent_ref(
     return resolved if all(resolved[:3]) else None
 
 
+def _chain_parent_file(parent_ref: str) -> bool:
+    """An ``extends:`` ref the chain loads as a local file (any other is remote)."""
+    return not parent_ref.startswith(("http://", "https://")) and Path(parent_ref).is_file()
+
+
+def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
+    """Raw-byte identity of a local policy's local ``extends:`` ancestors, in chain
+    order, for the install replay record (#5547). Follows the chain the loader
+    walks: the same parser, path expansion, cycle check and depth limit. A URL
+    ancestor is not keyed (as for a discovered remote policy); a missing or
+    unreadable one is its own state."""
+    from . import inheritance as _inheritance_mod
+
+    parts: list[bytes] = []
+    visited, data = [leaf_ref], leaf_bytes
+    while True:
+        try:  # decoded and parsed as _load_from_file does
+            parent = load_policy(data.decode("utf-8"))[0].extends
+        except Exception:  # the loader refuses it; its bytes are already keyed
+            return parts
+        if not parent or parent == "org" or parent.startswith(("http://", "https://")):
+            return parts
+        if _inheritance_mod.detect_cycle(visited, parent):
+            return [*parts, b"\x00cycle"]
+        if len(visited) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
+            return [*parts, b"\x00depth"]
+        visited.append(parent)
+        try:  # the path the loader reads, ``~`` expanded; over-keying only misses
+            data = _expand_policy_path(parent).read_bytes()
+        except OSError:
+            data = None
+        if data is None:
+            return [*parts, b"\x00absent"]
+        parts.append(b"\x01" + hashlib.sha256(data).hexdigest().encode())
+
+
 def _fetch_chain_parent(
     parent_ref: str,
     *,
@@ -567,8 +648,15 @@ def _fetch_chain_parent(
     leaf_port: int | None = None,
 ) -> PolicyFetchResult:
     """Fetch one parent through the leaf host's policy backend."""
+    if parent_ref == "org" and _SELECTED_CHAIN.get():
+        # APM_POLICY_SOURCE replaces Git-remote discovery, inherited parents included.
+        return PolicyFetchResult(
+            source="org:org",
+            error="extends: org needs Git-remote discovery, which APM_POLICY_SOURCE replaces",
+            outcome="cache_miss_fetch_fail",
+        )
     cache_kwargs = {"cache_only": True} if cache_only else {}
-    if parent_ref.startswith(("http://", "https://")) or Path(parent_ref).is_file():
+    if parent_ref.startswith(("http://", "https://")) or _chain_parent_file(parent_ref):
         return discover_policy(
             project_root,
             policy_override=parent_ref,
@@ -774,6 +862,10 @@ def _resolve_and_persist_chain(
 
     # chain_policies is already ordered [root, ..., leaf].
     merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    # Each composed policy's own evidence, in the merge's order (#6000).
+    fetch_result.rule_origins = _attribution.compose_origins(
+        [_level_origins(result, policy) for policy, _, result in composed]
+    )
     chain_refs = [_strip_source_prefix(src) for src in chain_sources if src]
     if ancestry is not None:
         fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
@@ -788,6 +880,7 @@ def _resolve_and_persist_chain(
             chain_refs=chain_refs,
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
+            rule_origins=fetch_result.rule_origins,
         )
 
     fetch_result.policy = merged
@@ -799,6 +892,14 @@ def _resolve_and_persist_chain(
         fetch_result.cache_age_seconds = stale_ancestor.cache_age_seconds
         return
     fetch_result.outcome = "empty" if _is_policy_empty(merged) else "found"
+
+
+def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
+    """One composed level's evidence: its own record, or a fresh parse's authorship."""
+    origins = getattr(result, "rule_origins", None)
+    if origins is not None or getattr(result, "cached", False):
+        return origins
+    return _attribution.single_origins(policy)
 
 
 def discover_policy(
@@ -832,10 +933,12 @@ def discover_policy(
     must always be treated fail-closed by callers.
     """
     if policy_override:
+        # A URL is never shadowed by a checkout file such as ``https:/host/p.yml``.
+        is_url = policy_override.startswith(("http://", "https://"))
         path = _expand_policy_path(policy_override)
-        if path.exists() and path.is_file():
+        if not is_url and path.exists() and path.is_file():
             return _load_from_file(path, expected_hash=expected_hash)
-        if _is_unambiguous_local_policy_path(policy_override):
+        if not is_url and _is_unambiguous_local_policy_path(policy_override):
             kind = "path is not a file" if path.exists() else "file not found"
             return PolicyFetchResult(
                 error=f"Policy {kind}: {policy_override}",
@@ -880,14 +983,6 @@ def discover_policy(
         expected_hash=expected_hash,
         cache_only=cache_only,
     )
-
-
-def _expand_policy_path(ref: str) -> Path:
-    """Expand ``~`` in a policy ref; an unknown ``~user`` stays literal."""
-    try:
-        return Path(ref).expanduser()
-    except RuntimeError:
-        return Path(ref)
 
 
 def _is_unambiguous_local_policy_path(ref: str) -> bool:
@@ -967,11 +1062,14 @@ def _auto_discover(
     # Read the remote once: identity and GitLab ancestry share it.
     try:
         remote_url = _git_remote_origin_url(project_root)
-    except AmbiguousGitRemoteError as exc:
-        # req-pl-012 (#4279): several remotes and no origin fail closed.
-        from .outcome_routing import AMBIGUOUS_GIT_REMOTE_OUTCOME
+    except (AmbiguousGitRemoteError, GitRemoteUnreadableError) as exc:
+        # req-pl-012 (#4279): several remotes and no origin fail closed. A
+        # remote git could not read is never "no remote".
+        from .outcome_routing import AMBIGUOUS_GIT_REMOTE_OUTCOME, REMOTE_UNREADABLE_OUTCOME
 
-        return PolicyFetchResult(error=str(exc), outcome=AMBIGUOUS_GIT_REMOTE_OUTCOME)
+        ambiguous = isinstance(exc, AmbiguousGitRemoteError)
+        outcome = AMBIGUOUS_GIT_REMOTE_OUTCOME if ambiguous else REMOTE_UNREADABLE_OUTCOME
+        return PolicyFetchResult(error=str(exc), outcome=outcome)
     identity = _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
     if identity is None:
         return PolicyFetchResult(
@@ -1071,19 +1169,6 @@ def _auto_discover(
     return PolicyFetchResult(error=None, outcome="absent", discovery_hint=masked_private_hint)
 
 
-def _masked_private_policy_hint(org: str, repo: str) -> str:
-    """Explain a possibly masked 404 on a private policy repo (#3754).
-
-    Worded without credential keywords followed by a value, so the secret
-    redaction filter leaves it readable.
-    """
-    return (
-        f"{org}/{repo} returned 404. GitHub also returns 404 when the credential "
-        "cannot read a private repository; if your org publishes policy there, "
-        f"grant Contents: read on {org}/{repo}."
-    )
-
-
 def _fetch_from_url(
     url: str,
     project_root: Path,
@@ -1095,18 +1180,20 @@ def _fetch_from_url(
     """Fetch policy YAML from a direct URL."""
     safe_url = _redact_policy_ref(url)
     source_label = f"url:{safe_url}"
+    cache_key = url
     cache_entry: _CacheEntry | None = None
-    cache_entry_persisted = _cache_entry_files_exist(url, project_root)
+    cache_entry_persisted = _cache_entry_files_exist(cache_key, project_root)
 
     # Use URL as cache key
     if not no_cache:
-        cache_entry = _read_cache_entry(url, project_root, expected_hash=expected_hash)
+        cache_entry = _read_cache_entry(cache_key, project_root, expected_hash=expected_hash)
         if cache_entry is not None and not cache_entry.stale:
             outcome = "empty" if _is_policy_empty(cache_entry.policy) else "found"
             return PolicyFetchResult(
                 policy=cache_entry.policy,
+                rule_origins=cache_entry.rule_origins,
                 source=cache_entry.source,
-                cache_ref=url,
+                cache_ref=cache_key,
                 cached=True,
                 cache_age_seconds=cache_entry.age_seconds,
                 outcome=outcome,
@@ -1122,18 +1209,21 @@ def _fetch_from_url(
             expected_hash=expected_hash,
             cache_entry_persisted=cache_entry_persisted,
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
+
+    import requests  # only a network fetch needs the HTTP stack
 
     fetch_error: str | None = None
     content: str | None = None
 
     try:
-        resp = policy_get(url)
+        # A raw URL gets only credentials embedded in it, never ambient ones (#5793).
+        resp = policy_get(url, ambient_credentials=False)
         if resp.status_code == 404:
             return PolicyFetchResult(
                 source=source_label,
-                cache_ref=url,
+                cache_ref=cache_key,
                 error="404: Policy file not found",
                 outcome="absent",
             )
@@ -1164,13 +1254,13 @@ def _fetch_from_url(
             "cache_miss_fetch_fail",
             unverified_pin=expected_hash if cache_entry_persisted else None,
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
 
     # Garbage-response detection: body must be valid YAML mapping
     garbage_result = _detect_garbage(content, safe_url, source_label, cache_entry)
     if garbage_result is not None:
-        garbage_result.cache_ref = url
+        garbage_result.cache_ref = cache_key
         return garbage_result
 
     # Hash pin verification (#827) -- BEFORE parse, on raw bytes off wire.
@@ -1179,7 +1269,7 @@ def _fetch_from_url(
     # exactly the compromise this pin is designed to catch.
     mismatch = _verify_hash_pin(content, expected_hash, source_label)
     if mismatch is not None:
-        mismatch.cache_ref = url
+        mismatch.cache_ref = cache_key
         return mismatch
 
     try:
@@ -1188,14 +1278,14 @@ def _fetch_from_url(
         result = _malformed_refresh(
             cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e.warnings
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
 
     chain_refs = [url]
     actual_hash = _compute_hash_normalized(content, expected_hash)
     if policy.extends is None:
         _write_cache(
-            url,
+            cache_key,
             policy,
             project_root,
             chain_refs=chain_refs,
@@ -1207,7 +1297,7 @@ def _fetch_from_url(
     return PolicyFetchResult(
         policy=policy,
         source=source_label,
-        cache_ref=url,
+        cache_ref=cache_key,
         outcome=outcome,
         raw_bytes_hash=actual_hash,
         expected_hash=expected_hash,
@@ -1311,6 +1401,7 @@ def _fetch_github_contents(
 
     Returns (content_string, error_string). One will be None.
     """
+    import requests
 
     # Parse repo_ref: "owner/repo" or "host/owner/repo"
     parts = repo_ref.split("/")
@@ -1324,11 +1415,10 @@ def _fetch_github_contents(
     else:
         return None, f"Invalid repo reference: {repo_ref}"
 
-    # Build API URL
-    if host == "github.com":
-        api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{file_path}"
-    else:
-        api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"
+    try:  # the host-provider owner builds the API base (#5575)
+        api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"
+    except ValueError as exc:
+        return None, str(exc)
 
     from ..core.auth_outcome import AuthAttemptFailed
 
@@ -1517,6 +1607,8 @@ def _fetch_ado_contents(
 
     Returns ``(content_string, error_string)``. One will be ``None``.
     """
+    import requests
+
     api_url = build_ado_api_url(
         org,
         project,
@@ -1587,43 +1679,7 @@ def _fetch_ado_contents(
 # ---------------------------------------------------------------------------
 
 
-def _is_github_host(host: str) -> bool:
-    """Return True if *host* is a known GitHub-family hostname."""
-    if host == "github.com":
-        return True
-    if host.endswith(".ghe.com"):
-        return True
-    gh_host = os.environ.get("GITHUB_HOST", "")
-    if gh_host and host == gh_host:  # noqa: SIM103
-        return True
-    return False
-
-
 # -- Cache ----------------------------------------------------------
-
-
-@dataclass
-class _CacheEntry:
-    """Internal representation of a cached policy read."""
-
-    policy: ApmPolicy
-    source: str
-    age_seconds: int
-    stale: bool  # True if past TTL (but within MAX_STALE_TTL)
-    chain_refs: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    fingerprint: str = ""
-    raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
-
-
-def _github_candidate_refs(
-    org: str, host: str, candidates: tuple[str, ...], other_host: bool
-) -> tuple[str, ...]:
-    """Cache refs of the GitHub org policy candidates (none for other hosts)."""
-    if other_host:
-        return ()
-    prefix = f"{host}/" if host and host != "github.com" else ""
-    return tuple(f"{prefix}{org}/{candidate}" for candidate in candidates)
 
 
 def _rejected_pinned_cache(
@@ -1644,12 +1700,12 @@ def _get_cache_dir(project_root: Path) -> Path:
     cache_root = get_cache_root()
     project_identity = str(project_root.expanduser().resolve()).encode("utf-8")
     project_key = hashlib.sha256(project_identity).hexdigest()[:16]
-    return ensure_path_within(cache_root / POLICY_CACHE_DIR / project_key, cache_root)
-
-
-def _cache_key(repo_ref: str) -> str:
-    """Generate a deterministic cache filename from repo ref."""
-    return hashlib.sha256(repo_ref.encode()).hexdigest()[:16]
+    project_dir = cache_root / POLICY_CACHE_DIR / project_key
+    if _SELECTED_CHAIN.get():
+        # Selected-source resolution never shares an entry with discovery or an
+        # inspection (#5547): a directory no source ref can name.
+        project_dir = project_dir / "selected-source"
+    return ensure_path_within(project_dir, cache_root)
 
 
 def _resolution_record_path(refs: list[str], project_root: Path) -> Path:
@@ -1666,6 +1722,7 @@ def _cached_entry_result(
         return _stale_fallback_or_error(entry, fetch_error, entry.source, "cache_miss_fetch_fail")
     return PolicyFetchResult(
         policy=entry.policy,
+        rule_origins=entry.rule_origins,
         source=entry.source,
         cached=True,
         cache_age_seconds=entry.age_seconds,
@@ -1791,57 +1848,6 @@ def _serialize_policy(policy: ApmPolicy) -> str:
     )  # yaml-io-exempt
 
 
-def _policy_fingerprint(serialized: str) -> str:
-    """Compute a fingerprint of a serialized policy."""
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
-
-
-def _is_policy_empty(policy: ApmPolicy) -> bool:
-    """Return True only when the policy has no actionable restrictions."""
-    return not any(
-        (
-            policy.fetch_failure != "warn",
-            policy.dependencies.effective_deny,
-            policy.dependencies.allow is not None,
-            policy.dependencies.effective_require,
-            policy.dependencies.require_resolution != "project-wins",
-            policy.dependencies.max_depth != 50,
-            policy.dependencies.require_pinned_constraint,
-            policy.mcp.deny,
-            policy.mcp.allow is not None,
-            policy.mcp.transport.allow is not None,
-            policy.mcp.self_defined != "warn",
-            policy.mcp.trust_transitive is not None,
-            policy.compilation.target.allow is not None,
-            policy.compilation.target.enforce is not None,
-            policy.compilation.strategy.enforce is not None,
-            policy.compilation.source_attribution,
-            policy.manifest.required_fields,
-            policy.manifest.scripts != "allow",
-            policy.manifest.content_types is not None,
-            policy.manifest.require_explicit_includes,
-            policy.unmanaged_files.effective_action != "ignore",
-            policy.unmanaged_files.directories is not None,
-            policy.unmanaged_files.exclude is not None,
-            policy.registry_source.require,
-            not policy.registry_source.allow_non_registry,
-            policy.marketplace.allow is not None,
-            policy.security.audit.on_install is not None,
-            policy.security.audit.external is not None,
-            policy.security.audit.scanners is not None,
-            policy.security.audit.fail_on_drift,
-            policy.security.integrity.require_hashes,
-            policy.bin_deploy.deny_all,
-            policy.bin_deploy.deny,
-            policy.executables.deny_all,
-            policy.executables.deny,
-            policy.executables.require,
-            policy.executables.recommend,
-            policy.executables.enforce,
-        )
-    )
-
-
 def _malformed_refresh(
     cache_entry: _CacheEntry | None,
     error: str,
@@ -1859,65 +1865,6 @@ def _malformed_refresh(
     return PolicyFetchResult(
         error=error, source=source_label, outcome="malformed", warnings=warnings
     )
-
-
-def _detect_garbage(
-    content: str | None,
-    identifier: str,
-    source_label: str,
-    cache_entry: _CacheEntry | None,
-) -> PolicyFetchResult | None:
-    """Detect garbage responses (200 OK with non-YAML body).
-
-    Returns a PolicyFetchResult if the content is garbage (stale fallback
-    or garbage_response outcome), or None if the content looks parseable.
-    """
-    if content is None:
-        return None
-
-    try:
-        raw_data = load_yaml_str(content)
-    except yaml.YAMLError:
-        msg = f"Response from {identifier} is not valid YAML"
-        if cache_entry is not None:
-            return PolicyFetchResult(
-                policy=cache_entry.policy,
-                source=cache_entry.source,
-                cached=True,
-                cache_stale=True,
-                cache_age_seconds=cache_entry.age_seconds,
-                fetch_error=msg,
-                outcome="cached_stale",
-                warnings=cache_entry.warnings,
-            )
-        return PolicyFetchResult(
-            error=msg + " (possible captive portal or redirect)",
-            source=source_label,
-            fetch_error=msg,
-            outcome="garbage_response",
-        )
-
-    if raw_data is not None and not isinstance(raw_data, dict):
-        msg = f"Response from {identifier} is not a YAML mapping"
-        if cache_entry is not None:
-            return PolicyFetchResult(
-                policy=cache_entry.policy,
-                source=cache_entry.source,
-                cached=True,
-                cache_stale=True,
-                cache_age_seconds=cache_entry.age_seconds,
-                fetch_error=msg,
-                outcome="cached_stale",
-                warnings=cache_entry.warnings,
-            )
-        return PolicyFetchResult(
-            error=msg,
-            source=source_label,
-            fetch_error=msg,
-            outcome="garbage_response",
-        )
-
-    return None  # Not garbage -- proceed with normal parsing
 
 
 def _read_cache_entry(
@@ -1972,6 +1919,8 @@ def _read_cache_entry(
         # The sidecar preserves warnings from the authored cold input. Parser
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
+        # Canonical cache YAML spells out every field: it proves no authorship.
+        forget_authorship(policy)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
         cached_warnings = meta.get("warnings", [])
         if not isinstance(cached_warnings, list):
@@ -1994,6 +1943,11 @@ def _read_cache_entry(
             warnings=cached_warnings,
             fingerprint=meta.get("fingerprint", ""),
             raw_bytes_hash=raw_bytes_hash,
+            rule_origins=_attribution.origins_from_cache(
+                meta.get("rule_origins"),
+                fingerprint=meta.get("fingerprint", ""),
+                chain_refs=[str(ref) for ref in meta.get("chain_refs", [repo_ref])],
+            ),
         )
     except Exception:
         return None
@@ -2016,6 +1970,7 @@ def _read_cache(
     outcome = "empty" if _is_policy_empty(entry.policy) else "found"
     return PolicyFetchResult(
         policy=entry.policy,
+        rule_origins=entry.rule_origins,
         source=entry.source,
         cached=True,
         cache_age_seconds=entry.age_seconds,
@@ -2036,6 +1991,7 @@ def _write_cache(
     raw_bytes_hash: str | None = None,
     warnings: list[str] | None = None,
     raw_content: str | bytes | None = None,
+    rule_origins=None,
 ) -> None:
     """Write merged effective policy and metadata to cache atomically.
 
@@ -2045,6 +2001,8 @@ def _write_cache(
 
     ``raw_content`` is the fetched leaf document (only for unextended
     leaves); a pinned read verifies and parses it instead (#827).
+    ``rule_origins`` is the composition's attribution evidence (#6000); a
+    single freshly parsed policy supplies its own.
     """
     if not cache_writes_allowed():
         return
@@ -2089,6 +2047,13 @@ def _write_cache(
             "fingerprint": fingerprint,
             "raw_bytes_hash": raw_bytes_hash or "",
         }
+        if rule_origins is None and len(meta["chain_refs"]) == 1:
+            rule_origins = _attribution.single_origins(policy)
+        evidence = _attribution.origins_to_cache(
+            rule_origins, fingerprint=fingerprint, chain_refs=meta["chain_refs"]
+        )
+        if evidence is not None:
+            meta["rule_origins"] = evidence
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")

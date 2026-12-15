@@ -198,9 +198,15 @@ class GateMatrix(StepRunner):
             # U7 credits the collateral primitives only: a first-party server
             # requested by name is never gated (U-FIRST-PARTY-MCP).
             unobserved = unobserved | {"mcp"}
+        # The plugin-bin spine has its own approve/bin denial witness.
         return sorted(
             {
                 f"G1|{command.op}|{kind}|{self.state.gate(package, kind)}|{self.scope}"
+                + (
+                    "|matrix"
+                    if kind == "bin" and command.op == "approve" and self.state.denied_by_policy
+                    else ""
+                )
                 for package in command.packages
                 for kind in KINDS[package] - unobserved
             }
@@ -216,7 +222,10 @@ class GateMatrix(StepRunner):
     def run(self, op: str, *words: str, packages: Sequence[str] = (), exits=(0,)) -> None:
         """Run one command, check I1-I9, credit its cells, then advance the state."""
         named = tuple(packages)
-        command = Command(op, words, named or tuple(self.state.declared), named, frozenset(exits))
+        expected_exits = (1,) if op == "approve" and self._policy_refuses_approval(named) else exits
+        command = Command(
+            op, words, named or tuple(self.state.declared), named, frozenset(expected_exits)
+        )
         cells = self.cells(command)
         self.credited.update(cells)
         requested = self._requested(command)
@@ -239,6 +248,10 @@ class GateMatrix(StepRunner):
         # Every exit is pinned: a refused command leaves the inputs as they were.
         if 0 in command.exits:
             self.state = requested
+
+    def _policy_refuses_approval(self, packages: Sequence[str]) -> bool:
+        """A project approval is refused before writing if org policy denies any package."""
+        return self.scope == "project" and bool(self.state.denied_by_policy.intersection(packages))
 
     def _reconciles(self, op: str, words: Sequence[str]) -> bool:
         """Whether I4 holds this command to the model's allowed set afterwards."""
@@ -270,15 +283,22 @@ class GateMatrix(StepRunner):
             state.declared = [p for p in state.declared if p not in named]
             state.exec_deployed -= set(named)
             state.revoked -= set(named)
+            if self.scope == "project":
+                # R126 (#5694): the package's own apm.yml allow entry goes with it (a
+                # deny stays, and so does the executables block, so the gate stays on).
+                for package in named:
+                    if state.decisions.get(package) == "allowed":
+                        del state.decisions[package]
         if verb == "approve":
             # A project approval writes apm.yml's executables block, which opts the
             # project into the gate; a user approval (APM_HOME/config.json) never
             # does (security/executables.py gate_enabled).
-            if self.scope == "project":
-                state.gate_on = True
-            for package in named:
-                state.decisions[package] = "allowed"
-                state.revoked.discard(package)
+            if not self._policy_refuses_approval(named):
+                if self.scope == "project":
+                    state.gate_on = True
+                for package in named:
+                    state.decisions[package] = "allowed"
+                    state.revoked.discard(package)
         if verb == "deny":
             for package in named:
                 state.decisions[package] = "denied"
@@ -551,6 +571,9 @@ def replay_project_matrix(machine: GateMatrix) -> None:
     machine.run("approve", "approve", packages=exec_and_mixed)
     machine.probes("install", "mcp-install")
     machine.run("uninstall", "uninstall", packages=("p-lsp",))
+    # The reinstall is withheld until p-lsp is approved again (#5694).
+    machine.run("install", "install", packages=("p-lsp",))
+    machine.run("approve", "approve", packages=("p-lsp",))
     machine.run("install", "install", packages=("p-lsp",))
     machine.marketplace("add")
     # revoked-after-deploy: deny what is deployed; the plain files of p-mixed stay.

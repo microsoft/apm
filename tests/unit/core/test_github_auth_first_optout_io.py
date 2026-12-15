@@ -162,7 +162,9 @@ class TestScopeRegressionTraps:
         from apm_cli.models.dependency.reference import DependencyReference
 
         dep_ref = DependencyReference.parse("acme/widgets")
-        for opted_out, expected_path in ((True, "acme/widgets"), (False, None)):
+        # Every dependency scope is repository-scoped (#5672, AUTH D1 2(c)): a
+        # useHttpPath helper answers one account whatever the call order.
+        for opted_out, expected_path in ((True, "acme/widgets"), (False, "acme/widgets")):
             resolver = AuthResolver(github_auth_first=opted_out)
             with (
                 patch.dict(os.environ, {}, clear=True),

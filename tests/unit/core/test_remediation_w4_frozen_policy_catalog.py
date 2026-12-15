@@ -18,7 +18,7 @@ import pytest
 
 pytestmark = [
     pytest.mark.unit,
-    pytest.mark.promise("P-OWN-remediation-advice"),
+    pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
 _OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
@@ -61,6 +61,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "(tests/lifecycle/journeys/enterprise/E01-org-policy-rollout.yaml step 4, #4570)",
     "drift-cache-unpopulated": "audit replay re-fetches a missing remote package; only a "
     "missing local source misses, and install cannot restore that",
+    "frozen-vcs-metadata-deployed": "executed with CI set, plain, --global and --root by "
+    "test_local_copy_vcs_metadata::test_the_printed_frozen_remedy_runs_under_ci (#6016)",
     "frozen-target-dropped": "executed by test_frozen_dropped_target_lifecycle::"
     "test_frozen_refuses_a_dropped_target_with_zero_writes_and_its_remedy_runs (#4519)",
     "frozen-local-content-changed": "needs a frozen local-path dependency; covered by the "
@@ -79,6 +81,16 @@ COMPONENT_ONLY: dict[str, str] = {
     "check tests in tests/unit/policy/test_ci_checks.py",
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
+    "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
+    "test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config "
+    "(runs the remedy)",
+    "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
+    "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
+    "pins the unusable row",
+    "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
+    "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"
+    "test_the_kept_entry_remedy_converges_with_the_receipt_untouched",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "
     "tests/lifecycle/scenarios/test_mcp_write_receipts.py and the audit --ci kept-mcp-entries "
     "check test in tests/unit/install/test_mcp_write_receipts.py",
@@ -112,3 +124,18 @@ def test_executed_ids_match_the_installed_cli_proofs() -> None:
     from tests.integration.test_remediation_advice_lifecycle import W4_FROZEN_POLICY_PROOFS
 
     assert {proof.remediation_id for proof in W4_FROZEN_POLICY_PROOFS} == EXECUTED
+
+
+def test_every_frozen_remedy_names_no_frozen() -> None:
+    """With CI set plain `apm install` is frozen again, so a frozen remedy never loops (#5549)."""
+    from apm_cli.core.remediation import catalog
+
+    frozen = {key: entry for key, entry in catalog().items() if key.startswith("frozen-")}
+    # These replay a frozen install on purpose.
+    replays = {"frozen-kept-adopted", "frozen-kept-edited", "frozen-kept-unremovable"}
+    for key, entry in frozen.items():
+        assert entry.command != "apm install", key
+        if key in replays:
+            assert entry.command == "apm install --frozen", key
+        assert "without --frozen" not in entry.fixes_promise, key
+    assert len(frozen) > len(replays)

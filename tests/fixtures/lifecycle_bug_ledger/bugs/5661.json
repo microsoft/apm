@@ -1,0 +1,15 @@
+{
+  "issue": 5661,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall with targets [antigravity] deleted a hook package's script but left the .agents/hooks.json entry that ran it, printing 'Not deployed to antigravity': the scripts' lock rows were legacy and antigravity's governance did not cover .agents/hooks/. With the #5570 governance, uninstall counts those rows for antigravity and retires the entry and its script together, including for a lock an earlier APM wrote.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_antigravity_hook_entries_lifecycle.py::test_uninstall_retires_an_antigravity_hook_with_its_script"
+  ]
+}

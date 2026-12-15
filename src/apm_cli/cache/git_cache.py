@@ -28,22 +28,25 @@ Concurrency:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..utils.atomic_io import atomic_write_text
 from ..utils.git_env import run_git_text
 from ..utils.git_sparse import apply_sparse_cone, materialize_tracked_symlinks
-from ..utils.path_security import ensure_path_within
-from .cached_repo import cached_repo_env, cached_repo_is_trusted
+from ..utils.path_security import PathTraversalError, ensure_path_within
+from .cached_repo import cached_repo_env, cached_repo_is_trusted, remember_ceiling
 from .integrity import verify_checkout_sha
-from .locking import atomic_land, cleanup_incomplete, shard_lock, stage_path
+from .locking import CacheLockError, atomic_land, cleanup_incomplete, shard_lock, stage_path
 from .paths import get_git_checkouts_path, get_git_db_path
 from .url_normalize import cache_shard_key
 
@@ -82,6 +85,9 @@ class IncompleteCheckoutError(RuntimeError):
         super().__init__(message)
         self.stderr = stderr
 
+
+# The same-origin URL a credentialed repository moved to, kept in its bare.
+_MOVED_ORIGIN_FILE = "apm-moved-origin"
 
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
@@ -396,6 +402,46 @@ def _variant_key(sparse_paths: list[str] | None) -> str:
     return f"sparse-{digest}"
 
 
+def _ensure_private_dir(path: Path) -> None:
+    """Create *path* owner-only (0o700), or repair a mode that was loosened.
+
+    An existing directory that already has the mode is left untouched: an
+    unconditional chmod moved its ctime on every cache open, so every run looked
+    like it had changed the cache root (T-current, #5384). A link at *path*
+    keeps today's behaviour: the chmod follows it, as on Windows, where there is
+    no POSIX mode to compare. cost: one mkdir attempt and one lstat; a chmod and a
+    second lstat only when the mode is wrong.
+    """
+    try:
+        os.mkdir(path, 0o700)
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        if not os.path.isdir(path):  # as Path.mkdir(exist_ok=True) refused it
+            raise FileExistsError(f"{path} exists and is not a directory")
+        os.chmod(str(path), 0o700)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise FileExistsError(f"{path} exists and is not a directory")
+    if os.name == "nt":  # no POSIX modes to compare: today's chmod, unchanged
+        os.chmod(str(path), 0o700)
+        return
+    if os.geteuid() not in (0, info.st_uid):  # euid 0 is exempt, as chmod is
+        # The chmod every open used to run raised EPERM here: another user's root,
+        # whose owner could loosen it after this check, is never used.
+        raise PermissionError(f"{path} is owned by another user")
+    if stat.S_IMODE(info.st_mode) == 0o700:
+        return
+    os.chmod(str(path), 0o700)
+    if stat.S_IMODE(os.lstat(path).st_mode) != 0o700:
+        raise PermissionError(f"{path} could not be made owner-only (0o700)")
+
+
 class GitCache:
     """Content-addressable git cache with integrity verification.
 
@@ -408,21 +454,34 @@ class GitCache:
         self._cache_root = cache_root
         self._refresh = refresh
         self._read_only = read_only
+        # Verified same-host moves of credentialed repositories this run:
+        # original URL -> the URL the origin moved it to (git_credential_origin).
+        self._moved: dict[str, str] = {}
         self._db_root = get_git_db_path(cache_root)
         self._checkouts_root = get_git_checkouts_path(cache_root)
+        self._checkouts_real_memo: str | None = None
         if read_only:
             # A reader (apm audit --ci) never creates, evicts or records entries.
             return
 
-        # Ensure bucket directories exist
-        self._db_root.mkdir(parents=True, exist_ok=True)
-        self._checkouts_root.mkdir(parents=True, exist_ok=True)
-        os.chmod(str(self._db_root), 0o700)
-        os.chmod(str(self._checkouts_root), 0o700)
+        # Ensure bucket directories exist, owner-only
+        _ensure_private_dir(self._db_root)
+        _ensure_private_dir(self._checkouts_root)
 
         # Clean up any stale incomplete operations from previous crashes
         cleanup_incomplete(self._db_root)
         cleanup_incomplete(self._checkouts_root)
+
+    @property
+    def _checkouts_real(self) -> str:
+        """The resolved checkouts root: a linked cache root is configuration, resolved once.
+
+        Resolved on first lookup, not at construction: a command that never reads a
+        checkout (apm outdated) pays no realpath for it.
+        """
+        if self._checkouts_real_memo is None:
+            self._checkouts_real_memo = os.path.normcase(os.path.realpath(self._checkouts_root))
+        return self._checkouts_real_memo
 
     def get_checkout(
         self,
@@ -463,10 +522,11 @@ class GitCache:
                 url, ref, locked_sha=locked_sha, env=env, sparse_paths=sparse_paths
             )
             sha = checkout.parent.name
-            if not sparse_paths and inprocess_verified(checkout, sha, use="verify"):
+            if inprocess_verified(checkout, sha, use="verify"):
                 # The fresh landing: every byte was hashed to its object id as written.
                 return checkout
-            verify_env = git_subprocess_env(env)
+            # A promisor checkout may fetch blobs on demand: no prompt is answered.
+            verify_env = cached_repo_env(git_subprocess_env(env), checkout)
             cone = bool(sparse_paths)
             if verify_checkout(checkout, sha, paths=sparse_paths, cone=cone, env=verify_env):
                 return checkout
@@ -522,7 +582,13 @@ class GitCache:
             require_reachable_commit(self._cache_root, url, shard_key, sha, env=env)
         variant = _variant_key(sparse_paths)
 
-        checkout_dir = self._checkouts_root / shard_key / sha / variant
+        checkout_dir = self._contained_checkout_dir(shard_key, sha, variant)
+        if os.path.lexists(checkout_dir) and (
+            checkout_dir.is_symlink() or not checkout_dir.is_dir()
+        ):
+            # Before any trust check reads it: a FIFO, file or link is discarded (#5652).
+            with shard_lock(checkout_dir):
+                self._evict_obstruction(checkout_dir)
 
         # Cache hit path (skip if refresh requested)
         if (
@@ -561,6 +627,10 @@ class GitCache:
             landed = self._inprocess_checkout(url, shard_key, sha, env=env)
             if landed is not None:
                 return landed
+        if use_partial and not self._refresh:
+            landed = self._inprocess_sparse_checkout(url, shard_key, sha, sparse_paths, env=env)
+            if landed is not None:
+                return landed
         self._ensure_bare_repo(url, shard_key, sha, env=env, partial=use_partial)
         return self._create_checkout(
             url,
@@ -568,37 +638,130 @@ class GitCache:
             sha,
             env=env,
             sparse_paths=sparse_paths,
-            promisor_url=url if use_partial else None,
+            promisor_url=self._moved.get(url, url) if use_partial else None,
+        )
+
+    def _inprocess_sparse_checkout(
+        self,
+        url: str,
+        shard_key: str,
+        sha: str,
+        sparse_paths: list[str],
+        *,
+        env: dict[str, str] | None,
+    ) -> Path | None:
+        """Land a sparse checkout fetched in-process (pin trees + the cone's blobs), or ``None``."""
+        from .inprocess_fetch import fetch_sparse_worktree
+
+        cones = tuple(sorted({p.strip("/") for p in sparse_paths if p.strip("/")}))
+        return self._land_inprocess(
+            shard_key,
+            sha,
+            sparse_paths,
+            lambda staged, pins: fetch_sparse_worktree(url, sha, staged, env, pins, cones),
+            f"In-process sparse fetch: {_sanitize_url(url)} @ {sha[:12]}",
         )
 
     def _inprocess_checkout(
         self, url: str, shard_key: str, sha: str, *, env: dict[str, str] | None
     ) -> Path | None:
         """Land a full checkout fetched in-process, or ``None`` to run git."""
+        from .inprocess_fetch import fetch_worktree
+
+        return self._land_inprocess(
+            shard_key,
+            sha,
+            None,
+            lambda staged, pins: fetch_worktree(url, sha, staged, env, pins),
+            f"In-process fetch: {_sanitize_url(url)} @ {sha[:12]}",
+        )
+
+    def _land_inprocess(
+        self,
+        shard_key: str,
+        sha: str,
+        sparse_paths: list[str] | None,
+        fetch: Callable[[Path, tuple[tuple[str, str], ...]], dict[str, tuple[str, bool]] | None],
+        note: str,
+    ) -> Path | None:
+        """Stage, fetch in process and land one checkout variant; ``None`` means run git."""
         from ..utils.file_ops import robust_rmtree
         from .checkout_verify import register_inprocess_manifest
-        from .inprocess_fetch import fetch_worktree
 
         sha_parent = self._checkouts_root / shard_key / sha
         ensure_path_within(sha_parent, self._checkouts_root)
         sha_parent.mkdir(parents=True, exist_ok=True)
         os.chmod(str(sha_parent), 0o700)
-        final_dir = sha_parent / _variant_key(None)
+        final_dir = sha_parent / _variant_key(sparse_paths)
         lock = shard_lock(final_dir)
         with lock:
+            self._evict_obstruction(final_dir)
             if final_dir.exists():
                 return None
             staged = stage_path(final_dir)
             ensure_path_within(staged, self._checkouts_root)
             staged.mkdir(parents=True, exist_ok=True)
             os.chmod(str(staged), 0o700)
-            files = fetch_worktree(url, sha, staged, env, _checkout_materialization_pins())
+            files = fetch(staged, _checkout_materialization_pins())
             if files is None or not atomic_land(staged, final_dir, lock):
                 robust_rmtree(staged, ignore_errors=True)
                 return None
         register_inprocess_manifest(final_dir, sha, files)
-        _log.debug("In-process fetch: %s @ %s", _sanitize_url(url), sha[:12])
+        _log.debug("%s", note)
         return self._record_checkout_access(final_dir)
+
+    def _contained_checkout_dir(self, shard_key: str, sha: str, variant: str) -> Path:
+        """The checkout path, once its shard and SHA directories are proven inside the cache.
+
+        The single entry for every lookup (hit, miss, integrity, obstruction): a linked
+        shard or SHA directory leaving the cache raises before any lock, read, eviction
+        or create touches it, and so does one linked to a sibling shard: its resolved
+        path must be the lexical one. Only the final component may be a link (evicted
+        as one). A linked cache root is configuration, resolved once at construction.
+        Cost: one realpath per lookup (a few lstat), no spawn.
+        """
+        checkout_dir = self._checkouts_root / shard_key / sha / variant
+        expected = os.path.join(self._checkouts_real, os.path.normcase(shard_key), sha)
+        # Equal, not merely inside: a link to a sibling shard stays within the root.
+        real_parent = os.path.realpath(checkout_dir.parent)
+        if os.path.normcase(real_parent) != expected:
+            self._name_unused_entry(checkout_dir.parent)
+            raise PathTraversalError(
+                f"Cached checkout directory {checkout_dir.parent} is a link; "
+                "remove it and retry (nothing was changed)."
+            )
+        # The proven real path is the checkout's git ceiling: no second resolve (S8).
+        remember_ceiling(checkout_dir.parent, real_parent)
+        return checkout_dir
+
+    def _name_unused_entry(self, sha_dir: Path) -> None:
+        """One [!] line per command naming the linked cache directory a lookup did not use.
+
+        The caller then fetches without the cache (exit 0), so the line is the only
+        sign the entry was set aside (I7). It names the directory that is the link as
+        the user removes it, never where it points (I9: once, however many lookups
+        meet it).
+        """
+        from ..core.invocation_memo import invocation_memo
+        from ..utils.console import _rich_warning
+        from ..utils.diagnostics import printable_ascii_text
+        from ..utils.paths import relative_posix
+
+        entry = next((p for p in (sha_dir.parent, sha_dir) if p.is_symlink()), sha_dir)
+        # The path to remove, as the user spells it: ~/... under HOME, else absolute.
+        absolute = Path(os.path.abspath(entry))
+        rest = relative_posix(absolute, Path.home())
+        shown = printable_ascii_text(f"~/{rest}" if rest else absolute.as_posix())
+        named = invocation_memo("git-cache-unused-entries")
+        if named is not None:
+            if shown in named:
+                return
+            named[shown] = True
+        _rich_warning(
+            f"Cached checkout directory {shown} is a link; it was not used. "
+            "Remove it to reuse the cache.",
+            symbol="warning",
+        )
 
     def _read_only_checkout(
         self,
@@ -615,9 +778,16 @@ class GitCache:
         sha = next((v for v in (locked_sha, ref) if v and _SHA_RE.match(v)), None)
         if sha is None:
             raise LookupError("read-only git cache needs a pinned commit")
-        checkout_dir = self._checkouts_root / shard_key / sha.lower() / _variant_key(sparse_paths)
+        try:
+            checkout_dir = self._contained_checkout_dir(
+                shard_key, sha.lower(), _variant_key(sparse_paths)
+            )
+        except PathTraversalError as exc:
+            raise LookupError("cached checkout lies outside the cache") from exc
         if not (
+            # A linked entry is a miss, never followed into a trust check (#5652).
             checkout_dir.is_dir()
+            and not checkout_dir.is_symlink()
             and self._checkout_trusted(checkout_dir)
             and verify_checkout_sha(checkout_dir, sha.lower())
             and _checkout_has_materialization_pins(checkout_dir)
@@ -773,7 +943,11 @@ class GitCache:
 
         Returns the path to the bare repo directory.
         """
-        from ..utils.git_env import get_git_executable, git_clone_env, git_no_templates_args
+        from ..utils.git_env import (
+            get_git_executable,
+            git_clone_env,
+            git_no_templates_args,
+        )
 
         bare_shard = shard_key + (_PARTIAL_BARE_SUFFIX if partial else "")
         bare_dir = self._db_root / bare_shard
@@ -790,6 +964,7 @@ class GitCache:
             if bare_dir.is_dir() and not self._bare_trusted(bare_dir, url=url, env=env):
                 self._evict_checkout(bare_dir)
             if bare_dir.is_dir():
+                self._recall_move(bare_dir, url)
                 # Repo exists -- check if we have the required SHA
                 if self._bare_has_sha(bare_dir, sha, env=env, url=url):
                     return bare_dir
@@ -805,16 +980,8 @@ class GitCache:
             staged.mkdir(parents=True, exist_ok=True)
             os.chmod(str(staged), 0o700)
 
-            subprocess_env = cached_repo_env(git_clone_env(url, env, staged, bare=True))
-            clone_args = [
-                git_exe,
-                *_safe_git_args(),
-                "clone",
-                *git_no_templates_args(),
-                "--bare",
-                "--no-tags",
-                "--no-recurse-submodules",
-            ]
+            base_env = git_clone_env(url, env, staged, bare=True)
+            clone_args = ["--bare", "--no-tags", "--no-recurse-submodules"]
             if partial:
                 # Promisor partial clone: trees + commits only. Blobs
                 # arrive lazily via the remote when the consumer needs
@@ -824,21 +991,38 @@ class GitCache:
                 # tags can sum to MBs on monorepos); the cache is
                 # SHA-keyed and never resolves via tags.
                 clone_args += ["--filter=blob:none"]
-            clone_args += [url, str(staged)]
             try:
                 # Full bare clone (or partial when requested above). The
                 # full path extracts file contents at checkout time, so
                 # all blobs must be present locally. The partial path
                 # relies on the consumer being configured as a promisor
                 # so missing blobs trigger an on-demand fetch.
-                run_git_text(
-                    clone_args,
-                    capture_output=True,
-                    timeout=300,
-                    env=subprocess_env,
-                    stdin=subprocess.DEVNULL,
-                    check=True,
-                )
+                def _clone(remote_url: str) -> str:
+                    clone_env = cached_repo_env(
+                        base_env
+                        if remote_url == url
+                        else git_clone_env(remote_url, env, staged, bare=True)
+                    )
+                    run_git_text(
+                        [
+                            git_exe,
+                            *_safe_git_args(),
+                            "clone",
+                            *git_no_templates_args(),
+                            *clone_args,
+                            remote_url,
+                            str(staged),
+                        ],
+                        capture_output=True,
+                        timeout=300,
+                        env=clone_env,
+                        stdin=subprocess.DEVNULL,
+                        check=True,
+                    )
+                    return remote_url
+
+                # A credentialed move on the same host is cloned once at its new URL.
+                self._clone_moved_once(_clone, url, staged, env)
             # SubprocessError also covers GitOutputDecodeError (#3056), so a
             # rejected clone output still removes the staged tree.
             except (subprocess.SubprocessError, OSError) as exc:
@@ -860,24 +1044,8 @@ class GitCache:
                     staged.mkdir(parents=True, exist_ok=True)
                     os.chmod(str(staged), 0o700)
                     try:
-                        run_git_text(
-                            [
-                                git_exe,
-                                *_safe_git_args(),
-                                "clone",
-                                *git_no_templates_args(),
-                                "--bare",
-                                "--no-tags",
-                                "--no-recurse-submodules",
-                                url,
-                                str(staged),
-                            ],
-                            capture_output=True,
-                            timeout=300,
-                            env=subprocess_env,
-                            stdin=subprocess.DEVNULL,
-                            check=True,
-                        )
+                        clone_args.remove("--filter=blob:none")
+                        self._clone_moved_once(_clone, url, staged, env)
                         fallback_done = True
                         from ..utils.console import _rich_warning
 
@@ -1019,6 +1187,7 @@ class GitCache:
         # The lock winner clones; every other process re-probes after
         # the lock and short-circuits.
         with lock:
+            self._evict_obstruction(final_dir)
             # Write-dedup re-probe: another process may have populated
             # this shard while we were waiting. Verify integrity to
             # rule out a poisoned half-write (atomic_land guards
@@ -1143,6 +1312,38 @@ class GitCache:
                         env=subprocess_env,
                         extra_git_args=_safe_git_args(),
                     )
+                # PERF LEVER C (W3d C1-C12, research): the pinned worktree from the
+                # bare's pack in process; None means nothing was written, run git.
+                inprocess_files = None
+                if not sparse_paths and not promisor_url:
+                    from .pack_objects import materialize_tree
+
+                    inprocess_files = materialize_tree(staged, sha, env or os.environ)
+            except (RuntimeError, ValueError):
+                from ..utils.file_ops import robust_rmtree
+
+                robust_rmtree(staged, ignore_errors=True)
+                raise
+            except (subprocess.SubprocessError, OSError) as exc:
+                from ..utils.file_ops import robust_rmtree
+
+                robust_rmtree(staged, ignore_errors=True)
+                raise RuntimeError(
+                    f"Failed to create checkout for {_sanitize_url(url)} @ {sha[:12]}: {exc}"
+                ) from exc
+            if inprocess_files is not None:
+                from .checkout_verify import register_inprocess_manifest
+
+                if atomic_land(staged, final_dir, lock):
+                    register_inprocess_manifest(final_dir, sha, inprocess_files)
+                    _log.debug("In-process checkout: %s @ %s", _sanitize_url(url), sha[:12])
+                else:
+                    from ..utils.file_ops import robust_rmtree
+
+                    robust_rmtree(staged, ignore_errors=True)
+                    self._require_landed_checkout(final_dir, url, sha)
+                return final_dir
+            try:
                 # Checkout the specific SHA.
                 checkout = run_git_text(
                     [
@@ -1207,17 +1408,8 @@ class GitCache:
             if not atomic_land(staged, final_dir, lock):
                 # Another process landed first between our re-probe and
                 # the rename (only possible if our lock dropped, which
-                # it didn't); verify integrity and the materialization pins.
-                if not (
-                    self._checkout_trusted(final_dir)
-                    and verify_checkout_sha(final_dir, sha)
-                    and _checkout_has_materialization_pins(final_dir)
-                ):
-                    self._evict_checkout(final_dir)
-                    raise RuntimeError(
-                        f"Race condition: concurrent checkout failed integrity "
-                        f"for {_sanitize_url(url)} @ {sha[:12]}"
-                    )
+                # it didn't).
+                self._require_landed_checkout(final_dir, url, sha)
             if remat_started is not None:
                 _log.info(
                     "[+] Rematerialized git checkout %s @ %s [%s] in %d ms",
@@ -1227,6 +1419,19 @@ class GitCache:
                     int((time.monotonic() - remat_started) * 1000),
                 )
             return final_dir
+
+    def _require_landed_checkout(self, final_dir: Path, url: str, sha: str) -> None:
+        """A checkout someone else landed is used only with its integrity and pins intact."""
+        if not (
+            self._checkout_trusted(final_dir)
+            and verify_checkout_sha(final_dir, sha)
+            and _checkout_has_materialization_pins(final_dir)
+        ):
+            self._evict_checkout(final_dir)
+            raise RuntimeError(
+                f"Race condition: concurrent checkout failed integrity "
+                f"for {_sanitize_url(url)} @ {sha[:12]}"
+            )
 
     def _bare_has_sha(
         self,
@@ -1242,8 +1447,10 @@ class GitCache:
         if not self._bare_trusted(bare_dir, url=url, env=env):
             return False
         git_exe = get_git_executable()
+        # Offline: a partial bare would otherwise fetch a missing commit from its
+        # promisor origin outside the credential fence; the caller fetches it.
         subprocess_env = git_subprocess_env(env)
-        subprocess_env = cached_repo_env(subprocess_env)
+        subprocess_env = cached_repo_env(subprocess_env, offline=True)
         try:
             result = run_git_text(
                 [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "cat-file", "-t", sha],
@@ -1306,8 +1513,66 @@ class GitCache:
             bare_dir, url, sha, env=env, partial=bare_dir.name.endswith(_PARTIAL_BARE_SUFFIX)
         )
 
-    @staticmethod
+    def _record_move(self, repo_dir: Path, url: str, moved: str) -> None:
+        """Remember a verified same-origin move of *url*, this run and in *repo_dir*."""
+        self._moved[url] = moved
+        import stat
+
+        flags = os.O_WRONLY | os.O_CREAT
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:  # best effort: a link, directory, pipe or shared file there is left alone
+            fd = os.open(repo_dir / _MOVED_ORIGIN_FILE, flags, 0o600)
+        except OSError:
+            return
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{url}\n{moved}".encode())
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _recall_move(self, bare_dir: Path, url: str) -> None:
+        """Remember a same-origin move an earlier run recorded in *bare_dir*."""
+        moved = _recorded_move(bare_dir)
+        if moved:
+            self._moved.setdefault(url, moved)
+
+    def _clone_moved_once(self, clone, url: str, staged: Path, env) -> None:
+        """Clone *url* with one same-host move retry; the bare keeps *url* as its origin.
+
+        ``_bare_trusted`` keys the origin to the shard, so a moved clone gets
+        the original URL back and the move is remembered for this run's fetches
+        and promisor checkouts.
+        """
+        from ..utils.git_credential_origin import run_moved_once
+        from ..utils.git_env import get_git_executable, git_network_env, git_subprocess_env
+
+        cloned = run_moved_once(clone, url, lambda moved: git_network_env(moved, env))
+        if cloned == url:
+            return
+        self._record_move(staged, url, cloned)
+        run_git_text(
+            [
+                get_git_executable(),
+                *_safe_git_args(),
+                "--git-dir",
+                str(staged),
+                "config",
+                "remote.origin.url",
+                url,
+            ],
+            capture_output=True,
+            timeout=30,
+            env=cached_repo_env(git_subprocess_env(env)),
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+
     def _fetch_sha_into(
+        self,
         bare_dir: Path,
         url: str,
         sha: str,
@@ -1316,45 +1581,63 @@ class GitCache:
         partial: bool = False,
     ) -> None:
         """Fetch *sha* into a bare repository the caller already vetted."""
+        from ..utils.git_credential_origin import refusal_in, run_moved_once
         from ..utils.git_env import get_git_executable, git_network_env
 
         git_exe = get_git_executable()
-        subprocess_env = cached_repo_env(git_network_env(url, env, git_dir=bare_dir))
         is_partial = partial
-        fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "fetch"]
-        if is_partial:
-            fetch_args += ["--filter=blob:none"]
-        fetch_args += [url, sha]
-        try:
+        filter_args = ["--filter=blob:none"] if is_partial else []
+        tried: list[tuple[str, dict[str, str]]] = []
+
+        def _fetch(remote_url: str) -> None:
+            # A credentialed move on the same host is fetched once at its new URL.
+            tried.append((remote_url, git_network_env(remote_url, env, git_dir=bare_dir)))
             run_git_text(
-                fetch_args,
+                [
+                    git_exe,
+                    *_safe_git_args(),
+                    "--git-dir",
+                    str(bare_dir),
+                    "fetch",
+                    *filter_args,
+                    remote_url,
+                    sha,
+                ],
                 capture_output=True,
                 timeout=120,
-                env=subprocess_env,
+                env=cached_repo_env(tried[-1][1]),
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
-        except subprocess.CalledProcessError:
+
+        start = self._moved.get(url, url)
+        try:
+            run_moved_once(
+                _fetch, start, lambda moved: git_network_env(moved, env, git_dir=bare_dir)
+            )
+        except subprocess.CalledProcessError as exc:
+            if refusal_in(str(exc.stderr or "")):
+                raise  # a move to another host: never broadened
             # Some servers do not allow fetching by SHA. Broaden the explicit
-            # validated remote without consulting any configured sibling remote.
-            fallback_fetch_args = [
-                git_exe,
-                *_safe_git_args(),
-                "--git-dir",
-                str(bare_dir),
-                "fetch",
-            ]
-            if is_partial:
-                fallback_fetch_args += ["--filter=blob:none"]
+            # validated remote (the same-host URL last tried, with its own env)
+            # without consulting any configured sibling remote.
+            requested, (url, fetch_env) = url, tried[-1]
+            if url != requested:
+                self._record_move(bare_dir, requested, url)
+            fallback_fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir)]
+            fallback_fetch_args += ["fetch", *filter_args]
             fallback_fetch_args += [url, *_FALLBACK_REFSPECS]
             run_git_text(
                 fallback_fetch_args,
                 capture_output=True,
                 timeout=120,
-                env=subprocess_env,
+                env=cached_repo_env(fetch_env),
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+        else:
+            if tried[-1][0] != url:
+                self._record_move(bare_dir, url, tried[-1][0])
 
     def _bare_trusted(
         self, bare_dir: Path, *, url: str | None = None, env: dict[str, str] | None = None
@@ -1389,7 +1672,10 @@ class GitCache:
         return cached_repo_is_trusted(
             checkout_dir,
             bare=False,
-            origin_ok=lambda url: names_shard(url) or any(_same_path(url, b) for b in bares),
+            origin_ok=lambda url: (
+                names_shard(url)
+                or any(_same_path(url, b) or url == _recorded_move(b) for b in bares)
+            ),
             alternates_root=self._db_root,
         )
 
@@ -1417,13 +1703,40 @@ class GitCache:
         return False
 
     def _evict_checkout(self, checkout_dir: Path) -> None:
-        """Safely remove a corrupt checkout shard."""
+        """Safely remove a corrupt checkout shard, never through a link.
+
+        An entry that is not a directory (a FIFO, socket, device or file) is
+        unlinked itself, never opened (#5652); a link root is removed as a
+        link by ``robust_rmtree``, so its target is never touched.
+        """
         from ..utils.file_ops import robust_rmtree
 
         try:
+            info = os.lstat(checkout_dir)
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                os.unlink(checkout_dir)
+                return
             robust_rmtree(checkout_dir, ignore_errors=True)
         except Exception as exc:
             _log.debug("Failed to evict checkout %s: %s", checkout_dir, exc)
+
+    def _evict_obstruction(self, final_dir: Path) -> None:
+        """Under the shard lock, discard a checkout entry that is not a real directory.
+
+        A FIFO, socket, device, file or link where a checkout belongs would
+        otherwise block every landing, so the cache never heals (#5652).
+        """
+        if os.path.lexists(final_dir) and (final_dir.is_symlink() or not final_dir.is_dir()):
+            from ..utils.console import _rich_warning
+            from ..utils.diagnostics import printable_ascii_text
+
+            # One console [!] line in #5640's wording, never a raw logging line.
+            shown = printable_ascii_text(os.path.abspath(final_dir))
+            _rich_warning(
+                f"Discarding cached git repository {shown} (not a directory); fetching it again.",
+                symbol="warning",
+            )
+            self._evict_checkout(final_dir)
 
     def get_cache_stats(self) -> dict[str, int]:
         """Return cache statistics for ``apm cache info``.
@@ -1511,6 +1824,24 @@ class GitCache:
         return pruned
 
 
+def _recorded_move(bare_dir: Path) -> str | None:
+    """The moved URL a clone recorded in *bare_dir*: on the same origin as an
+    original URL that keys to the bare's shard, else ``None``."""
+    from ..utils.git_credential_origin import _origin
+
+    record = bare_dir / _MOVED_ORIGIN_FILE
+    if record.is_symlink() or not record.is_file():
+        return None
+    try:
+        original, _sep, moved = record.read_text(encoding="utf-8").strip().partition("\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    shard = bare_dir.name.removesuffix(_PARTIAL_BARE_SUFFIX)
+    if moved and _names_shard(shard)(original) and _origin(moved) == _origin(original):
+        return moved
+    return None
+
+
 def _names_shard(shard: str):
     """Return a predicate: does a remote URL key to *shard*?"""
 
@@ -1550,15 +1881,16 @@ def dir_size(path: Path) -> int:
 
 
 def raise_if_tampered(exc: BaseException) -> None:
-    """Re-raise the read-only cache's tamper report found in *exc*'s chain (#5159).
+    """Re-raise a tamper report found in *exc*'s chain (#5159).
 
     A reader that falls back to a fresh clone on any cache failure calls this
-    first, so a tampered cache is reported instead of cloned past.
+    first, so a tampered cache (a read-only reader's mismatch, or a link
+    planted at a cache lock path) is reported instead of cloned past.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, CachedCheckoutTamperedError):
+        if isinstance(current, (CachedCheckoutTamperedError, CacheLockError)):
             raise current
         seen.add(id(current))
         current = current.__cause__ or current.__context__

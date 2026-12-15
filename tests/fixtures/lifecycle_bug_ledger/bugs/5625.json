@@ -1,0 +1,19 @@
+{
+  "issue": 5625,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall refused a linked project MCP config only after it had removed the package from apm.yml and apm.lock.yaml; uninstall now refuses before any write, and a rerun after the link is replaced completes.",
+  "failure_modes": [
+    "transaction",
+    "ownership"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_project_scope_mcp_cleanup_refuses_a_linked_config",
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_project_uninstall_keeps_a_server_another_package_still_declares",
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_project_uninstall_refuses_a_linked_config_when_the_installed_manifest_is_gone",
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_uninstall_keeps_a_server_the_root_dev_dependencies_declare",
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_uninstall_refuses_before_any_change_when_a_denied_survivor_shares_the_server"
+  ]
+}

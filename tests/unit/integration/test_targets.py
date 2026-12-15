@@ -538,7 +538,11 @@ _USER_ROOTS = {
     "codex": ("CODEX_HOME", ".codex"),
     "copilot": ("COPILOT_HOME", ".copilot"),
     "hermes": ("HERMES_HOME", ".hermes"),
+    # Multi-segment default (#2908): Pi's config dir is ~/.pi/agent.
+    "pi": ("PI_CODING_AGENT_DIR", ".pi/agent"),
 }
+# Targets whose user root is also read by an MCP client adapter.
+_ADAPTER_TARGETS = frozenset({"claude", "codex", "copilot", "hermes"})
 
 
 def _routed_user_roots(target: str) -> dict[str, Path]:
@@ -567,7 +571,7 @@ def _routed_user_roots(target: str) -> dict[str, Path]:
 
         adapter = CodexClientAdapter(registry_url="https://registry.invalid", user_scope=True)
         roots["mcp"] = adapter._get_codex_dir()
-    else:
+    elif target == "hermes":
         from apm_cli.adapters.client.hermes import HermesClientAdapter
 
         roots["mcp"] = HermesClientAdapter(user_scope=True)._config_path().parent
@@ -589,7 +593,10 @@ class TestHarnessUserRootOwner:
     def test_owner_covers_every_user_root_variable(self):
         from apm_cli.integration.targets import USER_ROOT_ENV_VARS, USER_ROOT_VARIABLES
 
-        assert {name: env for name, (env, _d) in _USER_ROOTS.items()} == USER_ROOT_ENV_VARS
+        # OpenCode's XDG_CONFIG_HOME row has XDG semantics; its lifecycle cells
+        # live in tests/integration/test_opencode_xdg_user_root_lifecycle.py.
+        covered = {name: env for name, (env, _d) in _USER_ROOTS.items()}
+        assert {**covered, "opencode": "XDG_CONFIG_HOME"} == USER_ROOT_ENV_VARS
         for name, variable in USER_ROOT_VARIABLES.items():
             assert variable.default_dir == KNOWN_TARGETS[name].effective_root(user_scope=True)
             assert variable.evidence_url.startswith("https://")
@@ -643,8 +650,9 @@ class TestHarnessUserRootOwner:
             resolve_user_root(target)
         with pytest.raises(PathTraversalError, match=message):
             KNOWN_TARGETS[target].for_scope(user_scope=True)
-        with pytest.raises(PathTraversalError, match=message):
-            self._adapter_root(target)
+        if target in _ADAPTER_TARGETS:
+            with pytest.raises(PathTraversalError, match=message):
+                self._adapter_root(target)
         assert scoped_profile_or_none(KNOWN_TARGETS[target], user_scope=True) is None
 
     @staticmethod
@@ -673,7 +681,7 @@ class TestHarnessUserRootOwner:
         self._home(monkeypatch, tmp_path)
         monkeypatch.setenv("COPILOT_HOME", "relative/copilot")
 
-        assert set(selected_user_profiles()) == {"claude", "codex", "hermes"}
+        assert set(selected_user_profiles()) == {"claude", "codex", "hermes", "opencode", "pi"}
 
     def test_user_scope_detection_follows_copilot_home(self, monkeypatch, tmp_path):
         from apm_cli.integration.targets import active_targets_user_scope

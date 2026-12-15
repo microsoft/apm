@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from apm_cli.core.target_detection import EffectiveTargetDecision
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.bundle_admission import admit_bundle, bundle_policy_subjects
 from apm_cli.install.errors import PolicyViolationError
+from apm_cli.install.local_bundle_pending import BundleRecordStage, recorded_bundle
 from apm_cli.policy.discovery import PolicyFetchResult
 from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
 
@@ -54,6 +56,32 @@ def _bundle_with_packages(root: Path, name: str, packages: list[str] | None) -> 
             lock.add_dependency(LockedDependency(repo_url=repo, resolved_commit="a" * 40))
         (root / "apm.lock.yaml").write_text(lock.to_yaml(), encoding="utf-8")
     return SimpleNamespace(source_dir=root, package_id=name, plugin_json={"name": name})
+
+
+def test_pending_record_preserves_bundle_policy_subjects(
+    tmp_path: Path,
+) -> None:
+    bundle = _bundle_with_packages(tmp_path / "bundle", "tool", ["acme/lib"])
+    subjects = bundle_policy_subjects(bundle)
+    scope = tmp_path / "scope"
+    key = "tool#1.0@sha256:abc123"
+
+    BundleRecordStage(scope, "tool", key, ("hooks",), subjects).commit()
+
+    record_path = scope / "apm_modules" / ".local-bundle-pending.json"
+    assert record_path.is_file()
+    assert (
+        json.loads(record_path.read_text(encoding="utf-8"))["bundles"]["tool"]["policy_subjects"][
+            "packages"
+        ][0]["canonical_ref"]
+        == subjects.packages[0].get_canonical_dependency_string()
+    )
+    stored = recorded_bundle(scope, key)
+    assert stored is not None
+    assert stored.policy_subjects is not None
+    assert [
+        subject.get_canonical_dependency_string() for subject in stored.policy_subjects.packages
+    ] == [subject.get_canonical_dependency_string() for subject in subjects.packages]
 
 
 def _admit(bundle: SimpleNamespace, project: Path, **dependencies: object) -> None:
@@ -155,3 +183,110 @@ def test_bundle_recording_no_package_is_admitted_without_an_allow_list(
     _admit(bundle, tmp_path / "p", deny=("evil/**",))
 
     assert _violations(capsys) == []
+
+
+# -- deny on a GHES package a bundle embeds (#5965) ----------------------------
+# A deny matches repository coordinates in any case outside the fold set, on
+# the install path and on the approve path that reads the pending record. A
+# record written before the deny prefix was stored derives it through the
+# identity owner, or needs a reinstall; it never falls back to exact case.
+
+
+def _ghes_bundle(root: Path) -> SimpleNamespace:
+    root.mkdir()
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(repo_url="Org/Repo", host="ghes.corp.test", resolved_commit="a" * 40)
+    )
+    (root / "apm.lock.yaml").write_text(lock.to_yaml(), encoding="utf-8")
+    return SimpleNamespace(source_dir=root, package_id="tool", plugin_json={"name": "tool"})
+
+
+def _record_ghes_bundle(
+    tmp_path: Path, *, legacy: bool, host: str | None = None, edit: dict | None = None
+) -> Path:
+    """Record the bundle; ``legacy`` drops the deny key as v0.40.1 wrote it."""
+    scope = tmp_path / "scope"
+    BundleRecordStage(
+        scope,
+        "tool",
+        "tool#1.0@sha256:abc123",
+        ("hooks",),
+        bundle_policy_subjects(_ghes_bundle(tmp_path / "b")),
+    ).commit()
+    record_path = scope / "apm_modules" / ".local-bundle-pending.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    subjects = record["bundles"]["tool"]["policy_subjects"]
+    for item in subjects["names"] + subjects["packages"]:
+        if legacy:
+            del item["deny_case_insensitive_identity_prefix_segments"]
+        if host is not None and item["canonical_ref"] == "Org/Repo":
+            item["host"] = host
+        if edit and item["canonical_ref"] == "Org/Repo":
+            item.update(edit)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    return scope
+
+
+def test_install_path_denies_a_respelled_ghes_package_in_a_bundle(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = _refused(
+        capsys, _ghes_bundle(tmp_path / "b"), tmp_path / "p", deny=("ghes.corp.test/org/*",)
+    )
+
+    assert refused == ["ghes.corp.test/Org/Repo -- denied by pattern: ghes.corp.test/org/*"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current-record", "v0.40.1-record"])
+def test_pending_record_keeps_deny_matching_any_case(tmp_path: Path, legacy: bool) -> None:
+    from apm_cli.policy.policy_checks import _check_dependency_denylist
+
+    scope = _record_ghes_bundle(tmp_path, legacy=legacy)
+
+    stored = recorded_bundle(scope, "tool#1.0@sha256:abc123")
+    assert stored is not None
+    assert stored.policy_subjects is not None
+    packages = stored.policy_subjects.packages
+    assert [p.get_canonical_dependency_string() for p in packages] == ["Org/Repo"]
+    assert [p.deny_case_insensitive_identity_prefix_segments for p in packages] == [2]
+    assert not _check_dependency_denylist(
+        packages, DependencyPolicy(deny=("ghes.corp.test/org/*",))
+    ).passed
+    assert [
+        n.deny_case_insensitive_identity_prefix_segments for n in stored.policy_subjects.names
+    ] == [0]
+
+
+def test_v0401_record_that_cannot_be_rebuilt_needs_a_reinstall(tmp_path: Path) -> None:
+    # The recorded host no longer rebuilds the recorded identity, so the
+    # deny prefix is unknown: the record is refused, never matched exactly.
+    scope = _record_ghes_bundle(tmp_path, legacy=True, host="not a host")
+
+    stored = recorded_bundle(scope, "tool#1.0@sha256:abc123")
+    assert stored is not None
+    assert stored.policy_subjects is None
+    record = (scope / "apm_modules" / ".local-bundle-pending.json").read_text(encoding="utf-8")
+    assert "deny_case_insensitive_identity_prefix_segments" not in record
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"case_insensitive_identity_prefix_segments": 2},
+        {"host": "github.com"},
+    ],
+    ids=["identity-prefix-disagrees", "canonical-ref-rebuilds-differently"],
+)
+def test_v0401_record_that_parses_but_disagrees_needs_a_reinstall(
+    tmp_path: Path, edit: dict
+) -> None:
+    # The subject rebuilds, but not to the recorded identity, so the owner's
+    # deny prefix would describe another package: re-capture instead.
+    scope = _record_ghes_bundle(tmp_path, legacy=True, edit=edit)
+
+    stored = recorded_bundle(scope, "tool#1.0@sha256:abc123")
+    assert stored is not None
+    assert stored.policy_subjects is None
+    record = (scope / "apm_modules" / ".local-bundle-pending.json").read_text(encoding="utf-8")
+    assert "deny_case_insensitive_identity_prefix_segments" not in record

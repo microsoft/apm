@@ -6,13 +6,23 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.utils.path_security import resolve_for_containment, resolved_relative_within
+from apm_cli.utils.path_security import (
+    resolve_for_containment,
+    resolved_relative_within,
+    user_link_logical_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence, ValuesView
 
     from apm_cli.core.deployment_state import DeploymentRecord
     from apm_cli.deps.lockfile import LockFile
+
+
+def locator_path(path: Path | str) -> Path:
+    """*path* resolved for a locator; a followed user link keeps its spelling (#5578)."""
+    path = Path(path)
+    return user_link_logical_path(path) or resolve_for_containment(path)
 
 
 def recorded_rows(lockfile: LockFile) -> ValuesView[DeploymentRecord] | None:
@@ -47,7 +57,7 @@ class CallRoots:
     def __call__(self, root: Path) -> Path:
         key = os.fspath(root)
         if key not in self._resolved:
-            self._resolved[key] = resolve_for_containment(root)
+            self._resolved[key] = locator_path(root)
         return self._resolved[key]
 
 
@@ -59,9 +69,9 @@ def skills_locator(
     candidate: Path | None = None,
 ) -> Any:
     """Locate *path* under a target's skills root (*candidate*: *path* resolved now)."""
-    resolve_root = roots or resolve_for_containment
+    resolve_root = roots or locator_path
     if candidate is None:
-        candidate = resolve_for_containment(path)
+        candidate = locator_path(path)
     for target in targets:
         if not target.supports("skills"):
             continue
@@ -79,9 +89,9 @@ def write_locator(
     candidate: Path | None = None,
 ) -> Any:
     """Locate a final-rendered write inside a target's roots, resolving *path* once."""
-    resolve_root = roots or resolve_for_containment
+    resolve_root = roots or locator_path
     if candidate is None:
-        candidate = resolve_for_containment(path)
+        candidate = locator_path(path)
     locator = skills_locator(ledger, path, targets, roots, candidate)
     if locator is not None:
         return locator

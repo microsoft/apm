@@ -1,0 +1,23 @@
+{
+  "issue": 5608,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency host kept its spelling: GitHub.com/owner/repo stored host GitHub.com and acme.ghe.com./owner/repo was refused; parse now lowercases the host and drops a trailing dot, and lock rows, deployment owners and receipts written with an older spelling load under the same canonical host, so case and dot variants share one lock key, auth host and dedupe entry.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "config.host_env_normalised_once",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_github_host_env_owner.py::test_dependency_host_case_and_dot_parse_to_one_identity",
+    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_v0_39_2_mixed_case_lock_replays_frozen_without_churn",
+    "tests/unit/utils/test_github_host_env_owner.py::test_lock_written_with_an_older_host_spelling_loads_canonical",
+    "tests/unit/utils/test_github_host_env_owner.py::test_canonical_dependency_key_rewrites_only_the_host_segment",
+    "tests/unit/utils/test_github_host_env_owner.py::test_artifactory_prefix_survives_host_case_and_trailing_dot",
+    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_v0_39_2_mixed_case_lock_install_is_a_no_op_until_update",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_mixed_case_file_host_locks_the_served_commit",
+    "tests/unit/utils/test_github_host_env_owner.py::test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners",
+    "tests/unit/utils/test_github_host_env_owner.py::test_legacy_receipt_binding_matches_the_loaded_lock_claim"
+  ]
+}

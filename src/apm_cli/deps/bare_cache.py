@@ -485,10 +485,11 @@ def fetch_sha_into_bare(
     Returns:
         ``True`` if the SHA is now present in the bare, ``False`` otherwise.
     """
-    from ..utils.git_env import get_git_executable, git_network_env, git_subprocess_env
+    from ..utils.git_env import get_git_executable, git_network_env, offline_git_env
 
     git_exe = get_git_executable()
-    local_env = git_subprocess_env()
+    # A presence check reads the bare only: never a lazy fetch (#5643 R185f).
+    local_env = offline_git_env()
 
     def _rev_parse_present() -> bool:
         """Return True if sha is already reachable in the bare."""
@@ -742,10 +743,13 @@ def materialize_from_bare(
         git_no_templates_args,
         git_subprocess_env,
         git_symlink_pin_args,
+        set_non_answering_prompts,
     )
 
     git_exe = get_git_executable()
     env = git_subprocess_env(env)
+    # A partial bare may fetch missing objects on demand: no prompt is answered.
+    set_non_answering_prompts(env)
     pin_args = [*git_symlink_pin_args(), *git_line_ending_pin_args()]
 
     if known_sha:
@@ -964,6 +968,27 @@ def _ssh_key_auth_diagnostic(
     )
 
 
+def build_no_credential_message(
+    *,
+    repo_url_base: str,
+    dep_ref: DependencyReference | None,
+    host: str,
+    auth_resolver: Any,
+) -> str:
+    """A challenged anonymous leg that found no credential to send (AUTH D1 2(d)).
+
+    A missing and a private repository look the same anonymously, so the
+    failure says both; the wording is the shared remedy owner's, the same as
+    the ref listing's (R132r).
+    """
+    from ..core.token_manager import inaccessible_repository_message
+
+    del auth_resolver  # the remedy names sources only; nothing is resolved
+    return inaccessible_repository_message(
+        repo_url_base, host, dep_ref.host_type if dep_ref else None, credential_presented=False
+    )
+
+
 def build_clone_failure_message(
     *,
     repo_url_base: str,
@@ -990,6 +1015,16 @@ def build_clone_failure_message(
     canonical not-found message alone: protocol fallback and network advice
     cannot help a missing repository.
     """
+    from ..utils.git_env import git_subprocess_error_text
+    from .git_remote_ops import is_not_git_endpoint_error, not_git_endpoint_message
+
+    if last_error is not None and is_not_git_endpoint_error(git_subprocess_error_text(last_error)):
+        # A page that is not a ref listing: no protocol or credential advice
+        # helps, and git's message names a scratch clone path (#5620).
+        where = dep_host or default_host_fn()
+        if dep_ref is not None and dep_ref.port:
+            where = f"{where}:{dep_ref.port}"
+        return not_git_endpoint_message(str(dep_ref or repo_url_base), where, repo_url_base)
     if repository_not_found:
         return auth_resolver.build_not_found_message(
             dep_host or default_host_fn(),
@@ -1001,7 +1036,10 @@ def build_clone_failure_message(
     if plan.strict and len(plan.attempts) >= 1:
         tried = plan.attempts[0].label
         error_msg = f"Failed to clone repository {repo_url_base} via {tried}. "
-        if plan.fallback_hint:
+        from .github_rate_limit import is_rate_limited
+
+        # On a rate limit the throttle is the cause: no protocol fallback hint (#5643).
+        if plan.fallback_hint and not is_rate_limited(last_error):
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
@@ -1070,12 +1108,9 @@ def build_clone_failure_message(
             f"use the full hostname in apm.yml: {suggested}"
         )
     elif public_github_non_auth_failure:
-        error_msg += (
-            f"Could not connect to {dep_host or default_host_fn()} "
-            "(network error, not an auth failure). "
-            "Check your internet connection and proxy settings. "
-            "Run with --verbose for details."
-        )
+        from .github_rate_limit import non_auth_failure_advice
+
+        error_msg += non_auth_failure_advice(last_error, dep_host or default_host_fn())
     elif not has_token:
         host = dep_host or default_host_fn()
         org = dependency_repository_owner(dep_ref) if dep_ref else None
@@ -1092,8 +1127,6 @@ def build_clone_failure_message(
     error_msg += _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
 
     if last_error:
-        from ..utils.git_env import git_subprocess_error_text
-
         error_msg += f" Last error: {git_subprocess_error_text(last_error)}"
 
     return error_msg

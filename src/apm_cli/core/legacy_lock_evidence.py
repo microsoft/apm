@@ -47,9 +47,11 @@ def legacy_lock_hashes(lockfile: LockFile | None) -> dict[str, str]:
     return hashes
 
 
-def _predates_receipt_evidence(version: str | None) -> bool:
-    if not version:
+def _predates_receipt_evidence(version: object) -> bool:
+    if version is None or version == "":
         return True
+    if not isinstance(version, str):
+        return False  # an unverifiable stamp (e.g. a YAML float) never vouches (#5549)
     parts: list[int] = []
     for piece in version.split(".")[:2]:
         digits = "".join(itertools.takewhile(str.isdigit, piece))

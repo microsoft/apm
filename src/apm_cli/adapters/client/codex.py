@@ -12,6 +12,12 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import InlineTable, Item, String, Table
 
 from ...core.command_logger import library_logger
+from ...mcp_env_reference import (
+    ROOT_AUTHORED_INFO_KEY,
+    UnresolvedArgumentReference,
+    adapter_env_reference,
+    fill_legacy_placeholders,
+)
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -22,9 +28,9 @@ from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsuppor
 from .base import (
     _ENV_PLACEHOLDER_RE,
     _ENV_VAR_RE,
-    _SYMLINKED_MCP_CONFIG,
     MCPClientAdapter,
     _warn_symlinked_mcp_config,
+    symlinked_mcp_config_refusal,
 )
 
 _log = logging.getLogger(__name__)
@@ -213,11 +219,20 @@ class CodexClientAdapter(MCPClientAdapter):
         tomlkit.parse(serialized)
         config_path = Path(self.get_config_path())
         if self._config_is_linked():
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
-        from .config_journal import journal_config_write, journal_config_written
+            raise OSError(symlinked_mcp_config_refusal(config_path))
+        from .config_journal import (
+            journal_config_write,
+            journal_config_written,
+            resolved_write_modes,
+            restrict_config_after_resolved_write,
+            stores_resolved_value,
+        )
 
         journal_config_write(config_path, serialized, lf=True)
-        atomic_write_text(config_path, serialized, new_file_mode=0o600)
+        modes = resolved_write_modes(self, config_path, 0o600)
+        atomic_write_text(config_path, serialized, **modes)
+        if stores_resolved_value(self):
+            restrict_config_after_resolved_write(config_path)
         journal_config_written(config_path)
         _log.debug("Codex config written to %s", config_path)
 
@@ -279,7 +294,7 @@ class CodexClientAdapter(MCPClientAdapter):
         reference, so anything else is a manual edit and stays a conflict.
         """
         names = expected.get("env_vars")
-        if self.user_scope or recorded_write is False:
+        if recorded_write is False:
             return False
         native_env = native.get("env") if isinstance(native, dict) else None
         if not names or not isinstance(native_env, dict) or "env_vars" in native:
@@ -358,21 +373,42 @@ class CodexClientAdapter(MCPClientAdapter):
         if not os.path.exists(config_path):
             return {}
 
+        from ...integration.user_config_reader import (
+            UnparseableUserConfigError,
+            display_path,
+            parse_user_toml,
+            warn_unparseable_once,
+        )
+
+        path = Path(config_path)
         try:
-            with open(config_path, encoding="utf-8") as config_file:
-                return tomlkit.load(config_file)
-        except (TOMLKitError, UnicodeDecodeError) as exc:
+            with open(path, encoding="utf-8") as config_file:
+                text = config_file.read()
+            shown = display_path(path, None if self.user_scope else self.project_root)
+            return parse_user_toml(text, path, shown=shown, tables=("mcp_servers",))
+        except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
-            library_logger().warning(
-                f"Could not read or parse {config_path}: {exc} "
-                "-- skipping config write to avoid data loss; inspect the file "
-                "or delete it to reset Codex configuration",
-                symbol="warning",
+            next_step = (
+                "Skipping the config write (could not read or parse it) to avoid data "
+                "loss; inspect the file or delete it to reset Codex configuration"
             )
+            if isinstance(exc, UnparseableUserConfigError):
+                # One named line per file per run, however many readers ask (#5596).
+                warn_unparseable_once(exc, path, next_step)
+            else:
+                library_logger().warning(
+                    f"Could not read or parse {config_path}: {exc}. {next_step}", symbol="warning"
+                )
             return None
         except OSError:
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)
             return None
+
+    def config_from_text(self, text: str, path: Path):
+        """The native view of another profile's ``config.toml`` *text* (#5649)."""
+        from ...integration.user_config_reader import parse_user_toml
+
+        return parse_user_toml(text, path, tables=("mcp_servers",))
 
     def configure_mcp_server(
         self,
@@ -424,15 +460,15 @@ class CodexClientAdapter(MCPClientAdapter):
                 self._annotate_registry_id(server_config, registry_id)
 
             # Update configuration using the chosen key
-            from apm_cli.install.mcp.ownership import mcp_native_hash
-
-            fingerprint = mcp_native_hash(self.managed_server_config(server_config))
+            fingerprint = self.managed_fingerprint(server_config)
             if not self.update_config({config_key: server_config}):
                 return False
             self.written_mcp_hashes[server_url] = fingerprint
             # The integrator's install tree reports success once (#3994, #4089).
             return True
 
+        except UnresolvedArgumentReference:
+            return False  # the env-reference owner already named the server and variable
         except Exception as e:
             library_logger().error(f"Error configuring MCP server: {e}")
             return False
@@ -474,28 +510,33 @@ class CodexClientAdapter(MCPClientAdapter):
             resolved_env_for_args: dict = {}
             written_env: dict = {}
             if raw.get("env"):
-                if self.user_scope:
-                    literal_env = raw["env"]
-                else:
-                    literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
-                    self._warn_unforwardable_env(literal_env, server_info.get("name", ""))
+                # Any other reference was refused before rendering
+                # (mcp_env_reference.render_refusal): only literals remain.
+                literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
                 written_env = self._resolve_environment_variables(
                     literal_env, env_overrides=env_overrides
                 )
-                # Args keep resolving against every declared name; a forwarded
-                # value is read from the environment when it is available, and
-                # never prompts for a value that only the runtime needs.
+                # Args resolve against written literals; a forwarded value stays in
+                # the environment and is never written as an env value. Only where
+                # the row resolves argument references (the private user file) does
+                # an arg read a declared forwarded name, as Antigravity's does (#5881).
                 resolved_env_for_args = dict(written_env)
-                for name in forwarded_env:
-                    value = (env_overrides or {}).get(name) or os.getenv(name)
-                    if value:
-                        resolved_env_for_args[name] = value
+                if forwarded_env and adapter_env_reference(self).resolves_argument_references:
+                    resolved_env_for_args.update(
+                        self._resolve_environment_variables(
+                            {name: raw["env"][name] for name in forwarded_env},
+                            env_overrides=env_overrides,
+                        )
+                    )
                 self._warn_input_variables(raw["env"], server_info.get("name", ""), "Codex CLI")
 
             def _process_stdio_arg(arg):
                 if isinstance(arg, str):
                     arg = self._resolve_variable_placeholders(
-                        arg, resolved_env_for_args, runtime_vars
+                        arg,
+                        resolved_env_for_args,
+                        runtime_vars,
+                        host_environment=server_info.get(ROOT_AUTHORED_INFO_KEY) is True,
                     )
                 return self.normalize_project_arg(arg)
 
@@ -506,6 +547,7 @@ class CodexClientAdapter(MCPClientAdapter):
                 "args": [_process_stdio_arg(arg) for arg in raw.get("args") or []],
                 "env": written_env,
             }
+            self._note_runtime_values(server_info, runtime_vars, stdio_config["args"])
             if raw.get("cwd") is not None:
                 stdio_config["cwd"] = raw["cwd"]
             if forwarded_env:
@@ -570,9 +612,7 @@ class CodexClientAdapter(MCPClientAdapter):
                 h_value = header.get("value", "")
                 if not (h_name and h_value):
                     continue
-                resolved = self._resolve_variable_placeholders(
-                    h_value, env_overrides or {}, runtime_vars or {}
-                )
+                resolved = fill_legacy_placeholders(h_value, env_overrides, runtime_vars)
                 bearer = _CODEX_BEARER_VALUE_RE.fullmatch(resolved)
                 if bearer and h_name.lower() == _CODEX_BEARER_HEADER:
                     bearer_token_env_var = bearer.group(1)
@@ -645,6 +685,9 @@ class CodexClientAdapter(MCPClientAdapter):
                 )
                 processed_package_args = self._process_arguments(
                     package_arguments, resolved_env, runtime_vars
+                )
+                self._note_runtime_values(
+                    server_info, runtime_vars, processed_runtime_args + processed_package_args
                 )
 
                 # Generate command and args based on package type
@@ -780,34 +823,14 @@ class CodexClientAdapter(MCPClientAdapter):
 
         return processed
 
-    def _warn_unforwardable_env(self, literal_env: dict, server_name: str) -> None:
-        """Name the env keys whose references Codex cannot forward; never print values."""
-        if self._rendering_baseline:
-            return
-        keys = [
-            name
-            for name, value in literal_env.items()
-            if isinstance(value, str) and _ENV_PLACEHOLDER_RE.search(value)
-        ]
-        if not keys:
-            return
-        library_logger().warning(
-            f"Codex cannot forward env {_ascii_names(keys)} for server "
-            f"'{_ascii_names([server_name])}' by "
-            "reference, so APM resolved them at install time and wrote the values to "
-            ".codex/config.toml. Declare each as KEY: ${KEY} to forward it instead.",
-            symbol="warning",
-        )
-
     @staticmethod
     def _split_forwarded_stdio_env(raw_env: dict) -> tuple[dict, list[str]]:
         """Split a self-defined stdio env block into literals and forwarded names.
 
         Codex reads a stdio server's variables from the environment that launches
         it when they are named in ``env_vars``, so a value written as exactly
-        ``${VAR}`` under the key ``VAR`` does not have to be resolved and stored
-        in config.toml. Everything else keeps the existing install-time
-        resolution and is written to ``[mcp_servers.<name>.env]``.
+        ``${VAR}`` under the key ``VAR`` is never resolved and stored in
+        config.toml. Literal values are written to ``[mcp_servers.<name>.env]``.
 
         Returns:
             tuple: ``(literal_env, forwarded_env)`` -- the entries to resolve and
@@ -817,8 +840,8 @@ class CodexClientAdapter(MCPClientAdapter):
         forwarded_env: list[str] = []
         for name, raw_value in raw_env.items():
             if isinstance(raw_value, str):
-                reference = _ENV_VAR_RE.fullmatch(raw_value)
-                if reference and reference.group(1) == name:
+                reference = _ENV_PLACEHOLDER_RE.fullmatch(raw_value)
+                if reference and (reference.group(1) or reference.group(2)) == name:
                     forwarded_env.append(name)
                     continue
             literal_env[name] = raw_value
@@ -835,7 +858,31 @@ class CodexClientAdapter(MCPClientAdapter):
             dict: Dictionary of resolved environment variable values.
         """
         default_github_env = {"GITHUB_TOOLSETS": "context", "GITHUB_DYNAMIC_TOOLSETS": "1"}
-        return self._resolve_env_vars_with_prompting(env_vars, env_overrides, default_github_env)
+        sources: set[str] = set()
+        resolved = self._resolve_env_vars_with_prompting(
+            env_vars, env_overrides, default_github_env, sources
+        )
+        from .config_journal import note_resolved_value
+
+        for name in sources:
+            note_resolved_value(self, resolved.get(name, ""))  # written as a literal (#5822)
+        return resolved
+
+    def _note_runtime_values(self, server_info, runtime_vars, args) -> None:
+        """Note runtime-variable values written into *args* that the registry does not declare.
+
+        Runtime variables reach the adapter already collected, without their
+        source, so a value differing from the registry's declared ``value`` or
+        ``default`` for that variable is the one that came from the environment
+        or a prompt (#5822).
+        """
+        from .config_journal import note_resolved_value, registry_declared_values
+
+        declared = registry_declared_values(server_info)
+        rendered = [arg for arg in args if isinstance(arg, str)]
+        for name, value in (runtime_vars or {}).items():
+            if value and value not in declared.get(name, ()) and any(value in a for a in rendered):
+                note_resolved_value(self, value)
 
     def _ensure_docker_env_flags(self, base_args, env_vars):
         """Ensure all environment variables are represented as -e flags in Docker args.

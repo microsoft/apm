@@ -42,7 +42,8 @@ from .local_bundle_renderings import normalized_bundle_text as _normalized_bundl
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
 from .project_package import build_project_local_package_info
-from .target_filter import announced_reconcile
+from .skill_winners import memoized_skill_sources
+from .target_filter import announced_reconcile, retired_hook_lines
 from .target_filter import warn_target_reconcile_failure as _warn_target_reconcile_failure
 from .target_warnings import log_canvas_skip as _log_canvas_skip
 from .target_warnings import warn_unsupported_primitives
@@ -345,7 +346,6 @@ def integrate_package_primitives(  # noqa: PLR0913
         projection_targets,
         ctx,
         diagnostics,
-        logger,
     )
 
     def _log_integration(msg):
@@ -376,6 +376,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
             diagnostics=diagnostics,
             logger=logger,
+            source_selection=memoized_skill_sources(integrators.skill, package_info),
         )
     ):
         return result
@@ -401,6 +402,8 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan,
             force=force,
             diagnostics=diagnostics,
+            skill_pairing=skill_pairing,
+            skill_targets=projection_targets,
         )
 
     _reconcile_excluded_targets()
@@ -441,6 +444,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # Structure: { prim_name: {"files": int, "adopted": int, "label": str, "paths": [str]} }
     _per_kind: dict[str, dict[str, Any]] = {}
     _hooks_registered = 0
+    _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
     for _prim_name, _entry in _dispatch.items():
         if _entry.multi_target:
@@ -536,6 +540,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             # is enforced by the gate above (canvas already skipped if
             # not approved and not is_first_party), so here we always
             # pass trust_canvas=True to let the integrator proceed.
+            # Primitives link sibling skills where this pairing deploys them (#5523, #5531).
+            if _prim_name in ("agents", "instructions", "prompts", "commands"):
+                _call_kwargs["skill_pairing"] = skill_pairing
+                _call_kwargs["skill_targets"] = projection_targets
             if _prim_name == "canvas":
                 _call_kwargs["trust_canvas"] = True
                 _call_kwargs["is_first_party"] = is_first_party
@@ -563,6 +571,12 @@ def integrate_package_primitives(  # noqa: PLR0913
             # the install summary look like a no-op even though the
             # lockfile WAS being repopulated. Surfacing adopt counts
             # restores operator trust in CI.
+            _retired = getattr(_int_result, "retired_hook_entries", ())
+            if _retired and isinstance(_retired, tuple) and logger is not None:  # #5541
+                _hooks_retired += len(_retired)
+                logger.hook_entries_retired(
+                    package_name, retired_hook_lines(_retired, project_root, scope)
+                )
             if _int_result.files_integrated <= 0 and _adopted <= 0:
                 continue
             _agg_files += _int_result.files_integrated
@@ -703,7 +717,9 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["files_changed"] = _total_integrated
     # Hook files this package registers, written or unchanged (#4033).
     result["hooks_contributed"] = _hooks_registered
-    if _total_integrated == 0:
+    _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
+    _hooks_retired += _direct if isinstance(_direct, int) else 0
+    if _total_integrated == 0 and not _hooks_retired:
         _log_integration("  |-- (files unchanged)")
 
     from apm_cli.claude_plugins.admission import queue_native_claude
@@ -1116,10 +1132,9 @@ def integrate_local_bundle(
                     skipped += 1
                     if _staged:  # an edited, unrestaged file stays drift (#3718)
                         staged_fallback_hashes[record] = f"sha256:{desired_hash}"
-                    msg = (
-                        f"Skipped {record}: file exists with different "
-                        "content. Re-run with --force to overwrite."
-                    )
+                    from .local_bundle_paths import skipped_bundle_file_message
+
+                    msg = skipped_bundle_file_message(record, project_root, scope)
                     if diagnostics is not None:
                         diagnostics.warn(msg)
                     elif logger is not None:
@@ -1155,8 +1170,7 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import hooks_denied_bundle as _hooks_denied_bundle
-    from .local_bundle_hooks import integrate_local_bundle_hooks
+    from .local_bundle_hooks import HookRun, integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
         bundle_info,
@@ -1164,14 +1178,9 @@ def integrate_local_bundle(
         project_root,
         targets=targets,
         slug=str(slug),
-        hooks_approved=(
-            None
-            if not _hooks_approved_bundle and _hooks_denied_bundle(allow_executables, approval_key)
-            else _hooks_approved_bundle
-        ),
+        allow_executables=allow_executables,
         approval_key=approval_key,
-        force=force,
-        dry_run=dry_run,
+        run=HookRun(force, dry_run, deployed_files),
         scope=scope,
         diagnostics=diagnostics,
         logger=logger,
@@ -1193,6 +1202,8 @@ def integrate_local_bundle(
         "agents": 0,
         "commands": 0,
         "hooks": hook_result.hook_files,
+        "hook_config_files": hook_result.configs,
+        "verified_hook_config_files": hook_result.verified_configs,
         "instructions": 0,
         "prompts": 0,
         "sub_skills": 0,

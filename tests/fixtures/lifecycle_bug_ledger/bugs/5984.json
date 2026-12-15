@@ -1,0 +1,25 @@
+{
+  "issue": 5984,
+  "fixed_in": "Unreleased",
+  "summary": "In registry-only mode a github.com dependency written with the organisation's own capitalisation (MyOrg/pkg) 404'd at a proxy that published the lowercase path, because Artifactory paths are case-sensitive while the identity folds case; the proxy route now also tries the lowercase owner/repo, only for hosts that fold repository case (github.com, *.ghe.com), only after every literal path answered 404, on the same proxy host and credential, and an all-404 error names casing.",
+  "failure_modes": [
+    "reference",
+    "auth"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_only_chain_lifecycle.py::test_registry_only_installs_a_github_package_however_it_is_capitalised",
+    "tests/integration/test_registry_only_chain_lifecycle.py::test_registry_only_keeps_the_written_path_where_casing_matters",
+    "tests/unit/deps/test_proxy_path_casing.py::test_a_differently_cased_github_dependency_installs_from_the_lowercase_path",
+    "tests/unit/deps/test_proxy_path_casing.py::test_a_host_where_casing_matters_requests_only_the_path_as_written",
+    "tests/unit/deps/test_proxy_path_casing.py::test_a_literal_refusal_is_never_answered_from_the_lowercase_path",
+    "tests/unit/deps/test_artifactory_orchestrator.py::TestProxyPathFoldsCase::test_github_host_never_turns_on_folding_for_its_own_dependencies",
+    "tests/unit/deps/test_proxy_path_casing.py::test_a_literal_entry_refusal_blocks_the_lowercase_archive",
+    "tests/unit/deps/test_proxy_path_casing.py::test_a_file_missing_from_the_literal_archive_never_comes_from_the_lowercase_one",
+    "tests/unit/deps/test_proxy_path_casing.py::test_the_lock_keeps_the_declared_spelling_whichever_path_answered",
+    "tests/integration/test_registry_only_chain_lifecycle.py::test_registry_only_cold_replay_keeps_the_written_path_where_casing_matters"
+  ]
+}

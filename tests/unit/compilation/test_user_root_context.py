@@ -615,11 +615,11 @@ class TestMultipleTargets:
         apm_modules.mkdir()
 
         claude_root = tmp_path / ".claude"
-        vscode_root = tmp_path / ".vscode"
+        codex_root = tmp_path / ".codex"
 
         targets = [
             _make_target("claude", "claude", deploy_root=claude_root),
-            _make_target("vscode", "vscode", deploy_root=vscode_root),
+            _make_target("codex", "agents", deploy_root=codex_root),
         ]
 
         instr = _make_instruction("global", apply_to=None, content="Use type hints")
@@ -635,12 +635,124 @@ class TestMultipleTargets:
         assert len(result) == 2
         assert result[0].target == "claude"
         assert result[0].status == "written"
-        assert result[1].target == "vscode"
+        assert result[1].target == "codex"
         assert result[1].status == "written"
 
         # Both files exist
         assert (claude_root / "CLAUDE.md").exists()
-        assert (vscode_root / "AGENTS.md").exists()
+        assert (codex_root / "AGENTS.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# Copilot (compile_family vscode) has no user-scope root reader (#5553)
+# ---------------------------------------------------------------------------
+
+
+class TestCopilotNativeOnlyUserRoot:
+    """~/.copilot/AGENTS.md is never written; only a generated legacy copy is cleaned."""
+
+    @pytest.fixture(autouse=True)
+    def _no_inherited_custom_dirs(self, monkeypatch):
+        monkeypatch.delenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", raising=False)
+
+    def _compile(self, tmp_path, *, dry_run=False, clean=False):
+        from apm_cli.compilation.user_root_context import compile_user_root_contexts
+
+        source_root = tmp_path / "source"
+        (source_root / "apm_modules").mkdir(parents=True, exist_ok=True)
+        targets = [
+            _make_target("copilot", "vscode", deploy_root=tmp_path / ".copilot"),
+            _make_target("codex", "agents", deploy_root=tmp_path / ".codex"),
+        ]
+        primitives = MagicMock()
+        primitives.instructions = [_make_instruction("global", content="Use type hints")]
+        with patch(
+            "apm_cli.primitives.discovery.discover_primitives",
+            return_value=primitives,
+        ):
+            return compile_user_root_contexts(targets, source_root, dry_run=dry_run, clean=clean)
+
+    def _legacy_copy(self, tmp_path) -> Path:
+        from apm_cli.compilation.user_root_context import _generate_content
+
+        legacy = tmp_path / ".copilot" / "AGENTS.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text(
+            _generate_content([_make_instruction("global", content="Use type hints")]),
+            encoding="utf-8",
+        )
+        return legacy
+
+    def test_copilot_root_not_written_while_codex_is(self, tmp_path):
+        results = self._compile(tmp_path)
+
+        statuses = {r.target: r.status for r in results}
+        assert statuses == {"copilot": "skipped-native-rules", "codex": "written"}
+        assert not (tmp_path / ".copilot" / "AGENTS.md").exists()
+        assert "Use type hints" in (tmp_path / ".codex" / "AGENTS.md").read_text()
+
+    def test_unchanged_generated_copy_needs_explicit_clean(self, tmp_path):
+        legacy = self._legacy_copy(tmp_path)
+        before = legacy.read_bytes()
+
+        assert self._compile(tmp_path)[0].status == "skipped-redundant"
+        assert legacy.read_bytes() == before
+        assert self._compile(tmp_path, clean=True, dry_run=True)[0].status == "would-remove"
+        assert legacy.read_bytes() == before
+
+        assert self._compile(tmp_path, clean=True)[0].status == "removed"
+        assert not legacy.exists()
+
+    @pytest.mark.parametrize(
+        ("ownership", "expected"),
+        [("hand-authored", "skipped-hand-authored"), ("edited", "skipped-modified")],
+    )
+    def test_clean_never_removes_user_content(self, tmp_path, ownership, expected):
+        legacy = self._legacy_copy(tmp_path)
+        if ownership == "hand-authored":
+            legacy.write_text("# My Copilot notes\n", encoding="utf-8")
+        else:
+            legacy.write_text(legacy.read_text() + "\nMy edit\n", encoding="utf-8")
+        before = legacy.read_bytes()
+
+        assert self._compile(tmp_path, clean=True)[0].status == expected
+        assert legacy.read_bytes() == before
+
+    @pytest.mark.parametrize("listed", ["exact", "among-others", "unrelated"])
+    def test_custom_instruction_dirs_reader_keeps_the_root(self, tmp_path, monkeypatch, listed):
+        legacy = self._legacy_copy(tmp_path)
+        before = legacy.read_bytes()
+        root = tmp_path / ".copilot"
+        value = {
+            "exact": str(root),
+            "among-others": f"{tmp_path / 'other'}, {root}/ ,",
+            "unrelated": str(tmp_path / "other"),
+        }[listed]
+        monkeypatch.setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", value)
+
+        status = self._compile(tmp_path, clean=True)[0].status
+
+        if listed == "unrelated":
+            assert status == "removed"
+            assert not legacy.exists()
+        else:
+            assert status == "skipped-env-reader"
+            assert legacy.read_bytes() == before
+            assert self._compile(tmp_path)[0].status == "skipped-env-reader"
+
+    def test_symlinked_root_and_destination_are_preserved(self, tmp_path):
+        legacy = self._legacy_copy(tmp_path)
+        destination = tmp_path / ".copilot" / "saved.md"
+        legacy.rename(destination)
+        before = destination.read_bytes()
+        try:
+            legacy.symlink_to(destination)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+
+        assert self._compile(tmp_path, clean=True)[0].status == "skipped-symlink"
+        assert legacy.is_symlink()
+        assert destination.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
@@ -670,13 +782,16 @@ class TestErrorOnRead:
         primitives = MagicMock()
         primitives.instructions = [instr]
 
-        # Patch read_text to raise OSError
+        # The root reader's non-blocking open fails (#5627: no read_text).
         with (
             patch(
                 "apm_cli.primitives.discovery.discover_primitives",
                 return_value=primitives,
             ),
-            patch.object(Path, "read_text", side_effect=OSError("permission denied")),
+            patch(
+                "apm_cli.compilation.root_context_protection.open_regular_file",
+                side_effect=OSError("permission denied"),
+            ),
         ):
             result = compile_user_root_contexts([target], source_root)
 

@@ -55,10 +55,17 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    reject_manifest_before_write,
+    reject_manifest_file_before_write,
     render_apm_dependency_failure,
 )
-from apm_cli.install.finalization import close_install_contexts
+from apm_cli.install.finalization import (
+    close_install_contexts,
+    owes_elapsed_line,
+    restore_apm_verbose,
+)
 from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
 from apm_cli.install.insecure_policy import (
@@ -80,9 +87,10 @@ from apm_cli.install.manifest_helpers import (
     _merge_packages_into_yml,
     _prepare_dry_run_manifest_path,
     _prepare_user_scope_for_install,
-    _report_bootstrap_manifest,
+    bootstrap_install_manifest,
     preflight_bootstrap_targets,
 )
+from apm_cli.install.manifest_journal import retry_options
 
 # Re-export MCP add/build helpers under their underscore-prefixed legacy
 # names. Aliases live in mcp/writer.py and mcp/entry.py respectively.
@@ -90,7 +98,6 @@ from apm_cli.install.mcp.entry import _build_mcp_entry  # noqa: F401
 from apm_cli.install.mcp.writer import _add_mcp_to_apm_yml  # noqa: F401
 from apm_cli.install.outcome import frozen_verified_line
 from apm_cli.install.package_resolution import (
-    GIT_PARENT_USER_SCOPE_ERROR,
     apply_cli_skill_pin,
     borrow_cross_section_declarations,
     cli_skill_subset,
@@ -122,6 +129,7 @@ from apm_cli.install.phases.local_content import (
 # working via "apm_cli.commands.install._hash_deployed".
 from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_deployed  # noqa: F401
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
+from apm_cli.install.reference_support import _reject, _scoped_lockfile
 from apm_cli.install.repository_access import probe_failure_reason
 
 # Re-export DI-seam helpers from the install services module so that test
@@ -148,6 +156,7 @@ from apm_cli.install.validation import (
     _local_path_no_markers_hint,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
     _validate_package_exists,
 )
+from apm_cli.install.verdict_attest import attest_clean_install
 from apm_cli.marketplace.errors import MarketplaceFreshnessError
 from apm_cli.marketplace.version_pins import staged_ref_pin_keys, withdraw_ref_pins
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
@@ -155,6 +164,7 @@ from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.policy.install_preflight import identity_policy_refuses, identity_policy_scope
 from apm_cli.policy.outcome_routing import discover_trust_policy
 from apm_cli.utils.diagnostics import DiagnosticCollector  # noqa: F401
+from apm_cli.utils.github_host import refuse_unusable_github_host
 
 from ..constants import (
     APM_YML_FILENAME,
@@ -192,8 +202,6 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
     _rich_success,
 )
 from ._helpers import (
-    _create_minimal_apm_yml,
-    _get_bootstrap_config,
     explicit_policy_option,
     trust_transitive_mcp_option,
 )
@@ -207,53 +215,22 @@ dict = builtins.dict
 APM_DEPS_AVAILABLE = False
 _APM_IMPORT_ERROR = None
 try:
-    from ..deps.apm_resolver import APMDependencyResolver
     from ..deps.lockfile import (
         LockFile,
         LockfileSymlinkError,
         get_lockfile_path,
         migrate_lockfile_if_needed,
     )
+    from ..install.scoped_resolver import _ScopedInstallDependencyResolver
     from ..integration.mcp_integrator import (
         MCPIntegrator,  # noqa: F401 -- re-exported; tests patch commands.install.MCPIntegrator
     )
     from ..models.apm_package import APMPackage, DependencyReference
 
-    class _ScopedInstallDependencyResolver(APMDependencyResolver):
-        """Install-time resolver; blocks ``git: parent`` expansion at user scope."""
-
-        def __init__(self, *args, install_scope=None, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._install_scope = install_scope
-
-        def expand_parent_repo_decl(self, parent_dep, child_dep):
-            from ..core.scope import InstallScope
-
-            if self._install_scope is InstallScope.USER:
-                raise ValueError(GIT_PARENT_USER_SCOPE_ERROR)
-            return super().expand_parent_repo_decl(parent_dep, child_dep)
-
     APM_DEPS_AVAILABLE = True
 except ImportError as e:
     _APM_IMPORT_ERROR = str(e)
     _ScopedInstallDependencyResolver = None  # type: ignore[misc,assignment]
-
-
-def _reject(invalid_outcomes, logger, package, reason) -> None:
-    """Record *package* as invalid for *reason* and report it."""
-    invalid_outcomes.append((package, reason))
-    if logger:
-        logger.validation_fail(package, reason)
-
-
-def _scoped_lockfile(scope):
-    """Read the lockfile the scope's marketplace entries were locked in (#3959)."""
-    from ..core.scope import InstallScope, get_apm_dir
-    from ..deps.lockfile import resolve_lockfile_path_for_read
-
-    # Read-only: a legacy apm.lock not yet migrated still carries the origin.
-    apm_dir = get_apm_dir(scope or InstallScope.PROJECT)
-    return LockFile.read(resolve_lockfile_path_for_read(apm_dir, read_only=True))
 
 
 def _resolve_package_references(
@@ -385,6 +362,7 @@ def _resolve_package_references(
                 auth_resolver=auth_resolver,
                 verbose=bool(logger and logger.verbose),
                 logger=logger,
+                allow_insecure=allow_insecure,
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
@@ -413,9 +391,8 @@ def _resolve_package_references(
 
         if dep_ref.is_insecure:
             if not allow_insecure:
-                # The reason string embeds the full URL already, so skip
-                # logger.validation_fail (which prepends "{package} -- ") to
-                # avoid rendering the URL twice. Use logger.error directly.
+                # The reason embeds the full URL; logger.error avoids the URL
+                # rendering twice via logger.validation_fail's "{package} -- ".
                 reason = _format_insecure_dependency_requirements(
                     _get_insecure_dependency_url(dep_ref)
                 )
@@ -707,9 +684,8 @@ def _validate_and_add_packages_to_apm_yml(
 # MCP CLI helpers (W3 --mcp flag)
 # ---------------------------------------------------------------------------
 
-# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py
-# per LOC budget. Re-bind module-level names for back-compat with tests
-# that still patch ``apm_cli.commands.install._warn_*``.
+# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py (LOC
+# budget); names stay re-bound for tests patching ``apm_cli.commands.install._warn_*``.
 
 
 @lockfile_writer(LockfileWriter.INSTALL_MCP)
@@ -807,7 +783,10 @@ def _handle_mcp_install(  # noqa: PLR0913
     )
     from ..install.commit_gate import judge_mcp_install_files
 
-    judge_mcp_install_files(scope, no_policy=no_policy, logger=logger, dry_run=logger.dry_run)
+    entry = (runtime, exclude, target_decision)
+    judge_mcp_install_files(
+        scope, no_policy=no_policy, logger=logger, dry_run=logger.dry_run, mcp_entry=entry
+    )
     if logger.dry_run:
         _validate_mcp_dry_run_entry(
             mcp_name,
@@ -1114,6 +1093,11 @@ def _handle_mcp_install(  # noqa: PLR0913
     ),
 )
 @click.option(
+    "--accept-ref-change",
+    is_flag=True,
+    help="Accept marketplace plugins whose ref changed since it was pinned (a possible ref swap).",
+)
+@click.option(
     "--root",
     "root",
     type=click.Path(file_okay=False, resolve_path=True),
@@ -1128,7 +1112,9 @@ def _handle_mcp_install(  # noqa: PLR0913
     ),
 )
 @click.pass_context
+@refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
+@keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
     packages,
@@ -1166,6 +1152,7 @@ def install(  # noqa: PLR0913
     legacy_skill_paths,
     alias,
     trust_bin,
+    accept_ref_change,
     root,
 ):
     """Install APM and MCP dependencies from apm.yml (like npm install).
@@ -1216,6 +1203,9 @@ def install(  # noqa: PLR0913
     ctx.with_resource(
         InstallService.catalog_freshness(update_refs=update, refresh=refresh, frozen=frozen)
     )
+    from ..integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")
@@ -1252,6 +1242,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
+            preview=dry_run,  # before --mcp or a bundle writes anything (#5549, #6224)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)
@@ -1265,34 +1256,43 @@ def install(  # noqa: PLR0913
         from apm_cli.install.commit_gate import refuse_denied_install_entry
 
         # Before any entry (local bundle, --mcp, dependency pipeline) writes.
+        _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
         refuse_denied_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT,
+            _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
+            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT, dry_run=dry_run, logger=logger
-        )
+        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
-            from ..bundle.local_bundle import detect_local_bundle as _detect_lb
+            from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
 
             try:
-                _bundle_info = _detect_lb(_probe)
+                _bundle_info = detect_local_bundle(_probe)
             except AgentPluginError:
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
             if _bundle_info is not None:
+                clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
                 from ..install.local_bundle_handler import (
                     effective_bundle_allow_map as _effective_bundle_allow_map,
                 )
                 from ..install.local_bundle_handler import install_local_bundle as _install_lb
+                from ..install.local_bundle_hooks import (
+                    preflight_scope_manifest,
+                    recheck_scope_bundle_hooks,
+                )
 
-                _bundle_project_root = _source_root
+                # The scope manifest is parsed (or refused) before policy discovery reads it.
+                _bundle_project_root, _scope_package = (
+                    _source_root,
+                    preflight_scope_manifest(user_scope=global_, logger=logger),
+                )
                 # One policy discovery, at the scope manifest root, serves the
                 # trust map and the bundle policy preflight.
                 _allow_execs_for_bundle = _effective_bundle_allow_map(
@@ -1325,6 +1325,14 @@ def install(  # noqa: PLR0913
                     allow_executables=_allow_execs_for_bundle,
                     create_config=create_user_config,
                     policy_fetch_result=None if global_ else _bundle_policy,
+                    # An explicit bundle install skips the pipeline's trust re-check (#5667).
+                    before_deploy=lambda: recheck_scope_bundle_hooks(
+                        _scope_package,
+                        user_scope=global_,
+                        no_policy=no_policy,
+                        logger=logger,
+                        dry_run=dry_run,
+                    ),
                     # Rejected-flag context for consolidated UsageError:
                     rejected_flags={
                         "--update": update,
@@ -1473,6 +1481,7 @@ def install(  # noqa: PLR0913
         from ..core.scope import (
             ensure_user_dirs,
             get_apm_dir,
+            get_deploy_root,
             get_manifest_path,
             get_modules_dir,
         )
@@ -1496,9 +1505,6 @@ def install(  # noqa: PLR0913
             has_packages=bool(packages),
         )
 
-        # Project root for integration (used by both dep and local integration)
-        from ..core.scope import get_deploy_root
-
         project_root = get_deploy_root(scope)
 
         # Create shared auth resolver for all downloads in this CLI invocation
@@ -1511,35 +1517,41 @@ def install(  # noqa: PLR0913
         # CommandLogger / DiagnosticCollector instead of stderr/inline writes.
         auth_resolver.set_logger(logger)
 
-        # Capture manifest state before this attempt can auto-create apm.yml.
-        apm_yml_exists = manifest_path.exists()
         transaction = InstallTransaction(
             manifest_path=manifest_path,
             apm_modules_dir=get_modules_dir(scope),
             validation=None,
             logger=logger,
             acquire_lock=not dry_run,
+            journal_packages=packages,
+            accept_ref_changes=accept_ref_change,
+            journal_options=retry_options(
+                user_scope=scope is InstallScope.USER,
+                dev=dev,
+                skills=skill_names,
+                target=target,
+                root=root,
+            ),
         )
+        # Capture manifest state after a killed install's apm.yml was restored
+        # and before this attempt can auto-create apm.yml.
+        apm_yml_exists = manifest_path.exists()
 
         if not apm_yml_exists and packages:
             derived_project_name = (
-                Path.cwd().name if scope is InstallScope.PROJECT else Path.home().name
-            )
+                Path.cwd() if scope is InstallScope.PROJECT else Path.home()
+            ).name
             project_name = _resolve_bootstrap_project_name(derived_project_name)
-            if project_name != derived_project_name:
-                logger.verbose_detail(
-                    f'Using default project name "{project_name}" because '
-                    f"derived name {derived_project_name!a} is invalid"
-                )
-            config = _get_bootstrap_config(project_name) | (
-                {"targets": manifest_targets} if manifest_targets else {}
-            )
-            _create_minimal_apm_yml(config, target_path=manifest_path)
-            _report_bootstrap_manifest(
-                logger=logger,
+            bootstrap_install_manifest(
+                derived_project_name=derived_project_name,
+                project_name=project_name,
+                manifest_path=manifest_path,
                 manifest_display=manifest_display,
                 manifest_targets=manifest_targets,
+                target=target,
+                logger=logger,
                 dry_run=dry_run,
+                transaction=transaction,
             )
 
         if not apm_yml_exists and not packages:
@@ -1552,6 +1564,7 @@ def install(  # noqa: PLR0913
                 )
             sys.exit(1)
 
+        reject_manifest_file_before_write(manifest_path, scope)  # before marketplaces (#5455)
         reconcile_user_marketplaces_or_exit(manifest_path, scope, logger=logger, dry_run=dry_run)
         outcome = None
         if packages:
@@ -1640,15 +1653,18 @@ def install(  # noqa: PLR0913
             )
             command_result = transaction.complete(command_result)
 
-            command_result = _post_install_summary(
-                logger=logger,
-                apm_count=apm_count,
-                mcp_count=mcp_count,
-                lsp_count=lsp_count,
-                apm_diagnostics=apm_diagnostics,
-                force=force,
-                elapsed_seconds=time.perf_counter() - install_started_at,
-                result=command_result,
+            command_result = attest_clean_install(
+                _post_install_summary(
+                    logger=logger,
+                    apm_count=apm_count,
+                    mcp_count=mcp_count,
+                    lsp_count=lsp_count,
+                    apm_diagnostics=apm_diagnostics,
+                    force=force,
+                    elapsed_seconds=time.perf_counter() - install_started_at,
+                    result=command_result,
+                ),
+                dry_run=dry_run,
             )
             summary_rendered = True
 
@@ -1721,10 +1737,9 @@ def install(  # noqa: PLR0913
         close_install_contexts(_root_redirect, transaction, _created_root, command_result)
         if dry_run_manifest_tmp is not None:
             dry_run_manifest_tmp.cleanup()
-        # F5 (#1116): render minimal elapsed-time line on exit paths that
-        # did not already render the full install summary. Best-effort:
-        # never let a render failure mask the original exception/exit.
-        if not summary_rendered and logger is not None:
+        # F5 (#1116): an exit path without the full summary renders the elapsed
+        # time. Best-effort: a render failure never masks the original exit.
+        if owes_elapsed_line(summary_rendered, logger):
             with contextlib.suppress(Exception):
                 elapsed = time.perf_counter() - install_started_at
                 if (
@@ -1735,10 +1750,7 @@ def install(  # noqa: PLR0913
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.
-        if _apm_verbose_prev is None:
-            os.environ.pop("APM_VERBOSE", None)
-        else:
-            os.environ["APM_VERBOSE"] = _apm_verbose_prev
+        restore_apm_verbose(_apm_verbose_prev)
 
     if command_result is not None:
         from apm_cli.install.outcome import apply_install_command_outcome
@@ -1807,13 +1819,13 @@ def _install_apm_packages(ctx, outcome):
         from apm_cli.install.request import InstallRequest
 
         InstallService.enforce_frozen(
-            InstallRequest(
-                apm_package=apm_package,
-                frozen=True,
+            InstallRequest.frozen_preflight(
+                apm_package,
                 scope=ctx.scope,
                 trust_transitive_mcp=ctx.trust_transitive_mcp,
                 no_policy=ctx.no_policy,
                 target=ctx.target or ctx.runtime,
+                install_mcp=ctx.install_mode != InstallMode.APM,
             ),
             allow_pending_mcp=ctx.install_mode != InstallMode.MCP,
         )
@@ -1841,8 +1853,8 @@ def _install_apm_packages(ctx, outcome):
     ) | {"frozen": frozen_disposition.replay}
 
     if ctx.dry_run:
-        preview = None
-        if should_install_apm and has_any_apm_deps and APM_DEPS_AVAILABLE:
+        preview, own = None, _project_has_root_primitives(ctx.project_root)
+        if should_install_apm and (has_any_apm_deps or own) and APM_DEPS_AVAILABLE:
             preview = pipeline_preview(
                 lambda: _install_apm_dependencies(
                     apm_package,
@@ -1862,8 +1874,6 @@ def _install_apm_packages(ctx, outcome):
             updated_packages=outcome.updated_packages if outcome is not None else (),
             preview=preview,
         )
-        logger.record_dry_run_incomplete(bool(prospective_plan.dependency_preview_errors))
-        logger.record_dry_run_apm_updates(len(prospective_plan.updated_apm_identities))
         _check_insecure_dependencies(
             prospective_plan.selected_apm_dependencies,
             ctx.allow_insecure,
@@ -1872,11 +1882,12 @@ def _install_apm_packages(ctx, outcome):
         from apm_cli.install.template import preflight_agent_plugin_dry_run
 
         if should_install_apm:
-            preflight_agent_plugin_dry_run(
-                ctx,
-                list(prospective_plan.selected_apm_dependencies),
-                apm_package=apm_package,
+            skips = preflight_agent_plugin_dry_run(
+                ctx, list(prospective_plan.selected_apm_dependencies), apm_package=apm_package
             )
+            prospective_plan = prospective_plan.with_agent_plugin_skips(skips)
+        logger.record_dry_run_incomplete(bool(prospective_plan.dependency_preview_errors))
+        logger.record_dry_run_apm_updates(prospective_plan.updated_apm_dependency_count)
         if preview is None:
             from apm_cli.install.pipeline_entry import preview_declared_policy
 
@@ -1904,9 +1915,9 @@ def _install_apm_packages(ctx, outcome):
     enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
     apm_count = 0
 
-    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
-
-    reject_undeployable_manifest_targets(apm_package, logger)  # before the lockfile rename
+    reject_manifest_before_write(  # before hooks, scripts or the lock
+        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config
+    )
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
     reconcile_scope_bundle_hooks(
@@ -2025,10 +2036,9 @@ def _install_apm_packages(ctx, outcome):
         except Exception as e:
             raise render_apm_dependency_failure(e, logger, verbose=ctx.verbose) from e
     elif should_install_apm and not has_any_apm_deps:
-        logger.verbose_detail("No APM dependencies found in apm.yml")
-        from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+        from apm_cli.install.helpers.no_work import settle_dependency_free
 
-        release_undeclared_marketplaces(_cli_project_root, ctx.scope, logger)  # #5258
+        settle_dependency_free(_cli_project_root, ctx.scope, apm_package, logger)
 
     service_result = reconcile_services.settle(install_result)
     ctx.target_decision = service_result.target_decision

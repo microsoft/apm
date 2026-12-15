@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.deps.egress_route import EgressSurface, is_proxy_only
+from apm_cli.deps.revision_pins import is_full_revision_pin
 from apm_cli.install.errors import DirectDependencyError
+from apm_cli.install.local_plugin_replay import gate_plans, record_replay, split_replays
 from apm_cli.install.outcome import integration_changed_files
 from apm_cli.install.phases._skip_logic import _compute_skip_download
 from apm_cli.install.phases.heal import run_heal_chain
@@ -36,6 +38,7 @@ from apm_cli.install.template import (
     prepare_integration_materialization,
     run_integration_template,
 )
+from apm_cli.primitives.context_deprecation import note_planned_context_files
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -190,6 +193,14 @@ def _resolve_download_strategy(
                 and not ref_changed
                 and not update_refs
             )
+        fetch_commit = getattr(dep_ref, "fetch_commit", None)
+        if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+            # #5525: its same-repo children were pinned to fetch_commit; reuse only that.
+            copy_check = bool(locked_dep) and locked_dep.resolved_commit == fetch_commit
+            if not copy_check:
+                # A moved commit is a changed ref (vetoes cache shortcuts, as branch_ref_drift).
+                ref_changed = True
+                ctx.expected_hash_change_deps.add(dep_key)
         if copy_check:
             # The canonical copy-validity owner decides (#3884): the resolver
             # gate and the parallel pre-download skip ask the same question.
@@ -421,7 +432,7 @@ def _integrate_root_project(
         # Merged hook entries deploy no standalone file, yet audit replays them (#4033).
         ctx.local_hooks_merged = _root_result.get("hooks_contributed", 0) > 0
 
-        _local_changed = integration_changed_files(_root_result)
+        ctx.local_files_changed = _local_changed = integration_changed_files(_root_result)
         if _local_changed > 0 and logger:
             logger.verbose_detail(f"Deployed {_local_changed} local primitive(s) from .apm/")
             # Project-owned content is never an APM dependency (#4184): it is
@@ -696,7 +707,7 @@ def _write_plan(ctx: InstallContext, materialized, deployment_plans, local_plan)
         )
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         plan.append((local, local_plan, managed))
-    return plan
+    return note_planned_context_files(plan)  # one deprecation warning per run (#6035)
 
 
 def _kept_skill_values(ctx: InstallContext) -> frozenset[str]:
@@ -759,12 +770,7 @@ def run(ctx: InstallContext) -> None:
     total_hooks_integrated = ctx.total_hooks_integrated
     total_links_resolved = ctx.total_links_resolved
 
-    # ------------------------------------------------------------------
-    # Main loop: iterate deps_to_install and dispatch to the appropriate
-    # per-package helper based on package source.  Per-dep progress is
-    # routed through ``ctx.tui`` (workstream B, #1116); when the TUI is
-    # disabled every method is a no-op.
-    # ------------------------------------------------------------------
+    # Main loop: dispatch each dep to its per-source helper (TUI progress: #1116).
     prepared_integrations = []
     for dep_ref in deps_to_install:
         # Determine installation directory using namespaced structure
@@ -795,9 +801,7 @@ def run(ctx: InstallContext) -> None:
             resolved_ref, skip_download, dep_locked_chk, ref_changed = _resolve_download_strategy(
                 ctx, dep_ref, install_path
             )
-            # A callback or pre-download can materialize bytes before
-            # this loop while still selecting CachedDependencySource.
-            _fetched_now = dep_key in ctx.callback_downloaded or dep_key in ctx.pre_downloaded_keys
+            # Callback/pre-download bytes can predate this loop (CachedDependencySource).
             source = make_dependency_source(
                 ctx,
                 dep_ref,
@@ -807,7 +811,9 @@ def run(ctx: InstallContext) -> None:
                 dep_locked_chk=dep_locked_chk,
                 ref_changed=ref_changed,
                 skip_download=skip_download,
-                fetched_this_run=_fetched_now,
+                fetched_this_run=(
+                    dep_key in ctx.callback_downloaded or dep_key in ctx.pre_downloaded_keys
+                ),
             )
 
         materialization, terminal_deltas = prepare_integration_materialization(source)
@@ -828,7 +834,8 @@ def run(ctx: InstallContext) -> None:
         enforce_content_types(ctx, materialized)
         preflight_agent_plugin_materializations(materialized)
         _fail_explicit_target_without_deploy(ctx)
-        deployment_plans, local_plan = preflight_skill_materializations(ctx, materialized)
+        replays, planned = split_replays(ctx, materialized)  # verified local plugins (#5838)
+        deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)
         if ctx.skill_baseline_refused:
             _announce_held_headers(prepared_integrations)
             return
@@ -870,6 +877,7 @@ def run(ctx: InstallContext) -> None:
                 ),
                 logger=ctx.logger,
                 active_package_keys=frozenset(ctx.update_plan_complete_dep_keys),
+                include_dependency_mcp=ctx.install_mcp,
             )
             # Hook approval pins are re-checked through the trust owner before
             # any hook deploys or retires, as audit --ci checks them (#4188).
@@ -887,7 +895,8 @@ def run(ctx: InstallContext) -> None:
             refuse_stale_exec_decisions(ctx, ctx.existing_lockfile, ctx.lockfile_path.parent)
         from apm_cli.install.commit_gate import check_before_deploy
 
-        check_before_deploy(ctx, _write_plan(ctx, materialized, deployment_plans, local_plan))
+        gated = gate_plans(deployment_plans, replays)
+        check_before_deploy(ctx, _write_plan(ctx, materialized, gated, local_plan))
         if ctx.overwrite_preflight_refused:
             _announce_held_headers(prepared_integrations)
             return
@@ -896,9 +905,9 @@ def run(ctx: InstallContext) -> None:
         raise
 
     for dep_key, install_path, source, materialization, terminal_deltas in prepared_integrations:
-        if terminal_deltas is not None:
+        if terminal_deltas is not None or dep_key in replays:
             announce_package(source)
-            deltas = terminal_deltas
+            deltas = record_replay(ctx, materialization, replays.get(dep_key), terminal_deltas)
         else:
             deltas = run_integration_template(
                 source,

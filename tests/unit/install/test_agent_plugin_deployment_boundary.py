@@ -678,7 +678,7 @@ def test_dry_run_target_exclusion_is_non_fatal_preview(
     monkeypatch: pytest.MonkeyPatch,
     include_ordinary: bool,
 ) -> None:
-    """``--dry-run`` must not fatal-fail while previewing target exclusion.
+    """``--dry-run`` previews target exclusion as a skip and never fatal-fails.
 
     Admission is a pure function of resolved target names. Issue #2796 makes a
     real no-op fail, but dry-run still previews without mutating targets. The
@@ -752,8 +752,10 @@ def test_dry_run_target_exclusion_is_non_fatal_preview(
     output = " ".join(result.output.split())
 
     assert native_integrator_calls == []
-    # The dry-run preflight is reject-only and does not render diagnostics.
-    assert output.count("Re-run with --target copilot") == 0
+    # #5781: the preview reports each skip a real install makes, with its one diagnostic.
+    assert output.count("Re-run with --target copilot") == len(native_sources)
+    assert output.count("-> skip") == len(native_sources)
+    assert ("-> install" in output) is include_ordinary
 
 
 def test_dry_run_target_exclusion_uses_the_explicit_target(

@@ -519,17 +519,6 @@ class TestInstallLogger:
         msg = mock_success.call_args[0][0]
         assert "stale" not in msg
 
-    @patch("apm_cli.core.command_logger._rich_warning")
-    def test_cleanup_skipped_user_edit_actionable(self, mock_warning):
-        logger = InstallLogger()
-        logger.cleanup_skipped_user_edit(".github/prompts/x.prompt.md", "pkg")
-        msg = mock_warning.call_args[0][0]
-        # Passes the "So What?" test: tells user what file, where it came
-        # from, and what they can do.
-        assert "x.prompt.md" in msg
-        assert "pkg" in msg
-        assert "delete manually" in msg.lower()
-
     @patch("apm_cli.core.command_logger._rich_error")
     def test_download_failed(self, mock_error):
         logger = InstallLogger()

@@ -15,9 +15,12 @@ The `run` command surface is marked experimental. Flags and behavior may change 
 
 ```bash
 apm run [SCRIPT_NAME] [OPTIONS]
+apm run --list
 ```
 
 If `SCRIPT_NAME` is omitted, APM runs the `start` script. If no `start` script is defined, APM exits non-zero and prints the available scripts.
+
+`apm run --list` prints the scripts in `apm.yml` and exits 0. It runs nothing.
 
 ## Description
 
@@ -36,6 +39,7 @@ If none of these resolve, the command exits non-zero with an error listing the a
 |---|---|
 | `-p, --param NAME=VALUE` | Set a parameter for prompt compilation. Repeat for multiple parameters. |
 | `-v, --verbose` | Show detailed compilation and execution output. |
+| `--list` | List the scripts in `apm.yml` and exit. Runs nothing. Takes no `SCRIPT_NAME` or `--param`. |
 | `--help` | Show help for the command. |
 
 ## Examples
@@ -77,7 +81,26 @@ apm run start --param name="Alice"
 apm run llm --param service=api --param environment=prod
 ```
 
-List available scripts (no script defined and no `start`):
+List the scripts without running anything:
+
+```bash
+$ apm run --list
+                               Available Scripts
++-----------------------------------------------------------------------------+
+|     | Script       | Command                                                |
+|-----+--------------+--------------------------------------------------------|
+| [>] | start        | copilot -p hello-world.prompt.md --allow-all-tools     |
+|     | claude       | claude -p hello-world.prompt.md                        |
+|     | codex        | codex exec --skip-git-repo-check hello-world.prompt.md |
+|     | llm          | llm < hello-world.prompt.md                            |
++-----------------------------------------------------------------------------+
+
+ [>] = default script (runs when no script name specified)
+```
+
+With no `scripts:` in `apm.yml`, it prints `[!] No scripts found.` and an example block to paste.
+
+Without `--list`, a bare `apm run` with no `start` script also prints the scripts, then exits 1:
 
 ```bash
 $ apm run
@@ -108,10 +131,10 @@ Anything beyond `--param`-style substitution belongs in the script body itself, 
 
 | Code | Meaning |
 |---|---|
-| `0` | Script executed successfully. |
+| `0` | Script executed successfully, or `--list` printed the scripts. |
 | `1` | Script failed, was not found, or no `start` script is defined when invoked without arguments. |
+| `2` | Usage error, such as `--list` with a `SCRIPT_NAME` or `--param`. |
 
 ## Related
 
-- [`apm list`](../list/) -- show installed primitives and available scripts.
 - [`apm preview`](../preview/) -- render the compiled command and prompt files without executing.

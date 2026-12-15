@@ -1,0 +1,9 @@
+# apm journey golden v1: J26 step 4
+$ apm update --yes --target copilot,claude acme/live-kit
+[exit 0]
+--- stdout
+[i] 'apm update' refreshes APM dependencies. Run 'apm self-update' to update the APM CLI binary.
+[>] Checking upstream for revision-pin freshness...
+[>] Resolving acme/live-kit...
+[+] All dependencies already at their latest matching refs.
+--- stderr

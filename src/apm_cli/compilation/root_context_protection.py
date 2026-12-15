@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import os
 from collections.abc import Callable, MutableSequence, MutableSet
 from pathlib import Path
@@ -9,7 +11,7 @@ from pathlib import Path
 from apm_cli.core.remediation import ROOT_CONTEXT_HAND_AUTHORED
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.primitives.models import Instruction, PrimitiveCollection
-from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, open_regular_file
 from apm_cli.utils.paths import portable_relpath
 
 from .build_id import has_valid_build_id
@@ -115,6 +117,37 @@ def protected_user_root_status(path: Path, content: str) -> str | None:
     return None
 
 
+def read_compiled_root(path: Path) -> str:
+    """Read an existing user-scope root context file as text, never blocking.
+
+    Opened non-blocking and judged on the descriptor
+    (``path_security.open_regular_file``): a FIFO, socket, device or
+    directory raises ``CompiledOutputSpecialFileError`` naming the path,
+    instead of waiting for a writer. Callers pass a path without a final
+    link (resolved, or refused as a symlink first).
+    """
+    from .output_writer import CompiledOutputSpecialFileError, special_file_refusal
+
+    try:
+        handle = open_regular_file(path)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+        raise CompiledOutputSpecialFileError(special_file_refusal(_user_display(path))) from None
+    with io.TextIOWrapper(handle, encoding="utf-8") as text:
+        return text.read()
+
+
+def _user_display(path: Path) -> str:
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        shown = f"~/{path.resolve().relative_to(Path.home().resolve()).as_posix()}"
+    except (OSError, ValueError):
+        shown = str(path)
+    return printable_ascii_text(shown)
+
+
 def clean_redundant_user_root(
     path: Path, deploy_root: Path, expected: str, *, dry_run: bool
 ) -> str:
@@ -127,7 +160,7 @@ def clean_redundant_user_root(
     if path.is_symlink():
         return "skipped-symlink"
     ensure_path_within(path, deploy_root)
-    existing = path.read_text(encoding="utf-8")
+    existing = read_compiled_root(path)
     protected = protected_user_root_status(path, existing)
     if protected is not None:
         return protected

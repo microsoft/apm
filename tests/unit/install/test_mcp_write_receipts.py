@@ -9,8 +9,14 @@ import pytest
 
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.install.mcp.ownership import mcp_native_hash
+from apm_cli.install.mcp.unowned_writes import (
+    mark_unowned_mcp_writes,
+    retire_unclaimed_mcp_writes,
+    unclaimed_mcp_writes,
+)
 from apm_cli.install.mcp.write_receipts import (
     McpWriteReceipts,
+    _parses,
     forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
@@ -79,6 +85,82 @@ def _retire(root: Path, logger: _Logger) -> None:
     retire_undeclared_mcp_writes(
         set(), project_root=root, user_scope=False, exclude=None, logger=logger
     )
+
+
+# -- Codex server table that is not a table (#6393) ------------------------------
+
+_CODEX_TEXT = '[mcp_servers.demo-mcp]\ncommand = "demo"\nargs = ["--stdio"]\n'
+
+
+def _codex_install(project: Path) -> Path:
+    """Write and note the entry in the project Codex config; return the config."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client("codex", project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(_CODEX_TEXT, encoding="utf-8")
+        native = MCPConflictDetector(client).get_existing_server_configs()[SERVER]
+        note_mcp_write("codex", SERVER, mcp_native_hash(client.managed_server_config(native)))
+    return config
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["mcp_servers = 3\n", "mcp_servers = []\n", 'mcp_servers = "x"\n'],
+    ids=["integer", "array", "string"],
+)
+def test_a_codex_config_whose_server_table_is_not_a_table_keeps_its_receipt(
+    project: Path, document: str
+) -> None:
+    """A parseable config.toml whose mcp_servers is not a table is unusable, not empty.
+
+    Receipt pruning and lockless retirement keep the record and the file; once
+    the file is repaired, update proves the entry and retirement removes it.
+    """
+    config = _codex_install(project)
+    config.write_text(document, encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is None, "an unusable config proves nothing"
+    store.forget_absent()
+    store.save()
+    logger = _Logger()
+    _retire(project, logger)
+    forget_removed_mcp_writes(project, user_scope=False)
+
+    assert config.read_text(encoding="utf-8") == document, "the user's file is never rewritten"
+    assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
+    assert [w.name for w, _ in kept_mcp_writes(project, user_scope=False, managed=())] == [SERVER]
+
+    config.write_text(_CODEX_TEXT, encoding="utf-8")
+    repaired = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = repaired.writes.values()
+    assert repaired.proven(write), "update still recognises the entry APM owns"
+    _retire(project, _Logger())
+    assert "demo-mcp" not in config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "table-without-entry"])
+def test_a_usable_codex_config_without_the_entry_forgets_its_receipt(
+    project: Path, state: str
+) -> None:
+    """A missing or empty config.toml, or a table without the entry, is confirmed absence."""
+    config = _codex_install(project)
+    if state == "missing":
+        config.unlink()
+    else:
+        config.write_text("" if state == "empty" else "[mcp_servers]\n", encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is False
+    store.forget_absent()
+    store.save()
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
 
 
 def test_install_records_only_the_entries_it_wrote(project: Path) -> None:
@@ -290,8 +372,11 @@ def test_a_kept_record_is_forgotten_once_its_entry_is_removed(project: Path) -> 
     assert kept_mcp_writes(project, user_scope=False, managed=()) == []
 
 
-def test_evidence_bound_to_another_installation_is_unusable(project: Path) -> None:
+def test_evidence_bound_to_another_installation_is_set_aside_once(project: Path) -> None:
+    """#5396: evidence another installation wrote is renamed once, never trusted or deleted."""
     _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    old = path.read_bytes()
     identity = project / ".apm-local" / "installation"
     identity.write_text("0" * 32 + "\n")
     logger = _Logger()
@@ -299,10 +384,195 @@ def test_evidence_bound_to_another_installation_is_unusable(project: Path) -> No
     with pytest.raises(ValueError, match="Invalid MCP write evidence"):
         McpWriteReceipts.open(project, user_scope=False)
     _retire(project, logger)
+    _retire(project, again := _Logger())
 
-    assert SERVER in _servers(project), "unusable evidence must not remove anything"
-    assert logger.warnings and "Kept every MCP entry" in logger.warnings[0]
+    assert SERVER in _servers(project), "set-aside evidence must not remove anything"
+    _assert_set_aside(logger.warnings, path, old)
+    assert again.warnings == [], "the set-aside is reported once"
     assert kept_mcp_writes(project, user_scope=False, managed=()) == []
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_both_scopes_bind_mcp_evidence_to_the_installation_identity(
+    project: Path, user_scope: bool
+) -> None:
+    """#4864 U2: project and user scope take one binding decision in McpWriteReceipts.open.
+
+    At user scope the root is the home directory and its identity is
+    ``$HOME/.apm-local/installation``. Evidence another installation wrote is set
+    aside at both scopes and the entry it lists stays; none is retired.
+    """
+    from apm_cli.factory import ClientFactory
+
+    root = Path.home() if user_scope else project
+    config = Path(
+        ClientFactory.create_client(
+            "copilot", project_root=root, user_scope=user_scope
+        ).get_config_path()
+    )
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": {SERVER: ENTRY}}, indent=2) + "\n")
+    with journal_mcp_writes(root, user_scope=user_scope, logger=_Logger()):
+        note_mcp_write("copilot", SERVER, mcp_native_hash(ENTRY))
+    path = McpWriteReceipts.open(root, user_scope=user_scope).path
+    old = path.read_bytes()
+    before = config.read_bytes()
+    (root / ".apm-local" / "installation").write_text("0" * 32 + "\n")
+    logger = _Logger()
+
+    retire_undeclared_mcp_writes(
+        set(), project_root=root, user_scope=user_scope, exclude=None, logger=logger
+    )
+
+    assert config.read_bytes() == before, "another installation's entry was changed"
+    assert logger.removed == set()
+    _assert_set_aside(logger.warnings, path, old)
+    assert not path.exists()
+
+
+def test_the_mcp_evidence_binding_is_decided_once_for_both_scopes() -> None:
+    """#4864 U2: one ``session.binds`` call, in McpWriteReceipts.open, with no scope bypass."""
+    import ast
+
+    import apm_cli.install.mcp.write_receipts as owner
+
+    tree = ast.parse(Path(owner.__file__).read_text(encoding="utf-8"))
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "binds"
+    ]
+
+    assert len(calls) == 1, "MCP evidence binding must be decided in one place"
+    chain, node = [], calls[0]
+    while node in parents:
+        node = parents[node]
+        chain.append(node)
+    function = next(n for n in chain if isinstance(n, ast.FunctionDef))
+    klass = next(n for n in chain if isinstance(n, ast.ClassDef))
+    condition = next(n for n in chain if isinstance(n, ast.If)).test
+    names = {n.id for n in ast.walk(condition) if isinstance(n, ast.Name)}
+    assert (klass.name, function.name) == ("McpWriteReceipts", "open")
+    assert names == {"session", "data"}, f"the binding check is conditioned on {names}"
+
+
+def test_a_reclone_sets_aside_the_sibling_receipt_its_new_identity_cannot_bind(
+    project: Path,
+) -> None:
+    """Copilot #5403: fresh MCP evidence creates this checkout's identity; the old
+    checkout's materialization receipt beside it must not then fail every ledger load."""
+    import shutil
+
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    _install_write(project, _Logger())
+    session = DeploymentMaterializationSession(project, InstallScope.PROJECT, None)
+    sibling = session.state_path
+    sibling.write_text(
+        json.dumps({**session.binding(), "records": [], "destinations": {}, "bindings": {}}),
+        encoding="utf-8",
+    )
+    shutil.rmtree(project / ".apm-local")  # a re-clone: the identity is not committed
+
+    _install_write(project, _Logger())
+
+    DeploymentMaterializationSession(project, InstallScope.PROJECT, None)  # loads, no raise
+    assert sibling.with_name(sibling.name + ".superseded").is_file(), "kept, never deleted"
+    assert not sibling.exists()
+
+
+@pytest.mark.parametrize("shape", ["not-json", "malformed-records"])
+def test_an_unusable_sibling_receipt_stays_while_the_evidence_is_set_aside(
+    project: Path, shape: str
+) -> None:
+    """Copilot #5403: a sibling receipt that is not well-formed is never archived (the
+    ledger keeps reporting it), and it never undoes the evidence set-aside or its warning."""
+    import shutil
+
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    _install_write(project, _Logger())
+    session = DeploymentMaterializationSession(project, InstallScope.PROJECT, None)
+    evidence, sibling = session.mcp_state_path, session.state_path
+    old = evidence.read_bytes()
+    body = {**session.binding(), "records": [{"bad": 1}], "destinations": {}, "bindings": {}}
+    sibling.write_text("{not json" if shape == "not-json" else json.dumps(body), encoding="utf-8")
+    before = sibling.read_bytes()
+    shutil.rmtree(project / ".apm-local")
+    logger = _Logger()
+
+    _install_write(project, logger)
+
+    _assert_set_aside(logger.warnings, evidence, old)
+    assert sibling.read_bytes() == before, "an unusable sibling stays in place"
+
+
+def _null_root_identity(data: dict) -> None:
+    data["root_identity"] = None
+
+
+def _string_root_identity(data: dict) -> None:
+    data["root_identity"] = "corrupt"
+
+
+def _device_only_change(data: dict) -> None:
+    """Same UUID and inode, another device and no matching birth time: ambiguous."""
+    data["root_identity"][0] += 1
+    data["root_birth_time"] = 1.0
+
+
+def _another_uuid_no_writes(data: dict) -> None:
+    data["installation"] = "0" * 32
+    del data["writes"]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        "text",
+        _null_root_identity,
+        _string_root_identity,
+        _device_only_change,
+        _another_uuid_no_writes,
+    ],
+    ids=[
+        "not-json",
+        "null-root-identity",
+        "string-root-identity",
+        "device-only-change",
+        "another-uuid-no-writes",
+    ],
+)
+def test_corrupt_evidence_is_never_set_aside_by_an_install(project: Path, corrupt) -> None:
+    """Only well-formed evidence with positive proof of another installation rotates."""
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    if corrupt == "text":
+        path.write_text("{not json")
+    else:
+        data = json.loads(path.read_text())
+        corrupt(data)
+        path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    logger = _Logger()
+
+    _retire(project, logger)
+
+    assert SERVER in _servers(project)
+    assert path.read_bytes() == before, "corrupt evidence stays in place"
+    assert not path.with_name(path.name + ".superseded").exists()
+    assert logger.warnings and "Kept every MCP entry" in logger.warnings[0]
+
+
+def _assert_set_aside(warnings: list[str], path: Path, old: bytes) -> None:
+    aside = path.with_name(path.name + ".superseded")
+    assert len(warnings) == 1 and "Set aside MCP write evidence" in warnings[0], warnings
+    assert aside.read_bytes() == old, "the old evidence is kept byte for byte"
 
 
 def test_a_corrupt_evidence_file_is_rejected(project: Path) -> None:
@@ -367,15 +637,28 @@ def test_an_excluded_runtime_is_never_retired(project: Path, exclude: str) -> No
     assert _config(project).read_bytes() == before
 
 
-def test_an_unreadable_config_keeps_its_evidence_and_reports_it(project: Path) -> None:
+# The entry is still there, but Claude's strict JSON reader cannot parse a comment.
+_COMMENTED = '{ // note\n "mcpServers": ' + json.dumps({SERVER: ENTRY}) + "}"
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["{not json", "[]", "3", _COMMENTED],
+    ids=["truncated", "list-root", "scalar", "commented-strict-json"],
+)
+def test_an_unreadable_config_keeps_its_evidence_and_reports_it(
+    project: Path, document: str
+) -> None:
+    """A config that is not a JSON object can hold no entry APM wrote: pruning keeps the
+    receipt (never deletes evidence on it) and the retirement names the kept server."""
     _install_write(project, _Logger())
-    _config(project).write_text("{not json")
+    _config(project).write_text(document)
     logger = _Logger()
 
     _retire(project, logger)
     forget_removed_mcp_writes(project, user_scope=False)
 
-    assert _config(project).read_text() == "{not json"
+    assert _config(project).read_text() == document
     assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
     kept = kept_mcp_writes(project, user_scope=False, managed=())
     assert [write.name for write, _ in kept] == [SERVER]
@@ -732,3 +1015,655 @@ def test_symlinked_evidence_is_reported_on_a_lockless_install(
 
     assert _config(project).read_bytes() == before, "unusable evidence must not remove anything"
     assert [w for w in logger.warnings if "Kept every MCP entry APM no longer deploys" in w]
+
+
+# -- #5611: a recreated root (same path, scope and identity, another inode) ----
+
+
+def _recreate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Report *root* at another inode, as a container started from a rebuilt image does."""
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("Windows receipts are not rebound")
+    real_stat, resolved = Path.stat, root.resolve()
+
+    def stat(self: Path, *args, **kwargs) -> os.stat_result:
+        result = real_stat(self, *args, **kwargs)
+        if self != resolved:
+            return result
+        fields = list(result)
+        fields[1] += 1  # st_ino
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+def test_a_recreated_root_rebinds_evidence_its_entries_prove(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    recorded = json.loads(path.read_text())
+    _recreate_root(monkeypatch, project)
+
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    assert [write.name for write in store.writes.values()] == [SERVER]
+    store.save()
+
+    rebound = json.loads(path.read_text())
+    assert rebound["root_identity"] == [
+        recorded["root_identity"][0],
+        recorded["root_identity"][1] + 1,
+    ]
+    assert rebound["writes"] == recorded["writes"]
+    assert _servers(project) == {SERVER: ENTRY}
+
+
+def _record_other_profile(project: Path, evidence: Path, entry: dict = ENTRY) -> Path:
+    """Record the entry for a second profile's config too, holding *entry* (#5633)."""
+    other = project / "profile-b" / ".mcp.json"
+    other.parent.mkdir()
+    other.write_text(json.dumps({"mcpServers": {SERVER: entry}}, indent=2) + "\n")
+    data = json.loads(evidence.read_text())
+    data["writes"].append({**data["writes"][0], "config": other.absolute().as_posix()})
+    evidence.write_text(json.dumps(data))
+    return other
+
+
+def test_a_recreated_root_rebinds_evidence_every_profile_proves(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5633: entries recorded for two profiles, both untouched, rebind; nothing is rewritten."""
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    other = _record_other_profile(project, path)
+    recorded = json.loads(path.read_text())
+    entries = {config: config.read_bytes() for config in (_config(project), other)}
+    _recreate_root(monkeypatch, project)
+
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    store.save()
+
+    rebound = json.loads(path.read_text())
+    assert rebound["root_identity"][1] == recorded["root_identity"][1] + 1
+    assert sorted(w["config"] for w in rebound["writes"]) == sorted(
+        w["config"] for w in recorded["writes"]
+    )
+    assert {config: config.read_bytes() for config in entries} == entries
+
+
+@pytest.mark.parametrize(
+    "change", ["edited", "removed", "no-writes", "other-profile-edited", "array-table"]
+)
+def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
+    project: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    if change == "edited":
+        _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
+    elif change == "removed":
+        _write_entries(project, {})
+    elif change == "array-table":
+        # A list the extraction would coerce back into the entry proves nothing (#5653).
+        _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}))
+    elif change == "other-profile-edited":
+        # The entry recorded for another profile's config was edited (#5633).
+        _record_other_profile(project, path, {**ENTRY, "args": ["--edited"]})
+    else:
+        data = json.loads(path.read_text())
+        data["writes"] = []
+        path.write_text(json.dumps(data))
+    config, evidence = _config(project).read_bytes(), path.read_bytes()
+    _recreate_root(monkeypatch, project)
+
+    with pytest.raises(McpRecreatedRootError) as refused:
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+
+    message = str(refused.value)
+    assert "appears to have been recreated" in message
+    assert f"remove {path}, then run 'apm install' to write new receipts" in message
+    assert _config(project).read_bytes() == config
+    assert path.read_bytes() == evidence
+    assert not path.with_name(path.name + ".superseded").exists()
+
+
+# -- #5649: every MCP harness's profile re-verifies through its own adapter ------
+
+_STDIO = '{"type": "stdio", "command": "demo", "args": ["--stdio"]}'
+_MCP_SERVERS = '{"mcpServers": {"demo": {"command": "demo", "args": ["--stdio"]}}}\n'
+_HARNESS_CONFIGS = {
+    "antigravity": _MCP_SERVERS,
+    "claude": _MCP_SERVERS,
+    "codex": '[mcp_servers.demo]\ncommand = "demo"\nargs = ["--stdio"]\n',
+    "cursor": _MCP_SERVERS,
+    "gemini": _MCP_SERVERS,
+    "hermes": 'model: kept\nmcp_servers:\n  demo:\n    command: demo\n    args: ["--stdio"]\n',
+    "intellij": '// JetBrains Copilot\n{"servers": {"demo": ' + _STDIO + ",}}\n",
+    "kiro": _MCP_SERVERS,
+    "opencode": (
+        '{"mcp": {"servers": {"demo": '
+        '{"type": "local", "command": ["demo", "--stdio"], "enabled": true}}}}\n'
+    ),
+    "vscode": '{"servers": {"demo": ' + _STDIO + "}}\n",
+    "windsurf": _MCP_SERVERS,
+}
+
+
+_JSON_HARNESSES = ("antigravity", "claude", "cursor", "gemini", "kiro", "opencode", "vscode")
+_CHANGES = ("unchanged", "edited", "malformed")
+_HARNESS_CASES = [
+    *[(runtime, change) for runtime in sorted(_HARNESS_CONFIGS) for change in _CHANGES],
+    # A leading BOM is valid input to these harnesses' own reads (#5596).
+    *[(runtime, "bom") for runtime in _JSON_HARNESSES],
+]
+
+
+@pytest.mark.promise("P-OWN-deployment-provenance-state", "P-LAW-ownership.preserve_unowned")
+@pytest.mark.parametrize(("runtime", "change"), _HARNESS_CASES)
+def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter(
+    project: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, change: str
+) -> None:
+    """#5649: an entry recorded in another profile's config, in that harness's own format.
+
+    The recorded hash is what the harness adapter fingerprints from its selected
+    config. The same entry in another profile rebinds (with a leading BOM too);
+    an edited entry or a truncated, unparsable config is refused.
+    """
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import _MCP_CLIENT_REGISTRY, ClientFactory
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    assert set(_HARNESS_CONFIGS) == set(_MCP_CLIENT_REGISTRY) - {"copilot"}
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    for variable in ("HERMES_HOME", "CODEX_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(variable, raising=False)
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    text = _HARNESS_CONFIGS[runtime]
+    selected = Path(client.get_config_path())
+    selected.parent.mkdir(parents=True, exist_ok=True)
+    selected.write_text(text, encoding="utf-8")
+    native = MCPConflictDetector(client).get_existing_server_configs()["demo"]
+    recorded = mcp_native_hash(client.managed_server_config(native))
+    other = project / "other-profile" / selected.name
+    other.parent.mkdir()
+    other.write_text(
+        {
+            "unchanged": text,
+            "bom": "\ufeff" + text,
+            "edited": text.replace("--stdio", "--edited"),
+            "malformed": text[: len(text) // 2],
+        }[change],
+        encoding="utf-8",
+    )
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    data = json.loads(path.read_text())
+    row = {"runtime": runtime, "name": "demo", "key": "demo", "hash": recorded}
+    data["writes"].append({**row, "config": other.absolute().as_posix(), "kept": False})
+    path.write_text(json.dumps(data))
+    evidence, config = path.read_bytes(), other.read_bytes()
+    _recreate_root(monkeypatch, project)
+
+    if change in ("unchanged", "bom"):
+        store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+        store.save()
+        rebound = json.loads(path.read_text())
+        assert rebound["root_identity"][1] == data["root_identity"][1] + 1
+        assert other.read_bytes() == config
+        return
+    with pytest.raises(McpRecreatedRootError) as refused:
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    assert f"remove {path}, then run 'apm install' to write new receipts" in str(refused.value)
+    assert path.read_bytes() == evidence
+    assert other.read_bytes() == config
+
+
+@pytest.mark.parametrize("runtime", ["codex", "intellij"])
+def test_a_malformed_other_profile_never_logs_its_content(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    runtime: str,
+) -> None:
+    """#5653: a parse failure logs the error type and position only, never config content.
+
+    TOML: a duplicate key named by the secret makes tomlkit's error echo it
+    (``KeyAlreadyPresent``). JSONC: the JSON error names no content; the cell
+    guards that it stays so.
+    """
+    import logging
+
+    from apm_cli.core.receipt_root import profile_mcp_entries
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    secret = "^SENTINEL-x9yz"
+    text = {
+        "codex": f'[mcp_servers.demo]\ncommand = "demo"\n"{secret}" = "a"\n"{secret}" = "b"\n',
+        "intellij": '// JetBrains Copilot\n{"servers": {"demo": {"token": "' + secret + "\x01\n",
+    }[runtime]
+    config = project / "other-profile" / "mcp-config"
+    config.parent.mkdir()
+    config.write_text(text, encoding="utf-8")
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    source = logging.getLogger("apm_cli.core.receipt_root")
+    level = source.level
+    source.setLevel(logging.DEBUG)
+    source.addHandler(caplog.handler)
+    caplog.handler.setLevel(logging.DEBUG)
+    try:
+        assert profile_mcp_entries(client, config) is None
+    finally:
+        source.removeHandler(caplog.handler)
+        source.setLevel(level)
+
+    assert "Unproven MCP profile" in caplog.text  # the proof's own debug line was captured
+    captured = capsys.readouterr()
+    for stream in (caplog.text, captured.out, captured.err):
+        assert "SENTINEL" not in stream
+        assert secret[0] not in stream
+    assert config.read_text(encoding="utf-8") == text
+
+
+def test_a_recreated_root_whose_selected_config_is_a_fifo_is_refused_without_blocking(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: the selected profile is read through the hardened reader too."""
+    import os
+    import sys
+
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    if sys.platform == "win32":
+        pytest.skip("no FIFOs on Windows")
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    evidence = path.read_bytes()
+    _config(project).unlink()
+    os.mkfifo(_config(project))
+    _recreate_root(monkeypatch, project)
+
+    with pytest.raises(McpRecreatedRootError):
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+
+    assert path.read_bytes() == evidence
+    assert _config(project).is_fifo()
+
+
+def test_an_array_server_table_is_never_retired_through(project: Path) -> None:
+    """#5653: a list never coerces into the entry APM wrote, so nothing is removed from it."""
+    _install_write(project, _Logger())
+    _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    before = _config(project).read_bytes()
+    logger = _Logger()
+
+    _retire(project, logger)
+
+    assert _config(project).read_bytes() == before
+    assert not logger.removed
+    # Unproven, not gone: the entry is kept and named once, its evidence retained.
+    assert len(logger.warnings) == 1 and f"Kept MCP server '{SERVER}'" in logger.warnings[0]
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "hardlink"])
+def test_the_profile_reader_refuses_a_non_singly_linked_config(project: Path, kind: str) -> None:
+    """#5653: the fd path itself refuses a FIFO, a final-component link and a hard link."""
+    import os
+    import sys
+
+    from apm_cli.core.receipt_root import profile_mcp_entries
+    from apm_cli.factory import ClientFactory
+
+    if sys.platform == "win32" and kind != "hardlink":
+        pytest.skip("no FIFOs or unprivileged symlinks on Windows")
+    real = project / "real.json"
+    real.write_text(json.dumps({"mcpServers": {SERVER: ENTRY}}) + "\n")
+    config = project / "profile" / "mcp-config.json"
+    config.parent.mkdir()
+    if kind == "fifo":
+        os.mkfifo(config)
+    elif kind == "symlink":
+        config.symlink_to(real)
+    else:
+        os.link(real, config)
+    before = real.read_bytes()
+    client = ClientFactory.create_client("copilot", project_root=project, user_scope=False)
+
+    assert profile_mcp_entries(client, config) is None
+    assert real.read_bytes() == before
+
+
+def test_the_detector_reads_a_non_object_server_table_as_no_servers(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: the one rule both proofs share; a list never coerces into entries.
+
+    Every view keeps a non-object table as read (user-scope Copilot raw, the
+    project-scope Claude view too), so the detector reports it as not an
+    object (None) and no proof treats it as empty.
+    """
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("COPILOT_HOME", str(project.parent / "copilot-home"))
+    client = ClientFactory.create_client("copilot", project_root=project, user_scope=True)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    detector = MCPConflictDetector(client)
+
+    before = config.read_bytes()
+    assert detector.server_table() is None
+    assert detector.get_existing_server_configs() == {}
+    view = ClientFactory.create_client("claude", project_root=project, user_scope=False)
+    _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    shared_before = _config(project).read_bytes()
+    assert MCPConflictDetector(view).server_table() is None
+    # Read-only: neither config is rewritten into an object table.
+    assert config.read_bytes() == before
+    assert _config(project).read_bytes() == shared_before
+
+
+@pytest.mark.parametrize("runtime", ["copilot", "claude"])
+def test_an_adapter_reads_a_list_server_table_as_no_entries(project: Path, runtime: str) -> None:
+    """#5653: adapter reads share the owner rule; a list neither crashes nor yields entries."""
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    before = config.read_bytes()
+
+    if runtime == "copilot":
+        assert client._collect_previously_baked_keys(SERVER, SERVER) == (set(), False)
+    else:
+        assert client.native_conflict_guidance(SERVER, ENTRY) is None
+    assert config.read_bytes() == before
+
+
+def test_a_jetbrains_list_server_table_never_retires_its_write_record(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: a JetBrains config whose server table is a list is not confirmed absence.
+
+    Its read-only view keeps the parsed document, so the one object-table rule
+    reads it as proving nothing and a lockless install keeps the record.
+    """
+    from apm_cli.install.mcp.write_receipts import McpWrite, _ident
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-config"))
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
+    store = McpWriteReceipts.open(project, user_scope=True)
+    config = store._config("intellij")
+    assert config is not None
+    Path(config).parent.mkdir(parents=True, exist_ok=True)
+    Path(config).write_text(json.dumps({"servers": [[SERVER, ENTRY]]}) + "\n")
+    write = McpWrite("intellij", SERVER, config, SERVER, mcp_native_hash(ENTRY))
+    store.writes[_ident(write)] = write
+
+    store.forget_absent()
+
+    assert _ident(write) in store.writes
+
+
+# -- #4864: a refused deselection's leftover retires on its write receipt --
+
+
+def _deselection_leftover(root: Path, *, runtime: str = "copilot") -> None:
+    """The refusal marked *runtime*'s record of SERVER unowned (the lock dropped its claim)."""
+    mark_unowned_mcp_writes(root, user_scope=False, dropped={runtime: {SERVER}}, logger=_Logger())
+
+
+def _reconcile_claimed(root: Path, claimed: dict[str, set[str]], logger: _Logger) -> None:
+    """A later complete install with a lockfile: *claimed* is its per-runtime claims."""
+    retire_unclaimed_mcp_writes(
+        claimed, configs=None, project_root=root, user_scope=False, exclude=None, logger=logger
+    )
+
+
+def test_an_unowned_leftover_its_record_proves_is_retired(project: Path) -> None:
+    _write_entries(project, {"user-mcp": {"type": "stdio", "command": "mine", "args": []}})
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    logger = _Logger()
+
+    _reconcile_claimed(project, {"codex": {SERVER}}, logger)
+
+    assert set(_servers(project)) == {"user-mcp"}
+    assert logger.removed == {SERVER} and not logger.warnings
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
+
+
+def test_an_unclaimed_entry_no_refusal_left_unowned_is_never_touched(project: Path) -> None:
+    """A lock that merely does not claim an entry is not a refused deselection."""
+    _install_write(project, _Logger())
+    before = _config(project).read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert _config(project).read_bytes() == before
+    assert not logger.removed and not logger.warnings
+
+
+@pytest.mark.parametrize(
+    "claimed",
+    [{"copilot": {SERVER}}, {"claude": {SERVER}}],
+    ids=["claimed-again", "shared-destination-claimed"],
+)
+def test_a_claimed_leftover_or_destination_is_never_retired(
+    project: Path, claimed: dict[str, set[str]]
+) -> None:
+    """Its runtime claims it again, or another runtime claims the same config and key."""
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    before = _config(project).read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, claimed, logger)
+
+    assert _config(project).read_bytes() == before
+    assert not logger.removed
+
+
+def test_an_edited_unowned_leftover_is_kept_and_reported(project: Path) -> None:
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert "--edited" in _config(project).read_text(encoding="utf-8")
+    assert not logger.removed
+    (warning,) = logger.warnings
+    assert f"Kept MCP server '{SERVER}'" in warning
+    assert "not the one APM last wrote for copilot" in warning
+    ((write, _config_shown, retirable),) = unclaimed_mcp_writes(
+        project, user_scope=False, claimed={}
+    )
+    assert write.name == SERVER and not retirable
+
+
+def test_a_masked_fingerprint_keeps_and_reports_even_a_matching_leftover(project: Path) -> None:
+    """Windsurf's fingerprint masks resolved values, so a match cannot show no edit."""
+    from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
+    from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+    config = Path.home() / ".codeium" / "windsurf" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    entry = {"type": "http", "url": "http://127.0.0.1:8000/company"}
+    recorded = WindsurfClientAdapter().managed_fingerprint(entry)
+    assert is_masked_fingerprint(recorded)
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(json.dumps({"mcpServers": {SERVER: entry}}) + "\n")
+        note_mcp_write("windsurf", SERVER, recorded)
+    _deselection_leftover(project, runtime="windsurf")
+    before = config.read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert config.read_bytes() == before
+    assert not logger.removed
+    (warning,) = logger.warnings
+    assert "cannot confirm the entry is the one it wrote" in warning
+    ((_write, _shown, retirable),) = unclaimed_mcp_writes(project, user_scope=False, claimed={})
+    assert not retirable
+
+
+def test_audit_names_an_unowned_leftover_the_next_install_retires(project: Path) -> None:
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+
+    ((write, shown, retirable),) = unclaimed_mcp_writes(project, user_scope=False, claimed={})
+
+    assert (write.runtime, write.name, retirable) == ("copilot", SERVER, True)
+    assert shown == ".mcp.json"
+    assert SERVER in _config(project).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("key", "recorded", "entry", "spelling", "removed"),
+    [
+        (SERVER, "written", ENTRY, "recorded", True),
+        (SERVER, "written", {**ENTRY, "args": ["--edited"]}, "recorded", False),
+        (SERVER, None, ENTRY, "recorded", False),
+        (None, "written", ENTRY, "recorded", False),
+        ("other-mcp", "written", ENTRY, "recorded", False),
+        (SERVER, "written", ENTRY, "windows-style", False),
+    ],
+    ids=["recorded-write", "edited", "no-fingerprint", "no-key", "other-key", "other-spelling"],
+)
+def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
+    project: Path,
+    key: str | None,
+    recorded: str | None,
+    entry: dict,
+    spelling: str,
+    removed: bool,
+) -> None:
+    """Without a fingerprint there is no baseline: the removal owner never proves it."""
+    from apm_cli.install.mcp.write_receipts import McpWrite, _ident
+
+    _write_entries(project, {SERVER: entry})
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    client = store._client("copilot")
+    fingerprint = client.managed_fingerprint(ENTRY) if recorded == "written" else None
+    # The config identity the store records (a POSIX absolute path on every OS). Another
+    # spelling of the same file (backslashes, drive-letter case) is another identity: it
+    # fails safe, never removed, and never treated as the selected config.
+    config = store._config("copilot")
+    if spelling == "windows-style":
+        config = config.replace("/", "\\").swapcase()
+    write = McpWrite("copilot", SERVER, config, key, fingerprint)
+    store.writes[_ident(write)] = write
+    before = _config(project).read_bytes()
+
+    store.retire_undeclared(set(), exclude=None, logger=_Logger())
+
+    if removed:
+        assert SERVER not in _servers(project)
+    else:
+        assert _config(project).read_bytes() == before
+
+
+def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused deselection under profile b marks b's record only: profile a's proven,
+    unclaimed entry is never retired by a later reconcile under a (#4864)."""
+    home = Path.home()
+    monkeypatch.setenv("COPILOT_HOME", str(home / "a"))
+    first = _user_write(home, "a", _Logger())
+    monkeypatch.setenv("COPILOT_HOME", str(home / "b"))
+    _user_write(home, "b", _Logger())
+    mark_unowned_mcp_writes(home, user_scope=True, dropped={"copilot": {SERVER}}, logger=_Logger())
+    monkeypatch.setenv("COPILOT_HOME", str(home / "a"))
+    before = first.read_bytes()
+    logger = _Logger()
+
+    retire_unclaimed_mcp_writes(
+        {}, configs=None, project_root=home, user_scope=True, exclude=None, logger=logger
+    )
+
+    assert first.read_bytes() == before
+    assert not logger.removed and not logger.warnings
+
+
+_JSONC = '// JetBrains keeps comments\n{\n  "servers": {},\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "jsonc", "parses"),
+    [
+        ("mcp.json", "[]", False, False),
+        ("mcp.json", "3", False, False),
+        ("mcp.json", '{"servers": {', False, False),
+        ("mcp.json", _JSONC, True, True),
+        ("mcp.json", _JSONC, False, False),
+        ("mcp.json", "", False, True),
+        ("config.yaml", "- a\n", False, False),
+        ("config.toml", "[mcp_servers]\n", False, True),
+        ("mcp.json", None, False, False),
+    ],
+    ids=[
+        "list-root",
+        "scalar",
+        "truncated",
+        "empty-jsonc",
+        "jsonc-for-a-strict-reader",
+        "blank",
+        "yaml-list-root",
+        "toml",
+        "directory",
+    ],
+)
+def test_an_empty_server_table_proves_absence_only_for_an_object_document(
+    tmp_path: Path, name: str, text: str | None, jsonc: bool, parses: bool
+) -> None:
+    """Gate C (d): a ``[]`` root holds no entry APM wrote, so an empty table read from it
+    is not evidence of absence. A commented file is valid only in its reader's dialect:
+    JSONC for IntelliJ, never for a strict JSON reader."""
+    config = tmp_path / name
+    if text is None:
+        config.mkdir()  # a directory at the config path holds no entry APM wrote
+    else:
+        config.write_text(text, encoding="utf-8")
+    before = config.read_bytes() if text is not None else None
+
+    assert _parses(str(config), jsonc=jsonc) is parses
+    assert config.exists(), "judging a config never removes it"
+    if before is not None:
+        assert config.read_bytes() == before, "judging a config never rewrites it"
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_the_audit_path_never_builds_the_client_that_creates_vscode(
+    project: Path, user_scope: bool
+) -> None:
+    """Gate C (c) reachability trap: audit builds native comparison clients only for
+    KNOWN_TARGETS profiles, and none is VS Code's adapter, whose get_config_path creates
+    .vscode. A "vscode" profile would make the native-entry probe reach it."""
+    from apm_cli.adapters.client.vscode import VSCodeClientAdapter
+    from apm_cli.install.mcp.ownership import native_comparison_clients
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    clients = native_comparison_clients(
+        sorted(profile.name for profile in KNOWN_TARGETS.values()),
+        project_root=project,
+        user_scope=user_scope,
+    )
+    for client in clients.values():
+        client.peek_config_path()
+
+    vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
+    assert vscode == [], vscode
+    assert not (project / ".vscode").exists()

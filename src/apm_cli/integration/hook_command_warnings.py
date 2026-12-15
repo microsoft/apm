@@ -23,3 +23,15 @@ def warn_unresolved_plugin_root(command: str, reference: str, package_name: str)
         f"Unresolved plugin-root reference in package '{package_label}': "
         f"{safe_reference}. {HOOK_PLUGIN_ROOT_UNRESOLVED.sentence()}"
     )
+
+
+def warn_empty_hook_source(hook_file, target_key: str, log) -> None:
+    """Empty sources must not produce misleading success (#1499)."""
+    _rich_warning(
+        f"Hook file {hook_file.name} contributed no entries to {target_key} settings; skipped."
+    )
+    log.debug(  # named above by _rich_warning (#5642)
+        "Hook file %s contributed no entries to %s settings (all events empty or non-list); skipping.",
+        hook_file,
+        target_key,
+    )

@@ -90,16 +90,15 @@ class _CopilotHome:
         return self.runner.run(args, scenario_id="copilot-home", cwd=cwd or self.cwd, env=env)
 
     def install(self, *extra: str, copilot_home: str | None) -> CommandResult:
-        return self.run(
-            "install",
-            "--global",
-            str(self.package.root),
-            "--target",
-            "copilot",
-            "--no-policy",
-            *extra,
-            copilot_home=copilot_home,
-        )
+        """Install the package, then converge the user manifest's root MCP server.
+
+        A named install leaves root MCP servers to a plain install (#5555).
+        """
+        flags = ("--global", "--target", "copilot", "--no-policy", *extra)
+        named = self.run("install", str(self.package.root), *flags, copilot_home=copilot_home)
+        if named.returncode != 0:
+            return named
+        return self.run("install", *flags, copilot_home=copilot_home)
 
     def user_primitives(self, root: Path) -> dict[str, bool]:
         """Return which Copilot user primitives and configs exist under *root*."""

@@ -396,7 +396,8 @@ def test_pins_list_hooks_and_gated_servers(tmp_path: Path) -> None:
         ("mcp", "search-index"),
     ]
     summary = pins[1].summary
-    assert "NODE_OPTIONS=--require x" in summary, "code-loading values are shown"
+    # Names only, unless a value is a pure $NAME reference (#5990 G1-c, regent 21:13).
+    assert "NODE_OPTIONS" in summary and "--require" not in summary
     assert "SECRET" in summary and "=v" not in summary, "other values stay hidden"
 
 
@@ -672,6 +673,22 @@ def test_native_plugin_hash_equals_bundle_hash_of_the_deployed_file_set(tmp_path
         (deployed / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / relative, deployed / relative)
     assert compute_native_plugin_hash(source) == compute_native_bundle_hash(deployed)
+
+
+def test_native_payload_membership_matches_the_deployed_file_set(tmp_path: Path) -> None:
+    """The O(1) membership test agrees with the native_plugin_files() walk, file by file."""
+    from apm_cli.install.cache_pin import MARKER_FILENAME
+    from apm_cli.utils.content_hash import in_native_plugin_files, native_plugin_files
+
+    source = _superpowers_plugin(tmp_path / "source")
+    extra = ("apm.yml", ".apm/hooks/x.json", ".git/HEAD", MARKER_FILENAME, "assets/apm.yml")
+    for relative in extra:
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text("x\n", encoding="utf-8")
+    files = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
+    members = {rel for rel in files if in_native_plugin_files(rel)}
+    assert members == set(native_plugin_files(source)), sorted(files - members)
+    assert Path("assets/apm.yml") in members and Path("apm.yml") not in members
 
 
 def test_type_verdicts_report_pins_as_allowed_and_legacy_as_any_content(tmp_path: Path) -> None:

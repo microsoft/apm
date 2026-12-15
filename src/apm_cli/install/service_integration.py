@@ -62,8 +62,13 @@ def run_service_integrations(  # noqa: PLR0913
     active_package_keys: frozenset[str] | None = None,
     claude_native_keys: frozenset[str] = frozenset(),
     frozen_disposition: FrozenDisposition,
+    judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
-    """Resolve once, then reconcile package-declared MCP and LSP services."""
+    """Resolve once, then reconcile package-declared MCP and LSP services.
+
+    *judge_unmanaged_files* judges ``unmanaged_files`` on the config files
+    about to be written, for an install no earlier gate judged (#4956).
+    """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.install.lsp import run_lsp_integration
@@ -114,6 +119,16 @@ def run_service_integrations(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
     )
     prepared_lsp.require_capable_target()
+    if judge_unmanaged_files:
+        from apm_cli.install.config_writes import refuse_unmanaged_service_writes
+
+        refuse_unmanaged_service_writes(
+            ctx,
+            mcp_deps=mcp_deps,
+            existing_lock=existing_lock,
+            prepared_lsp=prepared_lsp,
+            target_context=(apm_config, target_decision, ctx.scope),
+        )
     prepared_mcp = None
     resolved_mcp_targets = None
     frozen_unrecorded: frozenset[tuple[str, str]] = frozenset()
@@ -204,11 +219,10 @@ def run_service_integrations(  # noqa: PLR0913
                 if getattr(dep, "native_runtimes", None)
             },
         )
-    from apm_cli.deps.lockfile_write_authority import staged_lockfile_text
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
-    lock_before_mcp = staged_lockfile_text(lock_path)
+    lock_before_mcp = _staged_lockfile_state(lock_path)
     with (
         frozen_unrecorded_mcp_pairs(frozen_unrecorded),
         journal_mcp_writes(
@@ -248,6 +262,8 @@ def run_service_integrations(  # noqa: PLR0913
             # The one server apm install --mcp adds (install/mcp/entry_integration.py).
             mcp_entry=getattr(ctx, "mcp_entry", None),
             resolved_targets=resolved_mcp_targets,
+            # apm install <pkg> integrates only what the named packages add (#5555).
+            targeted=named_install(ctx),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,
@@ -274,9 +290,41 @@ def run_service_integrations(  # noqa: PLR0913
         no_policy=ctx.no_policy,
         prepared=prepared_lsp,
         # MCP writes are recorded only by this command's lockfile (#4697).
-        refuse_unwritten_conflict=staged_lockfile_text(lock_path) == lock_before_mcp,
+        refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
+
+
+def named_install(ctx: Any) -> bool:
+    """Whether an install integrates only the named packages' MCP servers (#5555).
+
+    The one decision this stage and the pipeline's preflight and preview read.
+    """
+    return bool(getattr(ctx, "only_packages", None))
+
+
+def _staged_lockfile_state(lock_path: Path) -> object:
+    """What this command has staged for *lock_path*, without emitting a staged document."""
+    from apm_cli.deps.lockfile_write_authority import (
+        staged_lockfile_document,
+        staged_lockfile_text,
+    )
+
+    return staged_lockfile_document(lock_path) or staged_lockfile_text(lock_path)
+
+
+def _staged_lockfile_unchanged(lock_path: Path, before: object) -> bool:
+    """Whether the lockfile staged for *lock_path* still holds the text it held *before*."""
+    from apm_cli.deps.lockfile_write_authority import StagedDocument
+
+    after = _staged_lockfile_state(lock_path)
+    if after is before:
+        return True
+    # Compare the state already read: never read the lockfile a second time.
+    texts = [
+        state.text() if isinstance(state, StagedDocument) else state for state in (before, after)
+    ]
+    return texts[0] == texts[1]
 
 
 class ServiceReconciliation:
@@ -327,7 +375,13 @@ class ServiceReconciliation:
 
             clear_apm_yml_cache()
         try:
-            return run_service_integrations(ctx, **call_options, **self._options)
+            # No pipeline ran, so no release gate judged these writes (#4956).
+            return run_service_integrations(
+                ctx,
+                **call_options,
+                **self._options,
+                judge_unmanaged_files=install_result is None,
+            )
         except PolicyBlockError as exc:
             refuse_blocked_mcp(ctx.logger, exc)
         except RequiredIntegrationError as exc:

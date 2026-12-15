@@ -1,0 +1,58 @@
+{
+  "mcp": {
+    "root-stdio": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "node",
+        "s.js"
+      ],
+      "environment": {
+        "PRICE": "costs $5",
+        "ROOT_TOKEN": "root-literal-golden",
+        "HOME_VAR": "{env:HOME_VAR}"
+      }
+    },
+    "root-renamed": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "node"
+      ],
+      "environment": {
+        "REF": "{env:HOME_VAR}"
+      }
+    },
+    "root-http": {
+      "type": "remote",
+      "enabled": true,
+      "url": "https://mcp.example.test/root",
+      "headers": {
+        "Authorization": "Bearer {env:HOME_VAR}"
+      }
+    },
+    "dep-stdio": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "node",
+        "dep.js",
+        "--level",
+        "info"
+      ],
+      "environment": {
+        "DEP_API_TOKEN": "dep-literal-golden",
+        "DEP_PLAIN": "plain-value",
+        "HOME_VAR": "{env:HOME_VAR}"
+      }
+    },
+    "dep-http": {
+      "type": "remote",
+      "enabled": true,
+      "url": "https://mcp.example.test/dep",
+      "headers": {
+        "X-Key": "{env:HOME_VAR}"
+      }
+    }
+  }
+}

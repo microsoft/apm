@@ -1,24 +1,38 @@
 """APM Policy schema, parser, matching, inheritance, and discovery utilities."""
 
-from .discovery import PolicyFetchResult, discover_policy, discover_policy_with_chain
-from .inheritance import PolicyInheritanceError, merge_policies, resolve_policy_chain
-from .matcher import check_dependency_allowed, check_mcp_allowed, matches_pattern
-from .models import CheckResult, CIAuditResult
-from .parser import PolicyValidationError, load_policy, validate_policy
-from .policy_checks import run_dependency_policy_checks, run_policy_checks
-from .schema import (
-    ApmPolicy,
-    CompilationPolicy,
-    CompilationStrategyPolicy,
-    CompilationTargetPolicy,
-    DependencyPolicy,
-    ManifestPolicy,
-    McpPolicy,
-    McpTransportPolicy,
-    PolicyCache,
-    RegistrySourcePolicy,
-    UnmanagedFilesPolicy,
-)
+from apm_cli._lazy_exports import lazy_exports
+
+_EXPORTS = {
+    "ApmPolicy": "schema",
+    "CIAuditResult": "models",
+    "CheckResult": "models",
+    "CompilationPolicy": "schema",
+    "CompilationStrategyPolicy": "schema",
+    "CompilationTargetPolicy": "schema",
+    "DependencyPolicy": "schema",
+    "ManifestPolicy": "schema",
+    "McpPolicy": "schema",
+    "McpTransportPolicy": "schema",
+    "PolicyCache": "schema",
+    "PolicyFetchResult": "discovery",
+    "PolicyInheritanceError": "inheritance",
+    "PolicyValidationError": "parser",
+    "RegistrySourcePolicy": "schema",
+    "UnmanagedFilesPolicy": "schema",
+    "check_dependency_allowed": "matcher",
+    "check_mcp_allowed": "matcher",
+    "discover_policy": "discovery",
+    "discover_policy_with_chain": "discovery",
+    "load_policy": "parser",
+    "matches_pattern": "matcher",
+    "merge_policies": "inheritance",
+    "resolve_policy_chain": "inheritance",
+    "run_dependency_policy_checks": "policy_checks",
+    "run_policy_checks": "policy_checks",
+    "validate_policy": "parser",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [
     "ApmPolicy",

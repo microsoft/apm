@@ -16,7 +16,7 @@ from enum import Enum
 from functools import lru_cache
 from typing import Any
 
-from ...utils.github_host import default_host, is_github_hostname
+from ...utils.github_host import default_host
 
 # Allowed character set for a single repository path segment.
 #
@@ -35,6 +35,11 @@ _PERCENT_ENCODED_NON_ADO_PATH_SEGMENT_RE = r"^(?:[a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2}
 
 _RANGE_PREFIX_RE = re.compile(r"^(>=|<=|>|<|\^|~|=)")
 _POLICY_HOST_PORT_RE = re.compile(r":[0-9]{1,5}$")
+# The host segment of a dependency key as an older lockfile or receipt spelled it.
+# A single-label host is recognised only by its trailing dot: an owner never ends in one.
+_KEY_HOST_SEGMENT_RE = re.compile(
+    r"(?P<host>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\.?|[A-Za-z0-9_-]+\.)(?P<port>:[0-9]{1,5})?"
+)
 _DEFAULT_SCHEME_PORTS: dict[str, int] = {"https": 443, "http": 80, "ssh": 22}
 _ASCII_LOWER_TRANSLATION = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -106,10 +111,44 @@ def classify_package_identity_case(
         return PackageIdentityCase.SENSITIVE
     if source == "registry" or registry_prefix:
         return PackageIdentityCase.ALL
-    effective_host = host or default_host()
-    if is_github_hostname(effective_host):
+    if folds_repository_case(host or default_host()):
         return PackageIdentityCase.REPOSITORY
     return PackageIdentityCase.SENSITIVE
+
+
+# Hosts whose repository paths are case-insensitive by their own name. A fixed
+# rule, never GITHUB_HOST: identity must not change with the environment
+# (#5965). A GitHub Enterprise Server host keeps exact case, as Cargo does.
+FOLDED_HOSTS = ("github.com",)
+FOLDED_HOST_SUFFIXES = (".ghe.com",)
+
+
+def folds_repository_case(host: str | None) -> bool:
+    """Whether *host* compares repository paths case-insensitively (fixed rule)."""
+    name = (host or "").lower()
+    return name in FOLDED_HOSTS or name.endswith(FOLDED_HOST_SUFFIXES)
+
+
+def is_legacy_folded_pair(
+    repo_url: str, spelling: str, *, host: str | None, host_type: str | None = None
+) -> bool:
+    """Whether a lock row's two spellings record a fold an earlier APM made.
+
+    APM 0.40.0 and earlier also folded a GitHub Enterprise Server host named
+    by GITHUB_HOST, writing the folded path as ``repo_url`` and the declared
+    spelling as ``materialization_repo_url``. Such a pair differs only by
+    case, and the folded spelling is the lowercase one. Known non-GitHub
+    providers never folded, so their case pairs stay distinct.
+    """
+    from ...core.host_providers import classify_host_provider
+
+    if repo_url == spelling or repo_url != spelling.lower():
+        return False
+    try:
+        kind = classify_host_provider(host or default_host(), host_type=host_type).kind
+    except ValueError:
+        return False
+    return kind not in ("gitlab", "ado")
 
 
 def is_case_insensitive_package_identity(
@@ -152,6 +191,36 @@ def case_insensitive_identity_prefix_segments(
     )
     if identity_case is PackageIdentityCase.SENSITIVE:
         return 0
+    return len(repo_url.split("/"))
+
+
+def deny_identity_prefix_segments(
+    repo_url: str,
+    *,
+    host: str | None = None,
+    source: str | None = None,
+    registry_prefix: str | None = None,
+    is_local: bool = False,
+    is_marketplace: bool = False,
+) -> int:
+    """Repository-prefix length a policy ``deny`` compares without case (#5965).
+
+    Identity keeps each host's case rule, but a deny pattern matches the
+    repository coordinates of every git dependency in any case: a broader
+    deny only blocks more, so a respelled declaration cannot pass it.
+    ``allow`` and ``require`` keep the identity rule, where narrower fails
+    closed. A fixed rule, never GITHUB_HOST.
+    """
+    identity_prefix = case_insensitive_identity_prefix_segments(
+        repo_url,
+        host=host,
+        source=source,
+        registry_prefix=registry_prefix,
+        is_local=is_local,
+        is_marketplace=is_marketplace,
+    )
+    if identity_prefix or is_local or source == "local" or is_marketplace:
+        return identity_prefix
     return len(repo_url.split("/"))
 
 
@@ -301,6 +370,35 @@ def build_dependency_unique_key(
     if normalized_host and normalized_host != "github.com":
         return f"{normalized_host}/{key}"
     return key
+
+
+def canonical_dependency_key(key: str) -> str:
+    """Return *key* with its host segment in the parse-time canonical form (#5608).
+
+    Lockfile rows, deployment owners and receipts written before host
+    normalisation may spell the host segment with upper case or a trailing
+    dot; :func:`build_dependency_unique_key` writes it lowercase without the
+    dot. Keys without a host segment (``owner/repo``, local paths and
+    ``local:`` keys) are returned unchanged.
+    """
+    from ...core.host_providers import bare_host
+
+    first, _, rest = key.partition("/")
+    if "/" not in rest or first.startswith((".", "~")):
+        return key
+    match = _KEY_HOST_SEGMENT_RE.fullmatch(first)
+    if match is None:
+        return key
+    host = bare_host(match["host"])
+    if folds_repository_case(host):  # any port: the key builder lowercases these repos alike
+        # The owner/repository segments follow the host's casing rule, as the key
+        # builder writes them; a virtual path keeps its case.
+        owner, _, tail = rest.partition("/")
+        repo, sep, virtual = tail.partition("/")
+        rest = f"{owner.lower()}/{repo.lower()}{sep}{virtual}"
+    if host == "github.com" and not match["port"]:
+        return rest  # the key builder elides the implicit default host
+    return f"{host}{match['port'] or ''}/{rest}"
 
 
 def build_port_blind_dependency_key(dependency: Any) -> str:

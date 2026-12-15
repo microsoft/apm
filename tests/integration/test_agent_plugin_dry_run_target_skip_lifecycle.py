@@ -1,0 +1,113 @@
+"""APMLifecycle: --dry-run reports the req-tg-011 skip of an excluded Agent Plugin (#5781).
+
+PROMISE: P-INV-I7 -- ``apm install --dry-run`` reports the same per-dependency
+deployment decision a real install makes, without mutating state: an Agent
+Plugins dependency the selected targets exclude is shown as skipped with the
+install's single diagnostic, and an ordinary dependency as installed
+(source: openapm-v0.1 req-tg-011, section 8.5.5; issue #5781)
+CELL: OP=install --dry-run|install SRC=local PRIM=skill PKG=agent-plugin+ordinary
+TGT={claude, codex} (non-host targets) SCOPE=project
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I7"),
+]
+
+_SKIP = "No selected target received this package"
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="ascii")
+
+
+def _skill(name: str) -> str:
+    return f"---\nname: {name}\ndescription: Skill {name}.\n---\n# {name}\n"
+
+
+def _world(project: Path, target: str) -> None:
+    """The #5781 reporter's batch: one Agent Plugins kit and one ordinary package."""
+    kit = project / "vendor" / "ap-kit"
+    _write(kit / "skills" / "kit-skill" / "SKILL.md", _skill("kit-skill"))
+    _write(
+        kit / "plugin.json",
+        json.dumps(
+            {"$schema": PLUGIN_SCHEMA_ID, "name": "ap-kit", "version": "1.0.0"}, sort_keys=True
+        ),
+    )
+    plain = project / "vendor" / "plain"
+    _write(plain / "apm.yml", "name: plain\nversion: 1.0.0\n")
+    _write(plain / ".apm" / "skills" / "plain-skill" / "SKILL.md", _skill("plain-skill"))
+    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    _write(
+        project / "apm.yml",
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
+        "dependencies:\n  apm:\n    - ./vendor/ap-kit\n    - ./vendor/plain\n",
+    )
+
+
+def _lines(result: CommandResult, needle: str) -> list[str]:
+    return [line.strip() for line in (result.stdout + result.stderr).splitlines() if needle in line]
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_dry_run_reports_the_agent_plugin_skip_a_real_install_makes(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    _world(project, target)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+    preview = apm("install", "--dry-run")
+    assert preview.returncode == 0, _evidence(preview)
+    # The preview mutates nothing.
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+
+    # Decisive: the per-dependency decisions match the real install's.
+    assert _lines(preview, "./vendor/ap-kit -> skip"), _evidence(preview)
+    assert not _lines(preview, "./vendor/ap-kit -> install"), _evidence(preview)
+    assert _lines(preview, "./vendor/plain -> install"), _evidence(preview)
+    # I9: the install's single skip diagnostic, once.
+    assert len(_lines(preview, _SKIP)) == 1, _evidence(preview)
+    assert "would install 1 APM dependency" in preview.stdout + preview.stderr, _evidence(preview)
+
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert _lines(preview, _SKIP) == _lines(installed, _SKIP)
+    skills = project / KNOWN_TARGETS[target].skills_rel_root
+    assert (skills / "plain-skill" / "SKILL.md").is_file()
+    assert not (skills / "kit-skill").exists()

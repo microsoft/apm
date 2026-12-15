@@ -75,7 +75,13 @@ Accepted forms:
   `#ref` to pin the marketplace, for example
   `https://gitlab.com/acme/marketplace.git#v1.0.0`.
 - Hosted `marketplace.json` URL --
-  `https://catalog.example.com/marketplace.json`.
+  `https://catalog.example.com/marketplace.json`. An explicit HTTPS URL
+  whose file name ends in `marketplace.json`, such as
+  `.../claude-marketplace.json`, is fetched as a hosted catalog; any other
+  HTTPS URL, including other `.json` files and `OWNER/REPO` shorthand, is a
+  git repository (APM prints a hint for a `.json` URL). A git repository
+  whose name ends in `marketplace.json` therefore needs its `.git` URL. APM
+  prints a catalog URL without its query.
 - SSH URL -- SCP-like `git@host:org/repo.git` or fully qualified
   `ssh://git@host[:PORT]/org/repo.git`. Use the fully qualified form when the
   server listens on a non-default SSH port; the port is optional otherwise.
@@ -240,6 +246,11 @@ A hosted `marketplace.json` that requires a login authenticates with:
 to `_` (`corp-main` -> `CORP_MAIN`), like the registry variables. Bearer wins
 when both are set.
 
+The catalog URL, including its query, is recorded in `apm.lock.yaml`. Put
+credentials in `APM_MARKETPLACE_TOKEN_<NAME>`, never in the URL; APM warns
+when a query key such as `token` or `sig` names one. Rotate any credential
+you put in a catalog URL.
+
 - **Binding.** Only `apm marketplace add <url> --name NAME` binds NAME to the
   URL. A name taken from the catalog's own `name` field never selects a
   credential. Re-adding a bound name with another URL fails; run
@@ -287,7 +298,12 @@ Refresh the local cache for one marketplace, or all when `NAME` is
 omitted. Each catalog is revalidated (a conditional request where the host
 supports it). If a catalog cannot be fetched or is invalid, its last valid
 cached copy is kept and the command exits non-zero, naming every catalog that
-failed; catalogs that did refresh stay refreshed.
+failed; catalogs that did refresh stay refreshed. A malformed plugin entry
+makes its catalog invalid. An entry whose source type APM cannot install (for
+example Claude Code's `command` source) does not: the refresh succeeds and
+prints one `[!]` line naming the skipped plugin and its source type. Other
+explicit refreshes (`apm install --refresh`, `apm update`, `apm lock --update`)
+report it the same way, once per command.
 
 ```bash
 apm marketplace update                 # refresh every registered marketplace
@@ -323,7 +339,7 @@ scaffolding `apm.yml` if it does not exist.
 | Flag | Description |
 |---|---|
 | `--force` | Overwrite an existing `marketplace:` block. |
-| `--name` | Marketplace/package name. Default: `my-marketplace`. |
+| `--name` | Marketplace name. A scaffolded `apm.yml` uses it as the package name (default: `my-marketplace`); with an existing `apm.yml`, a different name is written as `marketplace.name`. |
 | `--owner` | Owner name for the marketplace. |
 | `--no-gitignore-check` | Skip the `.gitignore` staleness check. |
 

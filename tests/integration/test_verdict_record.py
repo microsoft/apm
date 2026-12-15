@@ -19,13 +19,15 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.install import verdict_record
+from apm_cli.install import verdict_attest, verdict_record
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I2")]
 
 _REL = ".github/prompts/a.prompt.md"
 _BODY = b"# prompt\n"
 _COMMIT = "a" * 40
+# The lock's only package is declared: a lock row apm.yml dropped is an orphan.
+_MANIFEST = "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - o/p\n"
 _OUTPUT = "[>] Installing dependencies from apm.yml...\n[i] No changes -- install state already up to date in 0.9s.\n"
 
 
@@ -38,6 +40,14 @@ def _snapshot(*roots: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.fixture(autouse=True)
+def _fresh_build_identity():
+    """Each test sees its own APM tree: the per-process identity memo starts empty."""
+    verdict_record.reset_build_identity()
+    yield
+    verdict_record.reset_build_identity()
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "project"
@@ -45,7 +55,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / _REL).write_bytes(_BODY)
     (root / "apm_modules" / "o" / "p").mkdir(parents=True)
     (root / "apm_modules" / "o" / "p" / "apm.yml").write_text("name: p\n", encoding="utf-8")
-    (root / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    (root / "apm.yml").write_text(_MANIFEST, encoding="utf-8")
     from apm_cli.utils.content_hash import compute_package_hash
 
     digest = "sha256:" + hashlib.sha256(_BODY).hexdigest()
@@ -176,6 +186,70 @@ def test_any_verdict_input_change_misses(
     assert capsys.readouterr().out == ""
 
 
+# Executable gates: install re-judges the lock's recorded exec_status, which none of
+# these moves, so the record's key is their only control (#4770, W3d R1).
+_GATE_CHANGES = (
+    "user exec deny",
+    "project exec deny",
+    "revoked approval",
+    "user deny after approval",
+    "org exec deny-all",
+)
+_APPROVED_FIRST = frozenset({"revoked approval", "user deny after approval"})
+
+
+def _user_executables(project: Path, **store: list[str]) -> None:
+    import json
+
+    config = {"executables": {"allow": [], "deny": [], **store}}
+    _home(project).mkdir(exist_ok=True)
+    (_home(project) / "config.json").write_text(json.dumps(config) + "\n", encoding="utf-8")
+
+
+def _gate_change(project: Path, change: str) -> None:
+    if change in ("user exec deny", "user deny after approval"):
+        _user_executables(project, deny=["o/p"])
+    elif change == "project exec deny":
+        (project / "apm.yml").write_text(
+            "name: demo\nversion: 1.0.0\nexecutables:\n  deny:\n    - o/p\n", encoding="utf-8"
+        )
+    elif change == "revoked approval":
+        _user_executables(project)
+    elif change == "org exec deny-all":
+        policy = project.parent / "cache" / "policy_v1" / "k"
+        policy.mkdir(parents=True)
+        (policy / "p.yml").write_text("executables:\n  deny_all: true\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", _GATE_CHANGES)
+def test_an_executables_gate_change_misses_the_replay(project: Path, capsys, change: str) -> None:
+    """apm.yml, the lock and every deployed byte are unchanged; the gate input is not."""
+    if change in _APPROVED_FIRST:
+        _user_executables(project, allow=["o/p"])
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "positive control: run 2 hits"
+    capsys.readouterr()
+
+    _gate_change(project, change)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("change", _GATE_CHANGES)
+def test_an_executables_gate_change_misses_the_attested_hit(project: Path, change: str) -> None:
+    """The attested hit re-judges the lock's exec_status; the gate input must miss the key."""
+    if change in _APPROVED_FIRST:
+        _user_executables(project, allow=["o/p"])
+    _attest(project)
+    assert _attested_hit() is True, "positive control: run 2 matches the attestation"
+
+    _gate_change(project, change)
+
+    _assert_proves_itself()
+
+
 def test_an_unrelated_environment_variable_still_hits(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -278,6 +352,7 @@ def test_the_record_module_reads_the_environment_only_through_its_classified_hel
             ), f"{func.name} reads os.environ directly"
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> None:
     import subprocess
@@ -290,6 +365,7 @@ def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> 
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_created_by_apm_is_private(project: Path) -> None:
     from apm_cli.install import verdict_key_windows
@@ -344,7 +420,7 @@ def test_every_target_root_and_mcp_config_path_is_a_verdict_input(
 ) -> None:
     """Coverage (W3d R4): each file an MCP adapter names, in or out of the project, misses."""
     from apm_cli.factory import ClientFactory
-    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, static_target_roots
 
     user = project.parent / "user"
     for name in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HERMES_HOME"):
@@ -355,6 +431,7 @@ def test_every_target_root_and_mcp_config_path_is_a_verdict_input(
         if profile.root_dir.startswith(".") or profile.root_dir == "agent-data"
     }
     assert sorted(roots - set(verdict_record._GOVERNED_DIRS)) == []
+    assert sorted(static_target_roots() - set(verdict_record._GOVERNED_DIRS)) == []
     for runtime in sorted(ClientFactory.supported_clients()):
         adapter = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
         path = Path(os.path.expanduser(str(adapter.get_config_path())))
@@ -389,6 +466,84 @@ def test_a_variable_the_run_read_by_name_misses_and_never_leaves_its_value(
     assert "up to date in " in capsys.readouterr().out
     monkeypatch.setenv("MY_MCP_TOKEN", "rotated")
     verdict_record.replay(["install"])
+    assert capsys.readouterr().out == ""
+
+
+# How the CLI hands its whole environment to a child process (src/apm_cli).
+_ENV_COPIES = {
+    "copy": lambda: os.environ.copy(),
+    "dict": lambda: dict(os.environ),
+    "unpack": lambda: {**os.environ, "EXTRA": "1"},
+    "filtered-items": lambda: {k: v for k, v in os.environ.items() if k != "LANGUAGE"},
+    "subprocess-env": lambda: [f"{k}={v}" for k, v in os.environ.items()],
+}
+# A walk or a filtered copy, then a read by name: the read is still an input.
+_WALKS_THEN_READ = {
+    "copy": lambda: os.environ.copy(),
+    "key-only-walk": lambda: list(os.environ),
+    "listed-keys": lambda: list(os.environ.keys()),
+    "filtered-copy": lambda: {k: os.environ[k] for k in os.environ if k != "OLDPWD"},
+    "filtered-items": lambda: {k: v for k, v in os.environ.items() if k != "OLDPWD"},
+}
+
+
+def _record_copying_the_environment(copy=_ENV_COPIES["copy"]) -> None:
+    """A run that hands a copy of its whole environment to a child (subprocess env)."""
+    with verdict_record.recording(["install"]):
+        assert copy()
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+
+
+@pytest.mark.parametrize("shape", sorted(_ENV_COPIES))
+def test_the_same_install_through_a_nested_shell_still_hits(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, shape: str
+) -> None:
+    """#6339: `bash -c 'apm install'` only moves shell bookkeeping (SHLVL, _)."""
+    for name, value in (("SHLVL", "1"), ("_", "/usr/local/bin/apm"), ("OLDPWD", "/tmp")):
+        monkeypatch.setenv(name, value)
+    _record_copying_the_environment(_ENV_COPIES[shape])
+    for name, value in (("SHLVL", "2"), ("_", "/bin/bash"), ("OLDPWD", "/")):
+        monkeypatch.setenv(name, value)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+
+
+def test_a_copied_variable_that_can_change_the_result_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("SHLVL", "1")
+    monkeypatch.setenv("MY_MCP_TOKEN", "one")
+    _record_copying_the_environment()
+    monkeypatch.setenv("SHLVL", "2")
+    monkeypatch.setenv("MY_MCP_TOKEN", "two")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("walk", sorted(_WALKS_THEN_READ))
+@pytest.mark.parametrize("recorded", ["/tmp", None])
+def test_a_bookkeeping_variable_the_run_read_by_name_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, recorded: str | None, walk: str
+) -> None:
+    """An MCP ${OLDPWD} placeholder reads the name itself: its value (or absence) is an input."""
+    if recorded is None:
+        monkeypatch.delenv("OLDPWD", raising=False)
+    else:
+        monkeypatch.setenv("OLDPWD", recorded)
+    with verdict_record.recording(["install"]):
+        _WALKS_THEN_READ[walk]()
+        assert os.environ.get("OLDPWD") == recorded
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+    monkeypatch.setenv("OLDPWD", "/")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
 
 
@@ -448,12 +603,48 @@ def test_include_syntax_the_reader_does_not_parse_is_never_recorded(
     assert not (_home(project) / "verdicts").exists()
 
 
-@pytest.mark.parametrize("row", ["  source: local\n", "  virtual_path: skills/x\n"])
+@pytest.mark.parametrize(
+    "row",
+    [
+        "  source: local\n",
+        "  virtual_path: prompts/x.prompt.md\n  is_virtual: true\n",
+        # The install places an aliased copy at apm_modules/<alias> (#6360 review).
+        "  alias: tool-copy\n",
+    ],
+)
 def test_a_package_copy_a_hit_cannot_prove_is_never_recorded(project: Path, row: str) -> None:
     with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
         handle.write(row)
     _record()
     assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys) -> None:
+    """#6332 (red at main: no record for a virtual row): the copy of a subdirectory row
+    lives where the materialization owner places it, and only that copy proves a hit."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    assert verdict_record._VIRTUAL_FILE_SUFFIXES == DependencyReference.VIRTUAL_FILE_EXTENSIONS
+    modules = project / "apm_modules"
+    (modules / "o" / "p").rename(modules / "copy")
+    (modules / "o" / "p" / "skills").mkdir(parents=True)
+    (modules / "copy").rename(modules / "o" / "p" / "skills" / "x")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write("  virtual_path: skills/x\n  is_virtual: true\n")
+    (project / "apm.yml").write_text(_MANIFEST.replace("- o/p", "- o/p/skills/x"), encoding="utf-8")
+    row = LockFile.read(project / "apm.lock.yaml").dependencies["o/p/skills/x"]
+    owner = row.to_dependency_ref().get_install_path(modules)
+    assert owner == modules / "o" / "p" / "skills" / "x"
+    cased = {"repo_url": "o/p", "materialization_repo_url": "O/P", "virtual_path": "skills/x"}
+    assert verdict_record._package_parts(cased.get) == ["O", "P", "skills", "x"]
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    shutil.rmtree(owner)
+    assert verdict_record.replay(["install"]) is False, "a missing selected copy replayed"
 
 
 def test_the_run_s_own_environment_changes_are_not_keyed(
@@ -877,15 +1068,60 @@ def test_a_record_expires_when_the_daily_update_check_falls_due(
     assert ("up to date in " in capsys.readouterr().out) is hits
 
 
-def test_a_run_that_checked_for_updates_is_never_recorded(project: Path) -> None:
-    """That run may print a notice the next ordinary run would not."""
+def _record_after_update_check(output: str) -> None:
     from apm_cli.utils.version_checker import save_version_check_timestamp
 
     with verdict_record.recording(["install"]):
+        sys.stdout.write(output)
+        save_version_check_timestamp()
+        verdict_record.note_verified_noop()
+
+
+def test_a_run_whose_update_check_printed_nothing_records(project: Path, capsys) -> None:
+    """The first no-op of a day runs the update check; with nothing new it prints
+    nothing, and so does the next run while the check is fresh: it records and replays."""
+    _record_after_update_check(_OUTPUT)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    _assert_no_notice(capsys.readouterr().out)
+
+
+def test_a_run_that_printed_the_update_notice_is_never_recorded(project: Path) -> None:
+    """The next ordinary run would not print the notice, so its output is not recorded."""
+    from apm_cli.update_notice import NEW_VERSION_NOTICE
+
+    _record_after_update_check(f"[!] {NEW_VERSION_NOTICE}9.9.9 (current: 0.1.0)\n{_OUTPUT}")
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_wrapped_update_notice_is_never_recorded(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot #5383: a narrow terminal wraps the notice; it printed all the same."""
+    from apm_cli.update_notice import NEW_VERSION_NOTICE
+    from apm_cli.utils import console
+    from apm_cli.utils.version_checker import save_version_check_timestamp
+
+    for name, value in (("FORCE_COLOR", "1"), ("NO_COLOR", "1"), ("COLUMNS", "24")):
+        monkeypatch.setenv(name, value)  # a narrow terminal, as Rich reads it
+    console._reset_console()
+    with verdict_record.recording(["install"]):
+        console._rich_warning(f"{NEW_VERSION_NOTICE}9.9.9 (current: 0.1.0)", symbol="warning")
         sys.stdout.write(_OUTPUT)
         save_version_check_timestamp()
         verdict_record.note_verified_noop()
+
+    console._reset_console()
+    assert NEW_VERSION_NOTICE not in capsys.readouterr().out, "the notice must wrap here"
     assert not (_home(project) / "verdicts").exists()
+
+
+def _assert_no_notice(out: str) -> None:
+    from apm_cli.update_notice import NEW_VERSION_NOTICE
+
+    assert "up to date in " in out and NEW_VERSION_NOTICE not in out
 
 
 def test_the_common_dir_config_git_reads_is_keyed(
@@ -932,6 +1168,144 @@ def test_an_edited_file_named_like_a_hash_skipped_directory_misses(project: Path
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
+
+
+def _deepen_package(project: Path) -> Path:
+    """Give the package copy a nested payload file and relock its content hash."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    package = project / "apm_modules" / "o" / "p"
+    nested = package / ".apm" / "prompts" / "deep.prompt.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b"# deep prompt\n")
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    package_hash = compute_package_hash(package, framed=True)
+    lock = re.sub(r"content_hash: \S+", f"content_hash: {package_hash}", lock)
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+    return nested
+
+
+def test_the_replay_verifier_reads_each_package_file_once_without_stat_calls(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replay verifier reads every package file once and judges entries from the
+    directory listings alone (#6338): each directory is listed for the walk and once
+    more after the reads, and no entry below the copy's root is stat'ed."""
+    import io
+    from collections import Counter
+
+    import yaml
+
+    _deepen_package(project)
+    lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    package = os.path.realpath(project / "apm_modules" / "o" / "p")
+    listed: list[str] = []
+    opened: list[str] = []
+    stated: list[str] = []
+    real = {"scandir": os.scandir, "open": os.open, "io": io.open}
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def _under(path: object) -> str | None:
+        if isinstance(path, int):
+            return None
+        full = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
+        return full if full == package or full.startswith(package + os.sep) else None
+
+    def scandir(path: object = ".") -> object:
+        if (full := _under(path)) is not None:
+            listed.append(full)
+        return real["scandir"](path)  # type: ignore[arg-type]
+
+    def os_open(path: object, *args: object, **kwargs: object) -> int:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real["open"](path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def io_open(path: object, *args: object, **kwargs: object) -> object:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real["io"](path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def counting(real_call):  # type: ignore[no-untyped-def]
+        def call(path: object, *args: object, **kwargs: object) -> object:
+            if isinstance(path, (str, os.PathLike)):
+                text = os.path.normpath(os.fspath(path))
+                if text.startswith(package + os.sep):
+                    stated.append(text)
+            return real_call(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(io, "open", io_open)
+    monkeypatch.setattr(os, "stat", counting(real_stat))
+    monkeypatch.setattr(os, "lstat", counting(real_lstat))
+
+    intact = verdict_record._deployed_intact(project, lock)
+
+    monkeypatch.undo()
+    assert intact is True
+    directories = {package, os.path.join(package, ".apm"), os.path.join(package, ".apm", "prompts")}
+    assert Counter(listed) == dict.fromkeys(directories, 2)
+    payload = {
+        os.path.join(package, "apm.yml"),
+        os.path.join(package, ".apm", "prompts", "deep.prompt.md"),
+    }
+    assert payload <= set(opened)
+    assert sorted(set(opened)) == sorted(opened), "a package file was read twice"
+    if hasattr(os, "O_NOFOLLOW"):  # elsewhere open_regular_file lstats each file first
+        assert {os.path.basename(path) for path in stated} <= {".apm-pin"}, stated
+
+
+def _same_size_same_mtime(path: Path) -> None:
+    info = path.stat()
+    data = path.read_bytes()
+    path.write_bytes(data[:-2] + bytes([data[-2] ^ 0x01]) + data[-1:])
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert path.stat().st_size == info.st_size
+    assert path.stat().st_mtime_ns == info.st_mtime_ns
+
+
+_TAMPERS = {
+    "changed byte": lambda path: path.write_bytes(b"#" + path.read_bytes()[1:].upper()),
+    "truncation": lambda path: path.write_bytes(path.read_bytes()[:-3]),
+    "missing file": lambda path: path.unlink(),
+    "same size, same mtime": _same_size_same_mtime,
+}
+
+
+@pytest.mark.parametrize("where", ["deployed file", "package file", "nested package file"])
+@pytest.mark.parametrize("tamper", sorted(_TAMPERS))
+def test_a_tampered_replayed_file_forces_the_full_install(
+    project: Path, capsys, where: str, tamper: str
+) -> None:
+    """Every replayed file is fully hashed: no metadata shortcut proves a hit (#6338)."""
+    nested = _deepen_package(project)
+    _record()
+    assert verdict_record.replay(["install"]) is True
+    capsys.readouterr()
+    target = {
+        "deployed file": project / _REL,
+        "package file": project / "apm_modules" / "o" / "p" / "apm.yml",
+        "nested package file": nested,
+    }[where]
+    _TAMPERS[tamper](target)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_crlf_deployed_file_still_hits_on_its_canonical_hash(project: Path, capsys) -> None:
+    """The deployed-file hash is the engine's canonical one: CRLF hashes as LF."""
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r\n"))
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r"))
+    assert verdict_record.replay(["install"]) is False
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
@@ -1141,4 +1515,692 @@ def test_an_unreadable_policy_cache_at_entry_records_nothing_and_runs_on(
         cached.chmod(0o600)
 
     assert capsys.readouterr().out == _OUTPUT
+    assert not (_home(project) / "verdicts").exists()
+
+
+def _target_line(project: Path) -> str:
+    """The target line the full install announces for *project* (its owner's resolution)."""
+    from apm_cli.core.target_detection import format_provenance, resolve_targets
+    from apm_cli.models.apm_package import APMPackage, package_target_declaration
+
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    restriction = package_target_declaration(manifest).restriction()
+    return format_provenance(resolve_targets(project, yaml_targets=restriction))
+
+
+def _frozen(argv: list[str], frozen: bool | None = None) -> None:
+    """The run's frozen decision, through its single reader (which notes it); *frozen*
+    stands for an environment-implied one (CI with a lockfile selects frozen)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.service import InstallService
+
+    decided = "--frozen" in argv if frozen is None else frozen
+    InstallService.frozen_disposition(SimpleNamespace(frozen=decided))
+
+
+def _attest(
+    project: Path,
+    line: str | None = None,
+    during=None,
+    printed: str = "",
+    argv: tuple[str, ...] = ("install",),
+) -> None:
+    """A converged full install: it announced its targets and attested the state."""
+    with verdict_record.recording(list(argv)):
+        _frozen(list(argv))
+        sys.stdout.write(printed + "[+] Installed 1 APM dependency.\n")
+        verdict_attest.note_run_targets(line if line is not None else _target_line(project))
+        verdict_attest.note_attested_install()
+        if during is not None:
+            during()
+
+
+def _attested_hit(argv: list[str] | None = None, frozen: bool | None = None) -> bool:
+    """What the next install's engine sees, inside its own recorded run."""
+    with verdict_record.recording(argv or ["install"]):
+        _frozen(argv or ["install"], frozen)
+        return verdict_attest.attested_state(argv or ["install"], Path.cwd())
+
+
+def _stored(project: Path) -> dict:
+    import json
+
+    (path,) = (_home(project) / "verdicts").rglob("*.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_an_attested_install_lets_the_next_unchanged_install_skip_the_proof(
+    project: Path, capsys
+) -> None:
+    """W3d attested-record ruling: a converged full install attests what it committed;
+    the next unchanged install matches it, and nothing replays its output (A5)."""
+    _attest(project)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    assert _attested_hit() is True
+    assert (_stored(project)["kind"], _stored(project)["provenance"]) == ("attested", "attested")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "manifest",
+        "lock",
+        "deployed bytes",
+        "package copy",
+        "unmanaged file",
+        "planted link",
+        "approvals",
+        "policy cache",
+        "allowlisted env",
+        "lifecycle script",
+    ],
+)
+def test_a_tree_changed_after_the_attested_install_never_skips_the_proof(
+    project: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A8: anything changed after run 1 makes run 2 prove its verdict itself."""
+    _attest(project)
+    prompts = project / ".github" / "prompts"
+    if change == "manifest":
+        (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n# edited\n", encoding="utf-8")
+    elif change == "lock":
+        with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+            handle.write("# edited\n")
+    elif change == "deployed bytes":
+        (project / _REL).write_bytes(b"# tampered\n")
+    elif change == "package copy":
+        (project / "apm_modules" / "o" / "p" / "apm.yml").write_text("name: q\n", encoding="utf-8")
+    elif change == "unmanaged file":
+        (prompts / "extra.prompt.md").write_text("x\n", encoding="utf-8")
+    elif change == "planted link":
+        if os.name == "nt":
+            pytest.skip("symlink creation needs privileges on Windows")
+        (prompts / "link.prompt.md").symlink_to(project / "apm.yml")
+    elif change == "approvals":
+        (_home(project) / "approvals.yml").write_text("approved: [o/p]\n", encoding="utf-8")
+    elif change == "policy cache":
+        policy = project.parent / "cache" / "policy_v1" / "k"
+        policy.mkdir(parents=True)
+        (policy / "p.yml").write_text("enforcement: block\n", encoding="utf-8")
+    elif change == "allowlisted env":
+        monkeypatch.setenv("APM_VERBOSE", "1")
+    elif change == "lifecycle script":
+        (project / "apm.yml").write_text(
+            "name: demo\nversion: 1.0.0\nlifecycle:\n  post-install:\n    - run: echo done\n",
+            encoding="utf-8",
+        )
+
+    _assert_proves_itself()
+
+
+def test_a_target_set_widened_by_the_install_is_never_attested(project: Path) -> None:
+    """A1: run 1 announced one target set, and discovery at its end finds another."""
+    _attest(project, line="Targets: none  (source: test)")
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_run_with_lifecycle_scripts_is_never_attested(project: Path) -> None:
+    """A4: scripts fire on every install; skipping the proof would skip them."""
+    (project / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\nlifecycle:\n  post-install:\n    - run: echo done\n",
+        encoding="utf-8",
+    )
+    _attest(project)
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_lock_changed_after_the_install_committed_is_never_attested(project: Path) -> None:
+    """A6: the record keys only the lock bytes the install committed under its lock."""
+
+    def edit() -> None:
+        with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+            handle.write("# edited after commit\n")
+
+    _attest(project, during=edit)
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+def test_output_recorded_after_an_attested_hit_stays_attested(project: Path, capsys) -> None:
+    """A5: provenance never upgrades; the replayable record a matched run writes
+    says it rests on an attestation, not on a proof."""
+    _attest(project)
+    assert _attested_hit() is True
+    _record_attested_noop()
+    capsys.readouterr()
+
+    assert (_stored(project)["kind"], _stored(project)["provenance"]) == ("output", "attested")
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+
+
+def _record_attested_noop() -> None:
+    with verdict_record.recording(["install"]):
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop(verdict_record.ATTESTED)
+
+
+def test_a_deferral_warning_the_install_printed_is_never_attested(project: Path) -> None:
+    """A2 allowlist: a kept stale copy means the next run has work; it must prove itself."""
+    _attest(project, printed="[!] Kept .claude/skills/x: it changed after the install.\n")
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_parked_mcp_notice_is_re_judged_live_and_still_attests(project: Path) -> None:
+    """A2 allowlist: the services phase re-runs on every attested hit, so its notice may pass."""
+    _attest(
+        project,
+        printed="  [!] Parked MCP server 'm' from transitive package o/p (self-defined, not approved)\n",
+    )
+
+    _assert_attested_record(project)
+
+
+def test_an_unprefixed_warning_the_install_printed_is_never_attested(project: Path) -> None:
+    """Copilot #5383: a warning printed without a symbol (a hook file that contributes no
+    entries) still refuses the attestation, so the next install prints it again."""
+    from apm_cli.utils.console import _rich_warning
+
+    _attest(project, during=lambda: _rich_warning("Hook file h.json contributes no entries"))
+
+    _assert_proves_itself()
+
+
+_FROZEN = ["install", "--frozen"]
+
+
+def test_a_plain_attestation_serves_the_first_frozen_install(project: Path) -> None:
+    """#4770: CI's install-then-frozen path; the frozen refusals re-run on the hit."""
+    _attest(project)
+
+    assert _attested_hit(_FROZEN) is True
+    _assert_keyed(project, ["install"], "plain")
+
+
+def test_a_frozen_attestation_never_serves_a_plain_install(project: Path) -> None:
+    """W3d AF1/AF5: the argv class is one-way."""
+    _attest(project, argv=tuple(_FROZEN))
+    assert _attested_hit(_FROZEN) is True, "positive control: frozen serves frozen"
+
+    _assert_proves_itself()
+    _assert_keyed(project, _FROZEN, "frozen")
+
+
+def _assert_keyed(project: Path, argv: list[str], disposition: str) -> None:
+    """The durable attested record names what it was keyed with (MAC-bound)."""
+    stored = _stored(project)
+    assert (stored["kind"], stored["argv"], stored["disposition"]) == (
+        "attested",
+        argv,
+        disposition,
+    )
+
+
+def test_an_environment_implied_frozen_install_is_served_only_by_a_plain_record(
+    project: Path,
+) -> None:
+    """W3d R2(c): argv ["install"] with a CI-implied frozen disposition accepts a plain
+    ["install"] attestation and never one keyed ["install", "--frozen"]."""
+    _attest(project)
+    assert _attested_hit(["install"], frozen=True) is True
+
+    _attest(project, argv=tuple(_FROZEN))
+
+    assert _attested_hit(["install"], frozen=True) is False
+    _assert_keyed(project, _FROZEN, "frozen")
+
+
+@pytest.mark.parametrize("forged", [{"argv": ["install"]}, {"disposition": "plain"}])
+def test_a_forged_attestation_argv_never_serves(project: Path, forged: dict) -> None:
+    """The argv and frozen disposition are bound by the record's MAC."""
+    import json
+
+    _attest(project, argv=tuple(_FROZEN))
+    (path,) = (_home(project) / "verdicts").rglob("*.json")
+    path.write_text(json.dumps({**_stored(project), **forged}), encoding="utf-8")
+
+    assert _attested_hit(_FROZEN) is False
+    _assert_proves_itself()
+
+
+@pytest.mark.parametrize("change", ["manifest", "lock", "deployed bytes", "package copy"])
+def test_a_changed_input_never_serves_a_frozen_install(project: Path, change: str) -> None:
+    _attest(project)
+    assert _attested_hit(_FROZEN) is True, "positive control"
+    if change == "manifest":
+        (project / "apm.yml").write_text(_MANIFEST + "# edited\n", encoding="utf-8")
+    elif change == "lock":
+        with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+            handle.write("# edited\n")
+    elif change == "deployed bytes":
+        (project / _REL).write_bytes(b"# tampered\n")
+    else:
+        (project / "apm_modules" / "o" / "p" / "apm.yml").write_text("name: q\n", encoding="utf-8")
+
+    assert _attested_hit(_FROZEN) is False
+    _assert_keyed(project, ["install"], "plain")  # the record stays; only the hit misses
+
+
+def test_a_frozen_hit_re_proves_every_declared_edge_from_the_lock(project: Path) -> None:
+    """Copilot #5423: the attested gates run the frozen edge walk; an edge the lock does
+    not hold declines a frozen hit and never a plain one (positive control)."""
+    from types import SimpleNamespace
+
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.diff_apply import Decline
+
+    package = project / "apm_modules" / "o" / "p" / "apm.yml"
+    package.write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")  # a readable copy
+    lock = LockFile.read(project / "apm.lock.yaml")
+    before = lock_bytes(project)  # the frozen no-write invariant, judged against this
+    assert verdict_attest.attested_gates(project, lock, None, SimpleNamespace(replay=True))
+    from apm_cli.models.apm_package import clear_apm_yml_cache
+
+    (project / "apm.yml").write_text(_MANIFEST + "    - o/unlocked\n", encoding="utf-8")
+    clear_apm_yml_cache()  # a new run reads the edited manifest
+    assert verdict_attest.attested_gates(project, lock, None, SimpleNamespace(replay=False))
+
+    with pytest.raises(Decline, match="unlocked dependency edge"):
+        verdict_attest.attested_gates(project, lock, None, SimpleNamespace(replay=True))
+    assert lock_bytes(project) == before
+
+
+def lock_bytes(project: Path) -> bytes:
+    return (project / "apm.lock.yaml").read_bytes()
+
+
+def test_every_frozen_only_owner_is_classified_for_an_attested_hit() -> None:
+    """W3d AF2, closed world: the frozen owner row's modules and every frozen method of
+    InstallService are classified live or implied (install/verdict_attest.py)."""
+    import inspect
+    import json
+
+    from apm_cli.install.service import InstallService
+
+    owners = json.loads(
+        (Path(__file__).parents[2] / ".apm/architecture/owners/install-deployment.json").read_text(
+            encoding="utf-8"
+        )
+    )["owners"]
+    (row,) = (o for o in owners if o["id"] == "frozen-install-mutation-eligibility")
+    modules = {Path(sel).stem for sel in row["selectors"]} - {"service"}
+    methods = {
+        f"service:{name}"
+        for name, _ in inspect.getmembers(InstallService, inspect.isfunction)
+        if "frozen" in name
+    }
+    classified = verdict_attest.FROZEN_OWNERS
+
+    _assert_classified(modules | methods, classified)
+
+
+def _assert_classified(names: set[str], classified: dict) -> None:
+    missing = sorted(names - set(classified))
+    assert not missing, f"classify these frozen owners in FROZEN_OWNERS: {missing}"
+    assert all(kind in ("live", "implied") and why for kind, why in classified.values())
+
+
+def _assert_proves_itself() -> None:
+    """Run 2 does not match the attestation: the engine proves its verdict itself."""
+    assert _attested_hit() is False
+
+
+def _assert_attested_record(project: Path) -> None:
+    """The durable attested record exists and run 2 matches it."""
+    assert _stored(project)["kind"] == "attested"
+    assert _attested_hit() is True
+
+
+def _fake_package(root: Path, body: str) -> Path:
+    package = root / "apm_cli"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text(body, encoding="utf-8")
+    return package
+
+
+@pytest.mark.parametrize("layout", ["source", "installed"])
+def test_changed_apm_code_at_the_same_version_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """Copilot #5383 (W3d A3): a pip or editable install runs under Python, so the
+    record keys the APM code itself: a source tree's files or the installed RECORD."""
+    import apm_cli
+
+    site = project.parent / "site"
+    package = _fake_package(site, "VERSION = 1\n")
+    if layout == "installed":
+        dist = site / "apm_cli-0.0.0.dist-info"
+        dist.mkdir()
+        (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=old,12\n", encoding="utf-8")
+    monkeypatch.setattr(apm_cli, "__file__", str(package / "__init__.py"))
+    _record()
+    _assert_replays(True)  # the same code still hits: the key is stable
+    if layout == "installed":
+        (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=new,12\n", encoding="utf-8")
+    else:
+        (package / "__init__.py").write_text("VERSION = 1  # patched\n", encoding="utf-8")
+    verdict_record.reset_build_identity()  # a new process would see the new code
+
+    _assert_replays(False)
+
+
+def test_an_editable_install_keys_its_source_files(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An editable install's RECORD does not cover its source, so the source content is
+    keyed: an edit that keeps the size and the timestamps still misses."""
+    import apm_cli
+
+    site = project.parent / "site"
+    package = _fake_package(site / "src", "VERSION = 1\n")
+    # Beside the package, where installed_record looks: the editable flag is what declines.
+    dist = package.parent / "apm_cli-0.0.0.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=x,12\n", encoding="utf-8")
+    (dist / "direct_url.json").write_text('{"dir_info": {"editable": true}}', encoding="utf-8")
+    monkeypatch.setattr(apm_cli, "__file__", str(package / "__init__.py"))
+    _record()
+    _assert_replays(True)
+    # The same size, and the old timestamps restored: only the content changed.
+    source = package / "__init__.py"
+    before = os.stat(source)
+    source.write_text("VERSION = 2\n", encoding="utf-8")
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    verdict_record.reset_build_identity()  # a new process would see the new code
+
+    _assert_replays(False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_an_unreadable_apm_source_tree_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3d A3: with no readable implementation fingerprint, nothing is recorded (never
+    a version-only key)."""
+    import apm_cli
+
+    package = _fake_package(project.parent / "site", "VERSION = 1\n")
+    (package / "hidden.py").write_text("x = 1\n", encoding="utf-8")
+    os.chmod(package / "hidden.py", 0)
+    monkeypatch.setattr(apm_cli, "__file__", str(package / "__init__.py"))
+    try:
+        _record()
+    finally:
+        os.chmod(package / "hidden.py", 0o644)
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+@pytest.mark.parametrize(
+    ("printed", "attests"),
+    [
+        ("\x1b[33m[!] Kept .claude/skills/x: it changed after the install.\x1b[0m\n", False),
+        ("\x1b]8;;https://example.invalid\x07[!] Kept x\x1b]8;;\x07\n", False),
+        ("\x1b[33m  [!] Parked MCP server 'm' from transitive package o/p\x1b[0m\n", True),
+    ],
+    ids=["colored-kept", "unknown-escape", "colored-parked"],
+)
+def test_terminal_styling_never_hides_a_deferral_warning(
+    project: Path, printed: str, attests: bool
+) -> None:
+    """Copilot #5383 (A2): styling is stripped before a line is judged; an escape
+    the record does not understand blocks the attestation."""
+    _attest(project, printed=printed)
+
+    assert (_home(project) / "verdicts").exists() is attests
+
+
+def _assert_replays(expected: bool) -> None:
+    assert verdict_record.replay(["install"]) is expected
+
+
+# #5434 (RT1, W3d): the full run decides Claude rules from carriers -- the root
+# AGENTS.md / CLAUDE.md, the compile record, and a directory's AGENTS.md for a
+# routable instruction. The replay never re-decides them: it declines while a root
+# carrier or record may stand in (compiled_agents_md_may_carry's owner), a run that
+# decided routing records nothing, and the engine declines for a routable instruction.
+_CARRIER = "## Global Instructions\n\nAlways run the linter.\n"
+
+
+def _nested_carrier(project: Path) -> None:
+    nested = project / "src" / "test"
+    nested.mkdir(parents=True, exist_ok=True)
+    (nested / "AGENTS.md").write_text(_CARRIER, encoding="utf-8")
+    (nested / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
+def test_a_root_carrier_appearing_after_the_record_misses(project: Path, capsys, name: str) -> None:
+    _record()
+    (project / name).write_text(_CARRIER, encoding="utf-8")
+    capsys.readouterr()
+
+    _assert_replays(False)
+
+
+def test_a_compile_record_appearing_after_the_record_misses(project: Path, capsys) -> None:
+    from apm_cli.core.agents_md_compile_record import write_record
+
+    _record()
+    write_record(project, {"AGENTS.md": {"sha256": "sha256:0", "instructions": []}})
+    capsys.readouterr()
+
+    _assert_replays(False)
+
+
+def test_a_root_carrier_removed_after_the_record_misses(project: Path, capsys) -> None:
+    """A run with a root carrier writes no replayable record, so removing it cannot hit."""
+    (project / "AGENTS.md").write_text(_CARRIER, encoding="utf-8")
+    (project / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    _record()
+    assert not verdict_record._record_path(project).exists()
+    (project / "AGENTS.md").unlink()
+    capsys.readouterr()
+
+    _assert_replays(False)
+
+
+def test_control_with_no_carrier_the_record_still_replays(project: Path, capsys) -> None:
+    _record()
+    capsys.readouterr()
+
+    _assert_replays(True)
+
+
+def _decide_claude_routing(project: Path, apply_to: str) -> None:
+    """The instruction integrator's Claude routing step for one instruction."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.instruction_integrator import InstructionIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    source = project / "apm_modules" / "o" / "p" / ".apm" / "instructions" / "t.instructions.md"
+    content = f"---\napplyTo: '{apply_to}'\n---\nRun the tests.\n"
+    prepared = {source: SimpleNamespace(content=content, body="Run the tests.\n")}
+    InstructionIntegrator()._claude_rule_sources(
+        KNOWN_TARGETS["claude"],
+        [source],
+        prepared,
+        SimpleNamespace(),
+        project,
+        InstallScope.PROJECT,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("apply_to", "replays"),
+    [("**", False), ("src/test/**", False), ("**/*.py", True)],
+)
+def test_a_run_that_decided_claude_routing_records_nothing(
+    project: Path, capsys, apply_to: str, replays: bool
+) -> None:
+    """A routable instruction (always-on or one literal directory, even while that
+    directory is absent) means the run decided routing: nothing is recorded, so a
+    carrier created later (src/test/AGENTS.md importing CLAUDE.md) cannot be skipped.
+    A path-scoped instruction never routes: its no-op still records and replays."""
+    with verdict_record.recording(["install"]):
+        sys.stdout.write(_OUTPUT)
+        _decide_claude_routing(project, apply_to)
+        verdict_record.note_verified_noop()
+    _nested_carrier(project)
+    capsys.readouterr()
+
+    _assert_replays(replays)
+
+
+def _ship_instruction(project: Path, apply_to: str) -> None:
+    instructions = project / "apm_modules" / "o" / "p" / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    (instructions / "t.instructions.md").write_text(
+        f"---\napplyTo: '{apply_to}'\n---\nRun the tests.\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("apply_to", "carrier", "declines"),
+    [
+        ("src/test/**", True, True),
+        ("src/test/**", False, True),  # the directory does not exist yet: still routable
+        ("**", False, True),
+        ("**/*.py", True, False),
+        (None, True, False),  # no instruction: a nested carrier decides nothing
+        ("missing-copy", False, True),  # a copy the engine would restore: unknown counts
+    ],
+)
+def test_the_engine_fast_path_declines_for_a_routable_instruction(
+    project: Path, apply_to: str | None, carrier: bool, declines: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install import diff_apply
+
+    if apply_to == "missing-copy":
+        shutil.rmtree(project / "apm_modules" / "o" / "p")
+    elif apply_to is not None:
+        _ship_instruction(project, apply_to)
+    if carrier:
+        _nested_carrier(project)
+    lock = LockFile.read(project / "apm.lock.yaml")
+    claude = [SimpleNamespace(compile_family="claude")]
+
+    if declines:
+        with pytest.raises(diff_apply.Decline):
+            diff_apply._refuse_claude_carried_rules(project, claude, lock)
+    else:
+        diff_apply._refuse_claude_carried_rules(project, claude, lock)
+    # Another target family never declines here.
+    diff_apply._refuse_claude_carried_rules(project, [SimpleNamespace(compile_family="x")], lock)
+
+
+def test_the_replay_and_the_engine_share_one_carrier_owner(project: Path, capsys) -> None:
+    """Every root carrier the engine's predicate names also stops the record and the replay."""
+    from apm_cli.compilation.claude_agents_md import compiled_agents_md_may_carry
+    from apm_cli.core.agents_md_compile_record import ROOT_CARRIERS
+
+    for name in ROOT_CARRIERS:
+        (project / name).write_text(_CARRIER, encoding="utf-8")
+        assert compiled_agents_md_may_carry(project)
+        _record()
+        capsys.readouterr()
+        _assert_replays(False)
+        (project / name).unlink()
+    assert not compiled_agents_md_may_carry(project)
+    _record()
+    capsys.readouterr()
+    _assert_replays(True)
+
+
+def _link_dir(path: Path, target: Path) -> None:
+    """A symlink to *target* (a junction on Windows, which needs no privilege)."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+def _swap_for_link(project: Path, rel: str) -> None:
+    """Replace the governed directory *rel* with a link to an identical copy outside."""
+    outside = project.parent / "outside" / rel
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(project / rel, outside, symlinks=True)
+    shutil.rmtree(project / rel)
+    _link_dir(project / rel, outside)
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("rel", [".github", ".github/prompts"], ids=["root", "subdir"])
+def test_a_governed_directory_swapped_for_a_link_misses_the_replay(
+    project: Path, capsys, rel: str
+) -> None:
+    """The engine never deploys through a link (diff_apply._within), so a hit must not (#5438)."""
+    _record()
+    _swap_for_link(project, rel)
+    capsys.readouterr()
+
+    hit = verdict_record.replay(["install"])
+
+    assert (hit, capsys.readouterr().out) == (False, "")
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("rel", [".github", ".github/prompts"], ids=["root", "subdir"])
+def test_a_governed_directory_swapped_for_a_link_misses_the_attested_hit(
+    project: Path, rel: str
+) -> None:
+    _attest(project)
+    assert _attested_hit() is True, "positive control: run 2 matches the attestation"
+
+    _swap_for_link(project, rel)
+
+    _assert_proves_itself()
+
+
+@pytest.mark.windows_compat
+def test_the_engine_fast_path_refuses_a_linked_target_root(project: Path) -> None:
+    """Control: the owner the record must agree with declines the same state."""
+    from apm_cli.install.diff_apply import Decline, _within
+
+    _swap_for_link(project, ".github")
+
+    with pytest.raises(Decline, match="symlink in a deployed path"):
+        _within(project, _REL)
+
+
+@pytest.mark.windows_compat
+def test_a_linked_target_root_is_never_recorded(project: Path) -> None:
+    _swap_for_link(project, ".github")
+
+    _record()
+
+    assert not (_home(project) / "verdicts").exists()
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("dangling", [False, True], ids=["to-a-directory", "dangling"])
+def test_a_nested_directory_link_present_before_recording_is_never_recorded(
+    project: Path, dangling: bool
+) -> None:
+    """A link listed among a governed directory's files, with no deployed file
+    beneath it, still names content the record cannot key (#5438)."""
+    outside = project.parent / "shared"
+    outside.mkdir()
+    (outside / "notes.md").write_text("shared\n")
+    _link_dir(project / ".github" / "shared", outside)
+    if dangling:
+        shutil.rmtree(outside)
+
+    _record()
+
     assert not (_home(project) / "verdicts").exists()

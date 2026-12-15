@@ -18,17 +18,18 @@ from __future__ import annotations
 import os
 import random
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,7 +37,12 @@ pytestmark = [
     pytest.mark.promise("P-OWN-orphan-package-selection", "P-INV-I7"),
 ]
 
-_FIXED_SEEDS = tuple(range(200))
+# 1057546234: a survivor left reachable only through dev keeps its dev flag (#5776).
+# 628739199: a promoted survivor whose parent prune keeps becomes, once install
+# re-records it, the nearest parent of a row recorded elsewhere (#6327).
+# 262487527: prune redraws a survivor under a promoted parent it re-keys direct;
+# its depth must follow that parent (#6421).
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -163,6 +169,12 @@ def _rows(project: Path) -> list[dict]:
     return list(lock.get("dependencies") or [])
 
 
+def _deployed_bytes(project: Path, names) -> dict[str, bytes | None]:
+    """Each package's deployed skill bytes, None when it is not deployed."""
+    files = {name: project / ".claude" / "skills" / f"{name}-skill" / "SKILL.md" for name in names}
+    return {name: path.read_bytes() if path.is_file() else None for name, path in files.items()}
+
+
 _GRAPH_FIELDS = (
     "depth",
     "is_dev",
@@ -175,9 +187,13 @@ _GRAPH_FIELDS = (
 
 def _graph_rows(project: Path) -> dict[str, dict]:
     """Each package's lock graph metadata by name, the part prune repairs (#5126)."""
+    return _graph_rows_of(load_yaml(project / "apm.lock.yaml"))
+
+
+def _graph_rows_of(lock: dict | None) -> dict[str, dict]:
     return {
         row.get("name"): {"repo_url": row["repo_url"], **{f: row.get(f) for f in _GRAPH_FIELDS}}
-        for row in _rows(project)
+        for row in (lock or {}).get("dependencies") or []
     }
 
 
@@ -192,13 +208,62 @@ def _descendants(graph: _Graph, name: str) -> set[str]:
     return seen
 
 
-def _drift(before: dict, after: dict, names) -> list[str]:
-    """Each named package whose graph metadata a fresh resolve changed."""
+# The lock identity and parent fields install re-records for a survivor whose
+# recorded parent prune keeps (#5435 record v4); every other field is compared.
+_IDENTITY_FIELDS = (
+    "repo_url",
+    "depth",
+    "resolved_by",
+    "declaring_parent",
+    "local_path",
+    "anchored_local_path",
+)
+
+
+def _masked(row: dict | None, fields) -> dict | None:
+    return None if row is None else {k: v for k, v in row.items() if k not in fields}
+
+
+def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
+    """Each named package whose graph metadata a fresh resolve changed.
+
+    *masked* maps a name to the fields left out of its comparison.
+    """
+    masked = masked or {}
     return [
         f"{name}: {before.get(name)} -> {after.get(name)}"
         for name in sorted(names)
-        if before.get(name) != after.get(name)
+        if _masked(before.get(name), masked.get(name, ()))
+        != _masked(after.get(name), masked.get(name, ()))
     ]
+
+
+def _depth_breaks(rows: list[dict]) -> list[str]:
+    """Rows whose depth is not one below their recorded parent's (#6421).
+
+    A direct row counts as depth 1. The parent is the row ``declaring_parent``
+    names, else the row ``resolved_by`` names when exactly one row has that
+    identity; an ambiguous or self-matching parent is not checked, as prune
+    leaves such a row's depth as recorded.
+    """
+    by_key = {_row_key(row): row for row in rows}
+    shared = Counter(row["repo_url"] for row in rows)
+    by_url = {row["repo_url"]: row for row in rows if shared[row["repo_url"]] == 1}
+    broken = []
+    for row in rows:
+        parent = by_key.get(row.get("declaring_parent")) if row.get("declaring_parent") else None
+        if parent is None and row.get("resolved_by"):
+            parent = by_url.get(row["resolved_by"])
+        if parent is None or parent is row:
+            continue
+        expected = (parent.get("depth") or 1) + 1
+        if (row.get("depth") or 1) != expected:
+            recorded = row.get("declaring_parent") or row.get("resolved_by")
+            broken.append(
+                f"{row.get('name')} at depth {row.get('depth')} under {recorded} "
+                f"(depth {parent.get('depth') or 1}), expected {expected}"
+            )
+    return broken
 
 
 def _kept_declared(seed, project: Path, rows, needed, exit_code: int, output: str) -> str | None:
@@ -219,11 +284,25 @@ class _Exempt:
     """Rows the convergence oracle skips, each for a stated reason."""
 
     rows: frozenset[str]  # named fail-closed keeps; a hand-dropped root (#3668)
-    rekeyed: frozenset[str]  # promoted or alias-spelled survivors: install re-keys (#5238)
-    # Rows beneath either: install moves their parent, depth and dev status
-    # (or drops them) when it drops or re-keys the row above.
+    # Promoted or alias-spelled survivors: prune re-keys them as install does
+    # (#5435); compared like every other row, and alone by the companion cell.
+    rekeyed: frozenset[str]
+    # Rows beneath a kept row: install moves their parent, depth and dev
+    # status (or drops them) when it drops the row above.
     beneath: frozenset[str]
+    # Of those, the survivors whose recorded parent prune kept: install
+    # re-records their identity (and that of rows recorded under them) on the
+    # next resolve, outside the #5435 trigger (record v4). Only their identity
+    # and parent fields are skipped. A promoted one also draws under it the rows
+    # it is now the nearest parent of; only their parent fields move (#6327).
+    parent_kept: frozenset[str] = frozenset()
+    # Rows whose own recorded parent prune removed: inside the trigger, never masked.
+    parent_lost: frozenset[str] = frozenset()
     unchanged: bool = False  # prune left the lockfile bytes as they were
+    # Survivors the edited apm.yml declares directly, and what each surviving
+    # manifest declares: the generator's record, for the #6327 drawn rows.
+    promoted: frozenset[str] = frozenset()
+    declares: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _identity(rows: dict, name: str) -> tuple:
@@ -239,7 +318,7 @@ def _recorded_under(rows: dict, exempt: _Exempt) -> set[str]:
     recorded under it moves when install drops that row.
     """
     by_url = {row["repo_url"]: name for name, row in rows.items()}
-    under = set(exempt.rows | exempt.rekeyed)
+    under = set(exempt.rows)
     grew = True
     while grew:
         grew = False
@@ -251,9 +330,9 @@ def _recorded_under(rows: dict, exempt: _Exempt) -> set[str]:
 
 
 def _rekey_verdict(seed: int, settled: dict, after: dict, names: set[str]) -> str:
-    """The companion's verdict on the #5238 rows *names*.
+    """The companion's verdict on the #5435 rows *names*.
 
-    Only a changed lock identity is the #5238 re-key: a new repo_url, a move
+    Only a changed lock identity is the #5435 re-key: a new repo_url, a move
     between a direct and a transitive record (a promotion), or a row recorded
     under such a row. Any other change on these rows is reported unsigned.
     """
@@ -274,49 +353,196 @@ def _rekey_verdict(seed: int, settled: dict, after: dict, names: set[str]) -> st
     return f"seed {seed}: install re-keyed {moved}" if moved else "converged"
 
 
+# The fields install moves on a row it draws under a promoted survivor (#6327).
+_DRAWN_FIELDS = ("depth", "resolved_by", "declaring_parent")
+
+
+def _drawn_under_promoted(
+    lock_before: dict, lock_after: dict, exempt: _Exempt, *, deployed=({}, {}), edited=None
+) -> tuple[frozenset[str], str | None]:
+    """``(rows drawn, broken promise or None)`` for promoted parent-kept survivors (#6327).
+
+    Prune keeps the row of a survivor whose recorded parent it keeps, and the
+    next resolve re-records it (#5435 record v4). When apm.yml promoted it,
+    that resolve also records under it the rows it is now the nearest parent
+    of. Such a row sits one level below a parent that declares it and names
+    that parent; it may only get shallower and change no other lock field or
+    deployed byte, and no row may come or go.
+    """
+    settled, after = _graph_rows_of(lock_before), _graph_rows_of(lock_after)
+    promoted = frozenset(
+        name
+        for name in exempt.parent_kept & exempt.promoted
+        if (settled.get(name) or {}).get("resolved_by") is not None
+        and name in after
+        and after[name].get("resolved_by") is None
+    )
+    already = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
+    drawn = frozenset(
+        _recorded_under(after, _Exempt(promoted, frozenset(), frozenset()))
+        - already
+        - exempt.parent_lost
+    )
+    if not drawn:
+        return drawn, None
+    if set(settled) != set(after):
+        return drawn, f"install added or removed {sorted(set(settled) ^ set(after))}"
+    full = [
+        {row.get("name"): row for row in lock["dependencies"]} for lock in (lock_before, lock_after)
+    ]
+    for name in sorted(drawn):
+        broken = _drawn_row_broken(name, settled, after, exempt.declares) or _drawn_row_moved(
+            name, full, deployed, edited
+        )
+        if broken:
+            return drawn, broken
+    return drawn, None
+
+
+def _promoted_subtree(settled: dict, exempt: _Exempt) -> set[str]:
+    """Rows prune records beneath a promoted survivor whose recorded parent it keeps (#6421).
+
+    Prune leaves that survivor transitive for the next resolve to re-record
+    (#5435 record v4); the resolve promotes it and moves every row drawn under
+    it, including one prune re-parented there after its own parent was pruned
+    (#6327). Only their parent fields and depth move (``_DRAWN_FIELDS``).
+    """
+    tops = exempt.parent_kept & exempt.promoted
+    return _recorded_under(settled, _Exempt(tops, frozenset(), frozenset())) - tops
+
+
+def _row_key(row: dict) -> str:
+    """A local row's unique key, the one children name in ``declaring_parent``."""
+    anchored = row.get("anchored_local_path")
+    return f"local:{anchored}" if anchored else row.get("local_path")
+
+
+def _drawn_row_broken(name: str, settled: dict, after: dict, declares) -> str | None:
+    """Why *name*'s new parent record is not the edge a resolve records, or None.
+
+    The parent must be the resolver's winner among every surviving declaring
+    parent: the nearest, ties to the lowest key (apm_resolver._select_nearest_parent).
+    """
+    row = after[name]
+    by_url = {other["repo_url"]: key for key, other in after.items()}
+    parent = by_url.get(row.get("resolved_by"))
+    declaring = [key for key in after if name in declares.get(key, ())]
+    if parent not in declaring:
+        return f"install recorded {name} under {row.get('resolved_by')}, which does not declare it"
+    nearest = min(after[key].get("depth") or 1 for key in declaring)
+    winner = min(
+        (key for key in declaring if (after[key].get("depth") or 1) == nearest),
+        key=lambda key: _row_key(after[key]),
+    )
+    if parent != winner:
+        return (
+            f"install recorded {name} under {parent}, but the nearest lowest-key parent is {winner}"
+        )
+    depth = row.get("depth") or 1
+    if depth != (after[parent].get("depth") or 1) + 1:
+        return f"install recorded {name} at depth {depth}, not one below {parent}"
+    if depth > (settled[name].get("depth") or 1):
+        return f"install recorded {name} deeper under {parent}"
+    if row.get("declaring_parent") != _row_key(after[parent]):
+        return (
+            f"install named {row.get('declaring_parent')} as {name}'s parent, "
+            f"not {_row_key(after[parent])}"
+        )
+    return None
+
+
+def _drawn_row_moved(name: str, full: list[dict], deployed, edited) -> str | None:
+    """Which lock field or deployed byte of *name* moved beyond its parent, or None."""
+    skip = (*_DRAWN_FIELDS, "content_hash") if name == edited else _DRAWN_FIELDS
+    before_row, after_row = (_masked(rows[name], skip) for rows in full)
+    if before_row != after_row or deployed[0].get(name) != deployed[1].get(name):
+        return f"install changed {name} beyond its parent: {before_row} -> {after_row}"
+    return None
+
+
 def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tally: dict) -> str:
     """A fresh resolve of the pruned project records the same graph (#5126).
 
     Every row but the exempt ones is compared; the edited manifest's new
     content hash is install's to record, not prune's. With *rekeyed* only the
-    #5238 rows are compared, each failure naming the re-key. *tally* counts
+    #5435 rows are compared, each failure naming the re-key. *tally* counts
     the rows seen and the rows compared; a graph that compared none is
     "vacuous", never "converged".
     """
     settled = _graph_rows(project)
+    tally["lock_before"] = load_yaml(project / "apm.lock.yaml")
     if exempt.unchanged:
         # Prune removed nothing and wrote no lock: the rows are the last
         # install's, not prune's to repair (#5126 repairs after a removal).
         return "unchanged"
     tally["rows"] = tally.get("rows", 0) + len(settled)
+    deployed_before = _deployed_bytes(project, settled)
+    pruned_bytes = (project / "apm.lock.yaml").read_bytes()
     clear_apm_yml_cache()
     resolved = _run(project, "install", "--no-frozen")
     after = _graph_rows(project)
+    tally["lock_bytes"] = (pruned_bytes, (project / "apm.lock.yaml").read_bytes())
+    tally["lock_after"] = load_yaml(project / "apm.lock.yaml")
     if resolved.exit_code != 0:
         return f"seed {seed}: install --no-frozen after prune failed: {resolved.output[:500]}"
+    kept_urls = {settled[name]["repo_url"] for name in exempt.parent_kept if name in settled}
+    # A row re-parented under a survivor install re-records moves only with it.
+    follows_kept = {
+        name
+        for name in exempt.parent_lost
+        if (settled.get(name) or {}).get("resolved_by") in kept_urls
+    }
+    in_trigger = (
+        set(exempt.rekeyed - exempt.parent_kept) | set(exempt.parent_lost & exempt.rekeyed)
+    ) - follows_kept
     if rekeyed:
-        tally["compared"] = tally.get("compared", 0) + len(exempt.rekeyed)
-        return _rekey_verdict(seed, settled, after, set(exempt.rekeyed))
-    skipped = exempt.rows | exempt.rekeyed | exempt.beneath | _recorded_under(settled, exempt)
+        tally["compared"] = tally.get("compared", 0) + len(in_trigger)
+        return _rekey_verdict(seed, settled, after, in_trigger)
+    skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
-    drift = _drift(settled, after, names)
+    kept_rows = _Exempt(exempt.parent_kept, frozenset(), frozenset())
+    under_kept = _recorded_under(settled, kept_rows)
+    drawn, broken = _drawn_under_promoted(
+        tally["lock_before"],
+        tally["lock_after"],
+        exempt,
+        deployed=(deployed_before, _deployed_bytes(project, after)),
+        edited=tally.get("edited"),
+    )
+    if broken:
+        return f"seed {seed}: {broken}"
+    masked = {name: _IDENTITY_FIELDS for name in under_kept - exempt.parent_lost}
+    masked.update({name: _DRAWN_FIELDS for name in drawn & names})
+    # A row whose own parent prune removed is re-parented under a survivor install
+    # re-records: only that parent's spelling of it moves (declaring_parent).
+    masked.update({name: ("declaring_parent",) for name in follows_kept})
+    # Rows drawn under a promoted parent-kept survivor also move depth and parent (#6421).
+    for name in _promoted_subtree(settled, exempt) & names:
+        masked[name] = tuple(sorted({*masked.get(name, ()), *_DRAWN_FIELDS}))
+    drift = _drift(settled, after, names, masked)
     if drift:
         return f"seed {seed}: install --no-frozen after prune changed {drift}"
     return "converged" if names else "vacuous"
 
 
 def _check_seed(
-    seed: int, root: Path, *, rekeyed: bool = False, tally: dict | None = None
+    seed: int,
+    root: Path,
+    *,
+    rekeyed: bool = False,
+    tally: dict | None = None,
+    until_prune: bool = False,
 ) -> tuple[str | None, bool | None]:
     """``(verdict, dropped root removed)``.
 
     The verdict is "converged" when prune kept every declared package and a
     fresh resolve records the same graph for every row the oracle does not
-    exempt (with *rekeyed*: for the #5238 rows only) and compared at least one,
+    exempt (with *rekeyed*: for the #5435 rows only) and compared at least one,
     "vacuous" when it compared none, "unchanged" when prune left the lock
     as it was, "skipped" when install refused the graph, else the failure
     with its seed first. *tally* accumulates the rows seen and compared.
+    With *until_prune* it returns "pruned" once *tally* holds the prune lock.
     The second value is None when a fail-closed rule is meant to keep the
     dropped root (the planted chain, a promoted survivor, or a root another
     survivor declares), else whether prune removed it.
@@ -338,14 +564,17 @@ def _check_seed(
     graph.roots.remove(dropped)
     _write_project(project, graph)
     # One manifest loses an edge: the planted top its chain edge, else any.
+    edited_manifest = None
     if graph.motif:
         top, child = graph.motif
         graph.edges[top] = [edge for edge in graph.edges[top] if edge[0] != child]
         _write_package(vendor, graph, top)
+        edited_manifest = top
     elif edited := [name for name in graph.names if graph.edges[name]]:
         parent = rng.choice(edited)
         graph.edges[parent].pop(rng.randrange(len(graph.edges[parent])))
         _write_package(vendor, graph, parent)
+        edited_manifest = parent
     # Sometimes apm.yml now declares a transitive survivor directly.
     promotable = sorted(_needed(graph) - set(graph.roots))
     promoted = rng.choice(promotable) if promotable and rng.random() < 0.3 else None
@@ -355,9 +584,15 @@ def _check_seed(
     clear_apm_yml_cache()
 
     lock_before = (project / "apm.lock.yaml").read_bytes()
+    pre_prune = _graph_rows(project)
     pruned = _run(project, "prune")
 
     output = " ".join(pruned.output.split())
+    if tally is not None:
+        tally["prune_output"], tally["prune_exit"] = output, pruned.exit_code
+        tally["prune_lock"] = (lock_before, (project / "apm.lock.yaml").read_bytes())
+        if until_prune:
+            return "pruned", None
     rows = _rows(project)
     named = frozenset(row.get("name") for row in rows if f"Retained {row['repo_url']}:" in output)
     needed = _needed(graph, named)
@@ -370,19 +605,36 @@ def _check_seed(
     if verdict is not None:
         return verdict, removed
     # A fail-closed keep is named; a hand-dropped root another package still
-    # declares stays direct until install records it (#3668); a promoted or
-    # alias-spelled survivor is re-keyed only by install (#5238, checked by the
-    # companion cell below). Every other row is compared on every field.
+    # declares stays direct until install records it (#3668). A promoted or
+    # alias-spelled survivor is re-keyed by prune as install does (#5435). Every
+    # other row is compared on every field.
     rows = frozenset(named | ({dropped} if dropped in needed else set()))
     rekeyed_rows = frozenset(({promoted} if promoted else set()) | (graph.aliased & needed))
-    beneath = set().union(*(_descendants(graph, name) for name in rows | rekeyed_rows))
+    beneath = set().union(*(_descendants(graph, name) for name in rows))
+    kept_urls = {row["repo_url"] for row in _rows(project)}
+    parent_kept = frozenset(
+        name for name in rekeyed_rows if (pre_prune.get(name) or {}).get("resolved_by") in kept_urls
+    )
+    parent_lost = frozenset(
+        name
+        for name, row in pre_prune.items()
+        if row.get("resolved_by") is not None and row["resolved_by"] not in kept_urls
+    )
     exempt = _Exempt(
         rows=rows,
         rekeyed=rekeyed_rows,
-        beneath=frozenset(beneath - rows - rekeyed_rows),
+        parent_kept=parent_kept,
+        parent_lost=parent_lost,
+        promoted=frozenset({promoted} if promoted else ()),
+        declares={name: frozenset(child for child, _ in graph.edges[name]) for name in graph.names},
+        beneath=frozenset(beneath - rows),
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )
     tally = {} if tally is None else tally
+    tally["edited"] = edited_manifest
+    # Every local row prune writes sits one below its declaring parent (#6421).
+    if depth_breaks := _depth_breaks(_rows(project)):
+        return f"seed {seed}: prune recorded {depth_breaks}", removed
     return _converges(seed, project, exempt, rekeyed=rekeyed, tally=tally), removed
 
 
@@ -395,7 +647,9 @@ def test_prune_never_deletes_a_declared_package_on_generated_graphs(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
-    seeds = list(_FIXED_SEEDS[chunk * _CHUNK : (chunk + 1) * _CHUNK])
+    # The last chunk also takes the pinned seeds past the even chunks.
+    end = (chunk + 1) * _CHUNK if chunk < _CHUNKS - 1 else None
+    seeds = list(_FIXED_SEEDS[chunk * _CHUNK : end])
     if chunk == _CHUNKS - 1:
         run_seed = random.SystemRandom().randrange(1_000_000, 2**31)
         print(f"generated-graph run seed: {run_seed}")
@@ -438,29 +692,22 @@ def test_prune_never_deletes_a_declared_package_on_generated_graphs(
     assert tally.get("compared", 0) * 5 >= tally.get("rows", 0) * 2, tally
 
 
-_REKEYED = KnownFailure(
-    "#5238",
-    "prune keeps a promoted or alias-spelled survivor's row that install re-keys",
-    r"install re-keyed",
-)
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-@_REKEYED.mark()
 def test_prune_converges_on_graphs_install_rekeys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rows the main cell exempts as #5238's: a fresh resolve keeps prune's record.
+    """Promoted and alias-spelled survivors (#5435): a fresh resolve keeps prune's record.
 
     Any other failure is reported without the signature, so it fails the cell.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     rekeyed, other = [], []
+    tally: dict = {}
     for seed in _FIXED_SEEDS[:_CHUNK]:
         root = tmp_path / f"s{seed}"
         root.mkdir()
-        verdict, _ = _check_seed(seed, root, rekeyed=True)
+        verdict, _ = _check_seed(seed, root, rekeyed=True, tally=tally)
         if verdict in (None, "converged", "skipped", "unchanged", "vacuous"):
             continue
         (rekeyed if "install re-keyed" in verdict else other).append(verdict[:500])
@@ -468,3 +715,367 @@ def test_prune_converges_on_graphs_install_rekeys(
 
     assert not other, "\n".join(other)
     assert not rekeyed, "\n".join(rekeyed)
+    # The cell compares real re-keys: survivors whose recorded parent prune removed.
+    assert tally.get("compared", 0) > 0, tally
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("seed", [13, 73, 99])
+def test_prune_fails_closed_where_tied_parents_would_respell_a_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """Fixed seeds where prune removes a re-keyed survivor's old parent (#5435 v4).
+
+    The survivor's child is declared by several equally-near parents, one of
+    which spells it through a link, so install would re-spell the child too.
+    Prune cannot prove that re-key (#4989's ambiguity rule), so it blocks the
+    survivor's re-key and fails closed: it keeps the removed parent, names it
+    with the survivor's own reason (its link spelling), and writes no lock bytes.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    tally: dict = {}
+
+    verdict, _ = _check_seed(seed, tmp_path, tally=tally)
+
+    monkeypatch.chdir(tmp_path)
+    output = tally["prune_output"]
+    before, after = tally["prune_lock"]
+    assert verdict == "unchanged", verdict
+    assert before == after
+    assert tally["prune_exit"] == 0, output
+    assert "Retained _local/p0:" in output, output
+    assert (
+        "_local/p2 still resolves through it, and the package that still needs "
+        "_local/p2 declares it as _local/p2-link"
+    ) in output, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    ("seed", "removed"),
+    [
+        pytest.param(58, set(), id="58-blocked-chain-keeps-p0"),
+        pytest.param(133, {"_local/p3"}, id="133-tie-keeps-p0"),
+    ],
+)
+def test_prune_never_rekeys_a_survivor_whose_recorded_parent_it_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int, removed: set[str]
+) -> None:
+    """Prune re-keys a survivor only when it removes the parent the row records (#5435 v4).
+
+    In both seeds the dropped root p0 stays, named, for another child: in 58
+    p3's re-key is blocked, in 133 p4 has tied parents. p0's other alias
+    children (p5, p6-link) are re-key candidates, but their recorded parent
+    stays, so every surviving row keeps its bytes and no new identity appears.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    tally: dict = {}
+
+    _check_seed(seed, tmp_path, tally=tally)
+
+    monkeypatch.chdir(tmp_path)
+    output = tally["prune_output"]
+    lock_path = tmp_path / "lock.yaml"
+    rows = []
+    for raw in tally["prune_lock"]:
+        lock_path.write_bytes(raw)
+        rows.append({row["repo_url"]: row for row in load_yaml(lock_path)["dependencies"]})
+    before, after = rows
+    assert tally["prune_exit"] == 0, output
+    assert "Retained _local/p0:" in output, output
+    assert set(before) - set(after) == removed, output
+    assert set(after) <= set(before), sorted(set(after) - set(before))
+    assert {key: before[key] for key in after} == after
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5386: p4 is declared by p2 and p3 at one depth; the dropped root p0 met p2 first.
+
+    After prune, install met p3 first (p1 declares it first) and recorded p3 as
+    p4's declaring_parent while resolved_by stayed p2.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+    tally: dict = {}
+    verdict, _ = _check_seed(398718870, tmp_path, tally=tally)
+    monkeypatch.chdir(tmp_path)
+
+    assert verdict == "converged", verdict
+    # The whole lockfile, not only the graph fields: only the content hash of the
+    # package whose manifest the scenario edited may change on the final install.
+    before, after = tally["lock_before"], tally["lock_after"]
+    for lock in (before, after):
+        for row in lock["dependencies"]:
+            if row.get("name") == tally["edited"]:
+                row.pop("content_hash", None)
+    assert after == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6421: apm.yml promotes p2, whose recorded parent p0 prune removes.
+
+    Prune re-keys p2 direct and re-records p5 under it (resolved_by _local/p2,
+    declaring_parent ./vendor/p2), so p5 sits at depth 2, not the depth 3 it
+    had under p2's old transitive record; install then records the same graph.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+    tally: dict = {}
+    verdict, _ = _check_seed(262487527, tmp_path, tally=tally)
+    monkeypatch.chdir(tmp_path)
+
+    pruned = _graph_rows_of(yaml.safe_load(tally["prune_lock"][1]))
+    assert pruned["p2"]["resolved_by"] is None, pruned["p2"]
+    assert (pruned["p5"]["resolved_by"], pruned["p5"]["depth"]) == ("_local/p2", 2), pruned["p5"]
+    assert verdict == "converged", verdict
+    # A reinstall after prune leaves the lockfile byte-identical.
+    assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
+
+
+_DEPTH_PASS = "apm_cli.commands.prune._depths_from_recorded_parents"
+# Fixed seeds whose prune main wrote with a depth inconsistent with its parent (#6421).
+_MAIN_WRONG_SEEDS = (0, 22, 93, 161, 175, 180)
+
+
+def _row_blocks(lock_bytes: bytes) -> tuple[list[bytes], dict[str, list[bytes]]]:
+    """``(lines outside the dependency rows, each row's lines by name)``.
+
+    Rows are ordered by depth, so they are compared by name, not position.
+    """
+    blocks: dict[str, list[bytes]] = {}
+    outside: list[bytes] = []
+    current: list[bytes] | None = None
+    in_deps = False
+    for line in lock_bytes.splitlines():
+        if not line.startswith((b" ", b"-")):
+            in_deps, current = line.startswith(b"dependencies:"), None
+            outside.append(line)
+            continue
+        if in_deps and line.startswith(b"- "):
+            current = []
+            blocks[f"#{len(blocks)}"] = current
+        if in_deps and current is not None:
+            current.append(line)
+        else:
+            outside.append(line)
+    named = {}
+    for lines in blocks.values():
+        name = next(
+            (
+                ln.split(b":", 1)[1].strip().decode()
+                for ln in lines
+                if ln.strip().startswith(b"name:")
+            ),
+            None,
+        )
+        named[name] = lines
+    return outside, named
+
+
+def _depth_only_diff(seed: int, main_lock: bytes, fixed_lock: bytes) -> str | None:
+    """Why *fixed_lock* differs from *main_lock* beyond a corrected depth, or None (#6421).
+
+    Outside the dependency rows the bytes match; each row's lines match except
+    its ``depth`` value, which may move only on a row main wrote inconsistently
+    with its declaring parent or on a row recorded beneath one. Rows are ordered
+    by depth, so a corrected row may also change position.
+    """
+    (main_outside, main_rows), (fixed_outside, fixed_rows) = (
+        _row_blocks(main_lock),
+        _row_blocks(fixed_lock),
+    )
+    if main_outside != fixed_outside:
+        return f"seed {seed}: prune changed lock lines outside the dependency rows"
+    if set(main_rows) != set(fixed_rows):
+        return f"seed {seed}: prune wrote rows {sorted(fixed_rows)}, main {sorted(main_rows)}"
+    moved = set()
+    for name, lines in main_rows.items():
+        other = fixed_rows[name]
+        if len(lines) != len(other):
+            return f"seed {seed}: prune changed the lines of {name}"
+        changed = [(x, y) for x, y in zip(lines, other, strict=True) if x != y]
+        if any(
+            not (x.strip().startswith(b"depth:") and y.strip().startswith(b"depth:"))
+            for x, y in changed
+        ):
+            return f"seed {seed}: prune changed more than {name}'s depth: {changed[:2]}"
+        if changed:
+            moved.add(name)
+    main_dicts = _rows_of(main_lock)
+    wrong = {line.split(" at depth", 1)[0] for line in _depth_breaks(main_dicts)}
+    by_key = {_row_key(row): row.get("name") for row in main_dicts}
+    beneath = set(wrong)
+    grew = True
+    while grew:
+        grew = False
+        for row in main_dicts:
+            if (
+                row.get("name") not in beneath
+                and by_key.get(row.get("declaring_parent")) in beneath
+            ):
+                beneath.add(row.get("name"))
+                grew = True
+    if not wrong <= moved or not moved <= beneath:
+        return f"seed {seed}: prune moved the depth of {sorted(moved)}; main was wrong on {sorted(wrong)}"
+    return None
+
+
+def _rows_of(lock_bytes: bytes) -> list[dict]:
+    return list((yaml.safe_load(lock_bytes) or {}).get("dependencies") or [])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("chunk", range(200 // _CHUNK))
+def test_prune_changes_only_the_depth_main_wrote_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    """#6421: on the 200 fixed seeds, prune's lock differs from main's only in wrong depths.
+
+    Main's prune is this prune without the depth pass, so a row main already
+    wrote consistently comes out byte-identical. Valid only while the sole
+    ``src`` difference from main is ``_depths_from_recorded_parents`` and its call.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    failures, compared, corrected = [], 0, set()
+    for seed in range(chunk * _CHUNK, (chunk + 1) * _CHUNK):
+        locks = []
+        for label, depth_pass in (("main", False), ("fixed", True)):
+            root = tmp_path / f"{label}-{seed}"
+            root.mkdir()
+            tally: dict = {}
+            with monkeypatch.context() as patched:
+                if not depth_pass:
+                    patched.setattr(_DEPTH_PASS, lambda lockfile: None)
+                # Only the prune lock is compared: no convergence re-install.
+                verdict, _ = _check_seed(seed, root, tally=tally, until_prune=True)
+            locks.append(None if verdict == "skipped" else tally["prune_lock"][1])
+        monkeypatch.chdir(tmp_path)
+        if None in locks:
+            continue
+        compared += 1
+        if broken := _depth_only_diff(seed, *locks):
+            failures.append(broken)
+        elif locks[0] != locks[1]:
+            corrected.add(seed)
+
+    assert not failures, "\n".join(failures)
+    assert compared * 4 >= _CHUNK * 3, compared
+    # Non-vacuous: the seeds main got wrong reached prune and had a depth corrected.
+    expected = {seed for seed in _MAIN_WRONG_SEEDS if seed // _CHUNK == chunk}
+    assert expected <= corrected, (sorted(expected), sorted(corrected))
+
+
+def _diamond(project: Path, order: tuple[str, str]) -> None:
+    """Root declares a; a declares both *order* parents; each declares d."""
+    vendor = project / "vendor"
+    graph = _Graph(
+        names=["a", "b", "c", "d"],
+        edges={"a": [(name, f"../{name}") for name in order], "b": [], "c": [], "d": []},
+        roots=["a"],
+    )
+    graph.edges["b"] = [("d", "../d")]
+    graph.edges["c"] = [("d", "../../vendor/d")]
+    for name in graph.names:
+        _write_package(vendor, graph, name)
+    _write_project(project, graph)
+
+
+@pytest.mark.parametrize("order", [("b", "c"), ("c", "b")], ids=["b-first", "c-first"])
+def test_a_diamond_records_one_parent_whatever_the_manifest_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+) -> None:
+    """#5386: d is declared by b and c at one depth: its row names b for both fields.
+
+    resolved_by, declaring_parent and local_path come from one edge, the
+    nearest declaring parent with the lowest key, so no lock row depends on
+    which parent a's manifest lists first, and a re-install keeps every row.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    project = tmp_path / "proj"
+    (project / ".claude").mkdir(parents=True)
+    _diamond(project, order)
+
+    installed = _run(project, "install")
+    first = _rows(project)
+    _diamond(project, tuple(reversed(order)))
+    clear_apm_yml_cache()
+    reinstalled = _run(project, "install", "--no-frozen")
+    second = _rows(project)
+    monkeypatch.chdir(tmp_path)
+    # a's manifest was rewritten: its content hash is the one row field to change.
+    for rows in (first, second):
+        next(row for row in rows if row.get("name") == "a").pop("content_hash")
+
+    assert installed.exit_code == 0, installed.output
+    assert reinstalled.exit_code == 0, reinstalled.output
+    d = _graph_rows(project)["d"]
+    assert (d["resolved_by"], d["declaring_parent"], d["local_path"]) == (
+        "_local/b",
+        "local:vendor/b",
+        "../d",
+    ), d
+    assert second == first
+
+
+@pytest.mark.parametrize("alias", [None, "d-copy"], ids=["plain", "alias-on-c"])
+def test_prune_reparents_a_three_parent_survivor_as_install_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str | None
+) -> None:
+    """#5386: a, c and b each declare d; dropping a leaves c (met first) and b (lowest key).
+
+    Plain: prune re-parents d under the parent install records, so install
+    leaves the lockfile unchanged. alias-on-c: c's edge carries an alias the
+    locked row does not, so the next install would record c's alias; prune
+    keeps a's chain fail-closed and names it, writing no lock change.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    project = tmp_path / "proj"
+    (project / ".claude").mkdir(parents=True)
+    c_edge = "../d" if alias is None else {"path": "../d", "alias": alias}
+    graph = _Graph(
+        names=["a", "c", "b", "d"],
+        edges={"a": [("d", "../d")], "c": [("d", c_edge)], "b": [("d", "../d")], "d": []},
+        roots=["a", "c", "b"],
+    )
+    for name in graph.names:
+        _write_package(project / "vendor", graph, name)
+    _write_project(project, graph)
+    installed = _run(project, "install")
+    before = (project / "apm.lock.yaml").read_bytes()
+    graph.roots.remove("a")
+    _write_project(project, graph)
+
+    pruned = _run(project, "prune")
+    lock = (project / "apm.lock.yaml").read_bytes()
+    output = " ".join(pruned.output.split())
+    if alias is not None:
+        monkeypatch.chdir(tmp_path)
+        assert installed.exit_code == 0, installed.output
+        assert pruned.exit_code == 0, pruned.output
+        assert "Retained _local/a:" in output, output
+        assert lock == before
+        return
+    clear_apm_yml_cache()
+    reinstalled = _run(project, "install", "--no-frozen")
+    monkeypatch.chdir(tmp_path)
+
+    assert installed.exit_code == 0, installed.output
+    assert pruned.exit_code == 0, pruned.output
+    assert reinstalled.exit_code == 0, reinstalled.output
+    d = _graph_rows(project)["d"]
+    assert d["resolved_by"] == "_local/b", d
+    assert d["declaring_parent"] == "./vendor/b", d
+    assert (project / "apm.lock.yaml").read_bytes() == lock

@@ -66,6 +66,30 @@ row present or absent (parse YAML, do not grep text), egress log
 contains or lacks a host, exact exit code. Output text proves I6, I8,
 I9 and announcements; it is never the only proof of a durable promise.
 
+## Diagnostic oracles: exact message or structured field
+
+A diagnostic (a warning, refusal or skip line) is asserted as the exact
+product message, matched per line, ideally built from the owner's
+message constant or template; or as a structured field (`--json`, parsed
+YAML or TOML). Before trusting any regex, list what else in the output it
+can match: paths (`.agents/skills` contains `agents`), target lists
+(`Targets: claude, codex`), echoed input, file names. If anything else
+can match, the oracle is loose.
+
+Read the stream the owner writes to (stdout or stderr, not a merged
+blob), with CRLF normalized to LF, and match per line.
+
+Prove it with a mutation at the EMIT SITE: drop the line, or change one
+word where the product emits it, and rerun. The cell must go red and no
+receipt may be issued. Editing a shared message constant is NOT a proof,
+because it changes the product and the oracle together. Record it in
+the PR evidence row as `diagnostic-mutation: <file:line edit> -> <red
+assertion line>`.
+
+Scope: this applies to every new or edited diagnostic oracle. The
+existing `output_matches=` sites are reviewed in a separate sweep
+(S137), not rewritten opportunistically.
+
 ## Anti-oracles (do not write; flag when found)
 
 - A string or ledger-field compare as the only assertion in a
@@ -75,6 +99,11 @@ I9 and announcements; it is never the only proof of a durable promise.
   non-ASCII table or a duplicated line expected in output). It must
   change together with the fix.
 - `mock.assert_called*()` as the only proof of a user-visible message.
+- A loose regex or substring over combined or flattened output as
+  the proof of a diagnostic, for example `\[!\].*\b{name}\b` or
+  `re.escape(target)` in `output_matches`: it also matches paths,
+  target lists and echoed input (S137: `.agents/skills` satisfied an
+  `agents` warning the product never printed).
 - A refusal (exit 2 on an unsupported flag combination) used as
   evidence for the success case.
 - A test that patches the owner it claims to verify.
@@ -85,6 +114,13 @@ Before claiming coverage, delete or invert the decisive assertion (or
 the oracle call) and rerun: the test must stop detecting the defect.
 Restore it and record the command and result.
 
+A new journey oracle also registers a seeded fault in
+`tests/lifecycle/journeys/controls.py` (a clean and a faulted step). The
+PR-tier gate `test_negative_controls.py` fails when an oracle the journeys
+credit has no control or a control stays green, and prints the adequacy rate
+per oracle. An oracle that cannot kill its fault yet is a named known survivor
+and earns no journey credit.
+
 ## Receipts (TARGET family, when present)
 
 When `tests/lifecycle/receipts.py` is present, credit is issued only
@@ -92,5 +128,8 @@ through `receipts.emit` from the oracles (any other caller raises
 `ReceiptForgeryError`), never by the test body or a marker. A receipt records
 node and parameters, pre-state digest, argv and scope, post-state
 evidence (snapshot digest, egress log or transcript), oracle id,
-outcome and CI lane. Skips, early returns, labels, markers and
+outcome and CI lane. Its parameters also record the observed `world`, `scope`
+and `served` (fast path) of the step; a cell id that claims one of them
+(`SCOPE=user`, a G1 scope field, `WORLD=`, `SERVED=`) is credited only when
+the step observed that value. Skips, early returns, labels, markers and
 Hypothesis events earn nothing. Do not write receipts by hand.

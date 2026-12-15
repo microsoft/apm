@@ -16,6 +16,7 @@ from apm_cli.claude_plugins.registrar import (
     reconcile_native_plugins,
 )
 from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 from apm_cli.deps.lockfile_write_authority import (
     flush_lockfile_writes,
     remove_lockfile,
@@ -76,7 +77,7 @@ def run(ctx: InstallContext) -> None:
     # The lock on disk before this command commits, restored verbatim when the
     # rollback carries no service change (#4685).
     original = (
-        lock_path.read_bytes()
+        read_lockfile_bytes(lock_path)
         if ctx.existing_lockfile is not None and lock_path.is_file()
         else None
     )
@@ -104,10 +105,16 @@ def run(ctx: InstallContext) -> None:
         )
     except ClaudeNativePluginError:
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
-        if previous is not None and previous is ctx.existing_lockfile and original is not None:
+        if (
+            previous is not None
+            and previous is ctx.existing_lockfile
+            and original is not None
+            and not _rekeyed(ctx, original)
+        ):
             restore_lockfile_bytes(lock_path, original)
         elif previous is not None:
-            # The rollback is durable even though this install fails.
+            # The rollback is durable even though this install fails. A #5418
+            # re-key stays: receipts and apm_modules slots already follow it.
             previous.write(lock_path)
             flush_lockfile_writes()
         else:
@@ -118,11 +125,20 @@ def run(ctx: InstallContext) -> None:
     if ctx.dry_run:
         return
     _note_native_route(ctx)
+    _note_claude_marketplace_policy(ctx, declared)
     if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
         return
     stamped = _record_declared(LockFile.read(lock_path), declared)
     if stamped is not None:
         stamped.write(lock_path)
+
+
+def _rekeyed(ctx: InstallContext, original: bytes) -> bool:
+    """Whether this install re-keyed legacy local keys the *original* lock records (#5418)."""
+    from apm_cli.install.phases.lockfile_rekey import legacy_local_keys
+
+    legacy = legacy_local_keys(original, ctx.source_root) or set()
+    return any(key not in ctx.existing_lockfile.dependencies for key in legacy)
 
 
 def _note_native_route(ctx: InstallContext) -> None:
@@ -136,6 +152,22 @@ def _note_native_route(ctx: InstallContext) -> None:
     for package_name, plugin in ctx.claude_native_plugins.items():
         loose_route = has_loose_route(plugin, user_scope=user_scope)
         ctx.diagnostics.warn(native_route_notice(loose_route=loose_route), package=package_name)
+
+
+def _note_claude_marketplace_policy(ctx: InstallContext, declared) -> None:
+    """Warn when Claude Code's managed policy blocks the marketplace APM declared (#6411)."""
+    if ctx.diagnostics is None or ctx.project_root is None:
+        return
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from apm_cli.native_plugins.layout import plugins_root
+    from apm_cli.native_plugins.scopes import CLAUDE
+
+    plugins = [name for name, harnesses in (declared or {}).items() if CLAUDE in harnesses]
+    for line in marketplace_policy_warnings(
+        plugins_root(ctx.project_root), plugins, user_scope=is_user_scope(ctx.scope)
+    ):
+        ctx.diagnostics.warn(line)
 
 
 def _retired_harnesses(ctx: InstallContext) -> frozenset[str]:

@@ -238,6 +238,160 @@ class TestCatalogScopedRefPins:
         assert self._check("team", "v2", source) == "v1"
         assert json.loads(self.pins.read_text()) == {"team/tool/1.0.0": "v1"}
 
+    def test_legacy_pin_under_one_alias_is_honoured_when_resolving_through_another(self):
+        self._write({"team/tool/1.0.0": "v1"})
+        source_team = MarketplaceSource(name="team", owner="a", repo="catalog")
+        source_other = MarketplaceSource(name="other", owner="a", repo="catalog")
+        registry_mod.add_marketplace(source_team)
+        registry_mod.add_marketplace(source_other)
+
+        assert self._check("other", "v1", source_other) is None
+        assert self._check("other", "v2", source_other) == "v1"
+
+    def test_conflicting_legacy_pins_refuse_resolution_with_named_message_and_remedy(self):
+        from apm_cli.marketplace.version_pins import RefPinConflictError
+
+        self._write({"team/tool/1.0.0": "v1", "other/tool/1.0.0": "v2"})
+        source_team = MarketplaceSource(name="team", owner="a", repo="catalog")
+        source_other = MarketplaceSource(name="other", owner="a", repo="catalog")
+        registry_mod.add_marketplace(source_team)
+        registry_mod.add_marketplace(source_other)
+
+        with pytest.raises(RefPinConflictError) as exc_info:
+            self._check("other", "v1", source_other)
+
+        message = str(exc_info.value)
+        assert "tool" in message
+        assert "team" in message and "v1" in message
+        assert "other" in message and "v2" in message
+        assert "apm update" in message
+
+    def test_conflicting_legacy_pins_can_be_resolved_by_accepting_change(self):
+        from apm_cli.marketplace.source_identity import catalog_pin_identity
+        from apm_cli.marketplace.version_pins import (
+            enforce_ref_pin,
+            open_ref_pin_stage,
+        )
+
+        self._write({"team/tool/1.0.0": "v1", "other/tool/1.0.0": "v2"})
+        source_team = MarketplaceSource(name="team", owner="a", repo="catalog")
+        source_other = MarketplaceSource(name="other", owner="a", repo="catalog")
+        registry_mod.add_marketplace(source_team)
+        registry_mod.add_marketplace(source_other)
+
+        stage = open_ref_pin_stage()
+        try:
+            catalog = catalog_pin_identity(source_other)
+            enforce_ref_pin("other", "tool", "v3", "1.0.0", accept_change=True, catalog=catalog)
+            stage.commit()
+        finally:
+            stage.discard()
+
+        persisted = json.loads(self.pins.read_text())
+        assert persisted.get(f"{catalog}#tool/1.0.0") == "v3"
+        assert "team/tool/1.0.0" not in persisted
+        assert "other/tool/1.0.0" not in persisted
+
+    def test_an_install_accepting_ref_changes_names_the_conflicting_pins_it_replaces(self):
+        """``--accept-ref-change`` never replaces conflicting legacy pins silently."""
+        from apm_cli.marketplace.source_identity import catalog_pin_identity
+        from apm_cli.marketplace.version_pins import enforce_ref_pin, open_ref_pin_stage
+
+        self._write({"team/tool/1.0.0": "v1", "other/tool/1.0.0": "v2"})
+        source_other = MarketplaceSource(name="other", owner="a", repo="catalog")
+        registry_mod.add_marketplace(MarketplaceSource(name="team", owner="a", repo="catalog"))
+        registry_mod.add_marketplace(source_other)
+
+        stage = open_ref_pin_stage(accept_changes=True)
+        try:
+            catalog = catalog_pin_identity(source_other)
+            replaced = enforce_ref_pin("other", "tool", "v3", "1.0.0", catalog=catalog)
+            stage.commit()
+        finally:
+            stage.discard()
+        assert replaced == "other=v2, team=v1"
+        assert json.loads(self.pins.read_text()) == {f"{catalog}#tool/1.0.0": "v3"}
+
+    def test_an_install_accepting_ref_changes_warns_once_per_accepted_plugin(self):
+        """``--accept-ref-change`` is blanket, so each accepted pin prints its own line."""
+        from unittest.mock import patch
+
+        from apm_cli.marketplace.models import MarketplaceManifest, MarketplacePlugin
+        from apm_cli.marketplace.resolver import resolve_marketplace_plugin
+        from apm_cli.marketplace.version_pins import open_ref_pin_stage
+
+        plugins = tuple(
+            MarketplacePlugin(
+                name=name,
+                source={"type": "github", "repo": f"acme/{name}", "ref": ref},
+                source_marketplace="mkt",
+            )
+            for name, ref in (("alpha", "v2"), ("beta", "v9"))
+        )
+        registry_mod.add_marketplace(MarketplaceSource(name="mkt", owner="acme", repo="catalog"))
+        self._write({"mkt/alpha": "v1", "mkt/beta": "v8"})
+        captured: list[str] = []
+        stage = open_ref_pin_stage(accept_changes=True)
+        try:
+            with patch(
+                "apm_cli.marketplace.resolver.fetch_or_cache",
+                return_value=MarketplaceManifest(name="mkt", plugins=plugins, plugin_root=""),
+            ):
+                for plugin in plugins:
+                    resolve_marketplace_plugin(plugin.name, "mkt", warning_handler=captured.append)
+            stage.commit()
+        finally:
+            stage.discard()
+        assert sorted(json.loads(self.pins.read_text()).values()) == ["v2", "v9"]
+        assert [line for line in captured if "ref changed" in line] == [
+            "Plugin alpha@mkt ref changed: was 'v1', now 'v2'. Accepted by --accept-ref-change.",
+            "Plugin beta@mkt ref changed: was 'v8', now 'v9'. Accepted by --accept-ref-change.",
+        ]
+
+    def test_conflicting_legacy_pins_repair_when_resolved_ref_matches_installed_ref(self):
+        from apm_cli.marketplace.source_identity import catalog_pin_identity
+        from apm_cli.marketplace.version_pins import (
+            enforce_ref_pin,
+            has_pending_pin_repairs,
+            open_ref_pin_stage,
+            staged_ref_pin_repairs,
+        )
+
+        self._write({"team/tool/1.0.0": "v1", "other/tool/1.0.0": "v2"})
+        source_team = MarketplaceSource(name="team", owner="a", repo="catalog")
+        source_other = MarketplaceSource(name="other", owner="a", repo="catalog")
+        registry_mod.add_marketplace(source_team)
+        registry_mod.add_marketplace(source_other)
+
+        stage = open_ref_pin_stage()
+        try:
+            catalog = catalog_pin_identity(source_other)
+            enforce_ref_pin("other", "tool", "v1", "1.0.0", accept_change=True, catalog=catalog)
+            assert has_pending_pin_repairs()
+            assert ("other", "tool", "1.0.0") in staged_ref_pin_repairs()
+            stage.commit()
+        finally:
+            stage.discard()
+
+        persisted = json.loads(self.pins.read_text())
+        assert persisted.get(f"{catalog}#tool/1.0.0") == "v1"
+        assert "team/tool/1.0.0" not in persisted
+        assert "other/tool/1.0.0" not in persisted
+
+    def test_a_pinned_version_is_never_replaced_by_an_unpinned_resolution(self):
+        from apm_cli.marketplace.source_identity import catalog_pin_identity
+        from apm_cli.marketplace.version_pins import record_ref_pin
+
+        self._write({"team/tool/1.0.0": "v1"})
+        source_team = MarketplaceSource(name="team", owner="a", repo="catalog")
+        registry_mod.add_marketplace(source_team)
+        catalog = catalog_pin_identity(source_team)
+
+        record_ref_pin("other", "tool", "", "1.0.0", catalog=catalog)
+        persisted = json.loads(self.pins.read_text())
+        assert "team/tool/1.0.0" in persisted
+        assert f"{catalog}#tool/1.0.0" not in persisted
+
     def test_removing_an_alias_keeps_its_catalog_pinned(self):
         self._write({"team/tool/1.0.0": "v1", "teams/tool/1.0.0": "v9"})
         source = MarketplaceSource(name="team", owner="a", repo="catalog")

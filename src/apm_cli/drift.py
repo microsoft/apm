@@ -49,6 +49,7 @@ Scope / non-goals
 from __future__ import annotations
 
 import builtins
+from collections.abc import Collection
 from dataclasses import dataclass
 from dataclasses import replace as _dataclass_replace
 from pathlib import Path
@@ -57,7 +58,8 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.host_providers import effective_host_provider_identity
 from apm_cli.core.remediation import FROZEN_MARKETPLACE_UNLOCKED, MARKETPLACE_CATALOG_REPINNED
 from apm_cli.install.phases._skip_logic import _should_use_locked_ref
-from apm_cli.utils.github_host import default_host
+from apm_cli.utils.credential_rendering import display_ref
+from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
@@ -219,7 +221,8 @@ def marketplace_ref_mismatch(
         if version is None or not satisfies_range(version, spec):
             return f"manifest version '{spec}' != lockfile selected version '{locked_dep.version}'"
     elif spec != locked_dep.resolved_ref:
-        return f"manifest ref '{spec}' != lockfile ref '{locked_dep.resolved_ref or '(missing)'}'"
+        shown = display_ref(locked_dep.resolved_ref) or "(missing)"
+        return f"manifest ref '{spec}' != lockfile ref '{shown}'"
     return None
 
 
@@ -417,7 +420,8 @@ def catalog_metadata_refusal(
     ):
         return None
     locked = (
-        f"{locked_dep.get_unique_key()}#{locked_dep.resolved_ref or locked_dep.resolved_commit}"
+        f"{locked_dep.get_unique_key()}#"
+        f"{display_ref(locked_dep.resolved_ref) or locked_dep.resolved_commit}"
         if locked_dep is not None
         else "another selection"
     )
@@ -529,6 +533,8 @@ def detect_ref_change(
                 _optional_string_attr(selected_locked, "host") or default_host(),
                 host_type=_optional_string_attr(selected_locked, "host_type"),
             )
+        except InvalidGitHubHostError:
+            raise
         except (ValueError, RuntimeError):
             # An unclassifiable lock cannot safely authorize replay.
             return True
@@ -576,6 +582,12 @@ def detect_ref_change(
     )
 
 
+def in_update_scope(dep_ref: DependencyReference, update_keys: Collection[str] | None) -> bool:
+    """Whether a run's update reaches *dep_ref*: every dependency when untargeted, else only
+    the selected subtree's keys. An unselected dependency keeps its locked state (#3649, #6271)."""
+    return update_keys is None or dep_ref.get_unique_key() in update_keys
+
+
 def should_force_ref_recheck(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -610,7 +622,7 @@ def should_force_ref_recheck(
         # reading it would resolve transitive deps from a stale manifest. A
         # targeted run re-reads only its selected subtree; an unselected local
         # package keeps its locked state, even mid-edit (#3649).
-        return update_keys is None or dep_ref.get_unique_key() in update_keys
+        return in_update_scope(dep_ref, update_keys)
     if getattr(dep_ref, "artifactory_prefix", None):
         return False
     if locked_dep is None:
@@ -637,7 +649,9 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            return not is_full_revision_pin(dep_ref.reference)
+            return not is_full_revision_pin(dep_ref.reference) or (
+                dep_ref.is_virtual and _pin_moved_past_lock(dep_ref.reference, locked_dep)
+            )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
         return True
@@ -649,6 +663,19 @@ def should_force_ref_recheck(
 LOCKED_COPY_GIT_HEAD = "git-head"
 LOCKED_COPY_PIN = "pin"
 LOCKED_COPY_CONTENT_HASH = "content-hash"
+
+
+def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
+    """Whether the full-SHA *reference* differs from the commit its lock row records.
+
+    The pinned commit itself never changes, but the pin can: a same-repository
+    child (a virtual package) takes its parent's new commit, while its lock row
+    still names the old one. Rechecking it then reads the manifest at the new
+    commit (#5895). Only virtual packages are rechecked this way; a whole
+    repository keeps its existing update path.
+    """
+    recorded = _locked_commit(locked_dep)
+    return recorded is not None and recorded.lower() != reference.strip().lower()
 
 
 def _locked_commit(locked_dep: Any) -> str | None:
@@ -729,16 +756,19 @@ def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
 def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bool:
     """Return whether an update fetches *dep_ref*'s mutable ref while resolving.
 
-    Only whole-repository Git packages qualify. Registry, marketplace and
-    virtual (subdirectory or file) packages are re-resolved later in the update
-    pipeline; fetching them here would pin the stale selection. Callers have
-    already excluded local and Artifactory-proxied dependencies.
+    Any Git package whose commit carries an ``apm.yml`` qualifies: a whole
+    repository, or a virtual subdirectory, whose manifest at the new commit may
+    add, re-pin or drop children (#5895). Registry and marketplace packages are
+    re-resolved later in the update pipeline, so fetching them here would pin the
+    old selection; a single-file virtual package has no manifest to read. Callers
+    have already excluded local and Artifactory-proxied dependencies.
     """
+    if getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file():
+        return False
     return not (
         dep_ref.source == "registry"
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
-        or getattr(dep_ref, "is_virtual", False)
     )
 
 
@@ -851,9 +881,9 @@ def build_download_ref(
         A :class:`DependencyReference` suitable for
         ``GitHubPackageDownloader.download_package``.
     """
-    if require_locked:
-        from apm_cli.deps.revision_pins import is_full_revision_pin
+    from apm_cli.deps.revision_pins import is_full_revision_pin
 
+    if require_locked:
         locked = (
             existing_lockfile.get_dependency(dep_ref.get_unique_key())
             if existing_lockfile is not None
@@ -866,6 +896,12 @@ def build_download_ref(
                 raise ValueError("registry source has no complete locked version, URL and hash")
         elif not is_full_revision_pin(locked.resolved_commit):
             raise ValueError("remote source has no immutable locked commit")
+
+    fetch_commit = getattr(dep_ref, "fetch_commit", None)
+    if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+        # Resolution (update or --refresh) pinned this package's same-repository
+        # children to this commit (#5525); the package comes from it too.
+        return _dataclass_replace(dep_ref.source_reference, reference=fetch_commit)
 
     if existing_lockfile and not update_refs and not ref_changed:
         locked_dep = existing_lockfile.get_dependency(dep_ref.get_unique_key())

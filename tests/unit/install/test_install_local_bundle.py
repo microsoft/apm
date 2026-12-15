@@ -19,6 +19,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.integration.targets import KNOWN_TARGETS, TargetProfile
+from tests.utils.config_cache import config_cache_for
 
 _MINIMAL_APM_YML = "name: test\ndescription: test\nversion: 0.0.1\n"
 
@@ -667,7 +668,9 @@ class TestGrokCloudLocalBundleDeployment:
     ) -> None:
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target="grok-cloud",
@@ -696,7 +699,9 @@ class TestGrokCloudLocalBundleDeployment:
         home = _make_home(tmp_path, monkeypatch)
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target="grok-cloud",
@@ -725,7 +730,9 @@ class TestGrokCloudLocalBundleDeployment:
     ) -> None:
         from apm_cli import config
 
-        monkeypatch.setattr(config, "_config_cache", {"experimental": {"grok_cloud": True}})
+        monkeypatch.setattr(
+            config, "_config_cache", config_cache_for({"experimental": {"grok_cloud": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "src",
             pack_target=["claude", "grok-cloud"],
@@ -1758,7 +1765,9 @@ class TestLocalBundleCanvasTrust:
         """Canvas deploys when the experimental flag is on and no allowExecutables enforcement."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+        )
         bundle = _make_bundle(
             tmp_path,
             files={
@@ -1782,7 +1791,9 @@ class TestLocalBundleCanvasTrust:
         from apm_cli.bundle.local_bundle import detect_local_bundle
         from apm_cli.security.executables import local_bundle_approval_key
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+        )
         bundle = _make_bundle(
             tmp_path / "source",
             files={"extensions/widget/extension.mjs": "export default {};\n"},
@@ -1838,7 +1849,7 @@ class TestLocalBundleCanvasTrust:
         """When the experimental flag is off, canvas is always silently dropped."""
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {}})
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for({"experimental": {}}))
         bundle = _make_bundle(
             tmp_path,
             files={
@@ -1866,7 +1877,8 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
     from unittest.mock import MagicMock
 
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.local_bundle_hooks import integrate_local_bundle_hooks
+    from apm_cli.install.local_bundle_hooks import HookRun, integrate_local_bundle_hooks
+    from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 
     bundle = tmp_path / "bundle"
     (bundle / "hooks").mkdir(parents=True)
@@ -1884,10 +1896,9 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
         project,
         targets=[KNOWN_TARGETS["claude"]],
         slug="b",
-        hooks_approved=True,
+        allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
         approval_key=None,
-        force=False,
-        dry_run=False,
+        run=HookRun(),
         scope=InstallScope.PROJECT,
         logger=logger,
     )

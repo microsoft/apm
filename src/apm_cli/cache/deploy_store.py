@@ -232,7 +232,7 @@ class DeployStore:
     def put_record(self, key: str, record: dict) -> bool:
         """Write a package-bound render record (atomic, owner-only); return success."""
         path = self._record_path(key)
-        if path is None or _valid_record(record) is None:
+        if path is None or (_valid_record(record) is None and _valid_hint(record) is None):
             return False
         data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
         try:
@@ -294,6 +294,27 @@ class DeployStore:
             with contextlib.suppress(OSError):
                 os.utime(path, None)
         return record
+
+    def instruction_record(self, key: str) -> list[list] | None:
+        """The ``[[name, is_global], ...]`` hint record under *key*, or ``None`` (#5838).
+
+        Advisory only: it decides whether ``install -g`` prints one hint line,
+        never what deploys, deletes or is audited. Linked, non-regular,
+        oversized or malformed is ``None`` (the caller walks that package).
+        """
+        path = self._record_path(key)
+        if path is None or not all(
+            self._real_dir(d) for d in (self._root, path.parent.parent, path.parent)
+        ):
+            return None
+        raw = _read_bounded(path)
+        if raw is None:
+            return None
+        try:
+            record = _valid_hint(json.loads(raw.decode("ascii")))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        return None if record is None else record["instructions"]
 
     def _scan_shards(self, base: Path, name_re: re.Pattern[str]) -> list[tuple[float, int, str]]:
         """``(mtime, size, path)`` of every key-named regular file in its own real shard."""
@@ -414,6 +435,35 @@ def package_record_key(
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
+def instruction_record_key(package_key: str, content_hash: str) -> str:
+    """The hint record key for one package's instructions at one content hash (#5838)."""
+    parts = ("instructions-v1", str(package_key), str(content_hash))
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+_MAX_HINT_INSTRUCTIONS = 10_000
+_MAX_HINT_NAME_CHARS = 255
+
+
+def _valid_hint(obj: object) -> dict | None:
+    """A normalized instruction hint record, or ``None`` for any other shape."""
+    if not isinstance(obj, dict) or obj.get("v") != 1 or obj.get("kind") != "instructions":
+        return None
+    entries = obj.get("instructions")
+    if not isinstance(entries, list) or len(entries) > _MAX_HINT_INSTRUCTIONS:
+        return None
+    for entry in entries:
+        if not (
+            isinstance(entry, list)
+            and len(entry) == 2
+            and isinstance(entry[0], str)
+            and 0 < len(entry[0]) <= _MAX_HINT_NAME_CHARS
+            and isinstance(entry[1], bool)
+        ):
+            return None
+    return {"v": 1, "kind": "instructions", "instructions": [list(e) for e in entries]}
+
+
 # A record's body is replayed to the terminal: printable ASCII lines only, bounded.
 _MAX_BODY_LINES = 2000
 _MAX_BODY_LINE_CHARS = 1000
@@ -500,6 +550,20 @@ def stage_record(key: str, record: dict) -> None:
         staged[key] = record
 
 
+def stage_instruction_record(key: str, record: dict) -> None:
+    """Remember an instruction hint record for :func:`commit_staged` (no blobs needed)."""
+    staged = invocation_memo(_STAGED_RECORDS)
+    if staged is not None and _valid_hint(record) is not None:
+        staged[key] = record
+
+
+def staged_instruction_record(key: str) -> list[list] | None:
+    """The hint record staged under *key* this command run, if any."""
+    staged = invocation_memo(_STAGED_RECORDS)
+    record = staged.get(key) if staged else None
+    return None if _valid_hint(record) is None else record["instructions"]
+
+
 def discard_staged() -> None:
     """Forget every staged file and record without storing them."""
     for name in (_STAGED, _STAGED_RECORDS):
@@ -535,14 +599,17 @@ def commit_staged(taken: StagedEvidence | None = None) -> int:
     items, pending = take_staged()
     if taken is not None:
         items, pending = taken[0] + items, taken[1] + pending
-    if not items:
+    hints = [(key, record) for key, record in pending if _valid_hint(record) is not None]
+    if not items and not hints:
         return 0
     store = DeployStore.open_default()
     if store is None:
         return 0
     present = {key for path, (key, _raw, _ascii) in items if store.put_file(key, Path(path))}
     for key, record in pending:
-        if all(pair[0] in present for pair in record["files"].values()):
+        if _valid_hint(record) is not None:
+            store.put_record(key, record)  # a hint names no blob
+        elif all(pair[0] in present for pair in record["files"].values()):
             store.put_record(key, record)
     if store.written:
         store.enforce_size_cap()

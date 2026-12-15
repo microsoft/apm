@@ -917,6 +917,73 @@ class TestNormalizeSkillName:
         result = normalize_skill_name(long_name)
         assert len(result) == 64
 
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("a" * 64, "a" * 64),
+            ("a" * 63 + "-b", "a" * 63),
+            ("a" * 63 + "--b", "a" * 63),
+            ("_" + "a" * 63 + "b", "a" * 63 + "b"),
+            ("_" + "a" * 64 + "b", "a" * 64),
+            ("-" + "a" * 64 + "b", "a" * 64),
+            ("." + "a" * 64 + "b", "a" * 64),
+            (" " + "a" * 64 + "b", "a" * 64),
+            ("a" * 63 + "_b", "a" * 63),
+            ("a" * 60 + "-xyz-", "a" * 60 + "-xyz"),
+            ("a" * 63 + "\u00e9-b", "a" * 63),
+        ],
+        ids=[
+            "exactly-64",
+            "hyphen-at-cut",
+            "double-hyphen-at-cut",
+            "leading-hyphen-keeps-budget",
+            "leading-underscore-over-limit",
+            "leading-hyphen-over-limit",
+            "leading-dot-over-limit",
+            "leading-space-over-limit",
+            "underscore-at-cut",
+            "trailing-hyphen-within-limit",
+            "non-ascii-before-cut",
+        ],
+    )
+    def test_the_cut_never_leaves_a_trailing_hyphen(self, raw, expected):
+        """Truncate to 64, then strip: a hyphen at the cut point is dropped (#6006)."""
+        result = normalize_skill_name(raw)
+        assert result == expected
+        assert validate_skill_name(result) == (True, "")
+
+    def test_names_valid_at_v0_40_1_keep_their_name(self):
+        """Seeded differential: every name the old rule normalized validly is unchanged.
+
+        The old rule stripped both ends and then cut, so only a hyphen at the cut
+        could leave it invalid; that class alone may change (#6006).
+        """
+        import random
+        import re
+
+        def v0_40_1(name: str) -> str:
+            name = name.split("/")[-1]
+            result = name.replace("_", "-").replace(" ", "-")
+            result = re.sub(r"([a-z])([A-Z])", r"\1-\2", result)
+            result = re.sub(r"[^a-z0-9-]", "", result.lower())
+            return re.sub(r"-+", "-", result).strip("-")[:64]
+
+        rng = random.Random(6006)  # noqa: S311 - seeded test data, not crypto
+        alphabet = "abcXYZ019-_ .\u00e9"
+        changed, kept = 0, 0
+        for _ in range(20000):
+            name = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 80)))
+            old, new = v0_40_1(name), normalize_skill_name(name)
+            if new:
+                assert validate_skill_name(new) == (True, ""), (name, new)
+            if old and validate_skill_name(old)[0]:
+                kept += 1
+                assert new == old, (name, old, new)
+            elif old != new:
+                changed += 1
+                assert old.endswith("-") and new == old.rstrip("-"), (name, old, new)
+        assert kept > 10000 and changed > 0
+
     def test_normalize_truncation_preserves_content(self):
         """Test truncation preserves the start of the name."""
         long_name = "abcdefghij" * 10  # 100 chars

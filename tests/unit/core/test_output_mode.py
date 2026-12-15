@@ -12,6 +12,12 @@ from click.testing import CliRunner
 from apm_cli.policy.discovery import PolicyFetchResult
 
 
+@pytest.fixture(autouse=True)
+def _update_notice_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E2E mode silences the update notice these cells assert on; run them outside it."""
+    monkeypatch.delenv("APM_E2E_TESTS", raising=False)
+
+
 @pytest.mark.parametrize(
     "args",
     [

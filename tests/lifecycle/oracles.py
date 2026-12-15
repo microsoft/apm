@@ -17,6 +17,7 @@ credit ``tests/quality/test_promise_obligations.py`` accepts.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
@@ -30,7 +31,7 @@ from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import receipts
+from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -67,7 +68,12 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "install --frozen succeeds iff audit --ci is clean "
         "(I3-X1: frozen keeps packages apm.yml no longer declares, #3662: it may exit 0 "
         "while audit --ci fails ONLY no-orphaned-packages, if frozen names the kept "
-        "packages with their remediation; it earns no I3 receipt)",
+        "packages with their remediation; it earns no I3 receipt; "
+        "I3-X2, P-COMPAT-audit-ci-refuses-unknown-fields: audit --ci refuses non-x- "
+        "unknown lockfile fields that install --frozen accepts (ruling D1); "
+        "I3-X3, P-COMPAT-recorded-target-fallback: after a multi-target fallback the same "
+        "checkout holds both harness dirs, so install --frozen exits 2 until apm.yml "
+        "declares targets: (promise 6); neither earns an I3 receipt)",
         ("outcome.status_matches_state", "lockfile.frozen_preserves_bytes"),
     ),
     "I4": OracleLaw(
@@ -209,6 +215,10 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Read-only by contract (the list read_only law): I5 holds them to an empty write
+# set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
+# is the ``run`` command, not ``list`` (the scripts_transition law).
+READ_ONLY_COMMANDS = frozenset({"list"})
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -227,6 +237,8 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
         "json_output": json_output,
     }
+    if command in READ_ONLY_COMMANDS:
+        defaults["read_only"] = True
     if command == "compile":
         defaults["validate_only"] = "--validate" in args
         roots = [second for first, second in itertools.pairwise(args) if first == "--root"]
@@ -324,6 +336,45 @@ def check_output(result: CommandResult, op: Operation) -> None:
     _settle(outcomes, {}, None, op, None, None, result)
 
 
+# #5549: a lockfile a newer APM stamped, in a format this APM reads, only warns.
+NEWER_WRITER = "newer than this APM"
+_NEWER_WRITER_LINE = re.compile(
+    r"\[!\][^\[]*?was written by APM (\S+?), newer than this APM (\S+?)[.;,]?(?:\s|$)"
+)
+
+
+def newer_writer_says(version: str) -> str:
+    """The output pattern of the newer-writer warning for a lock stamped *version*."""
+    return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
+
+
+def newer_writer_problems(
+    result: CommandResult, version: str, *, required: bool = True
+) -> list[str]:
+    """Why *result* breaks #5549 on a lock stamped *version* (``[]`` when it holds).
+
+    The command runs: at most one ``[!]`` newer-writer line, on stderr only and
+    naming ``lockfile_version``, and never a refusal. *required* demands the
+    line (a command that does not read the lockfile may stay silent).
+    """
+    stderr = " ".join(result.stderr.split())
+    found = _NEWER_WRITER_LINE.findall(stderr)
+    problems = []
+    if len(found) > 1 or (required and not found) or stderr.count(NEWER_WRITER) != len(found):
+        problems.append(f"want {'one' if required else 'at most one'} [!] newer-writer line")
+    problems += [
+        f"warned about APM {writer}, wanted {version}" for writer, _ in found if writer != version
+    ]
+    if found and "lockfile_version" not in stderr:
+        problems.append("the newer-writer warning does not name lockfile_version")
+    if NEWER_WRITER in result.stdout:
+        problems.append("the newer-writer warning is on stdout")
+    output = " ".join((result.stdout + result.stderr).split())
+    gate = ("Refusing to run", "will refuse until")
+    problems += [f"output says {text!r}" for text in gate if text in output]
+    return problems
+
+
 def _settle(
     outcomes: Mapping[str, list[Violation] | None],
     expected_cells: Mapping[str, Collection[ExpectedCell]],
@@ -375,6 +426,7 @@ def _emit_receipt(
     }
     if result is not None:
         params["exit"] = result.returncode
+    params.update(observed_dimensions(op.scope, before, result))
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
@@ -388,6 +440,130 @@ def _emit_receipt(
             lane=receipts.current_lane(),
         )
     )
+
+
+# Option spellings that select user scope (``--global``/``-g``, ``approve --user``).
+_USER_SCOPE_OPTS = frozenset({"--global", "-g", "--user"})
+_FAST_PATH_TRACE = re.compile(r"^\[i\] install fast path: (.+)$", re.M)
+
+
+def observed_dimensions(
+    declared_scope: str,
+    before: Observation | ArtifactSnapshotSet | None,
+    result: CommandResult | None,
+) -> dict[str, str]:
+    """The receipt dimensions (``receipts.DIMENSIONS``) the step actually exercised."""
+    return {
+        "world": _observed_world(before),
+        "scope": _observed_scope(declared_scope, result),
+        "served": _observed_served(result),
+    }
+
+
+def _observed_world(before: Observation | ArtifactSnapshotSet | None) -> str:
+    """The project state the step started from: empty, manifest, locked or lock-only."""
+    if isinstance(before, Observation):
+        manifest = before.state.manifest_bytes is not None
+        lock = before.state.lockfile_bytes is not None
+    elif isinstance(before, ArtifactSnapshotSet) and "project" in dict(before.snapshots):
+        paths = before.snapshot("project").paths
+        manifest, lock = "apm.yml" in paths, "apm.lock.yaml" in paths
+    else:
+        return "unobserved"
+    return {
+        (False, False): "empty",
+        (True, False): "manifest",
+        (True, True): "locked",
+        (False, True): "lock-only",
+    }[(manifest, lock)]
+
+
+def _observed_scope(declared: str, result: CommandResult | None) -> str:
+    """``user`` or ``project`` as APM's own parser reads the argv; *declared* otherwise.
+
+    The CLI's Click commands parse the arguments, so grouped short switches
+    (``-gv``) count and anything after ``--`` (a forwarded MCP command) does not.
+    A command with no scope option runs where its caller chose (*declared*).
+    """
+    if result is None:
+        return "unobserved"
+    return _scope_of(_apm_args(tuple(result.command))) or declared
+
+
+def _apm_args(command: tuple[str, ...]) -> tuple[str, ...]:
+    """The APM arguments of *command*, after its entry point (``python -m apm_cli.cli`` or apm)."""
+    if "apm_cli.cli" in command:
+        return command[command.index("apm_cli.cli") + 1 :]
+    return command[1:]
+
+
+@functools.lru_cache(maxsize=512)
+def _scope_of(args: tuple[str, ...]) -> str:
+    """``user``/``project`` for a command with a scope option, ``""`` without one."""
+    import click
+
+    from apm_cli.cli import cli
+
+    command: click.Command | None = cli
+    name, rest, parent = "apm", list(args), None
+    # The innermost command with a scope option decides: a group's -g is not
+    # forwarded to its subcommand (``apm lock -g export`` reads the project lock).
+    scope = ""
+    try:
+        while command is not None:
+            # make_context consumes its argument list; keep rest for _rejected_option.
+            ctx = command.make_context(name, list(rest), parent=parent, resilient_parsing=True)
+            options = [p for p in command.params if _USER_SCOPE_OPTS & set(p.opts)]
+            if options:
+                scope = "user" if any(ctx.params.get(p.name) for p in options) else "project"
+            # Click 8.2 keeps a group's subcommand in _protected_args (args in Click 9).
+            remaining = [*getattr(ctx, "_protected_args", ()), *ctx.args]
+            if not isinstance(command, click.Group) or not remaining:
+                break
+            name, rest, parent = remaining[0], remaining[1:], ctx
+            # Click's own lookup: the full command (APM's get_command may swap in the
+            # option-less install fast entry and clears an in-process manifest cache).
+            command = click.Group.get_command(command, ctx, name)
+            resolved = getattr(command, "resolved", None)
+            command = resolved() if callable(resolved) else command
+    except click.ClickException as exc:
+        return "user" if _rejects_scope(exc) else "project"
+    if scope:
+        return scope
+    # A command with no scope option refuses one (``audit -g``: no such option); a
+    # refusal cell then exercised the user scope it asked for. Only the option Click
+    # rejects counts, never a value it consumed (``pack --output -g``).
+    return "user" if _rejects_scope(_rejected_option(command, name, rest)) else ""
+
+
+def _rejected_option(command, name: str, rest: list[str]):
+    """The usage error Click's parser raises for *rest*, without running any callback."""
+    import click
+
+    if command is None:
+        return None
+    try:
+        command.make_parser(click.Context(command, info_name=name)).parse_args(list(rest))
+    except click.UsageError as exc:
+        return exc
+    return None
+
+
+def _rejects_scope(exc) -> bool:
+    """The usage error is Click rejecting a user-scope option (``-g`` of ``-gv`` included)."""
+    import click
+
+    return isinstance(exc, click.NoSuchOption) and exc.option_name in _USER_SCOPE_OPTS
+
+
+def _observed_served(result: CommandResult | None) -> str:
+    """``fast`` or ``full`` from the fast path's trace line; ``unobserved`` without one."""
+    if result is None:
+        return "unobserved"
+    decisions = _FAST_PATH_TRACE.findall(result.stdout + "\n" + result.stderr)
+    if not decisions:
+        return "unobserved"
+    return "full" if decisions[-1].startswith("full run") else "fast"
 
 
 def _durable_digest(observation: Observation | None) -> str:
@@ -535,9 +711,46 @@ def _service_claim_violations(after: Observation) -> list[Violation]:
     return found
 
 
+# I2 for a read-only command: (node, argv, tree) -> the first run's output.
+_READ_ONLY_OUTPUT: dict[tuple[str, tuple[str, ...], tuple], tuple[str, str]] = {}
+
+
+def _tree_key(observation: Observation) -> tuple:
+    return tuple(
+        (root_id, entry.relative_path, entry.fingerprint)
+        for root_id, snapshot in observation.artifacts.snapshots
+        for entry in snapshot.entries
+    )
+
+
+def _i2_read_only(
+    before: Observation, after: Observation, result: CommandResult | None, op: Operation
+) -> list[Violation] | None:
+    """A repeat of a read-only command on the same tree prints the same bytes, writes none.
+
+    The first run of an argv on a tree only records its output (no credit).
+    """
+    if result is None:
+        return None
+    key = (receipts.current_node(), tuple(result.command), _tree_key(before))
+    output = (result.stdout, result.stderr)
+    first = _READ_ONLY_OUTPUT.setdefault(key, output)
+    if first is output:
+        return None
+    found = []
+    if first != output:
+        found.append(Violation("I2", f"repeated {op.name} printed different output"))
+    changed = _changed_paths(before.artifacts, after.artifacts)
+    if changed:
+        found.append(Violation("I2", f"repeated {op.name} wrote files: {changed}"))
+    return found
+
+
 def _i2_idempotence(
     before: Observation, after: Observation, result, model: OracleModel, op: Operation
 ) -> list[Violation] | None:
+    if op.read_only and op.command in READ_ONLY_COMMANDS:
+        return _i2_read_only(before, after, result, op)
     if not (op.mutating and model.converged_before()):
         return None
     if result is not None and result.returncode != 0:
@@ -562,6 +775,9 @@ def _i3_frozen_audit(
     retained = _i3_frozen_retention(audit, frozen, op.paired_output.get("audit"), result)
     if retained is not None:
         return retained or None
+    designed = _i3_designed_divergence(audit, frozen, op.paired_output.get("audit"), result)
+    if designed is not None:
+        return designed or None
     if (audit == 0) != (frozen == 0):
         found.append(
             Violation("I3", f"audit --ci exited {audit} but install --frozen exited {frozen}")
@@ -615,6 +831,38 @@ def _i3_frozen_retention(
     if _REMEDIATION.search(" ".join(audit_text.split())):
         return []
     return [Violation("I3", f"audit --ci exited {audit} without a remediation")]
+
+
+# I3-X2 (#5549 ruling D1): an old CLI cannot certify fields it does not understand;
+# install --frozen verifies install state, audit --ci certifies content.
+_UNCERTIFIABLE = re.compile(
+    r"'apm audit --ci' cannot certify \S+: it records fields this APM does not know"
+)
+# I3-X3 (#5549 promise 6): the recorded-target fallback deployed every recorded target,
+# so a second install in the same checkout sees an ambiguous harness (v0.39.1 exit 2).
+_AMBIGUOUS_HARNESS = re.compile(r"Multiple harnesses detected")
+
+
+def _i3_designed_divergence(
+    audit: int, frozen: int, audit_text: str | None, result
+) -> list[Violation] | None:
+    """I3-X2 / I3-X3: ``None`` unless the pair diverges by design; then the failing
+    side's remediation violations (an empty list when it names its repair)."""
+    if audit_text is None:
+        return None
+    frozen_text = " ".join((result.stdout + result.stderr).split())
+    audit_flat = " ".join(audit_text.split())
+    if frozen == 0 and audit != 0 and _UNCERTIFIABLE.search(audit_flat):
+        failing = audit_flat
+    elif audit == 0 and frozen == 2 and _AMBIGUOUS_HARNESS.search(frozen_text):
+        failing = frozen_text
+        if "targets:" not in failing:
+            return [Violation("I3", "ambiguous harness without the 'targets:' remedy")]
+    else:
+        return None
+    if _REMEDIATION.search(failing):
+        return []
+    return [Violation("I3", "a designed I3 divergence printed no remediation")]
 
 
 # A remediation names an apm command line ("run 'apm install'", "apm approve <pkg>")
@@ -1079,6 +1327,12 @@ class Evidence:
     # Regexes that must / must not match the combined output.
     output_matches: Collection[str] = ()
     output_forbids: Collection[str] = ()
+    # Parsed ``apm list`` facts (``tests/lifecycle/list_oracle.py``), each a parsed
+    # path plus the value it must equal: a JSON path or ``@<view>`` of the stdout
+    # document, and a text view name (rows, summary, footer, ...). A parse failure
+    # is a problem, never a pass.
+    json_equal: Mapping[str, object] = field(default_factory=dict)
+    rows_equal: Mapping[str, object] = field(default_factory=dict)
     ascii_output: bool = False
     # Owner-level value comparison (``unit`` strength, golden transcripts).
     expected: object = _UNSET
@@ -1093,6 +1347,8 @@ class Evidence:
             self.state_facts()
             or self.output_matches
             or self.output_forbids
+            or self.json_equal
+            or self.rows_equal
             or self.ascii_output
             or self.exit is not None
             or self.expected is not _UNSET
@@ -1162,12 +1418,15 @@ def check_obligation(
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    params: dict[str, object] = {"obligation": cell_id, "strength": strength}
+    params.update(observed_dimensions(scope, before, result))
+    problems += receipts.unexercised_dimensions(cell_id, params)
     assert not problems, f"{cell_id}:\n" + "\n".join(problems) + _evidence(result)
     pre, post = _artifacts(before), _artifacts(after)
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
-            params={"obligation": cell_id, "strength": strength},
+            params=params,
             pre_digest=_artifact_digest(pre),
             argv=tuple(result.command) if result is not None else (),
             scope=scope,
@@ -1243,10 +1502,28 @@ def _evidence_problems(
     problems += [
         f"output has /{rx}/" for rx in evidence.output_forbids if re.search(rx, output, re.M)
     ]
+    problems += _parsed_problems(result, evidence)
     if evidence.ascii_output and not output.isascii():
         problems.append("output is not ASCII")
     if evidence.expected is not _UNSET and evidence.expected != evidence.observed:
         problems.append(f"observed {evidence.observed!r}, expected {evidence.expected!r}")
+    return problems
+
+
+def _parsed_problems(result: CommandResult | None, evidence: Evidence) -> list[str]:
+    wanted = [(list_oracle.json_view, path, value) for path, value in evidence.json_equal.items()]
+    wanted += [(list_oracle.text_view, name, value) for name, value in evidence.rows_equal.items()]
+    if wanted and result is None:
+        return ["parsed facts need a CLI result"]
+    problems: list[str] = []
+    for view, path, expected in wanted:
+        try:
+            observed = view(result, path)
+        except list_oracle.ListOutputError as exc:
+            problems.append(f"{path}: unparseable: {exc}")
+            continue
+        if observed != expected:
+            problems.append(f"{path}: observed {observed!r}, expected {expected!r}")
     return problems
 
 

@@ -8,9 +8,10 @@ every Python process of the command:
 - ``spawns``: processes by executable (``git.exe`` counts as ``git``);
 - ``git_verbs``: git spawns by subcommand (``-c``/``-C``/``--git-dir`` values skipped);
 - ``modules``: the most modules one process imported;
-- ``fs`` (with ``fs=True``): ``files_written``, ``lockfile_reads``,
-  ``realpath_calls``, ``stat_calls``, ``lstat_calls``, ``hash_objects``,
-  ``hashed_bytes``.
+- ``fs`` (with ``fs=True``): ``files_written``, ``open_reads``,
+  ``lockfile_reads``, ``realpath_calls``, ``stat_calls``, ``lstat_calls``,
+  ``scandir_calls``, ``hash_objects``, ``hashed_bytes``. Opens made by
+  the import system (module sources, ``__pycache__`` bytecode) are not counted.
 
 HTTP requests, round trips and connects come from the offline world
 (``tests.fixtures.perf.serve_offline``) the command talks to.
@@ -26,10 +27,12 @@ import subprocess
 from pathlib import Path
 
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
-_TABLES = ("spawns", "git_verbs", "fs")
+_TABLES = ("spawns", "git_verbs", "fs", "calls")
 
 
-def counted_env(env: dict[str, str], log: Path, *, fs: bool = True) -> dict[str, str]:
+def counted_env(
+    env: dict[str, str], log: Path, *, fs: bool = True, calls: bool = False
+) -> dict[str, str]:
     """*env* with the counters on, appending one JSON line per process to *log*."""
     counted = dict(env)
     counted["APM_PERF_SPAWN_LOG"] = str(log)
@@ -39,6 +42,8 @@ def counted_env(env: dict[str, str], log: Path, *, fs: bool = True) -> dict[str,
     )
     if fs:
         counted["APM_PERF_COUNT_FS"] = "1"
+    if calls:
+        counted["APM_PERF_COUNT_CALLS"] = "1"
     return counted
 
 
@@ -60,14 +65,20 @@ def read_spawn_log(path: Path | None) -> dict:
 
 
 def run_counted(
-    argv: list[str], *, cwd: Path, env: dict[str, str], log: Path, fs: bool = True
+    argv: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    log: Path,
+    fs: bool = True,
+    calls: bool = False,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run *argv* with the counters on; return the result and its counters."""
     log.unlink(missing_ok=True)
     result = subprocess.run(
         argv,
         cwd=cwd,
-        env=counted_env(env, log, fs=fs),
+        env=counted_env(env, log, fs=fs, calls=calls),
         capture_output=True,
         text=True,
         check=False,

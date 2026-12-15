@@ -40,6 +40,7 @@ def _claims(project: Path) -> dict[str, list[str]]:
     }
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 def test_uninstall_keeps_the_claim_of_a_hook_sync_could_not_remove(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -98,6 +99,7 @@ def _fail_second_unlink(monkeypatch: pytest.MonkeyPatch, targets: set[Path]) -> 
     return attempts
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 def test_a_retained_hook_claim_does_not_keep_its_mcp_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,6 +207,7 @@ def test_a_retained_claim_whose_parent_was_also_removed_still_persists(tmp_path:
     assert persisted.dependencies["owner/plain"].resolved_by is None
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 def test_a_parent_swapped_for_a_symlink_keeps_the_hook_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,6 +296,7 @@ def _swap_hooks_parent(
     return project, hooks, moved
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 @pytest.mark.parametrize("deny_inspection", [False, True], ids=["empty-target", "denied"])
 def test_an_aborted_sync_keeps_a_claim_whose_absence_is_unproven(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny_inspection: bool
@@ -310,6 +314,7 @@ def test_an_aborted_sync_keeps_a_claim_whose_absence_is_unproven(
     assert set(hooks) <= set(_claims(project).get("hooked", [])), _claims(project)
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 def test_a_retained_local_claim_keeps_naming_its_source_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,6 +416,7 @@ def test_a_retained_claim_with_a_survivors_identity_joins_that_survivor(tmp_path
     assert set(row.deployed_files) == {".x/kept.md", ".github/hooks/s.json"}
 
 
+@pytest.mark.usefixtures("_path_operation_deletes")
 def test_a_retained_hook_claim_survives_the_removal_of_an_emptied_mcp_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -598,3 +604,9 @@ def test_a_hook_gone_from_the_pinned_root_is_proven_absent(tmp_path: Path) -> No
 
     assert proven is no_follow_handles()
     assert not (hooks / "h.json").exists()
+
+
+@pytest.fixture
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

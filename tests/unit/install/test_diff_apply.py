@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -703,6 +704,30 @@ def test_a_locked_plugin_package_takes_the_full_pipeline(
     _assert_declines_with(tmp_path, monkeypatch, capsys, before, "plugin package")
 
 
+@pytest.mark.parametrize("carrier", ["AGENTS.md", "CLAUDE.md", "record"])
+def test_a_claude_rule_a_compiled_agents_md_may_carry_takes_the_full_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carrier: str
+) -> None:
+    """The lock omits a rule left to AGENTS.md, so only the full run restores it (#5343)."""
+    from apm_cli.core.agents_md_compile_record import write_record
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    project = tmp_path / "project"
+    project.mkdir()
+    claude = [KNOWN_TARGETS["claude"]]
+    diff_apply._refuse_claude_carried_rules(project, claude)
+    diff_apply._refuse_claude_carried_rules(project, [KNOWN_TARGETS["copilot"]])
+    if carrier == "record":
+        write_record(project, {"AGENTS.md": {"sha256": "x", "instructions": []}})
+    else:
+        (project / carrier).write_text("@AGENTS.md\n", encoding="utf-8")
+
+    with pytest.raises(Decline, match=r"compiled AGENTS\.md"):
+        diff_apply._refuse_claude_carried_rules(project, claude)
+    diff_apply._refuse_claude_carried_rules(project, [KNOWN_TARGETS["copilot"]])
+
+
 def test_a_locked_native_plugin_record_declines(tmp_path: Path) -> None:
     """A removed enable declaration or plugin root is restored only by claude_plugins."""
     lock = _lock(**{"o/p": {}})
@@ -767,7 +792,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
     _assert_declines_with(project, monkeypatch, capsys, before, "interrupted install journal")
     assert contents() == untouched, "a decline reads; it never changes the project or the journal"
 
-    replay_abandoned_deploys(project / APM_MODULES_DIR, None)
+    replay_abandoned_deploys(project / APM_MODULES_DIR, None, project / "apm.yml")
 
     assert not killed.exists()
     assert not store.exists()
@@ -854,3 +879,115 @@ def test_a_junction_parent_of_a_deployed_path_declines(tmp_path: Path) -> None:
         diff_apply._within(tmp_path, "link/file.md")
 
     assert (outside / "file.md").read_text(encoding="utf-8") == "outside\n"
+
+
+def test_a_locked_marketplace_root_takes_the_full_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#5676 review (red at ea78711e: an attested or fast reinstall skipped the resolve
+    phase, so a root the catalog now places in a subdirectory was never named): a lock
+    holding a marketplace root declines the fast path, outside CI mode too."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, installed_apm_version
+
+    for name in ("PROXY_REGISTRY_URL", "PROXY_REGISTRY_ONLY", "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APM_INSTALL_FAST_PATH", "trace")
+    (tmp_path / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/market\n",
+        encoding="utf-8",
+    )
+    lock = LockFile(apm_version=installed_apm_version())
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/market",
+            host="github.com",
+            resolved_commit="a" * 40,
+            discovered_via="mk",
+            marketplace_plugin_name="tool",
+        )
+    )
+    text = lock.to_yaml()
+    (tmp_path / "apm.lock.yaml").write_text(text, encoding="utf-8")
+    disposition = SimpleNamespace(replay=False, withhold_lockfile_writes=False)
+
+    applied = diff_apply.try_apply({}, ["install"], tmp_path, frozen_disposition=disposition)
+
+    assert applied is False
+    assert "full run (locked marketplace root)" in capsys.readouterr().err
+    assert (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8") == text
+
+
+def _marketplace_edge_project(tmp_path: Path, catalog: str):
+    """An object-form declaration of a catalog entry locked at a repository subdirectory."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    (tmp_path / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\n"
+        f"marketplaces:\n  - name: mk\n    source: {catalog}\n"
+        "dependencies:\n  apm:\n    - { name: tool, marketplace: mk }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "apm_modules" / "acme" / "tools" / "plugins" / "tool").mkdir(parents=True)
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/tools",
+            host="github.com",
+            resolved_commit="a" * 40,
+            virtual_path="plugins/tool",
+            is_virtual=True,
+            content_hash="sha256:" + "d" * 64,
+            discovered_via="mk",
+            marketplace_plugin_name="tool",
+            source_url="https://github.com/acme/catalog",
+        )
+    )
+    return lock
+
+
+def test_a_locked_marketplace_declaration_replays_its_lock_row(tmp_path: Path) -> None:
+    """#6332 (red at main: every marketplace edge declined): the resolver's replay owner
+    admits a declaration its lock row still matches, under the project's map."""
+    lock = _marketplace_edge_project(tmp_path, "https://github.com/acme/catalog")
+    before = (tmp_path / "apm.yml").read_bytes()
+    assert diff_apply._refuse_unproven_edges(tmp_path, lock, []) is None
+    assert (tmp_path / "apm.yml").read_bytes() == before
+
+
+def test_a_marketplace_the_project_map_moved_declines(tmp_path: Path) -> None:
+    """The map now names another catalog: the full run re-resolves (origin-changed)."""
+    lock = _marketplace_edge_project(tmp_path, "https://github.com/acme/other")
+    with pytest.raises(Decline, match=r"marketplace entry \(origin-changed\)"):
+        diff_apply._refuse_unproven_edges(tmp_path, lock, [])
+
+
+@pytest.mark.parametrize("marketplace", [False, True])
+def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
+    tmp_path: Path, marketplace: bool
+) -> None:
+    """#6332 (red at main: "virtual package" / "marketplace source"): a subdirectory row
+    keys on its lock row like any other; only a missing copy takes the full run."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.cache_pin import write_marker
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    copy = tmp_path / "apm_modules" / "o" / "p" / "skills" / "s"
+    copy.mkdir(parents=True)
+    (copy / "SKILL.md").write_text("---\nname: s\n---\n", encoding="utf-8")
+    write_marker(copy, "a" * 40)
+    row = LockedDependency(
+        repo_url="o/p",
+        host="github.com",
+        resolved_commit="a" * 40,
+        virtual_path="skills/s",
+        is_virtual=True,
+        content_hash=compute_package_hash(copy, framed=True),
+        content_hash_framed=True,
+        **({"discovered_via": "mk", "marketplace_plugin_name": "s"} if marketplace else {}),
+    )
+    lock = LockFile(lockfile_version="4")
+    lock.add_dependency(row)
+    assert diff_apply._plan_packages(tmp_path, lock) == []
+    shutil.rmtree(copy)
+    with pytest.raises(Decline, match="virtual package copy missing"):
+        diff_apply._plan_packages(tmp_path, lock)

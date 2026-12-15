@@ -73,6 +73,29 @@ def test_empty_repository_lists_nothing():
     assert arl.parse_advertisement(data, ("refs/tags/", "refs/heads/")) == ""
 
 
+def test_head_listing_leads_with_the_head_symref():
+    data = _advertisement(*_REFS, first_caps="multi_ack symref=HEAD:refs/heads/main agent=git/2")
+
+    out = arl.parse_advertisement(data, ("refs/tags/", "refs/heads/"), head=True)
+
+    assert out.startswith(f"ref: refs/heads/main\tHEAD\n{_A}\tHEAD\n{_A}\trefs/heads/main\n")
+
+
+@pytest.mark.parametrize(
+    ("caps", "extra"),
+    [
+        ("symref=HEAD:refs/heads/main symref=refs/remotes/origin/HEAD:refs/heads/x", ()),
+        ("symref=HEAD:refs/heads/main", (f"{_B} refs/remotes/origin/HEAD",)),
+    ],
+    ids=["second-symref", "other-head-ref"],
+)
+def test_head_listing_git_would_print_differently_falls_back(caps, extra):
+    data = _advertisement(*_REFS, *extra, first_caps=caps)
+
+    with pytest.raises(arl._Fallback):
+        arl.parse_advertisement(data, ("refs/tags/", "refs/heads/"), head=True)
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -225,7 +248,7 @@ def test_ca_follows_git_precedence(monkeypatch):
     assert arl._verify({"SSL_CERT_FILE": "/ssl.pem"}, {}) == "/ssl.pem"
     assert arl._verify({}, {}) == certifi.where()
     with pytest.raises(arl._Fallback):
-        arl._verify({}, {"http.sslbackend": "schannel"})
+        arl._verify({}, {"http.sslbackend": "gnutls"})
     with pytest.raises(arl._Fallback):
         arl._verify({"GIT_SSL_CAINFO": "/missing.pem"}, {})
 
@@ -256,6 +279,9 @@ def test_config_that_cannot_touch_an_https_fetch_stays_eligible():
         ("http.sslcainfo", "/ca.pem"),
         ("credential.interactive", "never"),
         ("credential.https://dev.azure.com.usehttppath", "true"),
+        # git_env's redirect fence (#6024 D1): the in-process listing follows none either.
+        ("http.followRedirects", "false"),
+        ("http.https://github.com/apm/probe.followRedirects", "false"),
     )
 
     assert arl._classify(entries) == {"http.sslbackend": "openssl", "http.sslcainfo": "/ca.pem"}
@@ -278,6 +304,8 @@ def test_config_that_cannot_touch_an_https_fetch_stays_eligible():
         ("http.sslcert", "/client.pem"),
         ("http.sslkey", "/client.key"),
         ("http.https://github.com/.sslcainfo", "/ca.pem"),
+        ("http.followRedirects", "true"),
+        ("http.https://github.com/.followRedirects", "initial"),
     ],
 )
 def test_config_that_changes_gits_request_falls_back(pair):
@@ -409,6 +437,31 @@ def test_a_fetch_stuck_past_the_budget_falls_back(monkeypatch):
         release.set()
 
     assert time.monotonic() - started < 2.0
+
+
+def test_a_breaker_tripped_during_the_checks_sends_no_request(monkeypatch):
+    """The breaker contract: once tripped, no listing request leaves, even one already checking."""
+    from apm_cli.cache.inprocess_fetch import trip_if_rate_limited
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    ca = _eligible(monkeypatch)
+    sent: list[str] = []
+
+    def trip_while_checking_the_ca(path: str) -> bool:
+        trip_if_rate_limited(403, {})  # a concurrent fetch's 403 lands now
+        return path == ca
+
+    def request(*_args, **_kwargs):
+        sent.append("request")
+        raise RuntimeError("no request after the breaker tripped")
+
+    monkeypatch.setattr(arl.os.path, "isfile", trip_while_checking_the_ca)
+    monkeypatch.setattr(_REQUEST, request)
+    with invocation_scope():
+        listed = arl.list_refs_anonymously("https://github.com/o/r", include_heads=False, env={})
+
+    assert listed is None
+    assert sent == []
 
 
 class _FailingRaw:

@@ -993,3 +993,33 @@ def test_content_types_gate_judges_only_materializations_that_deploy(tmp_path, p
     else:
         with pytest.raises(PolicyViolationError, match=r"manifest\.content_types"):
             enforce_content_types(ctx, materialized)
+
+
+# -- direct_mcp_policy_inputs (#5555) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("named_install", "expected"),
+    [(False, ["root-only", "shared"]), (True, ["shared"])],
+    ids=["plain-judges-every-root-server", "named-judges-only-written-roots"],
+)
+def test_direct_mcp_policy_inputs_scope_a_named_install(named_install, expected):
+    """A named install never writes a root-only server, so its gate never judges one."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_inputs
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    root_only, shared = MCPDependency(name="root-only"), MCPDependency(name="shared")
+    root = MagicMock()
+    root.get_all_mcp_dependencies.return_value = [root_only, shared]
+    child = MagicMock()
+    child.get_mcp_dependencies.return_value = [MCPDependency(name="shared")]
+    tree = SimpleNamespace(nodes={"child": SimpleNamespace(package=child)})
+    ctx = SimpleNamespace(
+        apm_package=root,
+        named_install=named_install,
+        dependency_graph=SimpleNamespace(dependency_tree=tree),
+    )
+
+    assert [server.name for server in direct_mcp_policy_inputs(ctx)] == expected

@@ -1,0 +1,22 @@
+{
+  "issue": 5582,
+  "summary": "A Copilot marketplace url source dropped its path, so install deployed the repository root instead of the subdirectory apm pack recorded; source paths now keep one lock identity and refuse traversal, empty segments and control characters.",
+  "failure_modes": [
+    "reference",
+    "routing",
+    "transaction"
+  ],
+  "properties": [
+    "source.ref_cache_coherent",
+    "transaction.failed_command_preserves_state",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_url_source_path_lifecycle.py::test_copilot_url_source_installs_only_its_subdirectory",
+    "tests/integration/test_marketplace_url_source_path_lifecycle.py::test_copilot_url_source_with_an_escaping_path_is_refused",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestUrlSourcePath::test_packed_url_source_keeps_its_path",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestUrlSourcePath::test_url_source_path_with_an_ambiguous_segment_is_refused",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestUrlSourcePath::test_github_source_reads_subdir_before_path",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestUrlSourcePath::test_gitlab_url_source_authenticates_with_only_the_gitlab_credential"
+  ]
+}

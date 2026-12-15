@@ -138,16 +138,18 @@ class TestGetCurrentConfig:
         (tmp_path / ".vscode").mkdir()
         adapter = _make_adapter(tmp_path)
         logger = MagicMock()
-        with patch("builtins.open", side_effect=OSError("unexpected")):
-            result = adapter.get_current_config(logger=logger)
+        # A real read error below the shared reader: the config path is a directory.
+        (tmp_path / ".vscode" / "mcp.json").mkdir()
+        result = adapter.get_current_config(logger=logger)
         assert result == {}
         logger.error.assert_called_once()
 
     def test_exception_no_logger_prints(self, tmp_path, capsys):
         (tmp_path / ".vscode").mkdir()
         adapter = _make_adapter(tmp_path)
-        with patch("builtins.open", side_effect=OSError("unexpected")):
-            result = adapter.get_current_config()
+        # A real read error below the shared reader: the config path is a directory.
+        (tmp_path / ".vscode" / "mcp.json").mkdir()
+        result = adapter.get_current_config()
         assert result == {}
         captured = capsys.readouterr()
         # Adapter errors render through the library logger on stderr (RA-004).

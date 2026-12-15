@@ -221,8 +221,21 @@ first-approval prompt (`Nothing written.`), so a script never commits an
 approval that was not recorded. It also exits 1, writing nothing, when the
 org policy outcome blocks, exactly as `apm install` would (for example an
 unreachable policy under `policy.fetch_failure_default: block`); run
-`apm policy status --no-cache` to diagnose. The first pinned approval in a project also
-prints `Teammates need APM 0.37 or later to read pinned approvals.`
+`apm policy status --no-cache` to diagnose. When a blocking org policy denies
+the package itself (its dependency deny list or allow list), approve names the
+package and the check, says approving cannot lift it, and exits 1 writing
+nothing. If a scanned package has no lockfile reference, approve uses a
+matching root `apm.yml` dependency reference when available; under a blocking
+dependency allow or deny policy, it otherwise refuses the named approval and
+bulk approval skips and names the package because its source cannot be checked.
+For a content-bound local bundle key, approve checks the bundle and the
+package identities recorded in its embedded lockfile before writing a grant.
+Pending bundle records made by older APM versions without those identities are
+refused under a restrictive dependency policy; reinstall the bundle to refresh
+the record. A no-lockfile `replace:` declaration is checked against its
+effective source, including when the dependency has an alias.
+The first pinned approval in a project also prints
+`Teammates need APM 0.37 or later to read pinned approvals.`
 
 `--pending` marks each item `[approved]`, `[approved, any content]`,
 `[changed since approval]`, `[denied]`, or `[not approved]`. Before any layer
@@ -319,7 +332,20 @@ apm install ./hookpkg-1.0.0                  # rerun the install to deploy
 This writes the same grant as adding the key under `executables.allow` in
 `apm.yml` (or `$APM_HOME/config.json` with `--user`; use `-g` for a bundle
 installed with `apm install -g`). Either path works. `apm approve --pending`
-lists parked bundles with their keys. A key with a wrong digest, a key
+lists parked bundles with their keys.
+
+When a bundle's hooks are retired, APM removes a per-file hook config (for
+example `.github/hooks/<bundle>.json`) only while its bytes match the hash
+recorded at install. An edited config moves to
+`.apm/disabled-hooks/<timestamp>/<path>.disabled` (under `$APM_HOME` with
+`-g`), where it no longer runs, when the approval is revoked or denied; a
+reinstall that ships no hooks keeps it in place instead. A config with no
+recorded hash always moves there. On a revocation or denial, a merged hook
+entry you edited (for example in `.claude/settings.json`) that runs the
+bundle's scripts leaves the active config: it is written as JSON to
+`.apm/disabled-hooks/<timestamp>/<config>.entries.disabled`. Each case prints one `[!]` line naming the file and
+how to restore it. The folder is in your project tree, so review it and
+delete it once you no longer need it. A key with a wrong digest, a key
 printed before the bundle's bytes changed, or a key another layer (org policy
 or the other store) still denies is refused: `apm approve` exits 1 with an
 `[x]` line and writes nothing.

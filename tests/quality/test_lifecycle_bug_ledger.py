@@ -32,6 +32,28 @@ def _load_ledger() -> dict[str, object]:
     return payload
 
 
+def _cites_issue(source: object) -> bool:
+    return isinstance(source, str) and source.startswith("#") and source[1:].isdigit()
+
+
+# Families a forward law may belong to; another family needs a QL ruling first.
+_FORWARD_FAMILIES = ("list.",)
+
+
+def _forward_problems(rows: list[dict]) -> list[str]:
+    problems = []
+    for row in rows:
+        if "forward" not in row:
+            continue
+        if not _cites_issue(row["forward"]):
+            problems.append(f"{row['id']}: forward must cite '#<issue>', not {row['forward']!r}")
+        if not row["id"].startswith(_FORWARD_FAMILIES):
+            problems.append(
+                f"{row['id']}: a forward law outside {_FORWARD_FAMILIES} needs a ruling"
+            )
+    return problems
+
+
 def _defined_test_names(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: set[str] = set()
@@ -79,7 +101,12 @@ def test_lifecycle_bug_ledger_has_valid_taxonomy_and_unique_references() -> None
         assert row["regression_tests"]
         referenced_properties.update(row["properties"])
 
-    assert referenced_properties == set(property_ids)
+    # A forward law is published before any escaped bug: it cites the issue that
+    # states it and drops the field once a bug row references it.
+    forward = {row["id"]: row["forward"] for row in property_rows if "forward" in row}
+    assert _forward_problems(property_rows) == []
+    assert not referenced_properties & set(forward), sorted(referenced_properties & set(forward))
+    assert referenced_properties == set(property_ids) - set(forward)
     gap_ids = [gap["id"] for gap in known_gaps]
     assert gap_ids
     assert len(gap_ids) == len(set(gap_ids))
@@ -109,3 +136,19 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
         path = _REPOSITORY_ROOT / path_text
         assert path.is_file()
         assert test_name in _defined_test_names(path)
+
+
+def test_a_forward_law_must_cite_an_issue() -> None:
+    assert _cites_issue("#5745")
+    assert not any(map(_cites_issue, ("5745", "#", "#57a", "", None)))
+
+
+def test_a_forward_law_outside_the_list_family_fails() -> None:
+    """Mutation: a forward row on another family, or without an issue, is refused."""
+    assert _forward_problems([{"id": "list.read_only", "forward": "#5745"}]) == []
+    assert _forward_problems([{"id": "cache.new_law", "forward": "#5745"}]) == [
+        "cache.new_law: a forward law outside ('list.',) needs a ruling"
+    ]
+    assert _forward_problems([{"id": "list.x", "forward": "5745"}]) == [
+        "list.x: forward must cite '#<issue>', not '5745'"
+    ]

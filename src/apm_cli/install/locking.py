@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 
 from filelock import FileLock, Timeout
 
-from apm_cli.core.scope import get_apm_home
+from apm_cli.core.scope import ensure_apm_home, get_apm_home
 from apm_cli.utils.path_security import has_symlink_component
 
 LIFECYCLE_LOCK_TIMEOUT = 120.0
@@ -79,9 +79,14 @@ class LifecycleLockHandle:
     """One acquisition of the deployment-root and metadata locks, released together."""
 
     def __init__(self, deployment: FileLock, metadata: FileLock) -> None:
+        from apm_cli.integration.skill_discovery import begin_discovery_run
+
         self._deployment = deployment
         self._metadata = metadata
         self.lock_file = metadata.lock_file
+        # One locked operation walks each package for skills once (#5990).
+        begin_discovery_run()
+        self._discovery_run = True
 
     @property
     def is_locked(self) -> bool:
@@ -97,6 +102,11 @@ class LifecycleLockHandle:
             self._metadata.release()
         finally:
             self._deployment.release()
+            if self._discovery_run:
+                from apm_cli.integration.skill_discovery import end_discovery_run
+
+                self._discovery_run = False
+                end_discovery_run()
 
 
 def _acquire_or_wait(
@@ -139,6 +149,7 @@ def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> Lifecy
         hint=" This lock is shared by every APM_HOME for the current OS user.",
     )
     try:
+        ensure_apm_home()  # the metadata lock is the first thing APM writes there
         _acquire_or_wait(metadata, timeout, _validate_lifecycle_lock_path)
     except BaseException:
         deployment.release()

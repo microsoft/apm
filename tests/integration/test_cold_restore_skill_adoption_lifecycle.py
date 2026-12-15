@@ -64,8 +64,11 @@ def _skill_source(root: Path, kind: str) -> tuple[str, ...]:
         return (root.name,)
     _write(
         root / "skills/alpha/SKILL.md",
-        "---\nname: alpha\ndescription: Alpha\n---\nUse [beta](../beta/notes.md).\n",
+        # The sibling link names the deployed copy (#5733); the docs link is rewritten.
+        "---\nname: alpha\ndescription: Alpha\n---\nUse [beta](../beta/notes.md)"
+        " and [docs](../../docs/notes.md).\n",
     )
+    _write(root / "docs/notes.md", "Docs.\n")
     _write(root / "skills/alpha/asset.md", "Alpha asset.\n")
     _write(root / "skills/beta/SKILL.md", "---\nname: beta\ndescription: Beta\n---\nBeta.\n")
     _write(root / "skills/beta/notes.md", "Beta notes.\n")
@@ -105,11 +108,12 @@ def _committed_restore(tmp_path: Path, apm_binary_path: Path, kind: str) -> _Res
     )
     _write(project / ".gitignore", "apm_modules/\n")
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    # A git repository first, so the committed state carries its .gitattributes block (#3207).
+    _git(project, env, "init", "--initial-branch=main")
     first = runner.run(("install", "--no-policy"), cwd=project, env=env)
     assert first.returncode == 0, first.stdout + first.stderr
     lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert f"package_type: {kind}" in lock, lock
-    _git(project, env, "init", "--initial-branch=main")
     _git(project, env, "config", "user.email", "test@example.com")
     _git(project, env, "config", "user.name", "APM Test")
     _git(project, env, "add", "--all")
@@ -143,7 +147,8 @@ def test_fresh_clone_adopts_unchanged_committed_skills(
     lock_before = (clone / "apm.lock.yaml").read_bytes()
     if kind == "skill_bundle":
         rendered = (roots[0] / "alpha/SKILL.md").read_text(encoding="ascii")
-        assert "](../beta/notes.md)" not in rendered, "fixture must exercise link rendering"
+        assert "](../../docs/notes.md)" not in rendered, "fixture must exercise link rendering"
+        assert "[beta](../beta/notes.md)" in rendered
     assert not _receipt_destinations(restore.isolated)
 
     command = ("install", "--no-policy", *(("--frozen",) if frozen else ()))

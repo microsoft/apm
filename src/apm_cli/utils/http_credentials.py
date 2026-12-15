@@ -206,13 +206,21 @@ def _comparable_host(hostname: str | None) -> str | None:
     return hostname.lower()
 
 
-def _origin_key(url: str) -> tuple[str, str, int] | None:
-    """Return ``(scheme, ascii-host, effective-port)`` or ``None`` if invalid."""
-    parts = urllib.parse.urlsplit(url)
+def origin_key(url: str) -> tuple[str, str, int] | None:
+    """Return ``(scheme, ascii-host, effective-port)`` or ``None`` if invalid.
+
+    The one origin rule for credential scoping: redirects here and the proxy
+    registry token (``deps/registry_proxy.py``) compare origins only through it.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = _comparable_host(parts.hostname)
+    except ValueError:
+        # An unparsable authority (e.g. a bracketed non-IPv6 host) has no origin.
+        return None
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
         return None
-    host = _comparable_host(parts.hostname)
     if host is None:
         return None
     try:
@@ -220,6 +228,11 @@ def _origin_key(url: str) -> tuple[str, str, int] | None:
     except ValueError:
         return None
     return scheme, host, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
+def default_port(scheme: str) -> int | None:
+    """The effective port of *scheme* when a URL names none (``None`` if unknown)."""
+    return _DEFAULT_PORTS.get((scheme or "").lower())
 
 
 def origin_label(url: str) -> str:
@@ -244,10 +257,10 @@ def origin_bound_refusal(url: str, *, base_url: str, bind_query: bool = False) -
     parts = urllib.parse.urlsplit(url)
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         return REFUSED_USERINFO
-    target = _origin_key(url)
+    target = origin_key(url)
     if target is None:
         return REFUSED_UNSUPPORTED_LOCATION
-    base = _origin_key(base_url)
+    base = origin_key(base_url)
     if base is None or target != base:
         if base is not None and base[0] == "https" and target[0] == "http":
             return REFUSED_HTTPS_DOWNGRADE
@@ -378,6 +391,19 @@ def origin_bounded_request(
         history.append(response)
         hops += 1
         current = target
+
+
+def credential_header_value(line: str) -> str:
+    """The value of one ``Authorization: <value>`` header line, as git's http.extraHeader holds it."""
+    name, separator, value = line.partition(":")
+    if not separator or name.strip().lower() != "authorization":
+        raise ValueError("not an Authorization header line")
+    return value.strip()
+
+
+def per_request_credential_headers(value: str) -> dict[str, str]:
+    """Headers carrying one credential *value* for ONE request, never set on a session."""
+    return {"Authorization": value}
 
 
 def split_url_credentials(url: str) -> tuple[str, dict[str, str]]:

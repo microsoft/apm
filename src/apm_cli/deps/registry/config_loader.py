@@ -12,21 +12,50 @@ The first (highest-precedence) definition of a name wins.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+# path -> (the text read, parsed registries): one parse per file content (#5838).
+_YAML_REGISTRIES_MEMO: dict[str, tuple[str, dict[str, str]]] = {}
 
 
 def _load_yaml_registries(yaml_path: Path) -> dict[str, str]:
     """Return {name: url} from a YAML file's top-level ``registries:`` block.
+
+    The file is read on every call; its parse is reused only while the text
+    is identical, so any rewrite is parsed again whatever the filesystem's
+    time granularity. The caller gets its own dict.
+    """
+    try:
+        with open(yaml_path, encoding="utf-8") as handle:  # the text load_yaml would parse
+            text = handle.read()
+    except Exception:
+        return {}
+    key = os.path.abspath(yaml_path)
+    cached = _YAML_REGISTRIES_MEMO.get(key)
+    if cached is None or cached[0] != text:
+        cached = (text, _parse_yaml_registries(text))
+        _YAML_REGISTRIES_MEMO[key] = cached
+    return dict(cached[1])
+
+
+def clear_yaml_registries_memo() -> None:
+    """Forget every remembered registry parse (a new install run starts from disk)."""
+    _YAML_REGISTRIES_MEMO.clear()
+
+
+def _parse_yaml_registries(text: str) -> dict[str, str]:
+    """Parse {name: url} from YAML text's top-level ``registries:`` block.
 
     Silently returns an empty dict on any parse error so a broken
     workspace file never blocks a project install. An entry whose URL the
     scheme owner does not accept is left out.
     """
     try:
-        from ...utils.yaml_io import load_yaml
+        from ...utils.yaml_io import load_yaml_str
         from .url_scheme import registry_url_error
 
-        data = load_yaml(yaml_path) or {}
+        data = load_yaml_str(text) or {}
         if not isinstance(data, dict):
             return {}
         raw = data.get("registries")
@@ -154,3 +183,26 @@ def resolve_effective_registries(
         return None, None
 
     return merged, default_name
+
+
+def manifest_effective_registries(
+    manifest_path: Path, *, create_config: bool = False
+) -> dict[str, str] | None:
+    """Return the registry map an install of *manifest_path* resolves (#5779).
+
+    The manifest's ``registries:`` block, parsed by the manifest owner under
+    its contract, merged with ``apm config`` and the user workspace as
+    :func:`resolve_effective_registries` merges them for the package
+    pipeline. ``None`` when no layer configures a registry, or when the
+    manifest cannot be parsed (the registry-source check then fails closed).
+    """
+    project = None
+    if manifest_path.is_file():
+        from ...models.apm_package import manifest_registries
+
+        try:
+            project = manifest_registries(manifest_path)
+        except Exception:
+            return None
+    merged, _default = resolve_effective_registries(project, None, create_config=create_config)
+    return merged

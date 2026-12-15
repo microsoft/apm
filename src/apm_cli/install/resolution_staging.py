@@ -15,6 +15,7 @@ from filelock import FileLock, Timeout
 from apm_cli.core.remediation import CASING_MIGRATION_SOURCE_MISSING
 from apm_cli.utils.file_ops import robust_replace
 from apm_cli.utils.path_security import ensure_path_within, safe_rmtree
+from apm_cli.utils.realpath_win import release_held
 from apm_cli.utils.staging_guard import STAGING_DIR_NAME
 
 # Matches both the current 12-hex-char staging root name and the 32-hex-char
@@ -98,6 +99,7 @@ class ResolutionStagingSession:
                 # occupies the parent's backup path.
                 backup = self._isolated_staging_path("backups", resolved)
                 backup.parent.mkdir(parents=True, exist_ok=True)
+                release_held(resolved)
                 resolved.replace(backup)
             self._backups[resolved] = backup
 
@@ -133,6 +135,9 @@ class ResolutionStagingSession:
             replacement.parent.mkdir(parents=True, exist_ok=True)
             self._replacement_by_destination[resolved] = replacement
             self._destination_by_replacement[replacement] = resolved
+        from apm_cli.integration.skill_discovery import alias_package_root
+
+        alias_package_root(replacement, resolved)  # its locked skills follow it (#5990)
         return replacement
 
     def publish_replacement(self, replacement: Path, *, clobber: bool = True) -> Path:
@@ -142,11 +147,14 @@ class ResolutionStagingSession:
         replaced: the publish is atomic no-replace (:func:`_publish_no_clobber`)
         and fails with :class:`FileExistsError` instead.
         """
+        from apm_cli.integration.skill_discovery import forget_walk
+
         staged = ensure_path_within(replacement, self._staging_root)
         with self._lock:
             resolved = self._destination_by_replacement.get(staged)
             if resolved is None:
                 raise RuntimeError(f"Replacement path is not reserved by this session: {staged}")
+            forget_walk()  # no walk outlives a publish; touches no file
             if resolved in self._backups:
                 raise RuntimeError(f"Path is already staged for replacement: {resolved}")
             if not staged.exists():
@@ -156,6 +164,7 @@ class ResolutionStagingSession:
                 # The rename keeps the directory's identity: take it from the staged
                 # copy, so a destination substituted after the rename is never ours.
                 info = os.lstat(staged)
+                release_held(resolved)
                 _publish_no_clobber(staged, resolved)
                 self._published[resolved] = (info.st_dev, info.st_ino)
                 self._backups[resolved] = None  # rollback removes what this created
@@ -209,6 +218,8 @@ class ResolutionStagingSession:
         with self._lock:
             if source.parts == destination.parts:
                 return
+            release_held(source)
+            release_held(destination)
             if source.is_symlink():
                 raise ValueError(
                     f"Refusing to migrate symlinked package directory: {source}. "
@@ -270,6 +281,9 @@ class ResolutionStagingSession:
 
     def rollback(self) -> list[tuple[Path, str]]:
         """Remove session-created paths and restore every replaced path."""
+        from apm_cli.integration.skill_discovery import forget_walk
+
+        forget_walk()  # restored trees are walked again
         cleanup_issues: list[tuple[Path, str]] = []
         blocked_paths: set[Path] = set()
         blocked_ancestors: set[Path] = set()
@@ -297,6 +311,7 @@ class ResolutionStagingSession:
             )
             return True
 
+        release_held(self._modules_dir)  # rollback renames and deletes anywhere below
         with self._lock:
             for path, backup in reversed(self._backups.items()):
                 if defer_overlapping_recovery(backup or path, path):
@@ -370,6 +385,7 @@ class ResolutionStagingSession:
                 and not self._modules_dir.is_symlink()
                 and not any(self._modules_dir.iterdir())
             ):
+                release_held(self._modules_dir)
                 self._modules_dir.rmdir()
         except OSError as exc:
             return [(self._modules_dir, f"could not remove empty directory: {exc}")]
@@ -379,6 +395,7 @@ class ResolutionStagingSession:
         """Remove empty migration-created parents below ``apm_modules``."""
         ensure_path_within(path, self._modules_dir)
         while path != self._modules_dir and path.exists() and not any(path.iterdir()):
+            release_held(path)
             path.rmdir()
             path = path.parent
 
@@ -395,6 +412,7 @@ class ResolutionStagingSession:
     @staticmethod
     def _replace_case_only(source: Path, destination: Path) -> None:
         """Rename an entry through a sibling so case-insensitive filesystems update spelling."""
+        release_held(source)
         try:
             source.replace(destination)
             if any(child.name == destination.name for child in destination.parent.iterdir()):

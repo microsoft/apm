@@ -54,10 +54,11 @@ class DefaultMCPPackageManager(MCPPackageManagerAdapter):
             client_type = get_default_client()
             client_adapter = ClientFactory.create_client(client_type)
             config = client_adapter.get_current_config()
+            from ...core.conflict_detector import object_server_table
 
-            # For VSCode, remove the server from mcp.json
-            if "servers" in config and package_name in config["servers"]:
-                servers = config["servers"]
+            # For VSCode, remove the server from mcp.json (an object table only, #5653)
+            servers = object_server_table(config, "servers")
+            if servers and package_name in servers:
                 servers.pop(package_name, None)
                 result = client_adapter.update_config({"servers": servers})
 
@@ -92,8 +93,10 @@ class DefaultMCPPackageManager(MCPPackageManagerAdapter):
             # Get config from local .vscode/mcp.json file
             config = client_adapter.get_current_config()
 
-            # Extract server names from the config
-            servers = config.get("servers", {})
+            # Extract server names from the config (an object table only, #5653)
+            from ...core.conflict_detector import object_server_table
+
+            servers = object_server_table(config, "servers") or {}
 
             # Return the list of server names
             return list(servers.keys())

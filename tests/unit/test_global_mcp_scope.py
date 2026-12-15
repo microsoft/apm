@@ -22,6 +22,7 @@ from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
 from apm_cli.adapters.client.vscode import VSCodeClientAdapter
 from apm_cli.core.scope import InstallScope
 from apm_cli.factory import ClientFactory
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # 1. Adapter supports_user_scope attribute
@@ -424,6 +425,9 @@ class TestRemoveStaleScopeFiltering(unittest.TestCase):
                         runtime=runtime,
                         project_root=project,
                         scope=InstallScope.USER,
+                        **owned_baseline(
+                            runtime, {"stale"}, project_root=project, scope=InstallScope.USER
+                        ),
                     )
 
             for config in (
@@ -609,3 +613,103 @@ def test_user_scope_runtime_list_comes_from_the_adapters() -> None:
     assert "JetBrains Copilot" in labels
     assert ClientFactory.create_client("intellij").supports_user_scope
     assert "VS Code" not in labels
+
+
+class TestRegistryUserScopeDiscovery(unittest.TestCase):
+    """Registry-declared MCP targets are discovered by their user root on both paths (#5835)."""
+
+    def _discover_both_paths(self, root: Path) -> list:
+        from apm_cli.integration.mcp_integrator import _is_vscode_available
+        from apm_cli.integration.mcp_integrator_install import (
+            _discover_installed_runtimes,
+            _discover_installed_runtimes_fallback,
+        )
+
+        return [
+            _discover_installed_runtimes(root, user_scope=True),
+            _discover_installed_runtimes_fallback(root, _is_vscode_available, user_scope=True),
+        ]
+
+    def _registry_targets(self) -> list[str]:
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        names = sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json and p.user_supported)
+        self.assertTrue(names, "no registry-declared MCP target to exercise")
+        return names
+
+    def test_default_user_root_selects_the_target(self):
+        from apm_cli.integration.targets import USER_ROOT_VARIABLES, resolve_user_root
+
+        for name in self._registry_targets():
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                variable = USER_ROOT_VARIABLES.get(name)
+                env = {variable.env_var: ""} if variable else {}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    for runtimes in self._discover_both_paths(home):
+                        self.assertNotIn(name, runtimes)
+                    resolve_user_root(name).mkdir(parents=True)
+                    for runtimes in self._discover_both_paths(home):
+                        self.assertIn(name, runtimes)
+
+    def test_root_variable_selects_the_target(self):
+        from apm_cli.integration.targets import USER_ROOT_VARIABLES
+
+        for name in self._registry_targets():
+            variable = USER_ROOT_VARIABLES.get(name)
+            if variable is None:
+                continue
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                home.mkdir()
+                root = Path(directory) / "agent-root"
+                root.mkdir()
+                env = {variable.env_var: str(root)}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    for runtimes in self._discover_both_paths(home):
+                        self.assertIn(name, runtimes)
+
+    def test_xdg_config_home_selects_opencode_on_both_paths(self):
+        """#5928 review: the fallback probe reads OpenCode's XDG root like primary discovery."""
+        for xdg_has_root, default_has_root, expected in (
+            (True, False, True),
+            (False, True, False),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                xdg = Path(directory) / "xdg"
+                home.mkdir()
+                xdg.mkdir()
+                if xdg_has_root:
+                    (xdg / "opencode").mkdir()
+                if default_has_root:
+                    (home / ".config" / "opencode").mkdir(parents=True)
+                env = {"XDG_CONFIG_HOME": str(xdg)}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    for runtimes in self._discover_both_paths(home):
+                        self.assertEqual("opencode" in runtimes, expected, runtimes)
+
+    def test_a_user_root_does_not_select_the_target_at_project_scope(self):
+        from apm_cli.integration.mcp_integrator import _is_vscode_available
+        from apm_cli.integration.mcp_integrator_install import (
+            _discover_installed_runtimes,
+            _discover_installed_runtimes_fallback,
+        )
+        from apm_cli.integration.targets import USER_ROOT_VARIABLES, resolve_user_root
+
+        for name in self._registry_targets():
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                project = Path(directory) / "project"
+                project.mkdir()
+                variable = USER_ROOT_VARIABLES.get(name)
+                env = {variable.env_var: ""} if variable else {}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    resolve_user_root(name).mkdir(parents=True)
+                    for runtimes in (
+                        _discover_installed_runtimes(project, user_scope=False),
+                        _discover_installed_runtimes_fallback(
+                            project, _is_vscode_available, user_scope=False
+                        ),
+                    ):
+                        self.assertNotIn(name, runtimes)

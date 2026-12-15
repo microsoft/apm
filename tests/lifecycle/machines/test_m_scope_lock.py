@@ -1,18 +1,22 @@
 """M-SCOPE-LOCK: a newer, corrupt or symlinked lockfile at project and user scope (#4097).
 
-PROMISE: P-OWN-lockfile-generator-compatibility -- a lockfile written by a newer
-APM is refused by every command that writes, replays or certifies it, and
-read-only commands only warn (source: src/apm_cli/deps/lockfile_generator.py).
+PROMISE: P-OWN-lockfile-generator-compatibility -- a lockfile a newer APM wrote
+in a format this APM reads blocks no command: writers and certifiers run with
+their normal exit code and every command prints one ``[!]`` line on stderr
+(#5549; source: src/apm_cli/deps/lockfile_generator.py).
 PROMISE: P-OWN-read-only-lockfile-path -- APM never writes a lockfile through a
 symbolic link (source: src/apm_cli/deps/lockfile.py ensure_lockfile_writable).
-PROMISE: P-INV-I5 / P-INV-I7 -- a refused command leaves every byte unchanged.
+PROMISE: P-INV-I5 / P-INV-I7 -- a refused command (corrupt or symlinked lockfile)
+leaves every byte unchanged.
 CELL: OP x SCOPE x LOCK (the T4 triples, ``T4_CELLS``).
 
 The machine stamps the lockfile with a newer generator, corrupts it, or
-replaces it with a symlink, then drives every lockfile-reading command: each
-command that would write the lockfile must refuse (exit 1), every command must
-leave project, HOME, user cwd and the symlink target byte-identical, and the
-read-only commands must keep working. ``repair`` restores the good lockfile.
+replaces it with a symlink, then drives every lockfile-reading command. On a
+newer stamp every command runs as on a consistent lockfile and warns once. On a
+corrupt or symlinked lockfile each command that would write it must refuse
+(exit 1), every command must leave project, HOME, user cwd and the symlink
+target byte-identical, and the read-only commands must keep working.
+``repair`` restores the good lockfile (or, after a newer stamp, its generator).
 Every step runs I1-I9 through ``check_cross_cutting``.
 """
 
@@ -42,7 +46,12 @@ from tests.lifecycle.machines._kit import (
 )
 from tests.lifecycle.model.expected import expected_exit
 from tests.lifecycle.model.state import ModelState
-from tests.lifecycle.oracles import Evidence, Observation, check_obligation
+from tests.lifecycle.oracles import (
+    Evidence,
+    Observation,
+    check_obligation,
+    newer_writer_problems,
+)
 from tests.lifecycle.receipts import current_node
 from tests.lifecycle.world.services import REGISTRY_SERVER
 
@@ -67,6 +76,8 @@ pytestmark = [
 
 LOCK_STATES = ("consistent", "newer", "corrupt", "symlink")
 BAD_LOCKS = LOCK_STATES[1:]
+# Lock states every writer refuses; a newer stamp in a readable format only warns (#5549).
+REFUSED_LOCKS = ("corrupt", "symlink")
 NEWER_VERSION = "99.0.0"
 CORRUPT_LOCK = "lockfile_version: '1'\ndependencies: [\n  - {broken\n"
 BASE, TOGGLE = "p-skill", "p-child"
@@ -78,7 +89,7 @@ WRITERS = ("install", "install-frozen", "update", "lock", "prune", "add", "remov
 MUTATING = (*WRITERS[:5], "compile", *WRITERS[5:])
 READERS = ("deps-list", "deps-tree", "deps-why", "outdated", "audit", "audit-ci")
 _PROJECT_ONLY = frozenset({"prune", "audit", "audit-ci"})
-# The certifying reads refuse a lockfile they cannot vouch for (lockfile_generator.py).
+# The certifying reads refuse a lockfile they cannot read (a newer stamp they evaluate).
 _CERTIFIERS = frozenset({"audit", "audit-ci"})
 _ARGS = {
     "install": ("install",),
@@ -116,7 +127,7 @@ T4_CELLS = t4_cells("project") | t4_cells("user")
 
 
 class ScopeLockMachine(MachineBase):
-    """Reference model of lockfile refusal at one scope, checked against the real CLI."""
+    """Reference model of lockfile compatibility at one scope, checked against the real CLI."""
 
     known = KNOWN_CELLS
 
@@ -139,7 +150,7 @@ class ScopeLockMachine(MachineBase):
     def exits(self, op: str) -> frozenset[int]:
         """Exit codes the model allows for *op* in the current lock state."""
         present = TOGGLE in self.model.declared
-        if self.lock_state == "consistent":
+        if self.lock_state in ("consistent", "newer"):
             return frozenset({1}) if op == "remove" and not present else frozenset({0})
         if op in WRITERS:
             if (
@@ -159,7 +170,9 @@ class ScopeLockMachine(MachineBase):
     def run_op(self, op: str) -> None:
         cell = f"T4|{op}|{self.bench.scope}|{self.lock_state}"
         self.current = op
-        bad = self.lock_state != "consistent"
+        if self.lock_state == "newer":
+            self.stamp_newer_again()
+        bad = self.lock_state in REFUSED_LOCKS
         read_only = bad or op in READERS
         requested = self._requested(op)
         present = TOGGLE in self.model.declared
@@ -175,6 +188,9 @@ class ScopeLockMachine(MachineBase):
             mutating=op in MUTATING and not bad,
         )
         result = step.result
+        if self.lock_state == "newer":
+            problems = newer_writer_problems(result, NEWER_VERSION)
+            assert not problems, f"{op}: {problems}\n{result.stdout}\n{result.stderr}"
         self.credit(cell, step, bad)
         if bad and result.returncode != 0 and op in READERS:
             text = f"{result.stdout}\n{result.stderr}"
@@ -213,6 +229,14 @@ class ScopeLockMachine(MachineBase):
             return self.model.undeclare(TOGGLE)
         return self.model
 
+    def stamp_newer_again(self) -> None:
+        """Keep the newer stamp before each command: a write stamps this APM (#5549)."""
+        path = self.bench.lock_path
+        text = path.read_text(encoding="utf-8")
+        stamped = _stamped(text, f"apm_version: {NEWER_VERSION}")
+        if stamped != text:
+            self.edit("lock-newer", lambda: path.write_text(stamped, encoding="utf-8"))
+
     def break_lock(self, state: str) -> None:
         """Turn the good lockfile into *state* (an input edit, not a command)."""
         if self.lock_state != "consistent":
@@ -223,12 +247,7 @@ class ScopeLockMachine(MachineBase):
 
         def change() -> None:
             if state == "newer":
-                text = re.sub(
-                    r"^apm_version:.*$",
-                    f"apm_version: {NEWER_VERSION}",
-                    self.good.decode("utf-8"),
-                    flags=re.MULTILINE,
-                )
+                text = _stamped(self.good.decode("utf-8"), f"apm_version: {NEWER_VERSION}")
                 path.write_text(text, encoding="utf-8")
             elif state == "corrupt":
                 path.write_text(CORRUPT_LOCK, encoding="utf-8")
@@ -273,6 +292,15 @@ class ScopeLockMachine(MachineBase):
     def repair(self) -> None:
         path, good = self.bench.lock_path, self.good
         assert good is not None
+        if self.lock_state == "newer":
+            # Commands ran on the newer lock: keep what they wrote, restore the generator.
+            generator = re.search(r"^apm_version:.*$", good.decode("utf-8"), re.MULTILINE)
+            assert generator, good
+            text = _stamped(path.read_text(encoding="utf-8"), generator.group(0))
+            self.edit("lock-repair", lambda: path.write_text(text, encoding="utf-8"))
+            self.lock_state = "consistent"
+            self.model = self.model.with_lock("consistent")
+            return
 
         def change() -> None:
             path.unlink()
@@ -322,9 +350,8 @@ _DRIFT_PLAN: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 # Exit of each command per lock state where it is not 0 (observed on the CLI).
+# A newer stamp blocks no side door (#5549).
 _DRIFT_EXITS: dict[tuple[str, str], frozenset[int]] = {
-    ("newer", "mcp-install"): frozenset({1}),
-    ("newer", "bundle"): frozenset({1}),
     # A verdict writes the approval store, never the lockfile; without a
     # lockfile nothing is installed, so the verdict matches no package (#4154).
     ("absent", "deny"): frozenset({1}),
@@ -458,6 +485,8 @@ class DriftMachine(ScopeLockMachine):
                 self.repair()
             if state != "consistent":
                 self.break_lock(state)
+        if state == "newer":
+            self.stamp_newer_again()
         self.current = op
         exits = self.exits(op)
         requested = self._requested(op)
@@ -467,8 +496,12 @@ class DriftMachine(ScopeLockMachine):
             cells=(cell,),
             converged=False,
             model=requested,
-            mutating=op in MUTATING and state != "newer",
+            mutating=op in MUTATING,
         )
+        if state == "newer":
+            # A side door that never reads the lockfile (a catalog read) may stay silent.
+            problems = newer_writer_problems(step.result, NEWER_VERSION, required=False)
+            assert not problems, f"{op}: {problems}\n{step.result.stdout}\n{step.result.stderr}"
         refused = step.result.returncode != 0
         if not refused:
             # Outcome checks run before the credit: a receipt needs them to hold.
@@ -545,6 +578,11 @@ def _declared(manifest: dict) -> list:
     return list((manifest.get("dependencies") or {}).get("apm") or [])
 
 
+def _stamped(text: str, generator: str) -> str:
+    """*text* with its ``apm_version`` line replaced by *generator*."""
+    return re.sub(r"^apm_version:.*$", lambda _match: generator, text, flags=re.MULTILINE)
+
+
 def replay_drift(machine: DriftMachine) -> None:
     """Visit every drift cell of the machine's scope."""
     machine.setup()
@@ -577,10 +615,11 @@ def replay_spine(machine: ScopeLockMachine) -> None:
 
 
 @pytest.mark.parametrize("scope", SCOPES)
-def test_scope_lock_spine_refuses_every_write_and_keeps_reads(
+def test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones(
     lifecycle_template, tmp_path: Path, scope: str
 ) -> None:
-    """Every OP x SCOPE x LOCK cell: writers refuse byte-identically, readers still work."""
+    """Every OP x SCOPE x LOCK cell: a newer stamp warns and runs; a corrupt or
+    symlinked lock refuses writers byte-identically while readers still work."""
     machine = ScopeLockMachine(Bench(WorldPool(lifecycle_template, tmp_path).fresh(), scope))
     replay_spine(machine)
     strict = {cell.label for cell in machine.known}
@@ -618,6 +657,9 @@ def test_scope_lock_generated_sequences_keep_cross_cutting_laws(
 
 @pytest.mark.parametrize("command", ["install", "update"])
 @pytest.mark.parametrize("frozen", [False, True])
-def test_model_predicts_refusal_on_a_newer_generator_lock(command: str, frozen: bool) -> None:
+def test_model_predicts_success_on_a_newer_generator_lock(command: str, frozen: bool) -> None:
     model = ModelState(declared=frozenset({TOGGLE})).with_lock("newer-generator")
-    assert expected_exit(command, model, frozen=frozen) == frozenset({1})
+    assert expected_exit(command, model, frozen=frozen) == frozenset({0})
+    # A stale lock still refuses --frozen.
+    stale = expected_exit(command, model.with_lock("stale"), frozen=frozen)
+    assert stale == frozenset({1} if frozen else {0})

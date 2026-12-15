@@ -184,6 +184,7 @@ def _targeted_decision(tmp_path: Path, lock: LockFile, *, retained=(), materiali
         intended=None,
         materialized=list(materialized),
         reachability=None,
+        retired_roots=(),
         deployment_claims=orphans.DeploymentClaims(
             live_files=frozenset(), retained={key: {} for key in retained}
         ),
@@ -233,6 +234,7 @@ def decide(entries, retained):
         intended=None,
         materialized=[],
         reachability=None,
+        retired_roots=(),
         deployment_claims=orphans.DeploymentClaims(
             live_files=frozenset(), retained={key: {} for key in retained}
         ),

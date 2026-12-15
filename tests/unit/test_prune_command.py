@@ -1432,3 +1432,35 @@ class TestPruneLocalBundleHookRecheck:
             result = CliRunner().invoke(cli, ["prune"])
         assert result.exit_code == 1, result.output
         assert "Local bundle hook re-check failed" in " ".join(result.output.split())
+
+
+def test_a_recorded_bundle_marker_behind_an_unreadable_config_needs_no_bundle_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5718 review T2 (QL function-level red-first): with NO local-bundle path in the lock,
+    a linked (unreadable) merged config whose sidecar records a local-bundle marker still
+    makes the prune re-check apply, so the link preflight refuses instead of a silent skip."""
+    import json
+    from types import SimpleNamespace
+
+    from apm_cli.commands.prune import _prune_may_rewrite_hooks
+    from apm_cli.integration.hook_ownership import local_bundle_hook_source_marker
+
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    (claude / "settings.json").symlink_to(tmp_path / "dotfiles" / "settings.json")  # dangling
+    marker = local_bundle_hook_source_marker("agy-bundle", "key")
+    record = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}
+    sidecar = claude / "apm-hooks.json"
+    sidecar.write_text(json.dumps({"PreToolUse": [dict(record, _apm_source=marker)]}), "utf-8")
+    before = (sidecar.read_bytes(), os.readlink(claude / "settings.json"))
+    monkeypatch.chdir(project)
+    package = SimpleNamespace(canonical_targets=["claude"])
+    decision = SimpleNamespace(removed_keys=(), stale_keys=())
+
+    assert _prune_may_rewrite_hooks(package, decision, None, None) is True
+    assert (sidecar.read_bytes(), os.readlink(claude / "settings.json")) == before

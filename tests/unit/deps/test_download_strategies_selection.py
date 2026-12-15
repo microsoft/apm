@@ -572,6 +572,7 @@ class TestDownloadFileFromArtifactory:
     def test_falls_back_to_entry_helper_when_config_host_mismatch(self) -> None:
         cfg = MagicMock()
         cfg.host = "other.host.com"  # mismatch
+        cfg.serves.return_value = False
         host = _make_host(registry_config=cfg)
         d = DownloadDelegate(host)
 
@@ -1584,7 +1585,8 @@ class TestBuildContentsApiUrls:
         from urllib.parse import urlparse
 
         parsed = urlparse(urls[0])
-        assert parsed.hostname == "myorg.ghe.com"
+        assert parsed.hostname == "api.myorg.ghe.com"
+        assert not parsed.path.startswith("/api/v3")
 
     def test_ghes_custom_uses_host_api_v3(self) -> None:
         with patch.dict("os.environ", {"GITHUB_HOST": "ghes.company.com"}):

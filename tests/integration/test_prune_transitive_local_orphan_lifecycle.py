@@ -18,6 +18,7 @@ needed by ``a``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -27,6 +28,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.cleanup_verdict import kept_file_line
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, tree_digest
@@ -184,17 +186,23 @@ def test_prune_removes_transitive_local_orphan_and_keeps_shared_dependency(
 def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes."""
+    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes.
+
+    R132r G2: keeping an edited orphan file is housekeeping (class 3), so prune
+    exits 0 and names the file exactly once, as one [!] line with a remedy.
+    """
     world = _world(tmp_path, apm_binary_path)
     edited = world.project / _E_SKILL / "SKILL.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
     edited_bytes = edited.read_bytes()
 
-    pruned = _output(world.apm("prune"))
+    result = world.apm("prune")
+    pruned = _output(result)
 
-    assert (
-        f"Skipped removing {_E_SKILL}/SKILL.md: file has been edited since APM deployed it"
-    ) in pruned, pruned
+    assert result.returncode == 0, pruned
+    line = kept_file_line(f"{_E_SKILL}/SKILL.md", "edited")  # the one owner (R143)
+    assert len(re.findall(r"\[!\] (?:\[[^\]]*\] )?" + re.escape(line), pruned)) == 1, pruned
+    assert pruned.count(f"{_E_SKILL}/SKILL.md") == 1, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
@@ -346,6 +354,110 @@ def test_prune_keeps_a_survivor_spelled_another_way(
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
 
 
+@pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    ("e_spells_f", "a_spells_f"),
+    [
+        pytest.param("F-Pkg", "f-pkg", id="case-alias"),
+        pytest.param(f"f{_NFC}", f"f{_NFD}", id="nfc-alias"),
+    ],
+)
+def test_install_and_prune_keep_one_row_per_folded_directory(
+    tmp_path: Path, apm_binary_path: Path, e_spells_f: str, a_spells_f: str
+) -> None:
+    """#5424: two spellings of one directory on a folding filesystem are one lock row.
+
+    Install records f once; prune keeps that one row and removes the orphan e.
+    """
+    if not _fs_folds(e_spells_f, a_spells_f, tmp_path):
+        pytest.skip("this filesystem keeps both spellings distinct")
+    world = _world(tmp_path, apm_binary_path, f_dir=e_spells_f, a_spells_f=a_spells_f)
+    assert len(_lock_rows_named(world, "f")) == 1, sorted(_rows(world))
+
+    pruned = world.apm("prune")
+
+    rows = _rows(world)
+    assert pruned.returncode == 0, pruned.stderr
+    assert "_local/e" not in rows, sorted(rows)
+    assert len(_lock_rows_named(world, "f")) == 1, sorted(rows)
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    ("z_spells_f", "a_spells_f"),
+    [
+        pytest.param("F-Pkg", "f-pkg", id="case-respelling"),
+        pytest.param(f"f{_NFC}", f"f{_NFD}", id="nfc-respelling"),
+    ],
+)
+def test_a_respelled_diamond_records_the_ranked_parents_edge(
+    tmp_path: Path, apm_binary_path: Path, z_spells_f: str, a_spells_f: str
+) -> None:
+    """#5457: parents at different directory depths spell the shared dir differently.
+
+    z (listed first) declares ``../../shared/<z spelling>`` and a declares
+    ``../shared/<a spelling>``; on a folding volume they are one node, ranked to a.
+    Its row takes a's edge, so ``declaring_parent`` names the ``resolved_by``
+    parent and ``install --frozen`` accepts the lock as written.
+    """
+    if not _fs_folds(z_spells_f, a_spells_f, tmp_path):
+        pytest.skip("this filesystem keeps both spellings distinct")
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "shared" / z_spells_f, "f")
+    _skill_package(vendor / "deep" / "z", "z", (f"../../shared/{z_spells_f}",))
+    _skill_package(vendor / "a", "a", (f"../shared/{a_spells_f}",))
+    _manifest(world, ["./vendor/deep/z", "./vendor/a"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    installed = lock_bytes(world.project)
+
+    frozen = world.apm("install", "--frozen", expect=None)
+
+    rows = _rows(world)
+    [f_row] = [row for row in rows.values() if row.get("name") == "f"]
+    parent = rows[f_row["resolved_by"]]
+    assert f_row["resolved_by"].endswith("/a"), f_row
+    assert f_row["declaring_parent"] == parent["local_path"], (f_row, parent)
+    assert f_row["local_path"] == f"../shared/{a_spells_f}", f_row
+    assert frozen.returncode == 0, _output(frozen)
+    assert lock_bytes(world.project) == installed
+
+
+def _lock_rows_named(world: ReplayWorld, name: str) -> list[str]:
+    """Every lock row (not deduplicated by key) of the package *name*."""
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    return sorted(row["repo_url"] for row in lock["dependencies"] if row.get("name") == name)
+
+
+def test_an_exactly_spelled_local_graph_keeps_its_lock_bytes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5424: spellings that match the stored entries keep the identity install always wrote.
+
+    The transitive rows keep the typed spelling, and neither ``--frozen`` nor
+    a plain re-install rewrites the lock: no churn for existing lockfiles.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (("F-Pkg", ()), ("e", ("../F-Pkg",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    locked = lock_bytes(world.project)
+    anchors = {row.get("anchored_local_path") for row in _rows(world).values()}
+    assert {"vendor/F-Pkg", "vendor/e"} <= anchors, sorted(anchors, key=str)
+
+    frozen = world.apm("install", "--frozen")
+    assert frozen.returncode == 0, frozen.stderr
+    assert lock_bytes(world.project) == locked
+    reinstalled = world.apm("install")
+    assert reinstalled.returncode == 0, reinstalled.stderr
+    assert lock_bytes(world.project) == locked
+
+
 def test_prune_reparents_a_survivor_whose_recorded_parent_goes(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -399,16 +511,29 @@ def test_prune_keeps_a_local_row_whose_source_is_a_symlink_loop(
     assert (world.project / ".claude/skills/d-skill/SKILL.md").is_file()
 
 
+def _assert_prune_converged(world: ReplayWorld, *, no_frozen: bool = True) -> None:
+    """#5435: a second prune and install --frozen (and --no-frozen) keep the lock bytes."""
+    pruned = lock_bytes(world.project)
+    again = world.apm("prune")
+    assert "Retained" not in _output(again), _output(again)
+    assert lock_bytes(world.project) == pruned
+    frozen = world.apm("install", "--frozen", expect=None)
+    assert frozen.returncode == 0, _output(frozen)
+    assert lock_bytes(world.project) == pruned
+    if no_frozen:
+        world.apm("install", "--no-frozen")
+        assert lock_bytes(world.project) == pruned
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_keeps_the_parent_of_a_survivor_reached_through_an_alias(
+def test_prune_rekeys_a_survivor_its_remaining_parent_declares_through_an_alias(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """f survives only through z -> ../f-link, an alias install would re-record and move.
+    """#5435: f survives only through z -> ../f-link; prune re-keys it as install records it.
 
-    Prune does not re-key packages, so it keeps f's recorded parent chain and
-    names it; frozen replay passes and a second prune changes no bytes. A
-    following --no-frozen install still re-records f under the alias spelling
-    once d left apm.yml, with or without prune (alias re-key tracked in #5126).
+    d, e and h (which only e declares) go; f takes the alias identity
+    ``_local/f-link`` under z, g follows f, and nothing a survivor declares
+    is lost.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -427,30 +552,134 @@ def test_prune_keeps_the_parent_of_a_survivor_reached_through_an_alias(
     (world.project / ".claude").mkdir()
     world.apm("install")
     _manifest(world, ["./vendor/a"])
-    f_row = _row_named(world, "f")
-    # An unrelated, unlocked root is still pruned alongside the kept chain.
-    stray = world.project / "apm_modules" / "acme" / "stray"
-    _write(stray / "SKILL.md", "---\nname: stray\ndescription: Stray skill\n---\n# stray\n")
 
     pruned = _output(world.apm("prune"))
 
-    assert "Retained _local/e:" in pruned, pruned
-    assert not stray.exists()
-    # Inspection agrees with prune: the kept chain is not reported as orphaned.
-    listed = _output(world.apm("deps", "list"))
-    assert "orphaned package(s) found" not in listed, listed
+    assert "Retained" not in pruned, pruned
     rows = _rows(world)
-    assert "_local/e" in rows, sorted(rows)
-    # e is kept, so h, which only e declares, keeps its row and files too.
-    assert "_local/h" in rows, sorted(rows)
-    assert (world.project / ".claude/skills/h-skill/SKILL.md").is_file()
-    assert _row_named(world, "f") == f_row
-    assert (world.project / _E_SKILL / "SKILL.md").is_file()
+    assert set(rows) == {"_local/a", "_local/z", "_local/f-link", "_local/g"}, sorted(rows)
+    assert rows["_local/f-link"]["resolved_by"] == "_local/z", rows["_local/f-link"]
+    assert rows["_local/g"]["resolved_by"] == "_local/f-link", rows["_local/g"]
+    for name in ("a", "z", "f", "g"):
+        assert (world.project / f".claude/skills/{name}-skill/SKILL.md").is_file(), name
+    for name in ("d", "e", "h"):
+        assert not (world.project / f".claude/skills/{name}-skill").exists(), name
+    _assert_prune_converged(world)
+
+
+def test_prune_promotes_a_survivor_apm_yml_now_declares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5435: apm.yml now declares f, which was recorded under d -> e; d and e go.
+
+    f becomes the direct row install records for ./vendor/f, so the next
+    install --frozen accepts the lock as written.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _manifest(world, ["./vendor/f"])
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Retained" not in pruned, pruned
+    rows = _rows(world)
+    assert set(rows) == {"_local/f"}, sorted(rows)
+    assert rows["_local/f"]["local_path"] == "./vendor/f", rows["_local/f"]
+    assert rows["_local/f"].get("resolved_by") is None, rows["_local/f"]
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
-    world.apm("install", "--frozen")
-    settled = lock_bytes(world.project)
-    world.apm("prune")
-    assert lock_bytes(world.project) == settled
+    assert not (world.project / _E_SKILL).exists()
+    _assert_prune_converged(world)
+
+
+def _legacy_world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+    """d -> e -> f and a -> sub/z -> ../../f, locked in the pre-#5418 absolute form.
+
+    With HOME at the source root, install writes transitive identities as
+    absolute paths, as releases before #5418 did.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project.parent / "src-root"
+    app = root / "app"
+    packages = root / "packages"
+    for name, deps in (
+        ("f", ()),
+        ("e", ("../f",)),
+        ("sub/z", ("../../f",)),
+        ("d", ("../e",)),
+        ("a", ("../sub/z",)),
+    ):
+        _skill_package(packages / name, name.rsplit("/", 1)[-1], deps)
+    (app / ".claude").mkdir(parents=True)
+    world.project = app
+    _manifest(world, ["../packages/d", "../packages/a"])
+    legacy_env = {**world.env, "HOME": str(root), "USERPROFILE": str(root)}
+    installed = world.runner.run(("install",), cwd=app, env=legacy_env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    f_anchor = _row_named(world, "f")[1]["anchored_local_path"]
+    assert Path(f_anchor).is_absolute(), f_anchor
+    return world
+
+
+def test_prune_keeps_a_re_parented_legacy_keyed_survivor_convergent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#5435): a legacy-keyed f only re-parented under z keeps converging.
+
+    Dropping d leaves f reachable through a -> sub/z -> ../../f under its own
+    spelling; prune removes d and e, keeps f under z, and a second prune and
+    install --frozen keep the lock bytes.
+    """
+    world = _legacy_world(tmp_path, apm_binary_path)
+    _manifest(world, ["../packages/a"])
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Retained" not in pruned, pruned
+    names = {row.get("name") for row in _rows(world).values()}
+    assert names == {"a", "z", "f"}, sorted(names)
+    assert _row_named(world, "f")[1]["local_path"] == "../../f"
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    assert not (world.project / _E_SKILL).exists()
+    _assert_prune_converged(world, no_frozen=False)
+
+
+def test_prune_rekeys_a_legacy_keyed_survivor_apm_yml_now_declares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5435: apm.yml drops d and declares f, whose lock row has a pre-#5418 key.
+
+    a -> sub/z -> ../../f still needs f too. Prune removes d and e and re-keys
+    f from its absolute identity to the direct row install records, and the
+    lock converges with no row lost.
+    """
+    world = _legacy_world(tmp_path, apm_binary_path)
+    _manifest(world, ["../packages/a", "../packages/f"])
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Retained" not in pruned, pruned
+    names = {row.get("name") for row in _rows(world).values()}
+    assert names == {"a", "z", "f"}, sorted(names)
+    f_row = _row_named(world, "f")[1]
+    assert (f_row["local_path"], f_row.get("resolved_by")) == ("../packages/f", None), f_row
+    # f's legacy (absolute) identity is re-keyed, not only re-parented: frozen
+    # replay alone would accept the old key. A root-declared row carries no
+    # anchored_local_path or declaring_parent, as install records it.
+    identity = ("repo_url", "local_path", "anchored_local_path", "resolved_by", "declaring_parent")
+    assert (f_row.get("anchored_local_path"), f_row.get("declaring_parent")) == (None, None), f_row
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    assert not (world.project / _E_SKILL).exists()
+    _assert_prune_converged(world, no_frozen=False)
+    # The resolving install records f exactly as prune left it (only z, re-parented
+    # under its legacy key, migrates there, per record v3).
+    world.apm("install", "--no-frozen")
+    installed = _row_named(world, "f")[1]
+    assert {k: installed.get(k) for k in identity} == {k: f_row.get(k) for k in identity}
 
 
 def test_prune_reparents_a_legacy_local_row_with_its_path(
@@ -745,10 +974,15 @@ def test_prune_keeps_children_of_an_anchor_chain_below_a_declared_parent(
     assert (world.project / ".claude/skills/k-skill/SKILL.md").is_file()
 
 
-def test_prune_keeps_the_parent_chain_of_a_survivor_now_declared_directly(
+def test_prune_rekeys_a_survivor_now_declared_directly_and_drops_its_old_parents(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """d -> e -> f, then apm.yml declares ./vendor/f instead of d: f keeps a locked parent."""
+    """d -> e -> f, then apm.yml declares ./vendor/f instead of d (#5435).
+
+    f is re-keyed as a direct dependency, so d and e are neither declared nor
+    needed by a retained package: prune removes them (reference/cli/prune.md).
+    Before #5435 prune kept e's chain as a fail-closed interim.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
@@ -761,12 +995,16 @@ def test_prune_keeps_the_parent_chain_of_a_survivor_now_declared_directly(
     pruned = _output(world.apm("prune"))
 
     rows = _rows(world)
-    assert "Retained _local/e:" in pruned, pruned
-    assert {"_local/e", "_local/f"} <= set(rows), sorted(rows)
-    assert all(row.get("resolved_by") in (None, *rows) for row in rows.values()), rows
+    assert set(rows) == {"_local/f"}, sorted(rows)
+    assert rows["_local/f"].get("resolved_by") is None, rows
+    assert "Retained _local/e:" not in pruned, pruned
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    for parent in ("d", "e"):
+        assert not (world.project / f".claude/skills/{parent}-skill").exists(), pruned
     lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
     world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    world.apm("install", "--frozen")
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
 
 
@@ -776,9 +1014,9 @@ def test_prune_keeps_the_parent_chain_when_equally_near_parents_disagree(
     """f is reached at one depth from sub/z (../../f) and m (../f): prune keeps e's chain.
 
     A path from one parent paired with the other would point outside vendor,
-    so prune changes no lock bytes. Install itself cannot yet resolve this
-    graph once d is dropped (with or without --frozen, with or without
-    prune); the multi-path rule is tracked in #5126.
+    so prune changes no lock bytes. Install then resolves the graph with and
+    without --frozen (#5238 item 1, fixed by #5390); that convergence is
+    checked in test_prune_multi_parent_survivor_lifecycle.py.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -865,13 +1103,16 @@ def test_prune_keeps_a_survivor_whose_directory_another_candidate_shares(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_keeps_the_children_of_an_anchor_its_top_no_longer_declares(
+def test_prune_rekeys_an_alias_survivor_and_drops_anchors_nothing_needs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """d and e stay as f's alias anchors, but d's manifest no longer declares e.
+    """f is reached through a and z's link; d and e anchored its old alias row (#5435).
 
-    Walking only d would miss h, which kept e still declares; prune keeps
-    every pending row and names it instead of deleting h.
+    apm.yml now declares only a, and d's manifest no longer declares e. Prune
+    re-keys f's alias row under the retained chain (a -> z -> f-link), so d, e
+    and e's child h are neither declared nor needed by a retained package and
+    go (reference/cli/prune.md); what the retained chain needs stays. Before
+    #5435 prune kept every pending row as a fail-closed interim.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -894,8 +1135,237 @@ def test_prune_keeps_the_children_of_an_anchor_its_top_no_longer_declares(
     pruned = _output(world.apm("prune"))
 
     rows = _rows(world)
-    assert "Retained _local/e:" in pruned, pruned
-    assert "Retained _local/h:" in pruned, pruned
-    assert {"_local/d", "_local/e", "_local/h"} <= set(rows), sorted(rows)
-    assert (world.project / ".claude/skills/h-skill/SKILL.md").is_file()
+    # Kept: everything the retained chain a -> z -> f-link needs.
+    assert set(rows) == {"_local/a", "_local/z", "_local/f-link"}, sorted(rows)
+    assert all(row.get("resolved_by") in (None, *rows) for row in rows.values()), rows
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    # Pruned: what nothing declares or needs any more, with its deployed files.
+    assert "Retained _local/" not in pruned, pruned
+    for gone in ("d", "e", "h"):
+        assert not (world.project / f".claude/skills/{gone}-skill").exists(), pruned
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    world.apm("install", "--frozen")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param({"alias": "tools"}, id="promoted-with-alias"),
+        pytest.param({"skills": ["f-skill"]}, id="narrower-selection"),
+    ],
+)
+def test_prune_keeps_the_chain_when_install_would_record_the_survivor_differently(
+    tmp_path: Path, apm_binary_path: Path, declaration: dict
+) -> None:
+    """A re-key moves a survivor only to the row install would record (#5435).
+
+    apm.yml now declares f directly but with an alias or a skill selection its
+    lock row does not carry (req-mf-025, req-rs-018). Prune cannot record what
+    install would, so it keeps the fail-closed path: e's chain stays, named,
+    and f's row is unchanged; the next install records the declaration.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    before = {key: dict(row) for key, row in _rows(world).items()}
+    (f_key,) = [key for key in before if key.endswith("/f")]
+    _manifest(world, [{"path": "./vendor/f", **declaration}])
+
+    pruned = _output(world.apm("prune"))
+
+    rows = _rows(world)
+    assert "Retained _local/e:" in pruned, pruned
+    assert {"_local/e", f_key} <= set(rows), sorted(rows)
+    assert rows[f_key] == before[f_key], rows[f_key]
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+
+def _promoted_chain(world: ReplayWorld) -> Path:
+    """d -> e -> f installed, then apm.yml declares ./vendor/f: f's copy before prune."""
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _manifest(world, ["./vendor/f"])
+    modules = world.project / "apm_modules"
+    (copy,) = [path.parent for path in modules.rglob("apm.yml") if path.parent.name == "f"]
+    return copy
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_link_planted_at_the_survivors_copy_never_chooses_its_identity(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A link in apm_modules naming another package refuses the re-key before any change."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    (other,) = [
+        p.parent for p in (world.project / "apm_modules").rglob("apm.yml") if p.parent.name == "d"
+    ]
+    shutil.rmtree(copy)
+    copy.symlink_to(other, target_is_directory=True)
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    before = tree_digest(world.project / "apm_modules")
+    project_before = tree_digest(world.project)
+
+    refused = world.apm("prune", expect=None)
+
+    text = _output(refused)
+    assert refused.returncode == 1, text
+    assert "Nothing was changed" in text and "_local/f stays" in text, text
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    assert tree_digest(world.project / "apm_modules") == before
+    assert tree_digest(world.project) == project_before
+    assert copy.is_symlink() and other.is_dir()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions as non-root"
+)
+def test_a_failed_lock_write_moves_the_rekeyed_copy_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The re-key commits with the lock or not at all: a failed write restores the copy (#5435).
+
+    Orphan directories prune already removed stay removed, as prune's partial-
+    failure contract says; the re-keyed survivor's copy returns to its path and
+    the lockfile is unchanged.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    lock = world.project / "apm.lock.yaml"
+    lock_bytes = lock.read_bytes()
+    copy_files = {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    }
+    lock.chmod(0o444)
+    world.project.chmod(0o555)
+    try:
+        failed = world.apm("prune", expect=None)
+    finally:
+        world.project.chmod(0o755)
+        lock.chmod(0o644)
+
+    text = _output(failed)
+    assert failed.returncode != 0, text
+    assert "Failed to update apm.lock.yaml" in text, text
+    assert lock.read_bytes() == lock_bytes
+    assert {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    } == copy_files
+    assert not (world.project / "apm_modules" / "_local" / "f").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions as non-root"
+)
+def test_a_failed_rekey_move_names_what_prune_already_removed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-key move that fails after the orphans went is reported as it is (#5435, I7).
+
+    Prune removes d and e, then cannot move f's copy out of its read-only
+    bucket. The move is undone and the lockfile is not written, but d and e
+    are gone: the error names them and never claims every file is kept. The
+    printed remedy then finishes the prune.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    modules = world.project / "apm_modules"
+    lock = world.project / "apm.lock.yaml"
+    lock_bytes = lock.read_bytes()
+    removed = sorted(
+        p.parent.relative_to(modules).as_posix()
+        for p in modules.rglob("apm.yml")
+        if p.parent.name in ("d", "e")
+    )
+    copy.parent.chmod(0o555)
+    try:
+        failed = world.apm("prune", expect=None)
+    finally:
+        copy.parent.chmod(0o755)
+
+    text = _output(failed)
+    assert failed.returncode == 1, text
+    assert "every file is kept" not in text, text
+    assert "apm.lock.yaml was not changed" in text, text
+    assert f"Package directories already removed: {', '.join(removed)}." in text, text
+    assert lock.read_bytes() == lock_bytes
+    assert (copy / "apm.yml").is_file() and not (modules / "_local" / "f").exists()
+    assert not any((modules / path).exists() for path in removed)
+    assert "Run 'apm prune' to finish the filesystem cleanup, then run 'apm audit'" in text, text
+
+    finished = _output(world.apm("prune"))
+    assert set(_rows(world)) == {"_local/f"}, (finished, sorted(_rows(world)))
+    assert (modules / "_local" / "f" / "apm.yml").is_file() and not copy.exists()
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    audited = world.apm("audit", expect=None)
+    assert audited.returncode == 0, _output(audited)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_blocked_rekey_leaves_an_unrelated_promotion_standing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-key a child cannot follow blocks only its own chain (#5435 v4, per chain).
+
+    h, s and x are promoted while their parents p, r and y go. c, h's child,
+    is also declared at its new depth by x through c-link, so install would
+    re-spell it: prune cannot prove that re-key and keeps p (fail closed,
+    named). The s and x promotions are unrelated and stand, so r and y go.
+    Before, one blocked chain kept every chain.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("c", ()),
+        ("h", ("../c",)),
+        ("p", ("../h",)),
+        ("x", ("../c-link",)),
+        ("y", ("../x",)),
+        ("s", ()),
+        ("r", ("../s",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _manifest(world, ["./vendor/p", "./vendor/y", "./vendor/r"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    before = _rows(world)
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/s"])
+
+    pruned = _output(world.apm("prune"))
+
+    rows = _rows(world)
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert "Retained _local/r" not in pruned and "Retained _local/y" not in pruned, pruned
+    assert set(rows) == {"_local/p", "_local/h", "_local/c", "_local/s", "_local/x"}, sorted(rows)
+    assert rows["_local/h"] == before["_local/h"] and rows["_local/c"] == before["_local/c"]
+    assert (
+        rows["_local/s"].get("resolved_by") is None and rows["_local/x"].get("resolved_by") is None
+    )
+    for gone in ("r", "y"):
+        assert not (world.project / f".claude/skills/{gone}-skill").exists(), pruned
+    for kept in ("p", "h", "c", "s", "x"):
+        assert (world.project / f".claude/skills/{kept}-skill/SKILL.md").is_file(), kept
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    # h's fail-closed chain is visible to --frozen; its printed remedy records h.
+    frozen = _output(world.apm("install", "--frozen", expect=1))
+    assert "./vendor/h is declared in apm.yml but missing from apm.lock.yaml" in frozen, frozen
+    assert "Run 'apm install --no-frozen'" in frozen, frozen
+    world.apm("install", "--no-frozen")
+    assert _rows(world)["_local/h"].get("resolved_by") is None

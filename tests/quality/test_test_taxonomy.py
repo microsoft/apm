@@ -198,6 +198,8 @@ def _assert_marker_only_taxonomy(inventory: TaxonomyInventory) -> None:
         )
 
 
+# A full collect of the suite. Every test that uses it is in xdist group
+# "taxonomy_marker_inventory", so one worker builds it instead of each worker (#5899).
 @pytest.fixture(scope="module")
 def marker_inventory(
     tmp_path_factory: pytest.TempPathFactory,
@@ -225,12 +227,14 @@ def test_tm001_behavioral_marker_definitions_match_spec() -> None:
     assert actual == EXPECTED_MARKERS
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm002_marker_only_taxonomy_is_non_empty_and_uniform(
     marker_inventory: TaxonomyInventory,
 ) -> None:
     _assert_marker_only_taxonomy(marker_inventory)
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm002_inventory_includes_configured_deselection_families(
     marker_inventory: TaxonomyInventory,
 ) -> None:
@@ -240,6 +244,7 @@ def test_tm002_inventory_includes_configured_deselection_families(
     )
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm003_multiple_node_classifications_fail(
     marker_inventory: TaxonomyInventory,
 ) -> None:
@@ -257,6 +262,7 @@ def test_tm003_multiple_node_classifications_fail(
         )
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm003_duplicate_same_marker_classifications_fail(
     marker_inventory: TaxonomyInventory,
 ) -> None:
@@ -273,6 +279,7 @@ def test_tm003_duplicate_same_marker_classifications_fail(
         )
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm003_mixed_module_classifications_fail(
     marker_inventory: TaxonomyInventory,
 ) -> None:
@@ -498,6 +505,7 @@ def _assert_taxonomy_ratchets(
     return stale
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm006_taxonomy_ratchets_do_not_grow(
     marker_inventory: TaxonomyInventory,
 ) -> None:
@@ -557,6 +565,7 @@ def test_tm012_missing_lifecycle_law_promise_fails() -> None:
     ]
 
 
+@pytest.mark.xdist_group(name="taxonomy_marker_inventory")
 def test_tm013_static_marker_reader_agrees_with_collection(
     marker_inventory: TaxonomyInventory,
 ) -> None:

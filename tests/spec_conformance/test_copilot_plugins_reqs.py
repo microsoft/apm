@@ -145,9 +145,41 @@ def test_transitive_native_preview_preflight_preserves_state(
     )
     assert not plan.dependency_preview_errors
     assert len(plan.selected_apm_dependencies) == 2
-    preflight_agent_plugin_dry_run(ctx, list(plan.selected_apm_dependencies), apm_package=package)
+    # copilot hosts the plugin: the preview skips nothing.
+    selected = list(plan.selected_apm_dependencies)
+    assert preflight_agent_plugin_dry_run(ctx, selected, apm_package=package) == {}
     assert ArtifactSnapshot.capture(tmp_path / "sources") == before
     assert not (home / ".apm" / "config.json").exists()
+
+
+@pytest.mark.req("req-tg-011")
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_dry_run_reports_the_same_target_exclusion_decision_as_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A --dry-run reports the same per-dependency decision, mutating nothing (#5781)."""
+    project = tmp_path / "project"
+    source = tmp_path / "plugins" / "copilot_only"
+    write_agent_plugin(source, name="copilot-only", with_mcp=False)
+    _write_project_with_skill(project, [str(source)], targets=[target])
+    before = _snapshot_tree(project)
+
+    preview = _run_install(monkeypatch, project, "--dry-run")
+    assert preview.exit_code == 0, preview.output
+    assert _snapshot_tree(project) == before
+    lines = [line.strip() for line in preview.output.splitlines()]
+    skips = [line for line in lines if "No selected target received this package" in line]
+    assert any(line.endswith("copilot_only -> skip") for line in lines), preview.output
+    assert not any(line.endswith("copilot_only -> install") for line in lines), preview.output
+    assert len(skips) == 1, preview.output
+
+    installed = _run_install(monkeypatch, project)
+    decided = [
+        line.strip()
+        for line in installed.output.splitlines()
+        if "No selected target received this package" in line
+    ]
+    assert decided == skips, installed.output
 
 
 @pytest.mark.req("req-tg-011")

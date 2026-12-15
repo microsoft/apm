@@ -5,8 +5,9 @@ servers to ``.github/mcp.json`` (legacy-receipt) and the removed vscode
 target's servers to ``.vscode/mcp.json``; the next project command moves the
 entries APM provably wrote into ``.mcp.json`` and keeps anything else (source:
 install/mcp/retired_destinations.py).
-PROMISE: P-OWN-lockfile-generator-compatibility -- a lock a newer APM wrote is
-refused before any change, whatever MCP owner it records.
+PROMISE: P-OWN-lockfile-generator-compatibility -- a lock a newer APM wrote in a
+format this APM reads only warns, whatever MCP owner it records: install runs;
+its stamp proves no pre-0.37 claim, so ``.github/mcp.json`` is not healed (#5549).
 
 MCPOWN (E2, T-6a): ``copilot`` is the current ``.mcp.json`` owner (the 0.36.0
 ``plural`` fixture after one install migrated it); ``legacy-receipt`` is the
@@ -27,7 +28,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle.oracles import Evidence, check_obligation
+from tests.lifecycle.oracles import (
+    Evidence,
+    check_obligation,
+    newer_writer_problems,
+    newer_writer_says,
+)
 from tests.lifecycle.scenarios._kit import Scenario, credits, mcp_server_problems
 from tests.lifecycle.world import use_policy
 
@@ -151,8 +157,18 @@ def test_one_command_on_an_mcp_owner(lifecycle_world, row, owner) -> None:
 
 
 @pytest.mark.parametrize("owner", sorted(OWNERS))
-def test_newer_generator_lock_is_refused_for_every_mcp_owner(lifecycle_world, owner) -> None:
+def test_newer_generator_lock_warns_and_runs_for_every_mcp_owner(lifecycle_world, owner) -> None:
+    """A newer stamp warns and installs; it proves no pre-0.37 claim, so the
+    stamp-gated ``.github/mcp.json`` heal (#4169) leaves that file as it is.
+
+    The stamp dates the claims' meaning here, not compatibility (promise 1).
+    The 0.36.0-stamped fixture still heals: ``test_one_command_on_an_mcp_owner``.
+    """
     scenario = _start(lifecycle_world, owner)
+    retired = OWNERS[owner][2]
+    retired_before = (
+        (lifecycle_world.project / retired).read_bytes() if owner == "legacy-receipt" else None
+    )
     lock = lifecycle_world.project / "apm.lock.yaml"
     text, count = re.subn(
         r"^apm_version: .*\n", "apm_version: 99.0.0\n", lock.read_text("utf-8"), flags=re.M
@@ -160,11 +176,18 @@ def test_newer_generator_lock_is_refused_for_every_mcp_owner(lifecycle_world, ow
     assert count == 1, "the lock records its generator once"
     lock.write_text(text, encoding="utf-8")
     scenario.source_moved()
-    step = scenario.run("install", exit=1)
+    step = scenario.run("install", exit=0)
+    problems = newer_writer_problems(step.result, "99.0.0")
+    assert not problems, f"{problems}\n{step.output}"
+    if owner == "legacy-receipt":
+        assert (lifecycle_world.project / retired).read_bytes() == retired_before
+        assert "srv" in _servers(lifecycle_world.project / ".mcp.json"), step.output
+    else:
+        _assert_ownership(lifecycle_world.project, owner, "install")
     evidence = Evidence(
-        exit=1,
-        output_matches=("newer than this APM",),
-        unchanged={root: ("*",) for root in scenario.snapshot_roots()},
+        exit=0,
+        output_matches=(newer_writer_says("99.0.0"),),
+        present={"project": (".mcp.json",)},
     )
     check_obligation(
         f"pair|LOCK=newer-generator|MCPOWN={owner}",
@@ -200,7 +223,7 @@ CREDITS = credits(
             for owner in OWNERS
         },
         **{
-            f"test_newer_generator_lock_is_refused_for_every_mcp_owner[{owner}]": [
+            f"test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[{owner}]": [
                 {"LOCK": "newer-generator", "MCPOWN": owner}
             ]
             for owner in OWNERS

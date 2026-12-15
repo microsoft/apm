@@ -20,16 +20,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import is_user_scope
-from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.package_resolution import effective_dependency_selection
 from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers,
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
+from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal as _refused
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
+    stage_instruction_records,
     stage_package_records,
 )
+from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -91,11 +95,7 @@ class LockfileBuilder:
     ``build_and_save()`` is the single entry point -- it creates the
     lockfile from ``ctx.installed_packages``, attaches per-dependency
     metadata, selectively merges entries from a prior lockfile, and
-    writes when the semantic content has changed.
-
-    Each ``_attach_*`` / ``_merge_*`` helper mirrors one inline block
-    that previously lived inside ``_install_apm_dependencies``; the
-    logic is verbatim to preserve behaviour.
+    writes when the semantic content has changed (no indeterminate no-commit row, #5552).
     """
 
     def __init__(self, ctx: InstallContext) -> None:
@@ -172,6 +172,7 @@ class LockfileBuilder:
                 promote_content_hashes,
             )
 
+            refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
                 self.ctx.installed_packages, self.ctx.dependency_graph
             )
@@ -179,7 +180,6 @@ class LockfileBuilder:
             lockfile.set_content_hash_stream(
                 framed=records_framed_content_hashes(self.ctx.existing_lockfile)
             )
-            # Attach deployed_files and package_type to each LockedDependency
             self._attach_deployed_files(lockfile)
             self._attach_package_types(lockfile)
             # Attach #1873 executable trust state captured at the gate.
@@ -190,6 +190,7 @@ class LockfileBuilder:
             self._attach_content_hashes(lockfile)
             # Bind this run's deployed bytes to each verified package (committed later).
             stage_package_records(self.ctx, lockfile)
+            stage_instruction_records(self.ctx, lockfile)
             # Intact native plugins deployed for their dependency (#3191); after
             # content hashes, which decide whether an existing record carries over.
             self._attach_native_plugins(lockfile)
@@ -253,6 +254,7 @@ class LockfileBuilder:
             sync_cache_pin_markers(self.ctx, lockfile)
         except Exception as e:
             self._handle_failure(e)
+            _refused(e)  # a refusal fails the install transaction (#5579)
 
     # -- private helpers (verbatim from original inline block) ----------
 
@@ -289,11 +291,7 @@ class LockfileBuilder:
 
     def _orphan_decision(self):
         """Ask the orphan owner which previous rows a full install retires."""
-        from apm_cli.install.orphans import (
-            DeploymentClaims,
-            OrphanOperation,
-            decide_orphan_removal,
-        )
+        from apm_cli.install.orphans import DeploymentClaims, OrphanOperation, decide_orphan_removal
 
         return decide_orphan_removal(
             operation=OrphanOperation.INSTALL,
@@ -304,6 +302,7 @@ class LockfileBuilder:
             intended=self.ctx.intended_dep_keys or set(),
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(
                 live_files=frozenset(),
                 retained=getattr(self.ctx, "orphan_cleanup_retained", {}),
@@ -313,16 +312,15 @@ class LockfileBuilder:
     def _attach_deployed_files(self, lockfile: LockFile) -> None:
         """Attach per-dependency deployed-file manifests, unioning targets.
 
-        Reconciliation is **target-scoped**, mirroring the symmetry that
-        on-disk stale cleanup already has (``phases/cleanup.py``). Entries a
-        prior install recorded for OTHER targets are preserved rather than
-        clobbered, so a multi-target deploy keeps every target's files in the
-        committed lockfile and they stay covered by the audit gates (issue
-        #1716). See :mod:`apm_cli.install.manifest_reconcile`.
+        Reconciliation is **target-scoped**, like on-disk stale cleanup: entries
+        recorded for OTHER targets are preserved, so a multi-target deploy keeps
+        every target's files in the committed lockfile, covered by the audit
+        gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
+        from apm_cli.install.target_governance import hook_script_dir
 
         existing = self.ctx.existing_lockfile
         prior_ledger = None
@@ -374,30 +372,31 @@ class LockfileBuilder:
             if lockfile_only or frozen_disposition.withhold_lockfile_writes
             else getattr(self.ctx, "package_completed_reintegrations", {})
         )
-        # A kept native plugin deployed nothing this run: its previous ledger
-        # records stand, never re-attributed to this run (#3921). Seeded first,
-        # so a dependency this run evaluated wins any record it co-owns.
+        # A kept native plugin deployed nothing this run: its records stand (#3921).
+        # Seeded first, so a dependency this run evaluated wins any record it co-owns.
         carried_keys = getattr(self.ctx, "native_carried_keys", None) or set()
         canonical_records = {
             key: record
             for key, record in (prior_ledger.records.items() if prior_ledger else ())
             if carried_keys & set(record.owners)
         }
-        authoritative_empty = False
-        ghost_count = 0
+        authoritative_empty, ghost_count = False, 0
+        user_scope = is_user_scope(getattr(self.ctx, "scope", None))  # -g keeps #3772 claims
+        local_won = frozenset(() if user_scope else getattr(self.ctx, "local_deployed_files", ()))
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue
             claim = package_claims[dep_key]
-            current = list(claim.current_files)
+            current = [path for path in claim.current_files if path not in local_won]
             retained_hashes = cleanup_retained.get(dep_key, {})
-            current_hashes = compute_deployed_hashes(
-                (path for path in current if path not in retained_hashes),
-                self.ctx.project_root,
-            )
-            prior_files = list(claim.prior_files)
-            prior_hashes = claim.prior_hashes
             completed = completed_reintegrations.get(dep_key)
+            verified = dict(getattr(self.ctx, "package_verified_hashes", {}).get(dep_key, ()))
+            current_hashes = compute_deployed_hashes(
+                (path for path in current if path not in retained_hashes and path not in verified),
+                self.ctx.project_root,
+            ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
+            prior_files = [path for path in claim.prior_files if path not in local_won]
+            prior_hashes = {p: h for p, h in claim.prior_hashes.items() if p not in local_won}
 
             def _log_ghost_drop(path: str, package_key: str = dep_key) -> None:
                 nonlocal ghost_count
@@ -427,6 +426,7 @@ class LockfileBuilder:
                 owner=dep_key,
                 include_ledger=True,
                 apply_disk_deletion=not lockfile_only,
+                script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
                 retained_values=frozenset(kept_prior_values(self.ctx, prior_files)),
@@ -452,8 +452,9 @@ class LockfileBuilder:
 
     def _attach_package_types(self, lockfile: LockFile) -> None:
         for dep_key, pkg_type in self.ctx.package_types.items():
-            if dep_key in lockfile.dependencies:
-                lockfile.dependencies[dep_key].package_type = pkg_type
+            if dep := lockfile.dependencies.get(dep_key):
+                dep.package_type = pkg_type
+                dep.skill_paths = dict(self.ctx.package_skill_paths.get(dep_key, {}))  # #5990
         for dep_key, targets in self.ctx.package_targets.items():
             if dep_key in lockfile.dependencies:
                 lockfile.dependencies[dep_key].package_targets = list(targets)
@@ -542,17 +543,18 @@ class LockfileBuilder:
         ``--skill`` is additive (issue #1786): a targeted ``apm install bundle
         --skill foo`` must record the UNION of the previously pinned skills and
         ``foo`` -- not replace the persisted subset with the raw CLI value. The
-        per-entry manifest subset already flows into ``locked_dep.skill_subset``;
-        here we fold in the current CLI values so the lockfile matches what was
-        deployed.
+        per-entry manifest subset already flows in; the CLI values of the named
+        packages (#5961) fold in here so the lockfile matches what was deployed.
 
         ``--skill '*'`` (empty ``ctx.skill_subset``) is a no-op here -- the
         manifest reset already flowed the full-bundle (empty) subset through.
         """
         if not self.ctx.skill_subset:
             return  # bare install or --skill '*'; manifest value already flows through
+        from apm_cli.install.package_resolution import cli_skill_edge, receives_cli_skill_overlay
+
         for dep_key, locked_dep in lockfile.dependencies.items():  # noqa: B007
-            if locked_dep.package_type == "skill_bundle" and not is_implicit_local(
+            if locked_dep.package_type == "skill_bundle" and receives_cli_skill_overlay(
                 locked_dep, self.ctx
             ):
                 # Record what was deployed: the same owner the deploy used (#3760).
@@ -561,14 +563,13 @@ class LockfileBuilder:
                     pairing = locked_dep.selection()
                 except ValueError:
                     pairing = None
-                # merged is never None here: the guard above returns for
-                # --skill '*' (empty ctx.skill_subset), so a real named
-                # subset always survives the union.
+                # merged is never None: the guard above returns for --skill '*'
+                # (empty ctx.skill_subset), so a named subset survives the union.
                 locked_dep.skill_subset = list(merged) if merged else []
                 if pairing is not None and not pairing.is_product:
-                    # The CLI overlay is one more edge over the entry's targets
-                    # (req-rs-018), as effective_dependency_selection deploys it.
-                    pairing = pairing.with_edge(self.ctx.skill_subset, locked_dep.target_subset)
+                    # The CLI overlay is one more edge (req-rs-018), by folder, as deployed.
+                    edge = cli_skill_edge(locked_dep, self.ctx)
+                    pairing = pairing.with_edge(edge, locked_dep.target_subset)
                     locked_dep.subset_pairings = pairing.to_lock_records()
                 else:
                     locked_dep.subset_pairings = None  # the widened flat product is exact
@@ -789,7 +790,7 @@ class LockfileBuilder:
 
     def _maybe_merge_partial(self, lockfile: LockFile, lockfile_path: Path, _LF: type) -> LockFile:
         if self.ctx.only_packages:
-            existing = _LF.read(lockfile_path)
+            existing = with_portable_local_keys(_LF.read(lockfile_path), self.ctx.source_root)
             if existing:
                 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
@@ -942,13 +943,10 @@ class LockfileBuilder:
             self.ctx.logger.error(_lock_msg)
 
     def _reconcile_dropped_merge_hook_targets(self) -> None:
-        """Clean merge-hook JSON/sidecar state for targets dropped from ``targets:``.
+        """Clean merge-hook state for targets dropped from ``targets:`` (best-effort).
 
-        Best-effort, matching ``sync_cache_pin_markers_from_existing``'s own
-        convention: a failure here must never abort the install. Internal
-        malformed-state handling already fails closed and warns (see
-        ``HookIntegrator.reconcile_dropped_targets``); this wrapper only
-        guards against an unexpected exception escaping that call.
+        An unexpected exception never aborts the install; a config the owner
+        refused to parse is kept and fails it by name (#5596).
         """
         try:
             from apm_cli.core.scope import InstallScope
@@ -959,7 +957,7 @@ class LockfileBuilder:
 
             declared = declared_target_profiles(self.ctx)
             is_user = getattr(self.ctx, "scope", None) is InstallScope.USER
-            reconcile_dropped_merge_hook_targets(
+            stats = reconcile_dropped_merge_hook_targets(
                 self.ctx.project_root,
                 active_targets=self.ctx.targets,
                 declared_targets=declared,
@@ -968,6 +966,9 @@ class LockfileBuilder:
         except Exception as exc:
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail(f"Dropped-target hook reconciliation skipped: {exc}")
+            return
+        for refusal in stats.get("refusals", []):
+            self.ctx.diagnostics.warn(refusal)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""

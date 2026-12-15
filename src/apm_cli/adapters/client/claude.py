@@ -19,7 +19,6 @@ reproducible team installs, which aligns with PROJECT (VCS-shared) and USER
 See https://code.claude.com/docs/en/mcp
 """
 
-import json
 import logging
 import os
 import re
@@ -170,19 +169,43 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         "values does not remove them from Git history."
     )
 
-    @property
-    def _supports_runtime_env_substitution(self) -> bool:
-        """Keep ``${VAR}`` references in the project-scoped ``.mcp.json``.
+    # Set when this run recorded a user-scope (~/.claude.json) entry, so the
+    # run summary names that file and where Claude Code reads variables.
+    _summary_user_scope: ClassVar[bool] = False
 
-        Claude Code expands ``${VAR}`` and ``${VAR:-default}`` in a project
-        ``.mcp.json`` in ``command``, ``args``, ``env``, ``url`` and
-        ``headers`` when it starts a server (checked with Claude Code
-        2.1.310), so secrets stay in each developer's environment instead of
-        being copied into a file teams commit. User scope (``~/.claude.json``,
-        outside the repo, written ``0o600``) keeps install-time resolution.
-        See #1152 and #3252.
-        """
-        return not self._is_user_scope()
+    @classmethod
+    def _summary_config_label(cls) -> str:
+        return "the user .claude.json" if cls._summary_user_scope else cls._runtime_config_label
+
+    @classmethod
+    def _summary_set_where(cls) -> str:
+        if cls._summary_user_scope:
+            return "set in the environment Claude Code starts in"
+        return super()._summary_set_where()
+
+    @classmethod
+    def _summary_upgrade_guidance(cls) -> str:
+        if cls._summary_user_scope:
+            return (
+                "If .claude.json was synced, backed up or committed, rotate these "
+                "credentials: the rewrite does not remove old copies."
+            )
+        return cls._runtime_upgrade_guidance
+
+    @classmethod
+    def _summary_unset_guidance(cls, count: int) -> str:
+        if cls._summary_user_scope:
+            pronoun = "it" if count == 1 else "them"
+            return (
+                f"Set {pronoun} in the environment Claude Code starts in "
+                "(an app launcher does not see shell exports)"
+            )
+        return super()._summary_unset_guidance(count)
+
+    @classmethod
+    def reset_install_run_state(cls):
+        super().reset_install_run_state()
+        cls._summary_user_scope = False
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return Claude Code's native reference syntax, ``${NAME}``."""
@@ -309,12 +332,17 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if not self._supports_runtime_env_substitution:
             return None
         key = self.determine_config_key(server_url, server_name, server_info)
-        previous = (self.get_current_config().get(self.mcp_servers_key) or {}).get(key)
+        from ...core.conflict_detector import object_server_table
+
+        current = self.get_current_config()
+        previous = (object_server_table(current, self.mcp_servers_key) or {}).get(key)
         return previous if isinstance(previous, dict) else None
 
     def _record_env_diagnostics(self, config_key, server_config, previously_baked):
         """Record replaced values and missing variables for the run summary."""
         if self._supports_runtime_env_substitution:
+            if self._is_user_scope():
+                type(self)._summary_user_scope = True
             if self._last_legacy_angle_vars:
                 self._legacy_angle_offenders_by_server[config_key] = set(
                     self._last_legacy_angle_vars
@@ -342,36 +370,59 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     # Entries written before references were kept (#3252)
     # ------------------------------------------------------------------ #
 
+    @property
+    def proves_written_keys_only(self) -> bool:
+        """At user scope a key added by hand (an OAuth block) beside the keys APM
+        wrote leaves APM's write fingerprint valid for those keys (#5883)."""
+        return self._is_user_scope()
+
     def matches_legacy_managed_server_config(
         self, native: object, expected: dict, *, recorded_write: bool | None = None
     ) -> bool:
         """Whether *native* is the expanded form APM wrote for *expected*.
 
-        Earlier releases expanded references at install time. Such an entry is
-        treated as APM-generated only when it is unchanged since APM recorded
-        its write fingerprint, or when expanding the references in *expected*
-        (the current rendering of the same declaration) from this environment
-        reproduces it exactly. Anything else may hold user edits.
+        Earlier releases expanded references at install time (at user scope,
+        before user scope wrote references too). Such an entry is treated as
+        APM-generated when APM's recorded write fingerprint still matches the
+        keys it wrote. At project scope, an entry whose references expanded
+        from this environment reproduce it exactly is accepted too. Anything
+        else may hold user edits.
         """
-        if self._is_user_scope() or not isinstance(native, dict):
+        if not isinstance(native, dict):
             return False
         if not any(_CLAUDE_REFERENCE_RE.search(text) for text in _string_leaves(expected)):
             return False
         if recorded_write:
             return True
+        if self._is_user_scope():
+            # ~/.claude.json is not version-controlled: only APM's recorded
+            # fingerprint proves it wrote an entry, never a matching render.
+            return False
         return _legacy_equivalent(self.managed_server_config(native), expected, os.environ)
 
     def native_conflict_guidance(self, name: str, expected: dict) -> str | None:
         """Explain a preserved entry where apm.yml has references or APM writes a path."""
-        if self._is_user_scope():
-            return None
-        servers = self.get_current_config().get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(self.get_current_config(), self.mcp_servers_key) or {}
         # Self-defined servers keep their declared name as the key (#3493);
         # registry servers use the historical short key.
         native = servers.get(name, servers.get(self.determine_config_key(name, None)))
         expanded = sorted(_expanded_leaves(native, expected))
         if not expanded:
             return None
+        if self._is_user_scope():
+            from ...core.remediation import CLAUDE_USER_MCP_ENTRY_KEPT
+            from ...utils.diagnostics import printable_ascii_text
+
+            # Names only: the fields, never a value.
+            fields = [printable_ascii_text(path) for path, _text in expanded]
+            remedy = CLAUDE_USER_MCP_ENTRY_KEPT.bind(name=printable_ascii_text(name))
+            return (
+                f"{_holds(fields)} where apm.yml declares environment references, and APM "
+                f"cannot confirm it wrote them. {remedy.sentence()} If the file was synced "
+                "or backed up, rotate those credentials."
+            )
         # APM's own project-root reference renders a package path (#3927): it
         # is neither an apm.yml environment reference nor a credential, and is
         # named verbatim so its ``:-.`` default survives.
@@ -559,13 +610,15 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return {"mcpServers": {}}
-            return {"mcpServers": dict(data.get("mcpServers") or {})}
-        except (json.JSONDecodeError, OSError):
-            return {"mcpServers": {}}
+        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
+        from ...core.conflict_detector import object_server_table
+        from ...integration.user_config_reader import read_user_json_view
+
+        data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
+        # A non-object table stays as read, so the one rule (object_server_table)
+        # reports it as not an object and no proof treats it as empty (#5653).
+        table = object_server_table(data, "mcpServers")
+        return {"mcpServers": data["mcpServers"] if table is None else table}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None
@@ -639,10 +692,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
 
             previously_baked = self._begin_env_tracking(server_url, server_name, server_info)
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
-            from apm_cli.install.mcp.ownership import mcp_native_hash
-
-            fingerprint = mcp_native_hash(
-                self.managed_server_config(self._normalize_mcp_entry_for_claude_code(server_config))
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
+            fingerprint = self.managed_fingerprint(
+                self._normalize_mcp_entry_for_claude_code(server_config)
             )
             ok = self.update_config({config_key: server_config}, managed_fields=managed_fields)
             if not ok:

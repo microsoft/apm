@@ -69,13 +69,21 @@ _CONVERGED = ("lock", "audit", "update")
 class SourceBinState:
     declared: bool = False
     approved: bool = False
+    # approve writes apm.yml's executables block; uninstall retires the allow entry
+    # but keeps the block, so the gate stays on (#5694).
+    gated: bool = False
+
+    @property
+    def withheld(self) -> bool:
+        """The gate is on and the plugin is not approved: install deploys none of it."""
+        return self.gated and not self.approved
 
     def model(self) -> ModelState:
         return ModelState(
             declared=frozenset({PLUGIN}) if self.declared else frozenset(),
             decisions={(PLUGIN, "bin"): "allowed"} if self.approved else {},
             targets=TARGETS,
-            exec_gate=self.approved,
+            exec_gate=self.gated,
         )
 
 
@@ -131,9 +139,9 @@ class SourceBin(StepRunner):
         if op == "install":
             state.declared = True
         if op == "approve-deny":
-            state.approved = True
+            state.approved = state.gated = True
         if op == "uninstall":
-            state.declared = False
+            state.declared = state.approved = False
         return state
 
     def _check_outcome(self, op: str, requested: SourceBinState, step: Step) -> None:
@@ -141,6 +149,16 @@ class SourceBin(StepRunner):
         after = set(step.after.deployed)
         wanted = {"/".join(c) for c in expected_deployed(requested.model(), KINDS)}
         assert after == wanted, f"{op}: deployed {sorted(after)}, model {sorted(wanted)}"
+        if op == "install" and requested.withheld:
+            # Reinstalled after uninstall retired its approval (#5694): nothing lands.
+            self.root_files = self._root_files()
+            assert not self.root_files, f"withheld install deployed {sorted(self.root_files)}"
+            assert not self._declarations(), f"withheld install declared {self._declarations()}"
+            # I7: the parking is named once, never silent.
+            output = f"{step.result.stdout}\n{step.result.stderr}".splitlines()
+            parked = [ln for ln in output if ln.lstrip().startswith("[!]") and PLUGIN in ln]
+            assert len(parked) == 1, f"want one [!] line naming the parked plugin: {output}"
+            return
         if op == "install":
             self.root_files = self._root_files()
             self.root_digest = self._digest()
@@ -165,6 +183,8 @@ class SourceBin(StepRunner):
         unchanged: dict[str, tuple[str, ...]] = {"outside": ("*",)}
         if op in _REMOVING:
             absent["project"] = sorted(self.root_files)
+        elif op == "install" and self._requested(op).withheld:
+            absent["project"] = [BIN_PATH]
         else:
             present["project"] = [BIN_PATH]
             if op in _KEEPING:
@@ -323,6 +343,7 @@ def replay_source_bin(machine: SourceBin) -> None:
         machine.run("update", form, "update", "--yes")
         machine.run("approve-deny", form, "approve", PLUGIN)
         machine.run("uninstall", form, "uninstall", spec)
+        # The uninstall retired the approval, so this reinstall is withheld (#5694).
         machine.run("install", form, *machine.install_words(form))
         machine.undeclare()
         machine.run("prune", form, "prune")

@@ -27,7 +27,10 @@ from apm_cli.install.primitive_classification import (
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
-from apm_cli.integration.opencode_frontmatter import validate_opencode_frontmatter
+from apm_cli.integration.opencode_frontmatter import (
+    validate_opencode_frontmatter,
+    with_plugin_agent_mode,
+)
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -38,7 +41,8 @@ from apm_cli.utils.yaml_io import load_yaml_str, yaml_to_str
 if TYPE_CHECKING:
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.integration.skill_adoption import ResolveLinks
-    from apm_cli.integration.targets import TargetProfile
+    from apm_cli.integration.targets import PrimitiveMapping, TargetProfile
+    from apm_cli.models.apm_package import PackageInfo
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 # Kiro agent ``tools`` vocabulary (IDE 1.0 / CLI V3).
@@ -130,6 +134,16 @@ def _derived_codex_description(name: object, body: str) -> object:
     return heading or name
 
 
+def _needs_plugin_agent_mode(mapping: PrimitiveMapping, package_info: PackageInfo) -> bool:
+    """Whether an OpenCode agent comes from a normalized Claude-style plugin (#5845)."""
+    from apm_cli.models.validation import PackageType
+
+    return (
+        mapping.format_id == "opencode_agent"
+        and getattr(package_info, "package_type", None) is PackageType.MARKETPLACE_PLUGIN
+    )
+
+
 class AgentIntegrator(BaseIntegrator):
     """Handles integration of APM package agents into .github/agents/, .claude/agents/, .cursor/agents/, and .kiro/agents/."""
 
@@ -141,11 +155,14 @@ class AgentIntegrator(BaseIntegrator):
         classification: AgentSourceClassification,
         diagnostics: DiagnosticCollector | None,
         package_name: str,
+        source: Path,
     ) -> None:
         if classification.warning and diagnostics is not None:
-            diagnostics.warn(
-                message=classification.warning,
-                package=printable_ascii_text(package_name),
+            # Each target's pass rediscovers the file; the user reads it once (I9).
+            diagnostics.warn_once(
+                classification.warning,
+                printable_ascii_text(package_name),
+                key=str(source.resolve()),
             )
 
     def find_agent_files(
@@ -172,7 +189,7 @@ class AgentIntegrator(BaseIntegrator):
         # fallback; declarations inside the file still route through the owner.
         for candidate in self.find_files_by_glob(package_path, "*.agent.md"):
             classification = classify_agent_source_file(candidate, package_path)
-            self._warn_agent_classification(classification, diagnostics, package_name)
+            self._warn_agent_classification(classification, diagnostics, package_name, candidate)
             if classification.kind is PrimitiveKind.AGENT:
                 files.append(candidate)
         # Recursive search in .apm/agents/; the classification owner decides
@@ -182,8 +199,12 @@ class AgentIntegrator(BaseIntegrator):
             candidates = [f for f in self.find_files_by_glob(apm_agents, "**/*") if f.is_file()]
             authorized = set(self.filter_authorized_files(candidates, source_plan))
             for candidate in candidates:
-                classification = classify_agent_source_file(candidate, apm_agents)
-                self._warn_agent_classification(classification, diagnostics, package_name)
+                classification = classify_agent_source_file(
+                    candidate, apm_agents, display_root=package_path
+                )
+                self._warn_agent_classification(
+                    classification, diagnostics, package_name, candidate
+                )
                 if (
                     classification.kind is PrimitiveKind.AGENT
                     and candidate in authorized
@@ -252,6 +273,8 @@ class AgentIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate agents from a package for a single *target*.
 
@@ -266,7 +289,6 @@ class AgentIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(package_info, project_root)
         agent_files = self.find_agent_files(
             package_info.install_path,
             source_plan,
@@ -275,6 +297,10 @@ class AgentIntegrator(BaseIntegrator):
         )
         if not agent_files:
             return IntegrationResult(0, 0, 0, [])
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         agents_dir = self._agents_dir(target, mapping, project_root)
         # Lazy mkdir: only create the dir when we actually need to write.
@@ -341,7 +367,11 @@ class AgentIntegrator(BaseIntegrator):
                         resolve_links=self.resolve_links,
                     )
                 else:
-                    rendered, links_resolved = self._render_copy_agent(source_file, target_path)
+                    rendered, links_resolved = self._render_copy_agent(
+                        source_file,
+                        target_path,
+                        plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
+                    )
 
             outcome = self._deploy_rendered_agent(
                 target_path,
@@ -424,8 +454,13 @@ class AgentIntegrator(BaseIntegrator):
             KNOWN_TARGETS["copilot"],
         )
 
-    def _render_copy_agent(self, source: Path, target: Path) -> tuple[str, int]:
+    def _render_copy_agent(
+        self, source: Path, target: Path, *, plugin_mode: bool = False
+    ) -> tuple[str, int]:
         """Render a verbatim-copy agent: the source text with context links resolved.
+
+        With *plugin_mode* (an OpenCode agent from a Claude-style plugin), an
+        agent that declares no ``mode`` gets ``mode: all`` (#5845).
 
         Returns:
             tuple[str, int]: Rendered text and number of links resolved.
@@ -433,6 +468,8 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
         content = source.read_text(encoding="utf-8")
+        if plugin_mode:
+            content = with_plugin_agent_mode(content)
         return self.resolve_links(content, source, target)
 
     def copy_agent(self, source: Path, target: Path) -> int:

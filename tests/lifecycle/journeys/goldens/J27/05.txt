@@ -1,0 +1,12 @@
+# apm journey golden v1: J27 step 5
+$ apm audit
+[exit 0]
+--- stdout
+[>] Scanning installed packages and deployed files...
+
+[*] 2 file(s) scanned -- no issues found
+--- stderr
+[>] Replaying install (cache-only)...
+[+] Replayed 1 package(s)
+[>] Diffing scratch vs working tree...
+[+] No drift detected

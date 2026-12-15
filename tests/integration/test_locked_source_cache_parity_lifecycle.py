@@ -21,7 +21,9 @@ leaves the project, the lockfile and ``apm_modules`` byte for byte as they were.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -320,3 +322,47 @@ def test_kept_file_remedies_converge_without_force(tmp_path: Path, apm_binary_pa
     assert "Kept " not in restored.stdout + restored.stderr, _evidence(restored)
     assert deployed.read_bytes() == original
     world.apm("audit", "--ci")
+
+
+def _despaced(text: str) -> str:
+    return "".join(text.split())
+
+
+@pytest.mark.lifecycle_smoke
+@pytest.mark.promise("P-INV-I6", "P-INV-I9", "P-LAW-outcome.status_matches_state")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+@pytest.mark.parametrize("planted", ["full", "full/.git/HEAD"], ids=["checkout", "git-head"])
+def test_an_unreadable_cached_checkout_is_refetched_with_one_console_notice(
+    tmp_path: Path, apm_binary_path: Path, planted: str
+) -> None:
+    """#5639: a FIFO in a cached checkout is discarded and fetched again.
+
+    The install succeeds and says so in exactly one ``[!]`` line naming the
+    cache path and the refetch; no raw logging line (``WARNING apm_cli.``).
+    """
+    world = _installed(tmp_path, apm_binary_path)
+    [full] = list(_checkouts(world).glob("*/*/full"))
+    target = full.parent / planted
+    if target.is_dir():
+        shutil.rmtree(target)
+    else:
+        target.unlink()
+    os.mkfifo(target)
+    project_before = tree_digest(world.project)
+    shutil.rmtree(world.project / "apm_modules")
+
+    result = world.apm("install", expect=None)
+
+    assert result.returncode == 0, _evidence(result)
+    output = result.stdout + result.stderr
+    assert output.isascii(), _evidence(result)
+    assert "WARNING apm_cli." not in output, _evidence(result)
+    assert "Traceback" not in output, _evidence(result)
+    notice = re.compile(
+        re.escape(_despaced(f"[!] Discarding cached git repository {full} ("))
+        + r".+?\);fetchingitagain\."
+    )
+    assert len(notice.findall(_despaced(output))) == 1, _evidence(result)
+    assert _despaced(output).count("Discardingcachedgitrepository") == 1, _evidence(result)
+    assert _copies(world.project / "apm_modules"), _evidence(result)
+    assert tree_digest(world.project) == project_before, "project or lockfile changed"

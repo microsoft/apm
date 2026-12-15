@@ -726,6 +726,7 @@ class TestMakeDependencySourceFactory:
     def _make_ctx(self, tmp_path: Path) -> Any:
         """Build a minimal mock InstallContext."""
         ctx = MagicMock()
+        ctx.resolved_local_plugins = {}
         ctx.project_root = tmp_path
         ctx.targets = ["copilot"]
         ctx.apm_modules_dir = tmp_path / "apm_modules"
@@ -829,6 +830,7 @@ class TestLocalDependencySourceUserScope:
         from apm_cli.core.scope import InstallScope
 
         ctx = MagicMock()
+        ctx.resolved_local_plugins = {}
         ctx.project_root = tmp_path
         ctx.scope = InstallScope.USER
         ctx.targets = ["copilot"]

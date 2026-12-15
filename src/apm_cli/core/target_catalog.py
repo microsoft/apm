@@ -4,10 +4,27 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from .deprecations import deprecation_message
+
+
+@dataclass(frozen=True)
+class TargetDetection:
+    """How one target is detected, displayed and summarised (registry data)."""
+
+    outputs_summary: str
+    """Human-readable summary of what compile and install write for this target."""
+    detect_root: tuple[str, str] | None = None
+    """``(check, path)`` folder whose presence auto-detects this target.
+
+    ``check`` is ``"exists"`` (any filesystem entry) or ``"dir"`` (a directory).
+    """
+    detection_signals: tuple[tuple[str, str], ...] = ()
+    """``(kind, path)`` harness markers, ``kind`` being ``"dir"`` or ``"file"``."""
+    display_signal: str | None = None
+    """Lowest-friction marker shown as "needs <path>" for an inactive target."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +44,8 @@ class TargetCapability:
     commands: frozenset[str]
     meta_target: bool = False
     accepts_agent_skills_packages: bool = False
+    detection: TargetDetection | None = None
+    """Folder detection and display data, from :data:`_TARGET_DETECTION`."""
 
 
 _TARGET_COMMANDS = frozenset({"compile", "install", "update"})
@@ -119,6 +138,7 @@ def _capability(
 
 def _build_target_catalog(
     capabilities: Iterable[TargetCapability],
+    detection: Mapping[str, TargetDetection] = MappingProxyType({}),
 ) -> Mapping[str, TargetCapability]:
     """Validate and freeze target capability definitions."""
     catalog: dict[str, TargetCapability] = {}
@@ -144,7 +164,7 @@ def _build_target_catalog(
                 "experimental_flag or explicit_only"
             )
 
-        catalog[capability.name] = capability
+        catalog[capability.name] = replace(capability, detection=detection.get(capability.name))
         value_owners[capability.name] = capability.name
         for alias in capability.aliases:
             if alias in value_owners:
@@ -159,7 +179,111 @@ def _build_target_catalog(
                 )
             runtime_owners[runtime] = capability.name
 
+    unknown = sorted(set(detection) - set(catalog))
+    if unknown:
+        raise ValueError(f"Detection data for unknown targets: {unknown}")
     return MappingProxyType(catalog)
+
+
+_TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
+    {
+        "agent-skills": TargetDetection(
+            outputs_summary=".agents/skills/ only (cross-client shared skills -- no agents, hooks, or commands)",
+        ),
+        "antigravity": TargetDetection(
+            outputs_summary="AGENTS.md + .agents/rules/ + .agents/skills/ + .agents/hooks.json + .agents/mcp_config.json (explicit --target only)",
+        ),
+        "claude": TargetDetection(
+            outputs_summary="AGENTS.md + CLAUDE.md + .claude/commands/ + .claude/agents/ + .claude/skills/",
+            detect_root=("exists", ".claude"),
+            detection_signals=(
+                ("dir", ".claude"),
+                ("file", "CLAUDE.md"),
+            ),
+            display_signal="CLAUDE.md",
+        ),
+        "codex": TargetDetection(
+            outputs_summary="AGENTS.md + .agents/skills/ + .codex/agents/ + .codex/hooks.json",
+            detect_root=("dir", ".codex"),
+            detection_signals=(("dir", ".codex"),),
+            display_signal=".codex/",
+        ),
+        "copilot": TargetDetection(
+            outputs_summary="AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
+            detect_root=("exists", ".github"),
+            detection_signals=(
+                ("file", ".github/copilot-instructions.md"),
+                # Copilot CLI still reads a user's MCP file under .github/, so it
+                # stays a copilot signal although APM now writes .mcp.json (#3866).
+                # The root .mcp.json is not a signal: Claude Code reads it too.
+                ("file", ".github/mcp.json"),  # architecture-authority-exempt: detection signal
+                ("dir", ".github/instructions"),
+                ("dir", ".github/agents"),
+                ("dir", ".github/prompts"),
+                ("dir", ".github/hooks"),
+            ),
+            display_signal=".github/copilot-instructions.md",
+        ),
+        "cursor": TargetDetection(
+            outputs_summary=".cursor/agents/ + .agents/skills/ + .cursor/rules/",
+            detect_root=("dir", ".cursor"),
+            detection_signals=(
+                ("dir", ".cursor"),
+                ("file", ".cursorrules"),  # legacy; .cursor/ is canonical
+            ),
+            display_signal=".cursor/",
+        ),
+        "gemini": TargetDetection(
+            outputs_summary="GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+            detect_root=("dir", ".gemini"),
+            detection_signals=(
+                ("dir", ".gemini"),
+                ("file", "GEMINI.md"),
+            ),
+            display_signal="GEMINI.md",
+        ),
+        "grok-bot": TargetDetection(
+            outputs_summary="agent-data/workflows/ (project) or ~/agent-data/workflows/ (--global) -- skills only, explicit --target only",
+        ),
+        "grok-build": TargetDetection(
+            outputs_summary="AGENTS.md + .grok/rules/ + .grok/agents/ + .grok/commands/ + .grok/skills/",
+            detect_root=("dir", ".grok"),
+            detection_signals=(("dir", ".grok"),),
+            display_signal=".grok/",
+        ),
+        "hermes": TargetDetection(
+            outputs_summary="AGENTS.md + .agents/skills/ (project) or $HERMES_HOME/skills/ + $HERMES_HOME/config.yaml MCP (explicit --target only)",
+        ),
+        "kiro": TargetDetection(
+            outputs_summary="AGENTS.md + .kiro/steering/ + .kiro/skills/ + .kiro/hooks/ + .kiro/settings/mcp.json",
+            detect_root=("dir", ".kiro"),
+            detection_signals=(("dir", ".kiro"),),
+            display_signal=".kiro/",
+        ),
+        "openclaw": TargetDetection(
+            outputs_summary=".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
+        ),
+        "opencode": TargetDetection(
+            outputs_summary="AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
+            detect_root=("dir", ".opencode"),
+            detection_signals=(("dir", ".opencode"),),
+            display_signal=".opencode/",
+        ),
+        "pi": TargetDetection(
+            outputs_summary="AGENTS.md + .pi/prompts/ + .agents/skills/",
+            detect_root=("dir", ".pi"),
+            detection_signals=(("dir", ".pi"),),
+            display_signal=".pi/",
+        ),
+        "windsurf": TargetDetection(
+            outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + .windsurf/hooks.json",
+            detect_root=("dir", ".windsurf"),
+            detection_signals=(("dir", ".windsurf"),),
+            display_signal=".windsurf/",
+        ),
+    }
+)
+"""Detection, display and output-summary data per target, keyed by catalog name."""
 
 
 TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
@@ -285,14 +409,70 @@ TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
             compile_family="agents",
         ),
         _capability(
+            "pi",
+            "Pi coding agent native .pi configuration",
+            in_all=True,
+            primitive_profile="pi",
+            compile_family="agents",
+        ),
+        _capability(
             "windsurf",
             "Windsurf native .windsurf and .agents configuration",
             in_all=True,
             primitive_profile="windsurf",
             compile_family="agents",
         ),
-    )
+    ),
+    _TARGET_DETECTION,
 )
+
+
+# User-visible orderings of detection data. Each lists catalog names; a target
+# joins detection by declaring the data above and appending its name here.
+AUTO_DETECT_ORDER: tuple[str, ...] = (
+    "copilot",
+    "claude",
+    "cursor",
+    "opencode",
+    "codex",
+    "gemini",
+    "windsurf",
+    "kiro",
+    "grok-build",
+    "pi",
+)
+"""Folder auto-detection order; it fixes the "detected X and Y folders" text."""
+
+SIGNAL_SCAN_ORDER: tuple[str, ...] = (
+    "claude",
+    "cursor",
+    "copilot",
+    "codex",
+    "gemini",
+    "grok-build",
+    "opencode",
+    "windsurf",
+    "kiro",
+    "pi",
+)
+"""Order in which harness markers are scanned and listed."""
+
+TARGET_DISPLAY_ORDER: tuple[str, ...] = (
+    "claude",
+    "copilot",
+    "cursor",
+    "codex",
+    "gemini",
+    "grok-build",
+    "opencode",
+    "windsurf",
+    "kiro",
+    "pi",
+)
+"""Order of the ``apm targets`` table."""
+
+GOVERNANCE_SCAN_ORDER: tuple[str, ...] = ("copilot", "cursor", "claude", "opencode", "kiro", "pi")
+"""Order of the default ``unmanaged_files`` governance directories (scan and report order)."""
 
 
 def get_target_capability(name_or_alias: str) -> TargetCapability:

@@ -28,9 +28,15 @@ case "$(dpkg --print-architecture)" in
     ;;
 esac
 APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+# Acquire::*::Timeout bounds connects and idle sockets, not a transfer that
+# stalls mid-stream (#5824): bound each apt-get call so a stall fails this
+# attempt and the fallback mirror below gets its turn.
+APT_UPDATE_SECONDS=${APT_UPDATE_SECONDS:-120}
+APT_INSTALL_SECONDS=${APT_INSTALL_SECONDS:-180}
 
 apt_install() {
-  sudo apt-get "${APT_OPTS[@]}" update && sudo apt-get "${APT_OPTS[@]}" install -y "$@"
+  sudo timeout --kill-after=10 "$APT_UPDATE_SECONDS" apt-get "${APT_OPTS[@]}" update \
+    && sudo timeout --kill-after=10 "$APT_INSTALL_SECONDS" apt-get "${APT_OPTS[@]}" install -y "$@"
 }
 
 can_fall_back() {

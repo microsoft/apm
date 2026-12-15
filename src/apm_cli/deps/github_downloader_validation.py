@@ -124,7 +124,7 @@ def validate_virtual_package_exists(
     if not dep_ref.is_virtual:
         raise ValueError("Can only validate virtual packages with this method")
 
-    ref: str = dep_ref.reference or "main"
+    ref: str = dep_ref.reference or _default_branch_probe_ref(downloader, dep_ref)
     vpath: str = dep_ref.virtual_path
 
     # SECURITY (round-2 finding 7 + round-3 finding 2): reject traversal
@@ -265,6 +265,24 @@ def validate_virtual_package_exists(
     return _probe(vpath)
 
 
+def _default_branch_probe_ref(downloader: GitHubPackageDownloader, dep_ref) -> str:
+    """The ref that names the origin's default branch for an unpinned probe (#5560).
+
+    A commits-API host (GitHub, GitLab) serves files at ``HEAD`` with no extra
+    request. Any other host probes the default branch commit, read from the
+    run's memoized ref listing that the download reuses. An Artifactory route
+    probes what its download fetches (``unpinned_artifactory_ref``).
+    """
+    from ..cache.commit_reachability import by_name_route
+
+    refs = getattr(downloader, "_refs", None)
+    if refs is not None and by_name_route(downloader, dep_ref):
+        return refs.unpinned_artifactory_ref(dep_ref)[0]
+    if refs is None or refs.commits_api_available(dep_ref):
+        return "HEAD"
+    return downloader._resolve_commit_sha_for_ref(dep_ref, "HEAD") or "HEAD"
+
+
 def _directory_exists_at_ref(
     downloader: GitHubPackageDownloader,
     dep_ref: DependencyReference,
@@ -300,19 +318,11 @@ def _directory_exists_at_ref(
     encoded_path = quote(path, safe="/")
     encoded_ref = quote(ref, safe="")
 
-    host_lc = host.lower()
-    if host_lc == "github.com":
-        api_url = (
-            f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
-    elif host_lc.endswith(".ghe.com"):
-        api_url = (
-            f"https://api.{host}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
-    else:
-        api_url = (
-            f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
+    from ..core.host_providers import github_api_base
+
+    api_url = (
+        f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
+    )
 
     def _request(token: str | None, _git_env: dict[str, str]) -> bool:
         headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
@@ -325,7 +335,7 @@ def _directory_exists_at_ref(
             timeout=30,
             retry_throttles=False,
         )
-        raise_for_github_throttle(response, host)
+        raise_for_github_throttle(response, host, read_body=True)
         if response.status_code == 200:
             try:
                 entries = response.json()
@@ -785,6 +795,7 @@ def _path_exists_in_tree_at_ref(
     try:
         bare = tmpdir / "probe.git"
         bare.mkdir()
+        from ..utils.git_credential_origin import run_moved_once
         from ..utils.git_env import (
             get_git_executable,
             git_network_env,
@@ -808,23 +819,45 @@ def _path_exists_in_tree_at_ref(
                 capture_output=True,
                 env=probe_env,
             )
-            remote_env = git_network_env(url, probe_env, git_dir=bare)
-            # --filter=tree:0 keeps the fetch payload tiny: we get the
-            # commit + a single tree object, no blob contents.
-            subprocess.run(
-                [
-                    git_exe,
-                    "--git-dir",
-                    str(bare),
-                    "fetch",
-                    "--depth=1",
-                    "--filter=tree:0",
-                    "origin",
-                    ref,
-                ],
-                check=True,
-                capture_output=True,
-                env=remote_env,
+
+            def _fetch(remote_url: str) -> dict[str, str]:
+                if remote_url != url:
+                    subprocess.run(
+                        [
+                            git_exe,
+                            "--git-dir",
+                            str(bare),
+                            "remote",
+                            "set-url",
+                            "origin",
+                            remote_url,
+                        ],
+                        check=True,
+                        capture_output=True,
+                        env=probe_env,
+                    )
+                fetch_env = git_network_env(remote_url, probe_env, git_dir=bare)
+                # --filter=tree:0 keeps the fetch payload tiny: we get the
+                # commit + a single tree object, no blob contents.
+                subprocess.run(
+                    [
+                        git_exe,
+                        "--git-dir",
+                        str(bare),
+                        "fetch",
+                        "--depth=1",
+                        "--filter=tree:0",
+                        "origin",
+                        ref,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    env=fetch_env,
+                )
+                return fetch_env
+
+            remote_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, probe_env, git_dir=bare)
             )
         except (subprocess.CalledProcessError, OSError) as exc:
             log(f"  [x] shallow fetch failed via {label}: {git_subprocess_error_text(exc)}")

@@ -445,14 +445,15 @@ def test_a_machine_receipt_discharges_only_the_cells_it_implies(tmp_path: Path) 
     entry = _document()["obligations"][key]
     assert "T4|install|project|newer" in entry["credited_by"]
     before = after = _observation(tmp_path)
-    result = CommandResult(("apm", "install"), 1, "", "", tmp_path)
+    # A converged install on a newer-stamped lock runs and changes nothing (#5549).
+    result = CommandResult(("apm", "install"), 0, "", "", tmp_path)
     oracles.check_obligation(
         "T4|install|project|newer",
         strength="e2e-evidence",
         before=before,
         after=after,
         result=result,
-        evidence=oracles.Evidence(unchanged={"project": ("*",)}, exit=1),
+        evidence=oracles.Evidence(unchanged={"project": ("*",)}, exit=0),
     )
     earned = receipts.earned()
     aliased = Obligation(key, strength=entry["strength"], aliases=tuple(entry["credited_by"]))

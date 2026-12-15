@@ -42,6 +42,7 @@ You can also edit the manifest and run a bare `apm install`:
 | Single file | `contoso/standards/prompts/review.prompt.md` | One primitive file |
 | Other host | `gitlab.com/acme/standards#v2.0`, `dev.azure.com/org/project/repo` | GitLab, GitHub Enterprise, Azure DevOps |
 | Git URL | `https://...git`, `git@host:org/repo.git` | An explicit transport |
+| Web URL (CLI) | `https://github.com/o/r/tree/main/skills/x`, `https://gitlab.com/g/sub/r/-/tree/v1/x`, `https://dev.azure.com/org/proj/_git/repo?path=/x&version=GBmain` | The folder and ref a browser shows; saved as `git:` + `path:` + `ref:`. Not accepted as an `apm.yml` string |
 | Local path | `./packages/shared-skills`, `./ai/agents/reviewer.agent.md` | A folder, or one `.agent.md`, `.instructions.md` or `.prompt.md` |
 | Marketplace | `review-kit@contoso` (CLI) | A plugin listed in a [marketplace](../installing-from-marketplaces/) |
 
@@ -57,6 +58,11 @@ A range (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`) resolves against the
 repository's tags (`v1.2.3`, `review-skills-v1.2.3` or
 `review-skills--v1.2.3`) and locks the highest match. Clones replay that tag;
 [`apm update`](../update-and-refresh/) or an edit to the range moves it.
+
+When two packages require the same dependency, APM keeps the release the
+shallowest declaration selects. If that release misses another declared range
+(`^1.0.0` beside `^2.0.0`), `apm install` and `apm install --frozen` fail and
+name both requiring chains. Align the ranges, then run `apm install`.
 
 ## Install one skill from a collection
 
@@ -143,20 +149,67 @@ apm deps why github/awesome-copilot/skills/review-and-refactor
 
 The sample pulls this skill without a tag, so APM shows no version
 (`@unknown`); the lockfile still pins its commit. `apm deps list` lists installed
-packages and `apm deps tree` shows the graph (`apm list` lists scripts).
+packages and `apm deps tree` shows the graph (`apm run --list` lists scripts).
 
 MCP servers that come from a transitive package are held back until you
 approve them: see [Approve hooks and MCP servers](../approve-executables/).
 
 ## What to commit
 
-Commit `apm.yml` and `apm.lock.yaml`. APM adds its download folder,
-`apm_modules/`, to `.gitignore`. Committing the deployed harness files is
-optional, since any clone rebuilds them from the lockfile
-([should I commit them?](../../concepts/how-apm-works/#common-questions)).
-Native plugins are the exception: commit `.agents/plugins/`,
-`.claude/settings.json` and `.github/copilot/settings.json` so a fresh clone
-loads them without APM ([Native plugins](../install-plugins/#commit-native-plugins)).
+Commit `apm.yml`, `apm.lock.yaml` and every file APM deployed: harnesses and
+cloud agents read them from the repository without running APM. APM adds its
+download folder, `apm_modules/`, to `.gitignore`; never commit it. See
+[What to commit](../../concepts/how-apm-works/#what-to-commit) for each file
+class.
+
+### Mark deployed files as generated
+
+In a git repository, `apm install`, `apm update`, `apm uninstall` and
+`apm prune` keep one block at the top of the repository-root
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+
+```text frame="none"
+# BEGIN apm generated files: /
+/.claude/skills/review/SKILL.md linguist-generated
+# END apm generated files: /
+```
+
+GitHub then collapses those files in pull request diffs. This is
+presentation only: it is not a trust signal, and committed files do not
+replace `apm install`.
+
+- APM owns the block. Edits inside it are replaced, and a deleted block comes
+  back on the next install. Every line outside the block is left as you wrote
+  it.
+- The block sits at the top, so your own lines win. For example,
+  `/.claude/rules/style.md -linguist-generated` below the block keeps that
+  file in review.
+- A path with a space or a non-ASCII character can't be written as an exact
+  pattern, so APM skips it with a warning rather than widen the pattern.
+- A project in a subdirectory writes to the repository-root file, with paths
+  from the root (`/packages/app/.claude/...`). Each project in a monorepo
+  keeps its own block, named after its path; a new project's block is added at
+  the top and the other blocks do not move. `apm install -g` and
+  `apm install --frozen` (the default in CI) never write it and never fail on
+  it, so a CI checkout stays clean; commit the block from a normal install.
+- When a project's last deployed file goes, its block goes too. A
+  `.gitattributes` that then holds nothing (it held only APM's block, or was
+  empty before the first install) is deleted. A file with any other content,
+  even one blank line or one comment, is never deleted.
+- The first install that creates a block prints how to opt out.
+- `apm audit` reports a missing or stale block as one `generated-marking`
+  warning; it never changes the exit code.
+- If a block marker is damaged or the file has merge conflict markers, a
+  normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
+  either block and run `apm install` to regenerate it.
+
+To opt out, commit this line anywhere outside the block:
+
+```text frame="none"
+# apm: generated-marking off
+```
+
+APM then never writes `.gitattributes`; an existing block stays as it is.
 
 ## Remove a package
 
@@ -200,8 +253,9 @@ apm audit
   write. Move it and rerun.
 - **`--frozen` fails with `Content hash mismatch`.** See
   [Common errors](../../troubleshooting/common-errors/#content-hash-mismatch-for-pkg-expected-a-got-b).
-- **Lockfile written by a newer APM.** Upgrade APM; see
-  [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
+- **Lockfile written by a newer APM.** APM warns and continues when it reads
+  the lockfile format. It refuses an unsupported lockfile format; upgrade APM.
+  See [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
 
 :::tip[Other options]
 `--dev` adds to `devDependencies` (left out of `apm pack`). `--dry-run`

@@ -74,6 +74,15 @@ _DECLARED_TARGETS = {
 }
 # Cases whose apm.yml names copilot explicitly.
 _DECLARES_COPILOT = frozenset({"singular-csv", "plural"})
+# Legacy ``target: all`` deploys every stable install target, and Pi joined that
+# expansion after these fixtures were written: the first install also records
+# Pi's MCP row and writes its project config. Literal on purpose, so the oracle
+# does not read the target registry it checks. ``targets: [all]`` auto-detects
+# instead (#3868), so only ``singular-all`` gains them.
+_LEGACY_ALL_CASES = frozenset({"singular-all"})
+_LEGACY_ALL_ADDED_ROWS = frozenset({("uri", "mcp", "srv", "pi")})
+_LEGACY_ALL_ADDED_FILES = frozenset({".pi/mcp.json"})
+_LEGACY_ALL_ADDED_SERVERS = {"pi": ["srv"]}
 
 
 def _normalized_lock(path: Path) -> object:
@@ -98,7 +107,8 @@ def _deployment_rows(path: Path) -> set[tuple]:
 
 
 def _project_files(project: Path) -> dict[str, str]:
-    return tree_snapshot(project, exclude=(".git", "apm_modules", ".apm-local"))
+    # .gitattributes: the generated-marking block has its own cells (#3207).
+    return tree_snapshot(project, exclude=(".git", "apm_modules", ".apm-local", ".gitattributes"))
 
 
 _RETIRED_MCP_FILES = frozenset({".github/mcp.json", ".vscode/mcp.json"})
@@ -110,9 +120,13 @@ _COPILOT_RETIRED_MCP_FILE = ".github/mcp.json"
 
 
 def _after_mcp_move(
-    rows: set[tuple], files: set[str], *, declares_copilot: bool
+    rows: set[tuple], files: set[str], *, declares_copilot: bool, legacy_all: bool
 ) -> tuple[set[tuple], set[str]]:
-    """The deployment rows and files #3866's one-time MCP destination move yields."""
+    """The deployment rows and files #3866's one-time MCP destination move yields.
+
+    Under legacy ``all`` they also include the rows and files of targets that
+    joined the expansion after the fixtures.
+    """
     moved_rows = {
         (kind, target, value, "copilot" if runtime == "vscode" else runtime)
         for kind, target, value, runtime in rows
@@ -122,24 +136,21 @@ def _after_mcp_move(
         moved_files.discard(_COPILOT_RETIRED_MCP_FILE)
     if files & _RETIRED_MCP_FILES:
         moved_files.add(".mcp.json")
+    if legacy_all:
+        assert not rows & _LEGACY_ALL_ADDED_ROWS, "fixture already records the added rows"
+        moved_rows |= _LEGACY_ALL_ADDED_ROWS
+        moved_files |= _LEGACY_ALL_ADDED_FILES
     return moved_rows, moved_files
 
 
 def _claude_agents_md_rules(package: Path) -> frozenset[str]:
-    """The ``.claude/rules/`` files #3939's one-time move retires for *package*."""
-    retired = set()
+    """The ``.claude/rules/`` files of *package* that #3939 routes to ``AGENTS.md``."""
+    routed = set()
     for source in (package / ".apm" / "instructions").glob("*.instructions.md"):
         metadata = loads_frontmatter(source.read_text(encoding="utf-8")).metadata or {}
         if routes_to_agents_md(metadata.get("applyTo")):
-            retired.add(f".claude/rules/{source.name.removesuffix('.instructions.md')}.md")
-    return frozenset(retired)
-
-
-def _after_claude_agents_md_move(
-    retired: frozenset[str], rows: set[tuple], files: set[str]
-) -> tuple[set[tuple], set[str]]:
-    """The deployment rows and files left once Claude rules move to AGENTS.md."""
-    return {row for row in rows if row[2] not in retired}, set(files) - retired
+            routed.add(f".claude/rules/{source.name.removesuffix('.instructions.md')}.md")
+    return frozenset(routed)
 
 
 @pytest.mark.parametrize("case", list(VERDICTS))
@@ -155,15 +166,13 @@ def test_upgraded_project_keeps_targets_and_only_policy_verdicts_change(
         shutil.copytree(source / case, project, dirs_exist_ok=True)
         manifest = (project / "apm.yml").read_bytes()
         lock_path = project / "apm.lock.yaml"
-        retired = _claude_agents_md_rules(source / "pkg")
-        assert retired, "fixture package must exercise the #3939 move"
-        original_rows, original_paths = _after_claude_agents_md_move(
-            retired,
-            *_after_mcp_move(
-                _deployment_rows(lock_path),
-                set(_project_files(project)),
-                declares_copilot=case in _DECLARES_COPILOT,
-            ),
+        routed = _claude_agents_md_rules(source / "pkg")
+        assert routed, "fixture package must exercise Claude routing"
+        original_rows, original_paths = _after_mcp_move(
+            _deployment_rows(lock_path),
+            set(_project_files(project)),
+            declares_copilot=case in _DECLARES_COPILOT,
+            legacy_all=case in _LEGACY_ALL_CASES,
         )
         settled_files: dict[str, str] | None = None
         settled_lock_bytes: bytes | None = None
@@ -200,15 +209,13 @@ def test_upgraded_project_keeps_targets_and_only_policy_verdicts_change(
         # declares (#4517); a pre-0.37 lock has none.
         assert "manifest_targets" not in fixture_lock
         assert settled.pop("manifest_targets") == _DECLARED_TARGETS[case]
-        for dependency in fixture_lock.get("dependencies") or []:
-            dependency["deployed_files"] = [
-                path for path in dependency.get("deployed_files") or [] if path not in retired
-            ]
         for lock in (fixture_lock, settled):
             lock.pop("deployments", None)
             servers = lock.get("mcp_target_servers") or {}
             if "vscode" in servers:
                 servers["copilot"] = sorted({*servers.pop("vscode"), *servers.get("copilot", ())})
+        if case in _LEGACY_ALL_CASES:
+            fixture_lock["mcp_target_servers"].update(_LEGACY_ALL_ADDED_SERVERS)
         assert settled == fixture_lock
 
         before = tree_snapshot(project)

@@ -33,8 +33,8 @@ _COMMAND = "echo hi-hooky"
 _OPEN_POLICY = "name: p\nversion: 1.0.0\nenforcement: block\n"
 _DENY_ALL_POLICY = _OPEN_POLICY + "executables:\n  deny_all: true\n"
 _REPAIR = (
-    "Tip: Run 'apm install' to record the executables decisions the gate makes now "
-    "(without --frozen, keeping --root DIR or --global if specified), then commit "
+    "Tip: Run 'apm install --no-frozen' to record the executables decisions the gate makes now "
+    "(keeping --root DIR or --global if specified), then commit "
     "apm.lock.yaml."
 )
 
@@ -185,7 +185,6 @@ def test_unreachable_policy_without_cache_is_not_a_stale_decision(
     chain.env.pop("no_proxy", None)
 
     result = chain.run("audit", "--ci", "--no-drift")
-    # Drop table borders so a wrapped cell reads as one phrase, whatever the widths.
-    output = " ".join((result.stdout + result.stderr).replace("|", " ").split())
+    output = " ".join((result.stdout + result.stderr).split())
     assert "now deployed" not in output, output
     assert "exec-status-current" not in output or "not verified" in output, output

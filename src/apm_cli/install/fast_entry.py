@@ -77,6 +77,7 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         from apm_cli.cache.deploy_store import process_umask
         from apm_cli.cache.paths import read_only_caches
         from apm_cli.install import diff_apply
+        from apm_cli.install.errors import NonRegularPackageFileError
         from apm_cli.install.locking import lifecycle_operation
         from apm_cli.install.service import InstallService
         from apm_cli.install.transaction import ApplyRestoreIncomplete
@@ -87,8 +88,15 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         disposition = InstallService.frozen_disposition(SimpleNamespace(frozen=frozen))
         options = {"frozen": disposition.replay}
         decide = _decide_only()
+        from apm_cli.security.executables import speculative_consent
+        from apm_cli.utils.github_host import exit_on_unusable_github_host
+
+        if not decide:
+            exit_on_unusable_github_host()  # before the lifecycle lock: a refusal writes nothing
+
         # Deciding only reads: no lifecycle lock (it writes lock state) and no cache upkeep.
-        with read_only_caches() if decide else lifecycle_operation():
+        # The fast path never migrates personal consent; the full install does (#5428).
+        with read_only_caches() if decide else lifecycle_operation(), speculative_consent():
             try:
                 done = diff_apply.try_apply(
                     options, argv, root, frozen_disposition=disposition, decide_only=decide
@@ -102,6 +110,12 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
                 for path, reason in exc.issues:
                     logger.error(f"Deploy restore path {path}: {reason}")
                 current.exit(1)
+            except NonRegularPackageFileError as exc:
+                from apm_cli.core.command_logger import InstallLogger
+
+                # Nothing was written: refuse by name, never run the pipeline over it (#6397).
+                InstallLogger(verbose=False, dry_run=False, partial=False).error(str(exc))
+                current.exit(1)
         if decide:
             current.exit(DECIDE_EXIT)
         if done:
@@ -114,9 +128,16 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         with sub:
             return real.invoke(sub)
 
+    from apm_cli.install.helpers.gitattributes import keeps_generated_marking
+    from apm_cli.utils.github_host import refuse_unusable_github_host
+
+    # A fast run keeps the .gitattributes block fresh through the same owner (#3207);
+    # its callback holds no lifecycle lock, so the owner takes it for its own I/O,
+    # after the host guard: a refused GITHUB_HOST writes nothing and never waits.
+    marked = keeps_generated_marking(run, locked=True, defer_to_frozen=True)
     return click.Command(
         "install",
-        callback=run,
+        callback=run if _decide_only() else refuse_unusable_github_host(marked),
         params=[click.Option(["--frozen"], is_flag=True, default=None)],
         add_help_option=False,
     )

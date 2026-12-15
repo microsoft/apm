@@ -17,7 +17,10 @@ from apm_cli.integration.hook_ownership import (
 )
 from apm_cli.security.executables import save_user_executables
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I3")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-INV-I3", "P-LAW-filesystem.regular_files_only"),
+]
 
 _ENTRY = {"matcher": "*", "hooks": [{"type": "command", "command": "echo p-exec"}]}
 _USER = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}
@@ -201,3 +204,46 @@ def test_each_target_pair_verifies_on_its_own(tmp_path: Path) -> None:
     (cursor / "hooks.json").write_text('{"version": 1, "hooks": {"stop": []}}', encoding="utf-8")
     (cursor / "apm-hooks.json").write_text(json.dumps(_owned(_BUNDLE)), encoding="utf-8")
     assert verified_apm_hook_files(tmp_path, _lock()) == _PAIR
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
+def test_native_hook_config_that_is_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
+    """FIFO class (R122, ax-e1c140740a): a native hook config replaced by a FIFO raises
+    naming it through the non-blocking owner; the read never waits."""
+    import threading
+
+    from apm_cli.integration.hook_ownership import read_hook_object
+
+    fifo = tmp_path / ".cursor" / "hooks.json"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    outcome: list[BaseException | dict] = []
+
+    def read() -> None:
+        try:
+            outcome.append(read_hook_object(fifo))
+        except BaseException as exc:
+            outcome.append(exc)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive(), "reading a FIFO hook config blocked"
+    assert isinstance(outcome[0], OSError) and "hooks.json" in str(outcome[0])
+
+
+def test_native_hook_config_reached_through_a_link_is_still_read(tmp_path: Path) -> None:
+    """Control: a user-owned link to a regular hook config keeps being read."""
+    from apm_cli.integration.hook_ownership import read_hook_object
+
+    real = tmp_path / "dotfiles" / "hooks.json"
+    real.parent.mkdir()
+    real.write_text('{"hooks": {}}', encoding="utf-8")
+    link = tmp_path / ".cursor" / "hooks.json"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert read_hook_object(link) == {"hooks": {}}
+    assert read_hook_object(tmp_path / "missing.json") == {}

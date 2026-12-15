@@ -21,6 +21,9 @@ one exists only under ``apm_modules`` until ``apm compile`` renders it.
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import zipfile
 from pathlib import Path
 
@@ -29,7 +32,7 @@ import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.scenarios._kit import Scenario, credits, skill_package
-from tests.lifecycle.world import use_policy
+from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.builder import _pack_bundle
 from tests.utils.local_package import LocalPackageFactory
 
@@ -45,7 +48,12 @@ pytestmark = [
         "P-OWN-native-instruction-projection",
         "P-OWN-local-bundle-compile-staging",
         "P-OWN-compiled-output-writes",
+        "P-OWN-apply-to-hidden-tool-placement",
         "P-OWN-claude-agents-md-instruction-routing",
+        "P-OWN-neutral-hook-contract",
+        "P-LAW-routing.authorized_targets_only",
+        "P-LAW-outcome.status_matches_state",
+        "P-LAW-hooks.untranslatable_fail_closed",
     ),
 ]
 
@@ -74,6 +82,56 @@ HISTORIES = {
     },
 }
 _FILE_PRIMS = ("skill", "other-file")
+
+
+def test_compile_routes_directory_globs_without_changing_bare_patterns(
+    lifecycle_world: World,
+) -> None:
+    """#6304: only directory globs change placement; native filename rules still apply."""
+    use_policy(lifecycle_world, "allow")
+    scenario = Scenario(lifecycle_world, targets=("codex",), policy="allow")
+    project = lifecycle_world.project
+    files = ["src/api/b.py", "lib/a.py", r"app\pkg/c.py"]
+    if os.sep == "/":
+        files.append(r"literal/lib\a.py")
+    for name in files:
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="ascii")
+    instructions = project / ".apm" / "instructions"
+    instructions.mkdir(parents=True, exist_ok=True)
+    rules = {
+        "direct": ("src/*.py", "src"),
+        "recursive": ("src/**/*.py", "src/api"),
+        "basename": ("*.py", "."),
+        "slashless": ("src*.py", "src/api"),
+        "backslash": (r"lib\*.py", "lib" if os.sep == "\\" else "literal"),
+        "mixed": (r"app\pkg/*.py", Path(r"app\pkg").as_posix()),
+    }
+    for name, (pattern, _) in rules.items():
+        (instructions / f"{name}.instructions.md").write_text(
+            f"---\ndescription: {name}\napplyTo: '{pattern}'\n---\n\nRULE-{name}-6304\n",
+            encoding="ascii",
+        )
+
+    step = scenario.run("compile")
+    assert step.result.returncode == 0, step.output
+    outputs = {
+        path.parent.relative_to(project).as_posix(): path.read_text(encoding="utf-8")
+        for path in project.rglob("AGENTS.md")
+    }
+    placed = {
+        name: sorted(folder for folder, body in outputs.items() if f"RULE-{name}-6304" in body)
+        for name in rules
+    }
+    assert placed == {name: [folder] for name, (_, folder) in rules.items()}
+    assert set(outputs) == {folder for _, folder in rules.values()}
+    assert {path for path in step.changed if path.startswith("project:")} == {
+        f"project:{(Path(folder) / 'AGENTS.md').as_posix()}" for folder in outputs
+    }
+    again = scenario.run("compile")
+    assert not again.changed, again.changed
+    scenario.finish()
 
 
 def _route_of(targets) -> str:
@@ -269,9 +327,10 @@ _ALWAYS_ON = "Always-on marker for the Claude AGENTS.md route."
 
 
 def test_claude_routes_an_always_on_instruction_to_agents_md(lifecycle_world) -> None:
-    """#4005: Claude keeps only path-scoped rules in .claude/rules; ``apm compile``
-    writes an always-on ('**') instruction to AGENTS.md and a CLAUDE.md importing it.
-    The package's skill and its path-scoped instruction stay deployed across compile."""
+    """#4005 + #5343: with no compiled AGENTS.md carrying it, install keeps an always-on
+    ('**') instruction as its 0.37 Claude rule; a Claude-only compile then keeps it out
+    of AGENTS.md, so Claude has exactly one copy. The package's skill and its
+    path-scoped instruction stay deployed across compile."""
     use_policy(lifecycle_world, "allow")
     root = skill_package(LocalPackageFactory(lifecycle_world.root / "route-always"), "f-all")
     instruction = root / ".apm" / "instructions" / "f-all.instructions.md"
@@ -289,18 +348,359 @@ def test_claude_routes_an_always_on_instruction_to_agents_md(lifecycle_world) ->
         policy="allow",
     )
     step = scenario.run("install f-all")
+    assert "apm compile" in step.output, step.output
     project = lifecycle_world.project
     ruled = [p for p in (project / ".claude").rglob("*.md") if _ALWAYS_ON in p.read_text("utf-8")]
-    assert not ruled, f"an always-on instruction became a Claude rule: {ruled}"
-    assert "apm compile" in step.output, step.output
+    assert [p.name for p in ruled] == ["f-all.md"], ruled
     scenario.assert_deployed()
     _assert_route(scenario, "deployed", targets=("claude",))
     compiled = scenario.run("compile", credit=_assignments("compile", _SINGLE, "deployed"))
-    assert _ALWAYS_ON in (project / "AGENTS.md").read_text(encoding="utf-8"), compiled.output
-    claude_md = (project / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
-    assert "@AGENTS.md" in claude_md, claude_md
+    agents = project / "AGENTS.md"
+    compiled_text = agents.read_text(encoding="utf-8") if agents.is_file() else ""
+    assert _ALWAYS_ON not in compiled_text, compiled.output
+    assert (project / ".claude" / "rules" / "f-all.md").is_file(), compiled.output
     scenario.assert_deployed()
     _assert_route(scenario, "deployed", targets=("claude",))
+    scenario.finish()
+
+
+_AGY_ALWAYS = "Always-on marker for the Antigravity rule route."
+
+
+def _antigravity_package(world, name: str, matchers: dict[str, str | list[str]]) -> Path:
+    """#5551 repro: an applyTo '**' rule, a scoped rule, and Claude-authored tool hooks."""
+    root = skill_package(LocalPackageFactory(world.root / f"route-{name}"), name)
+    instructions = root / ".apm" / "instructions"
+    instructions.mkdir(parents=True, exist_ok=True)
+    (instructions / f"{name}.instructions.md").write_text(
+        f"---\napplyTo: '**'\ndescription: Always on.\n---\n\n{_AGY_ALWAYS}\n", encoding="ascii"
+    )
+    (instructions / f"{name}-py.instructions.md").write_text(_INSTRUCTION, encoding="ascii")
+    hooks = root / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    command = {"type": "command", "command": "./scripts/check.sh"}
+    document = {
+        "hooks": {
+            event: [{"matcher": m, "hooks": [command]} for m in ([v] if isinstance(v, str) else v)]
+            for event, v in matchers.items()
+        }
+    }
+    (hooks / "guard.json").write_text(json.dumps(document), encoding="ascii")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "check.sh").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    return root
+
+
+def _frontmatter(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])
+
+
+def test_antigravity_renders_native_rules_and_hooks(lifecycle_world) -> None:
+    """#5551: a '**' rule is always_on, Claude matchers become Antigravity tool names,
+    and hook commands resolve from the folder holding .agents/hooks.json."""
+    use_policy(lifecycle_world, "allow")
+    root = _antigravity_package(
+        lifecycle_world,
+        "f-agy",
+        {"PreToolUse": ["Bash", "Read"], "PostToolUse": "Write|Edit"},
+    )
+    scenario = Scenario(
+        lifecycle_world,
+        {"f-agy": str(root)},
+        kinds={"f-agy": ["skill", "hook"]},
+        targets=("antigravity",),
+        policy="allow",
+    )
+    scenario.run("install f-agy")
+    scenario.run(
+        ("approve", str(root)), requested=scenario.model.approve("f-agy", {"skill", "hook"})
+    )
+    step = scenario.run("install")
+    agents = lifecycle_world.project / ".agents"
+    rules = agents / "rules"
+    assert _frontmatter(rules / "f-agy.md") == {"trigger": "always_on"}, step.output
+    assert _frontmatter(rules / "f-agy-py.md") == {"trigger": "glob", "globs": "**/*.py"}
+    hooks_json = agents / "hooks.json"
+    assert hooks_json.is_file(), step.output
+    container = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]
+    (pre, read), post = container["PreToolUse"], container["PostToolUse"][0]
+    # Tool names from https://antigravity.google/docs/hooks ("Supported tools", checked
+    # 2026-12-10): matchers compare the active tool name verbatim, and agy fires
+    # write_file/edit_file, never the retired write_to_file (#5922).
+    assert pre["matcher"] == "run_command"
+    assert post["matcher"] == "write_file|edit_file"
+    assert read["matcher"] == "read_file"
+    # A Read hook never fires on a write, and the Write|Edit hook never on a read.
+    assert re.fullmatch(read["matcher"], "write_file") is None
+    assert re.fullmatch(post["matcher"], "read_file") is None
+    for entry in (pre, post, read):
+        command = entry["hooks"][0]["command"]
+        assert command == "./hooks/f-agy/scripts/check.sh", command
+        assert (agents / command).is_file(), command
+    deployed = {p: p.read_bytes() for p in (hooks_json, rules / "f-agy.md", rules / "f-agy-py.md")}
+    scenario.run("install")
+    assert {p: p.read_bytes() for p in deployed} == deployed  # I2: rerun is byte-stable
+    # A hooks.json APM 0.40.0 wrote carries the retired names, in the file and in
+    # its apm-hooks.json ownership sidecar; the next install rewrites each entry in
+    # place, with no duplicate (I2, I9).
+    for written in (hooks_json, agents / "apm-hooks.json"):
+        written.write_text(
+            written.read_text(encoding="utf-8")
+            .replace(
+                '"write_file|edit_file"',
+                '"write_to_file|replace_file_content|multi_replace_file_content"',
+            )
+            .replace('"read_file"', '"view_file"'),
+            encoding="utf-8",
+        )
+    scenario.source_moved()  # the 0.40.0 bytes drift the APM-owned entries
+    upgraded = scenario.run("install")
+    container = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]
+    assert [len(container["PreToolUse"]), len(container["PostToolUse"])] == [2, 1]
+    assert hooks_json.read_bytes() == deployed[hooks_json], upgraded.output
+    scenario.pair()
+    scenario.finish()
+
+
+# Claude's .claude/settings.json for the f-skip package, generated by the v0.39.2 engine
+# (tag 7c7f7993); regenerate with the command in the fixture's generate.py docstring.
+_CLAUDE_V0392_GOLDEN = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "antigravity_entry_skip"
+    / "claude-settings.v0.39.2.json"
+)
+_SKIP_NOTICE = "Hook entry not supported by Antigravity"
+
+
+def test_antigravity_skips_an_untranslatable_hook_entry_and_keeps_claude(lifecycle_world) -> None:
+    """R63 (regent 14:42): a matcher with no documented Antigravity tool skips only that
+    Antigravity entry, with one warning and exit 0; Claude output equals v0.39.2."""
+    use_policy(lifecycle_world, "allow")
+    root = _antigravity_package(lifecycle_world, "f-skip", {"PreToolUse": ["NotebookEdit", "Bash"]})
+    kinds = {"skill", "hook"}
+    scenario = Scenario(
+        lifecycle_world,
+        {"f-skip": str(root)},
+        kinds={"f-skip": sorted(kinds)},
+        targets=("antigravity", "claude"),
+        policy="allow",
+    )
+    scenario.run("install f-skip")
+    scenario.run(("approve", str(root)), requested=scenario.model.approve("f-skip", kinds))
+    project = lifecycle_world.project
+    hooks_json = project / ".agents" / "hooks.json"
+    settings = project / ".claude" / "settings.json"
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        # One [!] notice per refused entry (P-INV-I7, I9), cut out of the step output.
+        assert step.output.count(_SKIP_NOTICE) == 1, step.output
+        start = step.output.index(f"[!] {_SKIP_NOTICE}")
+        notice = step.output[start : step.output.index("#antigravity-hooks", start)]
+        assert "'f-skip'" in notice and "PreToolUse" in notice, notice
+        assert "'NotebookEdit'" in notice and "remove" not in notice.lower(), notice
+        entries = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]["PreToolUse"]
+        assert [entry["matcher"] for entry in entries] == ["run_command"]
+        assert settings.read_bytes() == _CLAUDE_V0392_GOLDEN.read_bytes()
+        outputs.append((hooks_json.read_bytes(), settings.read_bytes()))
+    assert outputs[0] == outputs[1]
+    scenario.finish()
+
+
+def _hook_package(world, name: str, hooks: dict) -> Path:
+    """A skill package with one hook file and the script its entries name."""
+    root = skill_package(LocalPackageFactory(world.root / f"route-{name}"), name)
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    (root / "scripts").mkdir()
+    (root / "scripts" / "check.sh").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    return root
+
+
+_ENTRY_NOTICE = "Hook entry not supported by"
+_GUARD = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/check.sh"}]}
+# A match-all sibling deploys on every hook target; Copilot entries take no matcher (#6061).
+_ANY_GUARD = {**_GUARD, "matcher": "*"}
+
+
+def _approved_scenario(world, name: str, root: Path, targets: tuple[str, ...]) -> Scenario:
+    kinds = {"skill", "hook"}
+    scenario = Scenario(
+        world, {name: str(root)}, kinds={name: sorted(kinds)}, targets=targets, policy="allow"
+    )
+    scenario.run(f"install {name}")
+    scenario.run(("approve", str(root)), requested=scenario.model.approve(name, kinds))
+    return scenario
+
+
+@pytest.mark.parametrize(
+    "target", sorted(n for n, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+)
+def test_bare_string_hook_entry_is_never_written_to_any_target(lifecycle_world, target) -> None:
+    """#5577: on every hook target a bare-string entry is skipped with one [!] naming the
+    package and event; the sibling deploys and no file holds an unexpanded
+    ${CLAUDE_PLUGIN_ROOT}; the rerun is byte-identical (I2)."""
+    use_policy(lifecycle_world, "allow")
+    bare = "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"
+    root = _hook_package(lifecycle_world, "f-bare", {"PreToolUse": [bare, _ANY_GUARD]})
+    project = lifecycle_world.project
+    tree = project / KNOWN_TARGETS[target].root_dir
+    tree.mkdir(parents=True, exist_ok=True)
+    scenario = _approved_scenario(lifecycle_world, "f-bare", root, (target,))
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 1, step.output
+        start = step.output.index(_ENTRY_NOTICE)
+        notice = step.output[start : step.output.index("unaffected", start)]
+        assert "'f-bare'" in notice and "PreToolUse" in notice and "check.sh" in notice
+        files = {p: p.read_bytes() for p in sorted(tree.rglob("*")) if p.is_file()}
+        texts = [data.decode("utf-8", "replace") for data in files.values()]
+        assert not any("CLAUDE_PLUGIN_ROOT" in text for text in texts), target
+        assert any("check.sh" in text for text in texts), target  # the sibling deployed
+        outputs.append(files)
+    assert outputs[0] == outputs[1]
+    scenario.finish()
+
+
+def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world) -> None:
+    """#5584 record, DEPLOYED=prior: adding PreToolUseX to a package already deployed for
+    Claude prints one [!], and settings.json and apm-hooks.json keep their bytes."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-prior", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-prior", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    before = {name: (claude / name).read_bytes() for name in ("settings.json", "apm-hooks.json")}
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    scenario.source_moved()  # the package source changed: this install is not a no-op
+    # The approval is content-bound: the edited hooks need a fresh approve, as a user does.
+    kinds = {"skill", "hook"}
+    scenario.run(("approve", str(root)), requested=scenario.model.approve("f-prior", kinds))
+    step = scenario.run("install")
+    assert step.result.returncode == 0, step.output
+    assert step.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, step.output
+    assert "event 'PreToolUseX'" in step.output
+    after = {name: (claude / name).read_bytes() for name in before}
+    assert after == before
+    rerun = scenario.run("install")  # converged: I2 holds (no byte or receipt rewrite)
+    assert rerun.result.returncode == 0, rerun.output
+    assert rerun.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, rerun.output
+    scenario.finish()
+
+
+_USER_STOP = [{"hooks": [{"type": "command", "command": "mine"}]}]
+
+
+def _older_unknown_event_entry(claude: Path) -> None:
+    """The owned PreToolUseX entry an older APM wrote, beside the user's own Stop entry."""
+    settings = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
+    sidecar = json.loads((claude / "apm-hooks.json").read_text(encoding="utf-8"))
+    settings["hooks"]["PreToolUseX"] = [dict(settings["hooks"]["PreToolUse"][0])]
+    settings["hooks"]["Stop"] = _USER_STOP
+    sidecar["PreToolUseX"] = [dict(sidecar["PreToolUse"][0])]
+    (claude / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    (claude / "apm-hooks.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("op", ["install", "uninstall"])
+def test_an_owned_unknown_event_entry_the_package_no_longer_ships_is_retired(
+    lifecycle_world, op
+) -> None:
+    """G1 (R132b, QL): an owned entry under an event the package no longer declares is
+    retired as S1 by install (a) and by uninstall of its package (b): exit 0, no Kept or
+    [!] line, no preflight refusal, and the user's Stop entry is byte-identical."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-g1", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-g1", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    _older_unknown_event_entry(claude)
+    scenario.source_moved()
+
+    step = scenario.run("install" if op == "install" else "uninstall f-g1")
+
+    assert step.result.returncode == 0, step.output
+    text = " ".join(step.output.split())
+    assert "Kept" not in text and "[!] Hook entry" not in text, text
+    assert "refus" not in text.lower(), text
+    hooks = json.loads((claude / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert hooks["Stop"] == _USER_STOP and "PreToolUseX" not in hooks, hooks
+    assert ("PreToolUse" in hooks) == (op == "install"), hooks
+    sidecar = claude / "apm-hooks.json"
+    rows = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {}
+    assert "PreToolUseX" not in rows, rows
+    scenario.finish()
+
+
+def test_an_edited_unapproved_hook_source_retires_its_entries(lifecycle_world) -> None:
+    """Sibling of the re-approve cell (QL): when the package's hook source changes and
+    is NOT re-approved, the content-bound approval no longer admits it, so install
+    names the skip once with the approve hint and retires the deployed entries and
+    script (I4: a withdrawn approval never keeps hooks running); exit 0."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-gate", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-gate", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    assert "check.sh" in (claude / "settings.json").read_text(encoding="utf-8")
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    scenario.source_moved()
+
+    step = scenario.run("install", requested=scenario.model.revoke("f-gate", {"hook"}))
+
+    assert step.result.returncode == 0, step.output
+    text = " ".join(step.output.split())
+    assert text.count("hooks skipped (not approved in executables.allow)") == 1, text
+    assert "Run 'apm approve" in text, text
+    assert "Hook entry not supported by Claude Code" not in text, text  # never rendered
+    settings = claude / "settings.json"
+    deployed = settings.read_text(encoding="utf-8") if settings.exists() else ""
+    assert "check.sh" not in deployed and "PreToolUseX" not in deployed, deployed
+    assert not list((claude / "hooks").rglob("check.sh")) if (claude / "hooks").exists() else True
+    scenario.finish()
+
+
+def test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes(
+    lifecycle_world,
+) -> None:
+    """#5584: PreToolUseX never reaches .claude/settings.json, PreToolUse still deploys,
+    one [!] names the package and event, and adding claude leaves Antigravity's bytes."""
+    use_policy(lifecycle_world, "allow")
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    root = _hook_package(lifecycle_world, "f-event", hooks)
+    scenario = _approved_scenario(lifecycle_world, "f-event", root, ("antigravity",))
+    project = lifecycle_world.project
+    agy = project / ".agents" / "hooks.json"
+    settings = project / ".claude" / "settings.json"
+    assert scenario.run("install").result.returncode == 0
+    agy_only = agy.read_bytes()
+    scenario.set_targets("antigravity", "claude")
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 1, step.output
+        start = step.output.index(f"{_ENTRY_NOTICE} Claude Code:")
+        notice = step.output[start : step.output.index("unaffected", start)]
+        assert "'f-event'" in notice and "event 'PreToolUseX'" in notice, notice
+        claude = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        assert set(claude) == {"PreToolUse"}
+        assert "PreToolUseX" not in settings.read_text(encoding="utf-8")
+        assert agy.read_bytes() == agy_only
+        outputs.append(settings.read_bytes())
+    assert outputs[0] == outputs[1]
     scenario.finish()
 
 

@@ -54,13 +54,34 @@ class TestGeminiClientAdapter(unittest.TestCase):
 
     def test_unreadable_config_warns_once_per_path(self):
         """Two reads of one unreadable config log one warning (#4332)."""
-        self.settings_json.write_text("{\n  // comment\n}")
+        self.settings_json.mkdir(parents=True)  # a read error, not a parse refusal
         with self.assertLogs("apm_cli.adapters.client.gemini", level="DEBUG") as logs:
             self.adapter.get_current_config()
             self.adapter.get_current_config()
         warnings = [r for r in logs.records if r.levelname == "WARNING"]
         self.assertEqual(len(warnings), 1)
         self.assertIn("Could not read", warnings[0].getMessage())
+
+    def test_unparseable_config_is_named_once_by_the_parse_owner(self):
+        """Two reads of one unparseable config give ONE [!] line, from the parse owner;
+        the adapter's own log stays silent (#4332; #5709 review, R126)."""
+        self.settings_json.write_text("{\n  // comment\n}")
+        console = MagicMock()
+        with (
+            patch("apm_cli.core.command_logger.library_logger", return_value=console),
+            self.assertNoLogs("apm_cli.adapters.client.gemini", level="WARNING"),
+        ):
+            self.adapter.get_current_config()
+            self.adapter.get_current_config()
+        self.assertEqual(console.warning.call_count, 1)
+        self.assertIn("Refusing to change", console.warning.call_args.args[0])
+        self.assertIn("settings.json", console.warning.call_args.args[0])
+
+    def test_a_parse_refusal_is_not_repeated_by_the_adapter_log(self):
+        """#5596 I9: the reader names an unparseable config once; the adapter adds no line."""
+        self.settings_json.write_text("{\n  // comment\n}")
+        with self.assertNoLogs("apm_cli.adapters.client.gemini", level="WARNING"):
+            self.assertEqual(self.adapter.get_current_config(), {})
 
     def test_get_current_config_returns_empty_dict_when_no_dir(self):
         """get_current_config returns {} when the .gemini directory does not exist."""
@@ -377,16 +398,10 @@ class TestGeminiFormatServerConfig(unittest.TestCase):
 
 
 class TestGeminiSelfDefinedStdioEnvResolution(unittest.TestCase):
-    """Regression coverage for issue #1266.
+    """Gemini CLI expands ``${VAR}`` in settings.json, so references stay references.
 
-    Self-defined stdio MCP servers declared in apm.yml pass their env block
-    through the adapter as a plain dict (the _raw_stdio["env"] shape).
-    Before #1266, the Gemini adapter wrote that dict to disk verbatim, so
-    placeholders like ${TOKEN} ended up as literal strings in
-    .gemini/settings.json. The fix routes the dict through
-    _resolve_environment_variables in legacy mode so all three placeholder
-    syntaxes resolve to literal values from env_overrides -> os.environ at
-    install time.
+    All three placeholder syntaxes are written as ``${VAR}`` and never resolved
+    from overrides or the environment; literal values keep their bytes (#5773).
     """
 
     def setUp(self):
@@ -402,9 +417,15 @@ class TestGeminiSelfDefinedStdioEnvResolution(unittest.TestCase):
         self._cwd_patcher.stop()
         self.tmp.cleanup()
 
-    @staticmethod
-    def _server_info_with_placeholders():
-        return {
+    def _configure(self, server_info, **kwargs):
+        with patch.object(self.adapter, "registry_client") as mock_registry:
+            mock_registry.find_server_by_reference.return_value = server_info
+            ok = self.adapter.configure_mcp_server(server_info["name"], **kwargs)
+        self.assertTrue(ok)
+        return json.loads(self.settings_json.read_text())["mcpServers"][server_info["name"]]
+
+    def test_placeholder_syntaxes_are_written_as_references_not_values(self):
+        server_info = {
             "name": "bitbucket",
             "id": "",
             "_raw_stdio": {
@@ -418,40 +439,26 @@ class TestGeminiSelfDefinedStdioEnvResolution(unittest.TestCase):
                 },
             },
         }
-
-    def test_all_three_placeholder_syntaxes_resolve_to_literal(self):
-        env_overrides = {"ATLASSIAN_API_TOKEN": "real-secret-xyz123"}
-        with patch.object(self.adapter, "registry_client") as mock_registry:
-            mock_registry.find_server_by_reference.return_value = (
-                self._server_info_with_placeholders()
+        with patch.dict(os.environ, {"ATLASSIAN_API_TOKEN": "host-value-xyz"}, clear=False):
+            srv = self._configure(
+                server_info, env_overrides={"ATLASSIAN_API_TOKEN": "override-value-xyz"}
             )
-            ok = self.adapter.configure_mcp_server("bitbucket", env_overrides=env_overrides)
 
-        self.assertTrue(ok)
-        env_block = json.loads(self.settings_json.read_text())["mcpServers"]["bitbucket"]["env"]
-        self.assertEqual(env_block["TOKEN_DOLLAR"], "real-secret-xyz123")
-        self.assertEqual(env_block["TOKEN_ENVPREFIX"], "real-secret-xyz123")
-        self.assertEqual(env_block["TOKEN_ANGLE"], "real-secret-xyz123")
-        self.assertEqual(env_block["LITERAL_EMAIL"], "user@example.com")
+        self.assertEqual(
+            srv["env"],
+            {
+                "TOKEN_DOLLAR": "${ATLASSIAN_API_TOKEN}",
+                "TOKEN_ENVPREFIX": "${ATLASSIAN_API_TOKEN}",
+                "TOKEN_ANGLE": "${ATLASSIAN_API_TOKEN}",
+                "LITERAL_EMAIL": "user@example.com",
+            },
+        )
+        written = self.settings_json.read_text()
+        self.assertNotIn("host-value-xyz", written)
+        self.assertNotIn("override-value-xyz", written)
 
-    def test_unresolvable_placeholder_is_preserved(self):
-        # patch.dict snapshots os.environ on enter and restores on exit, so
-        # the pop is reverted automatically after the test.
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ATLASSIAN_API_TOKEN", None)
-            with patch.object(self.adapter, "registry_client") as mock_registry:
-                mock_registry.find_server_by_reference.return_value = (
-                    self._server_info_with_placeholders()
-                )
-                self.adapter.configure_mcp_server("bitbucket")
-
-        env_block = json.loads(self.settings_json.read_text())["mcpServers"]["bitbucket"]["env"]
-        self.assertEqual(env_block["TOKEN_DOLLAR"], "${ATLASSIAN_API_TOKEN}")
-        self.assertEqual(env_block["TOKEN_ENVPREFIX"], "${env:ATLASSIAN_API_TOKEN}")
-        self.assertEqual(env_block["TOKEN_ANGLE"], "<ATLASSIAN_API_TOKEN>")
-
-    def test_placeholders_in_args_also_resolve(self):
-        server_info = {
+    def test_args_and_headers_keep_references(self):
+        stdio = {
             "name": "demo",
             "id": "",
             "_raw_stdio": {
@@ -460,10 +467,7 @@ class TestGeminiSelfDefinedStdioEnvResolution(unittest.TestCase):
                 "env": {"API_TOKEN": "<API_TOKEN>"},
             },
         }
-        with patch.object(self.adapter, "registry_client") as mock_registry:
-            mock_registry.find_server_by_reference.return_value = server_info
-            self.adapter.configure_mcp_server("demo", env_overrides={"API_TOKEN": "tok-abc"})
-
-        srv = json.loads(self.settings_json.read_text())["mcpServers"]["demo"]
-        self.assertEqual(srv["env"]["API_TOKEN"], "tok-abc")
-        self.assertEqual(srv["args"], ["--token", "tok-abc"])
+        srv = self._configure(stdio, env_overrides={"API_TOKEN": "tok-abc"})
+        self.assertEqual(srv["env"]["API_TOKEN"], "${API_TOKEN}")
+        self.assertEqual(srv["args"], ["--token", "${API_TOKEN}"])
+        self.assertNotIn("tok-abc", self.settings_json.read_text())

@@ -9,31 +9,35 @@ This package is intentionally separate from ``src/apm_cli/registry/`` (the MCP
 registry client) — the two address different concepts and must not be confused.
 """
 
-from .auth import (
-    RegistryAuthContext,
-    make_auth_context,
-    registry_token_env_var,
-    resolve_registry_basic,
-    resolve_registry_token,
-)
-from .client import RegistryClient, RegistryError, VersionEntry
-from .config_loader import load_merged_registries, resolve_effective_registries
-from .extractor import (
-    extract_archive,
-    extract_tarball,
-    extract_zip,
-    verify_sha256,
-)
-from .feature_gate import (
-    DISPLAY_NAME,
-    ENABLE_COMMAND,
-    FLAG_NAME,
-    PackageRegistryFeatureDisabledError,
-    is_package_registry_enabled,
-    require_package_registry_enabled,
-)
-from .resolver import RegistryPackageResolver
-from .semver import is_semver_range, match_version
+from apm_cli._lazy_exports import lazy_exports
+
+_EXPORTS = {
+    "DISPLAY_NAME": "feature_gate",
+    "ENABLE_COMMAND": "feature_gate",
+    "FLAG_NAME": "feature_gate",
+    "PackageRegistryFeatureDisabledError": "feature_gate",
+    "RegistryAuthContext": "auth",
+    "RegistryClient": "client",
+    "RegistryError": "client",
+    "RegistryPackageResolver": "resolver",
+    "VersionEntry": "client",
+    "extract_archive": "extractor",
+    "extract_tarball": "extractor",
+    "extract_zip": "extractor",
+    "is_package_registry_enabled": "feature_gate",
+    "is_semver_range": "semver",
+    "load_merged_registries": "config_loader",
+    "make_auth_context": "auth",
+    "match_version": "semver",
+    "registry_token_env_var": "auth",
+    "require_package_registry_enabled": "feature_gate",
+    "resolve_effective_registries": "config_loader",
+    "resolve_registry_basic": "auth",
+    "resolve_registry_token": "auth",
+    "verify_sha256": "extractor",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [
     "DISPLAY_NAME",

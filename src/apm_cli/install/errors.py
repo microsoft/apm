@@ -27,7 +27,9 @@ external callers keep working.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
     from apm_cli.core.command_logger import InstallLogger
@@ -46,12 +48,143 @@ class DirectDependencyError(RuntimeError):
     """
 
 
+class NoEnabledTargetRequested(SystemExit):
+    """Every ``--target`` is a disabled experimental target; hints are printed.
+
+    ``install`` exits 0 without writing anything (#6328). A ``SystemExit`` so
+    the install teardown treats it as an early exit and discards a ``--root``
+    it created.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+
+def _reject_duplicate_local_refs(refs: list[Any]) -> None:
+    from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+    duplicates = find_duplicate_local_declarations(refs)
+    if duplicates:
+        details = "; ".join(f"{first!r} and {second!r}" for first, second in duplicates)
+        raise DirectDependencyError(
+            f"apm.yml declares the same local dependency directory twice: {details}. "
+            "Remove the duplicate entry and re-run."
+        )
+
+
+def reject_duplicate_local_declarations(apm_package: Any) -> None:
+    """Refuse a manifest that names one local dependency directory twice (#5455)."""
+    _reject_duplicate_local_refs(
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
+    )
+
+
+def reject_manifest_before_write(
+    apm_package: Any,
+    logger: Any,
+    *,
+    cli_target: str | list[str] | None = None,
+    create_config: bool = True,
+) -> None:
+    """Refuse a manifest install cannot honour, before the command writes anything.
+
+    The one pre-write manifest check of ``install`` and ``update``, called
+    before any hook, script, marketplace or lock write. An undeployable manifest
+    target exits 2 (``phases.targets``); one local dependency directory declared
+    twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
+    disabled experimental targets prints the enable hints and raises
+    :class:`NoEnabledTargetRequested` (#6328).
+    """
+    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+
+    reject_undeployable_manifest_targets(apm_package, logger)
+    reject_duplicate_local_declarations(apm_package)
+    if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
+        raise NoEnabledTargetRequested
+
+
+def _declared_local_refs(data: Any) -> list[Any]:
+    """The ``apm`` entries of both dependency sections that parse; others are skipped."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    refs: list[Any] = []
+    for section in ("dependencies", "devDependencies"):
+        block = data.get(section) if isinstance(data, dict) else None
+        entries = block.get("apm") if isinstance(block, dict) else None
+        for entry in entries if isinstance(entries, list) else ():
+            # The normal flow reports an entry that does not parse.
+            with contextlib.suppress(Exception):
+                if isinstance(entry, str):
+                    refs.append(DependencyReference.parse(entry))
+                elif isinstance(entry, dict):
+                    refs.append(DependencyReference.parse_from_dict(entry))
+    return refs
+
+
+def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, logger: Any) -> None:
+    """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
+
+    Runs at install entry, before policy discovery, marketplace reconcile and
+    positional package probes, so the refusal needs no network and the
+    manifest checks keep their precedence (#6328). Any other ``--target``
+    costs no manifest read.
+    """
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if not only_disabled_experimental_targets(cli_target, None):
+        return
+    try:
+        apm_package = APMPackage.from_apm_yml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unparsable manifest
+        return
+    reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
+
+
+def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
+    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+
+    ``apm install -g`` reconciles marketplaces before it parses its install
+    plan, so the user manifest's dependency entries are checked first. The read
+    is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.yaml_io import load_yaml
+
+    if scope is not InstallScope.USER:
+        return
+    try:
+        data = load_yaml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unreadable manifest
+        return
+    _reject_duplicate_local_refs(_declared_local_refs(data))
+
+
 class PreviewIncomplete(Exception):
     """``--dry-run`` stops where install would refuse; errors are on the context."""
 
 
 class InstallFailureAlreadyRendered(RuntimeError):
     """Signal a failed install whose user-facing diagnostics are complete."""
+
+
+class NonRegularPackageFileError(RuntimeError):
+    """A package copy holds a FIFO, socket or device; install never reads it (#6397).
+
+    Raised by the pre-deploy source scan (``install/noop_diff.py``) with the
+    file's project-relative path; the install refuses by that name.
+    """
+
+    def __init__(self, shown: str) -> None:
+        from apm_cli.core.remediation import PACKAGE_FILE_NOT_REGULAR
+
+        self.shown = shown
+        super().__init__(
+            "Refusing to read a package file that is not a regular file: "
+            f"{shown}. {PACKAGE_FILE_NOT_REGULAR.sentence()}"
+        )
 
 
 class DependencyResolutionError(RuntimeError):
@@ -258,24 +391,16 @@ def render_apm_dependency_failure(
 
 
 def frozen_install_tip(error: FrozenInstallError) -> str:
-    """Return recovery guidance tailored to package or MCP lock drift.
+    """Return recovery guidance for package or MCP lock drift.
 
     An explicit empty tip suppresses drift advice when the error already
     names its own action, including missing and unreadable lockfiles.
     """
     if error.tip is not None:
         return error.tip  # the no-rewrite check carries its own remedy
-    has_mcp_drift = any("MCP server" in reason for reason in error.reasons)
-    has_package_drift = any("MCP server" not in reason for reason in error.reasons)
-    if has_mcp_drift and has_package_drift:
-        lock_state = "package and MCP lock state"
-    elif has_mcp_drift:
-        lock_state = "MCP lock state"
-    else:
-        lock_state = "package lock state"
     from apm_cli.core.remediation import FROZEN_LOCK_STATE_DRIFT
 
-    return f"Tip: {FROZEN_LOCK_STATE_DRIFT.bind(lock_state=lock_state).sentence()}"
+    return f"Tip: {FROZEN_LOCK_STATE_DRIFT.sentence()}"
 
 
 class PolicyViolationError(RuntimeError):
@@ -327,6 +452,8 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
     transitive server ``mcp.allow`` does not list; with ``enforcement: block``
     the install stops before any write, as the direct mcp-allowlist check does.
     """
+    from apm_cli.security.trust import TRUST_TRANSITIVE_FIX
+
     refused = policy_transitive_refusals(view)
     policy = admission.org_policy()
     if not refused or getattr(policy, "enforcement", None) != "block":
@@ -334,7 +461,7 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
     raise PolicyViolationError(
         "Install blocked by org policy: mcp.trust_transitive is false and mcp.allow does "
         f"not list transitive MCP server(s) {', '.join(refused)}. Ask the policy owner to "
-        "add them to mcp.allow or set mcp.trust_transitive: true."
+        f"{TRUST_TRANSITIVE_FIX}."
     )
 
 

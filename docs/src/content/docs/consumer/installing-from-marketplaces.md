@@ -123,6 +123,17 @@ plus where it was found:
 - `apm update` and `apm install --refresh` revalidate the marketplace and fail
   rather than use stale data. `apm marketplace update` refreshes the cached
   list and nothing else.
+- When the marketplace moves a plugin to another directory of the same
+  repository, `apm update` moves it there and rewrites its `path:` in
+  `apm.yml`. A move to another repository is kept, with one warning naming the
+  uninstall and reinstall that switch it.
+- The lockfile records one marketplace per Git source. If `apm.yml` declares
+  two marketplace entries that resolve to the same source (for example
+  `review@contoso` and `review@mirror`), `apm install` refuses before writing
+  anything and names both entries and the source; keep one of them. A project
+  an older APM already installed that way gets the same message from
+  `apm update`: keep one entry, run `apm install` so the lockfile records it,
+  then run `apm update`.
 - The name `contoso` is local to your machine. If it later points at a
   different marketplace, `apm update`, `apm install <plugin>@contoso` (with or
   without `-g`), `apm outdated` and any other re-resolution fail and name both
@@ -224,8 +235,12 @@ The plugin appears with its primitive counts. Commit `apm.yml` and
 ## When things go wrong
 
 - **`ref changed: was '...', now '...'`.** The marketplace moved a plugin
-  version you already installed to another ref. Confirm with the publisher,
-  then run `apm update` to accept it. Pins belong to the catalog, not its
+  version you already installed to another commit. Confirm with the publisher,
+  then run `apm update` to accept it, or, when a package you are adding brings
+  the plugin, `apm install <package> --accept-ref-change`. A catalog SHA that
+  the pinned tag points to is the same commit: it is accepted and the pin
+  moves to the SHA. If APM cannot read the tag's commit (offline, no access),
+  it refuses; retry when the remote is reachable. Pins belong to the catalog, not its
   name: re-adding a name for another catalog starts without pins, and
   removing a marketplace keeps its catalog pinned.
 - **`marketplace.json` changed but my install did not.** Expected: run

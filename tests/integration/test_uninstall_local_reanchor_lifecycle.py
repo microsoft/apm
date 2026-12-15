@@ -380,6 +380,175 @@ def test_reanchor_with_a_case_variant_parent_spelling(
     _assert_reanchored_like_a_full_install(world)
 
 
+@pytest.mark.windows_compat
+def test_one_lock_row_for_a_case_variant_parent_spelling_and_a_clean_reanchor(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5424: root ``./vendor/E-Pkg`` and d's ``../e-pkg`` are one directory, so one row.
+
+    Uninstalling the root spelling re-anchors that one row; it never refuses
+    because the new identity "already belongs to another entry".
+    """
+    if not _fs_folds_case(tmp_path):
+        pytest.skip("case-sensitive filesystem: the spellings name different directories")
+    world = ReplayWorld.create(tmp_path / "w", apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "E-Pkg", "e")
+    _skill_package(vendor / "d", "d", ("../e-pkg",))
+    _manifest(world, ["./vendor/E-Pkg"], ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert len(_lock_rows_named(world, "e")) == 1, _lock_rows_named(world, "e")
+
+    result = world.apm("uninstall", "./vendor/E-Pkg", expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "already belongs to another entry" not in output, output
+    assert result.returncode == 0, output
+    assert len(_lock_rows_named(world, "e")) == 1, _lock_rows_named(world, "e")
+    _assert_reanchored_like_a_full_install(world)
+
+
+def _fs_folds_case(tmp_path: Path) -> bool:
+    probe = tmp_path / "Case-Fold-Probe"
+    probe.mkdir()
+    return (tmp_path / "case-fold-probe").is_dir()
+
+
+def _as_pre_fix_lock(world: ReplayWorld) -> None:
+    """Rewrite the one-row lock as a pre-#5424 install wrote it: two rows for one directory.
+
+    The transitive spelling ``../e-pkg`` got its own row, deployment-ledger
+    owner and hashed ``_local/<slot>/e-pkg`` copy beside the root ``E-Pkg``.
+    """
+    import hashlib
+
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    root = next(row for row in lock["dependencies"] if row["repo_url"] == "_local/E-Pkg")
+    twin = {
+        "repo_url": "_local/e-pkg",
+        "name": "e",
+        "version": "1.0.0",
+        "depth": 2,
+        "resolved_by": "_local/d",
+        "package_type": root["package_type"],
+        "deployed_files": root.pop("deployed_files"),
+        "deployed_file_hashes": root.pop("deployed_file_hashes"),
+        "source": "local",
+        "local_path": "../e-pkg",
+        "declaring_parent": "./vendor/d",
+        "anchored_local_path": "vendor/e-pkg",
+        "content_hash": root["content_hash"],
+        "is_dev": True,
+    }
+    lock["dependencies"].append(twin)
+    for entry in lock.get("deployments", []):
+        entry["owners"] = [
+            "local:vendor/e-pkg" if owner == "./vendor/E-Pkg" else owner
+            for owner in entry.get("owners", [])
+        ]
+        if entry.get("active_owner") == "./vendor/E-Pkg":
+            entry["active_owner"] = "local:vendor/e-pkg"
+    dump_yaml(lock, world.project / "apm.lock.yaml")
+    modules = world.project / "apm_modules" / "_local"
+    slot = hashlib.sha256(b"vendor/e-pkg").hexdigest()[:12]
+    shutil.copytree(modules / "E-Pkg", modules / slot / "e-pkg")
+
+
+@pytest.mark.windows_compat
+def test_a_pre_fix_lock_with_two_rows_for_one_folded_directory_upgrades(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5424 upgrade: a lock holding two rows for one folded directory keeps working.
+
+    ``--frozen`` accepts it with the lock bytes unchanged; a plain install
+    then records one row, and ``--frozen`` passes on that lock too.
+    """
+    if not _fs_folds_case(tmp_path):
+        pytest.skip("case-sensitive filesystem: the spellings name different directories")
+    world = ReplayWorld.create(tmp_path / "w", apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "E-Pkg", "e")
+    _skill_package(vendor / "d", "d", ("../e-pkg",))
+    _manifest(world, ["./vendor/E-Pkg"], ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _as_pre_fix_lock(world)
+    pre_fix = lock_bytes(world.project)
+    assert _lock_rows_named(world, "e") == ["_local/E-Pkg", "_local/e-pkg"]
+
+    frozen = world.apm("install", "--frozen")
+    assert frozen.returncode == 0, frozen.stderr
+    assert lock_bytes(world.project) == pre_fix
+    world.apm("install")
+    assert len(_lock_rows_named(world, "e")) == 1, _lock_rows_named(world, "e")
+    collapsed = lock_bytes(world.project)
+    refrozen = world.apm("install", "--frozen")
+    assert refrozen.returncode == 0, refrozen.stderr
+    assert lock_bytes(world.project) == collapsed
+
+
+def _lock_rows_named(world: ReplayWorld, name: str) -> list[str]:
+    """Every lock row (not deduplicated by key) of the package *name*."""
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    return sorted(row["repo_url"] for row in lock["dependencies"] if row.get("name") == name)
+
+
+@pytest.mark.windows_compat
+def test_a_pre_fix_transitive_row_spelled_another_way_stays_frozen(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5424 upgrade: a pre-fix row keyed by the declared spelling ``vendor/f-pkg``.
+
+    The stored directory is ``F-Pkg``. ``--frozen`` accepts the lock read-only
+    with its bytes unchanged; a plain install re-keys it to the stored
+    spelling, and ``--frozen`` passes on that lock too.
+    """
+    import hashlib
+
+    if not _fs_folds_case(tmp_path):
+        pytest.skip("case-sensitive filesystem: the spellings name different directories")
+    world = ReplayWorld.create(tmp_path / "w", apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "F-Pkg", "f")
+    _skill_package(vendor / "d", "d", ("../f-pkg",))
+    _manifest(world, [], ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    row = next(row for row in lock["dependencies"] if row.get("name") == "f")
+    assert row["anchored_local_path"] == "vendor/F-Pkg", row
+    row["anchored_local_path"] = "vendor/f-pkg"
+    for entry in lock.get("deployments", []):
+        entry["owners"] = [
+            "local:vendor/f-pkg" if owner == "local:vendor/F-Pkg" else owner
+            for owner in entry.get("owners", [])
+        ]
+        if entry.get("active_owner") == "local:vendor/F-Pkg":
+            entry["active_owner"] = "local:vendor/f-pkg"
+    dump_yaml(lock, world.project / "apm.lock.yaml")
+    modules = world.project / "apm_modules" / "_local"
+    slot = lambda anchor: hashlib.sha256(anchor.encode()).hexdigest()[:12]  # noqa: E731
+    shutil.move(modules / slot("vendor/F-Pkg"), modules / slot("vendor/f-pkg"))
+    pre_fix = lock_bytes(world.project)
+
+    frozen = world.apm("install", "--frozen")
+    assert frozen.returncode == 0, frozen.stderr
+    assert lock_bytes(world.project) == pre_fix
+    world.apm("install")
+    rekeyed = _row_named_f(world)
+    assert rekeyed["anchored_local_path"] == "vendor/F-Pkg", rekeyed
+    collapsed = lock_bytes(world.project)
+    refrozen = world.apm("install", "--frozen")
+    assert refrozen.returncode == 0, refrozen.stderr
+    assert lock_bytes(world.project) == collapsed
+
+
+def _row_named_f(world: ReplayWorld) -> dict:
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    return next(row for row in lock["dependencies"] if row.get("name") == "f")
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
     reason="needs POSIX permissions enforced for a non-root user",
@@ -420,8 +589,13 @@ def _graph(tmp_path: Path, apm_binary_path: Path, packages, dev: list[str]) -> R
     return world
 
 
-def test_reanchor_keeps_the_first_declaring_edge(tmp_path: Path, apm_binary_path: Path) -> None:
-    """#4889: z then a both declare ../e; install keeps z's edge, ties resolved_by to a."""
+def test_reanchor_records_the_lowest_key_parents_declaring_edge(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#4889, #5386: z then a both declare ../e; install records a for both fields.
+
+    Before #5386 install kept z's (first) edge while resolved_by named a.
+    """
     world = _graph(
         tmp_path,
         apm_binary_path,
@@ -430,14 +604,15 @@ def test_reanchor_keeps_the_first_declaring_edge(tmp_path: Path, apm_binary_path
     )
     world.apm("uninstall", "./vendor/e")
     row = _rows(world)["_local/e"]
-    assert (row["declaring_parent"], row["resolved_by"]) == ("./vendor/z", "_local/a")
+    assert (row["declaring_parent"], row["resolved_by"]) == ("./vendor/a", "_local/a")
     _assert_reanchored_like_a_full_install(world)
 
 
 def test_reanchor_ranks_an_equal_depth_diamond_by_the_new_keys(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#4889: d -> e -> f and b -> a -> f; once e is transitive, a's key ranks first."""
+    """#4889, #5386: d -> e -> f and b -> a -> f; once e is transitive, a's key ranks first,
+    and f records a's edge for declaring_parent too."""
     world = _graph(
         tmp_path,
         apm_binary_path,
@@ -445,7 +620,9 @@ def test_reanchor_ranks_an_equal_depth_diamond_by_the_new_keys(
         ["./vendor/d", "./vendor/b"],
     )
     world.apm("uninstall", "./vendor/e")
-    assert _rows(world)["_local/f"]["resolved_by"] == "_local/a"
+    row = _rows(world)["_local/f"]
+    # #5386: the declaring edge is a's too, not e's (met first through d).
+    assert (row["resolved_by"], row["declaring_parent"]) == ("_local/a", "local:vendor/a")
     _assert_reanchored_like_a_full_install(world)
 
 
@@ -940,25 +1117,29 @@ def _shared_skill_world(
     e_first: bool = True,
     target: str = "claude",
     install: tuple[str, ...] = (),
+    peer: str = "z",
 ) -> ReplayWorld:
-    """e and z both ship skill ``shared``; z declares ``../e`` (#5048).
+    """e and *peer* both ship skill ``shared``; *peer* declares ``../e`` (#5048).
 
-    Skills are last-installed-wins, so the re-anchor's new install order can
-    change the final writer of ``shared``.
+    Both are direct, so the last installed of the two writes ``shared``. The
+    re-anchor pushes e to depth 2, where the shallower *peer* wins it (#5832):
+    with the default peer z, installed after e, the writer stays z; with a
+    peer that sorts before e (``c``), e writes today and the re-anchor would
+    change the writer to the peer.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     _skill_package(vendor / "e", "e")
-    _skill_package(vendor / "z", "z", ("../e",))
-    for name, body in (("e", "E"), ("z", "E" if same else "Z")):
+    _skill_package(vendor / peer, peer, ("../e",))
+    for name, body in (("e", "E"), (peer, "E" if same else "Z")):
         write(
             vendor / name / ".apm/skills/shared/SKILL.md",
             f"---\nname: shared\ndescription: Shared skill\n---\n# {body}\n",
         )
     if e_first:
-        _manifest(world, ["./vendor/e"], ["./vendor/z"])
+        _manifest(world, ["./vendor/e"], [f"./vendor/{peer}"])
     else:
-        _manifest(world, ["./vendor/z", "./vendor/e"], [])
+        _manifest(world, [f"./vendor/{peer}", "./vendor/e"], [])
     manifest = load_yaml(world.project / "apm.yml")
     manifest["targets"] = [target]
     dump_yaml(manifest, world.project / "apm.yml")
@@ -1017,26 +1198,49 @@ def test_a_reanchor_records_the_shared_skill_writer_a_fresh_install_records(
 def test_a_reanchor_that_changes_a_shared_skill_writer_refuses(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 cell 2: the next install would write e's different bytes; refuse first."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=False)
+    """#5048 cell 2: the next install would write c's different bytes; refuse first.
+
+    e writes ``shared`` today (installed after c at depth 1); after the re-anchor
+    c is the shallower declaration and wins it (#5832).
+    """
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=False, peer="c")
 
     _assert_refused_before_any_write(world, ".claude/skills/shared", "would change its writer")
 
 
-def test_a_reanchor_without_a_receipt_for_a_carried_shared_skill_refuses(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("receipt", [True, False], ids=["receipt-kept", "receipt-dropped"])
+def test_a_reanchor_moves_its_own_claim_only_with_a_receipt(
+    tmp_path: Path, apm_binary_path: Path, receipt: bool
 ) -> None:
-    """#5048 cell 3: ownership moves only with a receipt APM can verify."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
-    (receipt,) = (world.isolated.home / ".apm" / "deployment-receipts").glob("*.json")
-    data = json.loads(receipt.read_text(encoding="utf-8"))
-    data["records"] = [row for row in data["records"] if row["value"] != _SHARED_SKILL]
-    for section in ("bindings", "destinations", "history"):
-        for key in [key for key in data.get(section) or {} if key.endswith(_SHARED_SKILL)]:
-            del data[section][key]
-    receipt.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    """#5048 cell 3: ownership moves only with a receipt APM can verify.
 
-    _assert_refused_before_any_write(world, "cannot prove it wrote", _SHARED_SKILL)
+    The re-anchored package's own skill (``e-skill``) moves to its new identity.
+    With its receipt the re-anchor succeeds and records the new owner; without
+    it the re-anchor refuses before any write. (A shared skill whose receipt
+    and lock name different equal-depth writers is #5317's follow-up.)
+    """
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
+    own = ".claude/skills/e-skill/SKILL.md"
+    if not receipt:
+        (path,) = (world.isolated.home / ".apm" / "deployment-receipts").glob("*.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["records"] = [row for row in data["records"] if row["value"] != own]
+        for section in ("bindings", "destinations", "history"):
+            for key in [key for key in data.get(section) or {} if key.endswith(own)]:
+                del data[section][key]
+        path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        _assert_refused_before_any_write(world, "cannot prove it wrote", own)
+        return
+
+    result = world.apm("uninstall", "./vendor/e")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "./vendor/e stays installed because" in output, output
+    owners = {
+        row["value"]: row["active_owner"]
+        for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
+    }
+    assert owners[own] == "local:vendor/e", owners
 
 
 def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
@@ -1068,14 +1272,61 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
     _assert_reanchored_like_a_full_install(world)
 
 
-def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
+def test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 R2: e, z and y ship ``shared``; y, never re-ranked, still installs last.
+    """Both siblings move one level deeper; y still owns the directory, x its sole asset."""
+    from tests.lifecycle import driver, oracles
+    from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
-    After the re-anchor ``local:vendor/e`` and ``local:vendor/y`` share depth 2
-    and y sorts after e, so a fresh install keeps y as the writer: the
-    prediction must weigh every provider, not prefer the re-anchored one.
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    if driver.selected_driver() == "engine":
+        world.env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "e", "e", ("../x", "../y"))
+    _skill_package(vendor / "z", "z", ("../e",))
+    for name in ("x", "y"):
+        _skill_package(vendor / name, name)
+        write(
+            vendor / name / ".apm/skills/shared/SKILL.md",
+            "---\nname: shared\ndescription: Shared\n---\n# Same\n",
+        )
+    write(vendor / "x/.apm/skills/shared/asset.txt", "only x\n")
+    _manifest(world, ["./vendor/e"], ["./vendor/z"])
+    (world.project / ".claude").mkdir()
+    asset = ".claude/skills/shared/asset.txt"
+    for args in (
+        ("install",),
+        ("uninstall", "./vendor/e"),
+        ("install", "--frozen"),
+        ("install", "--no-frozen"),
+        ("audit", "--ci"),
+    ):
+        before = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
+        receipts = _receipts(world)
+        result = driver.run(world, args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
+        assert (world.project / asset).read_bytes() == b"only x\n"
+        lock = load_yaml(world.project / "apm.lock.yaml")
+        owners = {row["value"]: row["active_owner"] for row in lock["deployments"]}
+        assert owners[asset] == "local:vendor/x" and owners[_SHARED_SKILL] == "local:vendor/y"
+        if args[0] == "uninstall":
+            assert after.lockfile_bytes != before.lockfile_bytes
+            assert "local:vendor/e" in owners.values()
+        elif len(args) > 1:
+            assert after == before and _receipts(world) == receipts
+
+
+def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5048 R2: e, z and y ship ``shared``; the prediction weighs every provider.
+
+    e and z are direct (depth 1) and z, installed after e, writes ``shared``; y
+    is transitive and never wins it (#5832). After the re-anchor e and y share
+    depth 2, so z stays the shallowest writer: not the re-anchored package.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1094,7 +1345,7 @@ def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/y", owners
+    assert owners[_SHARED_SKILL] == "./vendor/z", owners
 
     world.apm("uninstall", "./vendor/e")
 
@@ -1102,7 +1353,7 @@ def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/y", owners
+    assert owners[_SHARED_SKILL] == "./vendor/z", owners
     _assert_reanchored_like_a_full_install(world)
 
 
@@ -1121,7 +1372,12 @@ def test_a_reanchor_refuses_a_shared_skill_in_a_layout_the_render_cannot_reprodu
 def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 review: ``.claude/skills/shared/`` is the same claim as without the "/"."""
+    """#5048 review: ``.claude/skills/shared/`` is the same claim as without the "/".
+
+    z writes ``shared`` and, as the shallower declaration, keeps it after the
+    re-anchor (#5832); its slash-spelled directory claim must still be matched,
+    not taken for an unclaimed member.
+    """
     world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
     directory = ".claude/skills/shared"
     lock = load_yaml(world.project / "apm.lock.yaml")
@@ -1141,14 +1397,14 @@ def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
         row["value"].rstrip("/"): row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[directory] == owners[_SHARED_SKILL] == "local:vendor/e", owners
+    assert owners[directory] == owners[_SHARED_SKILL] == "./vendor/z", owners
 
 
 def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 review: a directory claim alone cannot prove its files' bytes; refuse."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=False)
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=False, peer="c")
     lock = load_yaml(world.project / "apm.lock.yaml")
     lock["deployments"] = [row for row in lock["deployments"] if row["value"] != _SHARED_SKILL]
     for row in lock["dependencies"]:
@@ -1163,24 +1419,25 @@ def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
 def test_a_reanchor_refuses_an_unclaimed_shared_member_whose_bytes_would_change(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 review: under a directory-only claim, a member e' would rewrite refuses.
+    """#5048 review: under a directory-only claim, a member c would rewrite refuses.
 
-    y still writes ``shared`` last, but skill members merge: z's ``asset.txt``
-    stays, and after the re-anchor e' writes its own over it.
+    e, installed after c at depth 1, writes ``shared`` and its ``asset.txt``
+    today; after the re-anchor c is the shallowest and would write its own
+    ``asset.txt`` over it (#5832).
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     _skill_package(vendor / "e", "e")
     _skill_package(vendor / "y", "y")
-    _skill_package(vendor / "z", "z", ("../e", "../y"))
-    for name in ("e", "y", "z"):
+    _skill_package(vendor / "c", "c", ("../e", "../y"))
+    for name in ("e", "y", "c"):
         write(
             vendor / name / ".apm/skills/shared/SKILL.md",
             "---\nname: shared\ndescription: Shared skill\n---\n# S\n",
         )
     write(vendor / "e" / ".apm/skills/shared/asset.txt", "E\n")
-    write(vendor / "z" / ".apm/skills/shared/asset.txt", "Z\n")
-    _manifest(world, ["./vendor/e"], ["./vendor/z"])
+    write(vendor / "c" / ".apm/skills/shared/asset.txt", "C\n")
+    _manifest(world, ["./vendor/e"], ["./vendor/c"])
     (world.project / ".claude").mkdir()
     world.apm("install")
     members = ".claude/skills/shared/"
@@ -1196,7 +1453,7 @@ def test_a_reanchor_refuses_an_unclaimed_shared_member_whose_bytes_would_change(
         for path in [path for path in hashes if path.startswith(members)]:
             del hashes[path]
     dump_yaml(lock, world.project / "apm.lock.yaml")
-    assert (world.project / members / "asset.txt").read_text(encoding="utf-8") == "Z\n"
+    assert (world.project / members / "asset.txt").read_text(encoding="utf-8") == "E\n"
 
     _assert_refused_before_any_write(
         world, ".claude/skills/shared/asset.txt", "has no claim that proves its writer"
@@ -1207,7 +1464,7 @@ def test_a_reanchor_refuses_a_shared_skill_on_a_root_several_targets_deploy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 review: on .agents/skills the new writer's target is not provable; refuse."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, target="copilot")
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, target="copilot", peer="c")
     assert (world.project / ".agents/skills/shared/SKILL.md").is_file()
 
     _assert_refused_before_any_write(world, ".agents/skills/shared", "would change its writer")

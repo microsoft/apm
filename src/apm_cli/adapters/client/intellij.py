@@ -18,11 +18,11 @@ mcp-server/src/com/intellij/mcpserver/clients/impl/GitHubCopilotIdePluginClient.
 
 from __future__ import annotations
 
-import json
 import ntpath
 import os
 import posixpath
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from apm_cli.utils.json_config import json_config_text, write_json_config
@@ -185,12 +185,10 @@ class IntelliJClientAdapter(CopilotClientAdapter):
     remote_shape = remote_shape_row("intellij")
 
     supports_user_scope: bool = True
-    # Non-JSON or JetBrains-managed config: no native content comparison yet.
-    compares_native_connections: bool = False
     _client_label: str = "JetBrains Copilot"
     target_name: str = "intellij"
     mcp_servers_key: str = "servers"
-    _supports_runtime_env_substitution: bool = True
+    reads_jsonc: bool = True  # _parse_config strips comments and trailing commas
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return JetBrains Copilot's native env-var placeholder syntax."""
@@ -221,21 +219,31 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         return str(legacy_path)
 
     def _read_config(self, path: Path) -> dict:
+        raw = self._read_text(path)
+        return {} if raw is None else self._parse_config(raw, path)
+
+    @staticmethod
+    def _read_text(path: Path) -> str | None:
         try:
-            raw = path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return {}
+            return None
         except (OSError, UnicodeError) as exc:
             raise IntelliJConfigError(
                 f"Cannot read JetBrains Copilot MCP config at '{path}'. "
                 + _rerun_after("check its permissions and UTF-8 encoding")
             ) from exc
+
+    def _parse_config(self, raw: str, path: Path) -> dict:
+        from ...integration.user_config_reader import UnparseableUserConfigError, parse_user_json
+
         try:
-            config = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))
-        except json.JSONDecodeError as exc:
+            # JSONC on top of the one BOM-aware owner parser (#5664).
+            config = parse_user_json(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)
+        except UnparseableUserConfigError as exc:
             raise IntelliJConfigError(
-                f"JetBrains Copilot MCP config at '{path}' is malformed JSON ({exc}). "
-                + _rerun_after("fix the file")
+                f"JetBrains Copilot MCP config at '{path}' is malformed JSON "
+                f"({exc.decode_error or exc}). " + _rerun_after("fix the file")
             ) from exc
         if not isinstance(config, dict):
             raise IntelliJConfigError(
@@ -249,6 +257,18 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 "'servers' value. " + _rerun_after("fix the file")
             )
         return config
+
+    def _server_table(self, config: dict, path: Path) -> dict:
+        """The config's server table through the one object-table rule (#5653)."""
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(config, self.mcp_servers_key)
+        if servers is None:
+            raise IntelliJConfigError(
+                f"JetBrains Copilot MCP config at '{path}' has a non-object "
+                "'servers' value. " + _rerun_after("fix the file")
+            )
+        return servers
 
     def _validate_owned_config_path(self, path: Path) -> None:
         """Reject writes outside the adapter-owned canonical and legacy files."""
@@ -279,9 +299,30 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 + _rerun_after("check permissions and free space")
             ) from exc
 
+    def config_from_text(self, text: str, path: Path):
+        """Another profile's JSONC ``mcp.json`` *text*: comments and trailing commas (#5649)."""
+        from ...integration.user_config_reader import parse_user_json
+
+        plain = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+        return parse_user_json(plain, path, require_object=True)
+
     def get_current_config(self) -> dict:
-        """Read canonical config, failing closed on malformed or unreadable data."""
-        return self._read_config(Path(self.get_config_path()))
+        """A read-only view of the canonical config: ``{}`` when it cannot be read or parsed.
+
+        Readers only list or compare entries (#5596), as on every other runtime;
+        the write path reads strictly, so an unusable file is refused once there
+        and is never rewritten. A parsed document is returned whatever its
+        ``servers`` value, so a non-object server table reaches the one
+        object-table rule and proves nothing (#5653), never confirmed absence.
+        """
+        from ...integration.user_config_reader import UnparseableUserConfigError
+
+        path = Path(self.get_config_path())
+        try:
+            raw = self._read_text(path)
+            return {} if raw is None else self.config_from_text(raw, path)
+        except (IntelliJConfigError, UnparseableUserConfigError):
+            return {}
 
     def get_legacy_current_config(self) -> dict:
         """Read obsolete config for conservative ownership adoption."""
@@ -292,15 +333,45 @@ class IntelliJClientAdapter(CopilotClientAdapter):
 
     def update_config(self, config_updates: dict) -> None:
         """Merge server updates into canonical config with an atomic write."""
-        current = self.get_current_config()
-        servers = dict(current.get(self.mcp_servers_key) or {})
+        current = self._read_config(Path(self.get_config_path()))
+        servers = self._server_table(current, Path(self.get_config_path()))
         servers.update(config_updates)
         updated = dict(current)
         updated[self.mcp_servers_key] = servers
         self._write_config(Path(self.get_config_path()), updated)
 
-    def migrate_legacy_managed_servers(self, owned_names: set[str]) -> set[str]:
-        """Project only provenance-owned legacy entries into canonical config."""
+    def obsolete_copies(self) -> tuple[str, str, set[str], set[str]] | None:
+        """The obsolete file's text, path and server names, and the canonical names.
+
+        Read-only, for ``apm audit`` (#4792): ``None`` when there is no usable
+        obsolete file. An unusable canonical file holds no names.
+        """
+        legacy_path_value = self.get_legacy_config_path()
+        if legacy_path_value is None:
+            return None
+        legacy_path = Path(legacy_path_value)
+        try:
+            raw = self._read_text(legacy_path)
+            if raw is None:
+                return None
+            legacy = self._parse_config(raw, legacy_path)
+            present = set(self._server_table(legacy, legacy_path))
+        except IntelliJConfigError:
+            return None
+        servers = self.get_current_config().get(self.mcp_servers_key)
+        canonical_names = set(servers) if isinstance(servers, dict) else set()
+        return raw, str(legacy_path), present, canonical_names
+
+    def migrate_legacy_managed_servers(
+        self, owned_names: set[str], verify: Callable[..., set[str]] | None = None
+    ) -> set[str]:
+        """Project only provenance-owned legacy entries into canonical config.
+
+        *verify* is the ownership owner's migration check (#4792): it proves
+        each obsolete copy on the text read here before either file is
+        written, returns the copies that may move and refuses the rest. A
+        copy it keeps stays byte-identical in both files.
+        """
         if not owned_names:
             return set()
         legacy_path_value = self.get_legacy_config_path()
@@ -308,18 +379,28 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             return set()
         canonical_path = Path(self.get_config_path())
         legacy_path = Path(legacy_path_value)
-        if not legacy_path.exists():
+        legacy_raw = self._read_text(legacy_path)
+        if legacy_raw is None:
             return set()
 
         canonical = self._read_config(canonical_path)
-        legacy = self._read_config(legacy_path)
-        legacy_servers = dict(legacy.get(self.mcp_servers_key) or {})
+        legacy = self._parse_config(legacy_raw, legacy_path)
+        legacy_servers = self._server_table(legacy, legacy_path)
         migrated = set(legacy_servers)
         migrated.intersection_update(owned_names)
         if not migrated:
             return set()
 
-        canonical_servers = dict(canonical.get(self.mcp_servers_key) or {})
+        canonical_servers = self._server_table(canonical, canonical_path)
+        if verify is not None:
+            migrated &= verify(
+                legacy_raw,
+                str(legacy_path),
+                present=set(migrated),
+                canonical_names=set(canonical_servers),
+            )
+            if not migrated:
+                return set()
         for name in sorted(migrated):
             if name not in canonical_servers:
                 canonical_servers[name] = legacy_servers[name]
@@ -337,15 +418,34 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             self._write_config(legacy_path, legacy_updated)
         return set(migrated)
 
-    def remove_managed_servers(self, owned_names: set[str]) -> set[str]:
-        """Remove only provenance-owned names from canonical and obsolete config."""
-        names = set(owned_names)
+    def remove_managed_servers(
+        self, owned_names: set[str], verify: Callable[..., set[str]] | None = None
+    ) -> set[str]:
+        """Remove only provenance-owned names from canonical and obsolete config.
+
+        *verify* is the ownership owner's check on each text read here (#4792):
+        it returns the removable keys or refuses, at no extra I/O. The obsolete
+        file is proven on its own bytes, so an entry edited there is kept.
+        """
         canonical_path = Path(self.get_config_path())
         legacy_path_value = self.get_legacy_config_path()
         legacy_path = Path(legacy_path_value) if legacy_path_value is not None else None
 
-        canonical = self._read_config(canonical_path)
-        legacy = self._read_config(legacy_path) if legacy_path is not None else {}
+        raw = self._read_text(canonical_path)
+        # The adapter's own parse names a malformed file before any ownership proof.
+        canonical = {} if raw is None else self._parse_config(raw, canonical_path)
+        # Without a canonical file there is nothing to prove; an obsolete-only entry stays.
+        proven = set() if raw is None else set(verify(raw)) if verify else set()
+        names = set(owned_names) if verify is None else proven
+        legacy_raw = self._read_text(legacy_path) if legacy_path is not None else None
+        legacy = {} if legacy_raw is None else self._parse_config(legacy_raw, legacy_path)
+        legacy_names = names
+        if verify is not None and legacy_raw is not None:
+            # The obsolete file is proven on its own bytes; with nothing to remove
+            # there (no canonical file, or no removable name) its entries a claim
+            # cannot prove are still named, and an obsolete-only entry stays.
+            removing = bool(names) and raw is not None
+            legacy_names = names & set(verify(legacy_raw, str(legacy_path), remove=removing))
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,
             names,
@@ -353,7 +453,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         )
         legacy_updated, legacy_removed = _config_without_servers(
             legacy,
-            names,
+            legacy_names,
             self.mcp_servers_key,
         )
 

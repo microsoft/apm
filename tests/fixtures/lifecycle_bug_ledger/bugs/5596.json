@@ -1,0 +1,23 @@
+{
+  "issue": 5596,
+  "fixed_in": "Unreleased",
+  "summary": "apm install rewrote a merged hook config it could not parse (trailing comma, truncated, or a leading UTF-8 BOM) as if it were empty, dropping the user's keys; an unparseable user-owned hook or MCP config is now refused by name with the parse position and keeps its bytes (a merge exits non-zero, housekeeping cleanup warns once), and a leading BOM is accepted and kept.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_merge_refuses_an_unparseable_hook_config_by_name",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_merge_keeps_a_bom_and_the_user_keys",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_cleanup_keeps_a_bom_and_the_user_keys",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_cleanup_refuses_an_unparseable_hook_config_by_name",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_mcp_merge_refuses_an_unparseable_config_by_name",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_mcp_merge_keeps_a_bom_and_the_user_servers",
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_user_scope_merge_refuses_an_unparseable_hook_config"
+  ]
+}

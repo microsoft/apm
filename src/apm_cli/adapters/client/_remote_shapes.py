@@ -332,6 +332,12 @@ def may_refuse_remote(runtime: str, declared_transport: str | None) -> bool:
     registry payload can decide, so any runtime with an unsupported transport may.
     """
     row = REMOTE_SHAPES.get(runtime)
+    if row is None:  # a registry-declared adapter carries its own shape
+        from apm_cli.factory import ClientFactory
+
+        adapter = ClientFactory.adapter_class(runtime)
+        shape = adapter.__dict__.get("remote_shape") if adapter is not None else None
+        row = shape if isinstance(shape, RemoteShape) else None
     if row is None or not row.unsupported:
         return False
     if declared_transport is None:

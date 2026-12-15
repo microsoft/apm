@@ -233,6 +233,39 @@ class TestMcpSearch:
 
 
 class TestMcpShow:
+    @pytest.mark.parametrize("rich_console", [True, False], ids=["table", "fallback"])
+    def test_show_displays_registry_urls_without_user_information_or_query(
+        self, rich_console: bool
+    ) -> None:
+        """#5990 R1: registry entry URLs are shown through the redaction owner."""
+        import io
+
+        from rich.console import Console
+
+        value = "Rw1ShowCheckSecret"
+        detail = {
+            "name": "srv",
+            "description": "d",
+            "repository": {"url": f"https://u:{value}@github.com/o/r?token={value}"},
+            "remotes": [
+                {"transport_type": "sse", "url": f"https://h.example.com/sse?sig={value}"},
+                # A bare query component is masked too (#6135 T1).
+                {"transport_type": "sse", "url": f"https://h.example.com/x?a=1&{value}"},
+            ],
+        }
+        buffer = io.StringIO()
+        console = Console(file=buffer, width=200) if rich_console else None
+        with (
+            patch_registry(detail_result=detail),
+            patch("apm_cli.commands.mcp._get_console", return_value=console),
+        ):
+            result = make_runner().invoke(mcp, ["show", "srv"])
+
+        printed = buffer.getvalue() + result.output
+        assert result.exit_code == 0, printed
+        assert value not in printed, printed
+        assert "github.com/o/r" in printed, printed
+
     def test_show_rich_success(self):
         """show with Rich console displays server info tables."""
         runner = make_runner()
@@ -685,7 +718,8 @@ class TestMcpInstallAlias:
         assert "--no-trust-bin" in forwarded
         help_result = runner.invoke(mcp, ["install", "--help"])
         option_lines = [line.strip() for line in help_result.output.splitlines()]
-        assert not any(line.startswith(("--runtime", "--trust-bin")) for line in option_lines)
+        # An option entry, not help prose that wraps onto "--runtime/--target".
+        assert not any(re.match(r"--(runtime|trust-bin)(\s|,|$)", line) for line in option_lines)
 
     def test_forwards_raw_option_values_verbatim(self):
         """Forwarded options reach apm install as typed, before the ``--``."""

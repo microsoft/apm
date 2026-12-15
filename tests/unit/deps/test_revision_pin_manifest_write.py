@@ -176,3 +176,25 @@ def test_apply_revision_pin_updates_uses_unique_temp_names(tmp_path: Path) -> No
 
     assert len(seen_tmp_paths) == 2
     assert seen_tmp_paths[0] != seen_tmp_paths[1]
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_sha_ref_moves_to_the_new_tag_keeping_its_quotes(tmp_path: Path, quote) -> None:
+    """#5676 review (red at 5702aef4: "Unexpected trailing content"): the subdir migration
+    writes `ref: "<sha>"`; a later update to a newer release rewrites it in place."""
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(
+        "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n"
+        '    - git: "https://git.example.invalid/acme/market"\n'
+        '      path: "packages/tool"\n'
+        f"      ref: {quote}{OLD_SHA}{quote}\n",
+        encoding="utf-8",
+    )
+
+    apply_revision_pin_updates(
+        manifest,
+        [RevisionPinUpdate("acme/market", OLD_SHA, NEW_SHA, "v2.0.0", "acme/market")],
+    )
+
+    last = manifest.read_text(encoding="utf-8").splitlines()[-1]
+    assert last == f"      ref: {quote}{NEW_SHA}{quote} # v2.0.0"

@@ -107,3 +107,29 @@ def test_a_non_policy_refusal_that_wrote_nothing_earns_no_policy_credit() -> Non
     assert problems == [
         f"{_POLICY}: output does not name the cause {EXPECTED_REFUSALS[_POLICY].cause!r}"
     ]
+
+
+def test_a_credited_step_that_fails_without_a_declared_refusal_fails_loudly() -> None:
+    """A credited step that exits non-zero fails and shows its output (train 11, #5838).
+
+    It used to return without a receipt, so the witness reported a missing
+    receipt and the command's own output was lost.
+    """
+    from types import SimpleNamespace
+
+    from tests.lifecycle.scenarios._kit import credit_step
+
+    result = SimpleNamespace(
+        returncode=1, stdout="[x] lock went wrong", stderr="Traceback: boom", command=("apm",)
+    )
+    step = SimpleNamespace(
+        line="lock", result=result, changed=frozenset(), output="[x] lock went wrong"
+    )
+
+    with pytest.raises(AssertionError) as failure:
+        credit_step(step, [{"OP": "lock", "NET": "offline"}])
+
+    message = str(failure.value)
+    assert "exited 1" in message
+    assert "[x] lock went wrong" in message
+    assert "Traceback: boom" in message

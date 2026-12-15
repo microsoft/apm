@@ -33,6 +33,7 @@ from tests.utils.artifact_snapshot import (
     assert_snapshot_set_unchanged,
     assert_unchanged,
 )
+from tests.utils.empty_lock import is_empty_lock, is_empty_lock_text
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
@@ -236,7 +237,9 @@ def _hook(command: str) -> dict[str, object]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Bash",
+                    # Match-all, so every hook target deploys it (#6061: Copilot
+                    # skips a group with a specific matcher).
+                    "matcher": "*",
                     "hooks": [{"type": "command", "command": command}],
                 }
             ]
@@ -249,6 +252,7 @@ def _publish(
     name: str,
     *,
     skill: str | None = None,
+    skill_files: Mapping[str, bytes] | None = None,
     instruction: str | None = None,
     instruction_content: str | None = None,
     agent: str | None = None,
@@ -273,7 +277,11 @@ def _publish(
         mcp_dependencies=mcp_dependencies,
     )
     if skill is not None:
-        scenario.sources.add_skill(package, skill, _skill(skill))
+        skill_md = scenario.sources.add_skill(package, skill, _skill(skill))
+        for relative, content in (skill_files or {}).items():
+            support = skill_md.parent / relative
+            support.parent.mkdir(parents=True, exist_ok=True)
+            support.write_bytes(content)
     if instruction is not None:
         scenario.sources.add_instruction(
             package, instruction, instruction_content or _instruction(instruction)
@@ -1466,7 +1474,7 @@ def test_required_hybrid_manifest_installs_as_apm_package_through_cli_state_mach
     after_audit = LifecycleStateSnapshot.capture(consumer.root, **capture_args)
 
     assert after_uninstall.file(deployed_instruction).kind == "missing"
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert audit["passed"] is True
     assert audit["summary"]["failed"] == 0
@@ -2716,6 +2724,70 @@ def test_required_invalid_receiptless_legacy_cache_fails_with_recovery(
     assert recovered_audit["passed"] is True
 
 
+def test_required_skill_support_files_with_consecutive_dots_deploy_and_uninstall(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """A skill file named like Astro's ``[...slug].astro`` deploys, converges and is removed."""
+    support_name = "template/src/pages/[...slug].astro"
+    support_bytes = b"---\nconst { slug } = Astro.params;\n---\n<h1>{slug}</h1>\n"
+    scenario = _new_scenario(tmp_path / "dotted-skill-file", apm_binary_path)
+    source = _publish(
+        scenario,
+        "astro-kit",
+        skill="astro",
+        skill_files={support_name: support_bytes},
+    )
+    consumer = scenario.consumers.create(
+        "astro-consumer",
+        dependencies=(source.dependency,),
+        targets=("copilot",),
+    )
+    profile = KNOWN_TARGETS["copilot"]
+    mapping = profile.primitives["skills"]
+    skill_dir = PurePosixPath(mapping.deploy_root or profile.root_dir) / mapping.subdir / "astro"
+    deployed = (skill_dir / support_name).as_posix()
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-first",
+    )
+    first = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+    first_artifacts = ArtifactSnapshot.capture(consumer.root)
+
+    assert (consumer.root / deployed).read_bytes() == support_bytes
+    _, locked = _single_locked_dependency(consumer.root)
+    assert deployed in locked.deployed_files
+    assert deployed in _deployment_paths(first)
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-second",
+    )
+    _assert_same_state(first, LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",)))
+    assert_unchanged(first_artifacts, ArtifactSnapshot.capture(consumer.root))
+
+    _run_success(
+        scenario,
+        consumer,
+        ("uninstall", f"{_OWNER}/astro-kit"),
+        environment=scenario.environment,
+        scenario_id="dotted-skill-file-uninstall",
+    )
+    after_uninstall = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+
+    assert not (consumer.root / deployed).exists()
+    assert not (consumer.root / skill_dir).exists()
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
+    assert not after_uninstall.deployment_records
+
+
 def test_required_dependency_prune_then_uninstall_cascades_owned_state(
     tmp_path: Path,
     apm_binary_path: Path,
@@ -2808,7 +2880,7 @@ def test_required_dependency_prune_then_uninstall_cascades_owned_state(
     manifest = load_yaml(consumer.manifest_path)
 
     assert not manifest.get("dependencies", {}).get("apm")
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert _hook_commands(settings) == []
     assert uninstall_audit["passed"] is True
@@ -2871,8 +2943,11 @@ def test_required_diamond_uninstall_preserves_shared_instructions_until_last_par
         for record in installed.deployment_records
         if record.locator.value == deployed_instruction
     )
-    assert shared_record.owners == (f"local:{shared.root.as_posix()}",)
-    assert shared_record.active_owner == f"local:{shared.root.as_posix()}"
+    # No repository; work/ is below / and HOME's ancestors: the owner is ../ (#5418).
+    shared_root, consumer_root = shared.root.resolve(), consumer.root.resolve()
+    shared_owner = f"local:{Path(os.path.relpath(shared_root, consumer_root)).as_posix()}"
+    assert shared_record.owners == (shared_owner,)
+    assert shared_record.active_owner == shared_owner
     assert deployed_instruction in dependencies["_local/shared"].deployed_files
     modules = consumer.root / "apm_modules"
     installed_sources = {
@@ -2938,7 +3013,7 @@ def test_required_diamond_uninstall_preserves_shared_instructions_until_last_par
         else:
             assert manifest_dependencies == []
             assert after.file(deployed_instruction).kind == "missing"
-            assert after.lockfile_bytes is None
+            assert is_empty_lock_text(after.lockfile_bytes)
             assert after.deployment_records == ()
             assert not list(modules.glob("**/apm.yml"))
 
@@ -3824,7 +3899,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         cwd,
         external_roots=(_apm_home_root(scenario),),
     )
-    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "missing"
+    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "file"
 
     _, final_audit = _audit_at(
         scenario,
@@ -3848,7 +3923,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         scenario_id="global-audit-closure",
     )
     assert closure["passed"] is True
-    assert not lock_path.exists()
+    assert is_empty_lock(lock_path)
     for target in targets:
         assert not (external_roots[target] / skill_paths[target]).exists()
 

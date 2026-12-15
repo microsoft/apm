@@ -19,6 +19,7 @@ deployment receipts (machine-local state under ``$APM_HOME``); they are written 
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ import os
 import secrets
 import stat
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -178,6 +179,15 @@ class _Store:
     # The record files the index lists. A listed file that is gone or unreadable
     # fails closed; it never reads as a directory with no records (#5037).
     listed: set[str] | None = None
+    # Each record and its history as this store read them before saving: the base of
+    # the per record file 3-way merge a save runs under the lock (#5270).
+    base: dict[str, tuple[dict[str, Any], Any]] = field(default_factory=dict)
+    # Records both this store and another writer changed; the save kept the protective one.
+    conflicts: list[str] = field(default_factory=list)
+    # Record files this store published that its index write has not listed yet. Kept
+    # apart from ``base``: a retry after a failed save re-merges and lists them (#5444).
+    unlisted: set[str] = field(default_factory=set)
+    saving: bool = False
 
     def _shard_path(self, shard: str) -> Path:
         return self.path.parent / f"d-{shard}.json"
@@ -197,7 +207,7 @@ class _Store:
             data = _read_json(store.path)
             if data.get("version") == _V1 and isinstance(data.get("files"), list):
                 store.legacy_layout = True  # read whole; the next save migrates it
-                store._absorb(data)
+                store._absorb(_rows(data))
                 return store
             store._adopt(data)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -222,35 +232,39 @@ class _Store:
         self.generation, self.indexed = generation, True
         self.listed = set(shards) if shards is not None else None
 
-    def _absorb(self, data: dict[str, Any]) -> None:
-        if not isinstance(data.get("files"), list):
-            raise ValueError("unknown version or layout")
-        rows: dict[str, dict[str, Any]] = {}
-        for row in data["files"]:
-            key = row.get("path") if isinstance(row, dict) else None
-            # A key not in canonical form (relative, ".", "..", "//") proves nothing. It is
-            # checked as written, never re-resolved: a path linked for now keeps its record.
-            if isinstance(key, str) and _canonical_key(key):
-                rows[key] = {k: v for k, v in row.items() if k != "path"}
-        history = data.get("history")
-        for key, row in rows.items():
+    def _absorb(self, rows: dict[str, tuple[dict[str, Any], Any]]) -> None:
+        for key, value in rows.items():
+            if not self.saving:
+                # What this writer read: a save applies only its changes from here.
+                self.base.setdefault(key, copy.deepcopy(value))
             # A record changed in memory before its file was read stays as changed.
             if key not in self.files:
-                self.files[key] = row
-                prior = history.get(key) if isinstance(history, dict) else None
-                if _history_entry(prior):  # a str, or a journal's {"prior", "journal"}
-                    self.history[key] = prior
+                self._set(key, value)
 
-    def _load_shard(self, shard: str) -> None:
-        if shard in self.loaded:
+    def _value(self, key: str) -> tuple[dict[str, Any], Any] | None:
+        """The record of *key* with its history entry, or ``None`` when unrecorded."""
+        return (self.files[key], self.history.get(key)) if key in self.files else None
+
+    def _set(self, key: str, value: tuple[dict[str, Any], Any] | None) -> None:
+        if value is None:
+            self.files.pop(key, None)
+            self.history.pop(key, None)
             return
+        self.files[key] = value[0]
+        if value[1] is None:
+            self.history.pop(key, None)
+        else:
+            self.history[key] = value[1]
+
+    def _read_shard(self, shard: str) -> dict[str, tuple[dict[str, Any], Any]] | None:
+        """The records of *shard*'s file as on disk: none when absent, ``None`` when it is
+        another generation's leftover. Unreadable, or listed and missing: fails closed."""
         path = self._shard_path(shard)
         listed = self.listed is not None and shard in self.listed
         if not os.path.lexists(path):
             if listed:
                 raise _UnreadableStore(f"{path}: a listed record file is missing")
-            self.loaded.add(shard)
-            return
+            return {}
         try:
             data = _read_json(path)
             if data.get("version") != _VERSION:
@@ -260,11 +274,70 @@ class _Store:
             if data.get("generation", "") != self.generation:
                 # Another generation's leftover proves nothing. It is not loaded, so a
                 # save never deletes it; a save with records there overwrites it.
-                return
-            self._absorb(data)
-            self.loaded.add(shard)
+                return None
+            return _rows(data)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             raise _UnreadableStore(f"{path}: {exc}") from exc
+
+    def _load_shard(self, shard: str) -> None:
+        if shard in self.loaded:
+            return
+        rows = self._read_shard(shard)
+        if rows is None:
+            return
+        self._absorb(rows)
+        self.loaded.add(shard)
+
+    def _merge_shard(self, shard: str) -> None:
+        """Apply only this writer's changes to *shard*'s record file as it is now (#5270).
+
+        Called under the lifecycle lock. Per record: base is what this writer read, ours
+        what it holds, theirs what the file holds now. A side that did not change the
+        record takes the other's; when both changed it, the record that protects the file
+        more is kept and reported, so another writer's record is never silently dropped.
+        The file as read becomes the base: a retry after a failed save applies only this
+        writer's own changes again, never a record it merely imported (#5444).
+        """
+        theirs = self._read_shard(shard) or {}
+        keys = {key for key in (*self.files, *self.base) if _shard_id(key) == shard}
+        for key in sorted(keys | {key for key in theirs if _shard_id(key) == shard}):
+            base, ours, other = self.base.get(key), self._value(key), theirs.get(key)
+            if ours in (base, other):
+                self._set(key, other)
+            elif other != base:
+                if _protection(other) > _protection(ours):
+                    self._set(key, other)
+                self.conflicts.append(key)
+                _log.warning(
+                    "Another apm changed the config file record of %s at the same time; "
+                    "kept the record that protects the file",
+                    key,
+                )
+            self._set_base(key, other)
+        self.loaded.add(shard)
+
+    def _changed_shards(self) -> set[str]:
+        """The record files holding a record this writer changed since it read it."""
+        return {
+            _shard_id(key)
+            for key in {*self.files, *self.base}
+            if self._value(key) != self.base.get(key)
+        }
+
+    def _rebase(self) -> None:
+        """What this store saved is the base of its next save."""
+        self.base = {key: copy.deepcopy(self._value(key)) for key in self.files}
+
+    def _set_base(self, key: str, value: tuple[dict[str, Any], Any] | None) -> None:
+        if value is None:
+            self.base.pop(key, None)
+        else:
+            self.base[key] = copy.deepcopy(value)
+
+    def _rebase_shard(self, shard: str) -> None:
+        """*shard*'s record file is published: what it holds is the base from now on."""
+        for key in [key for key in (*self.files, *self.base) if _shard_id(key) == shard]:
+            self._set_base(key, self._value(key))
 
     def _load_all(self) -> None:
         for path in self._shard_files():
@@ -358,7 +431,10 @@ class _Store:
         from filelock import Timeout
 
         from apm_cli.install.locking import LifecycleBusyError, lifecycle_lock
+        from apm_cli.integration.write_seam import is_previewing
 
+        if is_previewing():
+            return  # a dry run's preview records nothing (#5541)
         try:
             lock = lifecycle_lock()
             lock.acquire()
@@ -367,9 +443,11 @@ class _Store:
         except LifecycleBusyError as exc:
             raise _StoreBusy(f"another apm cannot be ruled out: {exc}") from exc
         try:
+            self.saving = True
             self._refresh()
             self._save_locked()
         finally:
+            self.saving = False
             lock.release()
 
     def _refresh(self) -> None:
@@ -385,9 +463,12 @@ class _Store:
             if data.get("version") == _V1 and isinstance(data.get("files"), list):
                 self.legacy_layout = True
                 return
-            if self.legacy_layout or not self.indexed or data.get("generation") != self.generation:
-                self.legacy_layout = False
-                self._adopt(data)
+            reset = self.legacy_layout or not self.indexed
+            reset = reset or data.get("generation") != self.generation
+            self.legacy_layout = False
+            # Same generation too: the record files another writer listed stay listed.
+            self._adopt(data)
+            if reset:
                 self._loaded_generation_reset()
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             raise _UnreadableStore(f"{self.path}: {exc}") from exc
@@ -395,26 +476,32 @@ class _Store:
     def _save_locked(self) -> None:
         # Never pruned by absence: the store is shared, and a file away for now (an
         # unmounted drive) keeps its record. Only a retirement forgets a record.
-        grouped = self._grouped()
         if self.legacy_layout:
-            self._migrate(grouped)
+            self._migrate(self._grouped())
+            self._rebase()
             return
-        if not self.indexed and grouped:
+        # Only record files this writer changed are saved, each re-read and merged
+        # first: one extra read per changed record file, under the lock (#5270).
+        changed = self._changed_shards() | self.unlisted
+        if not self.indexed and changed:
             self._start_index()
-        for shard in sorted(set(grouped) - self.loaded):
-            self._load_if_indexed(shard)  # a record file is never saved unread
-            grouped = self._grouped()
-        shards = {shard: sorted(grouped.get(shard, ())) for shard in self.loaded | set(grouped)}
+        for shard in sorted(changed):
+            self._merge_shard(shard)  # a record file is never saved unread
+        grouped = self._grouped()
+        written = {shard for shard in changed if grouped.get(shard)}
+        removed = changed - written
         # A record file is written before the index lists it, and unlisted before it
         # is removed, so a kill never leaves a listed file missing (#5037).
-        for shard in sorted(shards):
-            if shards[shard]:
-                self._save_shard(shard, shards[shard])
-        removed = {shard for shard, keys in shards.items() if not keys}
+        for shard in sorted(written):
+            self._save_shard(shard, sorted(grouped[shard]))
+            self.unlisted.add(shard)
+            self._rebase_shard(shard)
         if self.indexed:
-            self._save_listing(removed, {shard for shard, keys in shards.items() if keys})
+            self._save_listing(removed, written)
+        self.unlisted.clear()
         for shard in sorted(removed):
             self._save_shard(shard, [])
+            self._rebase_shard(shard)
         if self.indexed and not grouped and not self._shard_files():
             self._drop_index()  # like the other receipts: no records, no file
 
@@ -530,6 +617,41 @@ class _Store:
         atomic_write_text(path, text, new_file_mode=0o600)
 
 
+def _rows(data: dict[str, Any]) -> dict[str, tuple[dict[str, Any], Any]]:
+    """Each canonical record of a record file with its history entry, or ``ValueError``."""
+    if not isinstance(data.get("files"), list):
+        raise ValueError("unknown version or layout")
+    history = data.get("history")
+    rows: dict[str, tuple[dict[str, Any], Any]] = {}
+    for row in data["files"]:
+        key = row.get("path") if isinstance(row, dict) else None
+        # A key not in canonical form (relative, ".", "..", "//") proves nothing. It is
+        # checked as written, never re-resolved: a path linked for now keeps its record.
+        if isinstance(key, str) and _canonical_key(key):
+            prior = history.get(key) if isinstance(history, dict) else None
+            # A str, or a journal's {"prior", "journal"}.
+            rows[key] = (
+                {k: v for k, v in row.items() if k != "path"},
+                prior if _history_entry(prior) else None,
+            )
+    return rows
+
+
+def _protection(value: tuple[dict[str, Any], Any] | None) -> int:
+    """How firmly a record keeps its file from deletion, to settle a conflict (#5270).
+
+    A user's file, or a record APM cannot read, is never deleted; a created record
+    deletes only the bytes APM wrote; a legacy record, or none, falls back to the
+    content proof.
+    """
+    if value is None:
+        return 0
+    origin = _origin(value[0])
+    if origin is None or origin is Origin.PREEXISTING:
+        return 3
+    return 2 if origin is Origin.CREATED else 1
+
+
 def _has_other_links(path: Path) -> bool:
     try:
         return os.lstat(path).st_nlink > 1
@@ -573,6 +695,27 @@ def _holds_entries(data: bytes) -> bool:
     if not isinstance(parsed, dict):
         return True
     return any(isinstance(value, (dict, list)) and _has_leaf(value) for value in parsed.values())
+
+
+def _bare_skeleton(data: bytes, skeleton: Mapping[str, Any]) -> bool:
+    """Whether a cleaned config holds only its target's *skeleton* (#5067).
+
+    The skeleton is the target's injected top-level defaults (same type and
+    value) plus containers with nothing in them. Any other key, a scalar user
+    setting included, is the user's content, so the file is not bare.
+    Unparseable content is never taken for a skeleton.
+    """
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data.strip() else {}
+    except (UnicodeError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    return all(
+        (key in skeleton and type(skeleton[key]) is type(value) and skeleton[key] == value)
+        or (isinstance(value, (dict, list)) and not _has_leaf(value))
+        for key, value in parsed.items()
+    )
 
 
 def _has_leaf(value: object) -> bool:
@@ -648,15 +791,21 @@ def _plan_write(path: Path, before: bytes | None, manifest_root: Path | None) ->
         ) from exc
 
 
-def _note(path: Path, before: bytes | None, after: bytes, origin: Origin | None) -> None:
+def _note(
+    path: Path,
+    before: bytes | None,
+    after: bytes,
+    origin: Origin | None,
+    skeleton: Mapping[str, Any],
+) -> None:
     """Record *origin* and the bytes APM wrote under *path*'s own key."""
     if before == after or origin is None:
         return  # nothing written (a converged install records nothing, I2), or unrecorded
     store = _Store.load()
     # Its record file, with its history, is read before the record changes (#5037).
     recorded = store.lookup(path)[1]
-    if origin is Origin.LEGACY and recorded is None and not _holds_entries(after):
-        return  # a new legacy record never claims a bare skeleton (#5038)
+    if origin is Origin.LEGACY and recorded is None and _bare_skeleton(after, skeleton):
+        return  # a new legacy record never claims a bare skeleton (#5038, #5067)
     key = config_file_key(path)
     row: dict[str, Any] = {"origin": origin.value, "hash": _digest(after)}
     try:
@@ -698,17 +847,21 @@ def _prior_digest(entry: Any, journal: str | None) -> str | None:
 
 @contextmanager
 def recorded_config_write(
-    path: str | os.PathLike[str], *, manifest_root: str | os.PathLike[str] | None = None
+    path: str | os.PathLike[str],
+    *,
+    manifest_root: str | os.PathLike[str] | None = None,
+    skeleton: Mapping[str, Any] | None = None,
 ) -> Iterator[None]:
     """Record who created *path* around one APM write of it.
 
     *manifest_root* (the project, or ``$APM_HOME`` at user scope) classifies a
     file that existed without a record; a cleanup rewrite passes none and
-    records such a file as legacy only when it holds entries before and after
-    (#5038). A link or other non-regular path is
-    never recorded. Recording failures never fail the write.
+    records such a file as legacy only when it held entries before and is not
+    left as the target's bare *skeleton* (its injected top-level defaults,
+    plus empty containers) after (#5038, #5067). A link or other non-regular
+    path is never recorded. Recording failures never fail the write.
     """
-    path = Path(path)
+    path = _write_target(Path(path))
     if _replaying.get():
         # A replay render into private scratch is not a deployment: nothing to record.
         yield
@@ -727,9 +880,27 @@ def recorded_config_write(
     try:
         after = _regular_bytes(path)
         if after is not None:
-            _note(path, before, after, origin)
+            _note(path, before, after, origin, skeleton or {})
     except (OSError, ValueError):
         _log.debug("Could not record the creation of %s", path, exc_info=True)
+
+
+def _write_target(path: Path) -> Path:
+    """The file a write to *path* changes: a followed -g user link's target (#5578).
+
+    Recording it there lets crash recovery vouch for undoing a write through the
+    user's link; any other link stays unrecorded, as before.
+    """
+    from apm_cli.utils.path_security import user_link_policy_active
+
+    if not (user_link_policy_active() and path.is_symlink()):
+        return path
+    from apm_cli.utils.atomic_io import publish_target
+
+    try:
+        return publish_target(path)
+    except (OSError, ValueError):
+        return path
 
 
 def recorded_install_write(
@@ -782,23 +953,32 @@ def forget_config_file(path: str | os.PathLike[str]) -> None:
 
 
 def delete_emptied_config(
-    path: str | os.PathLike[str], *, root: str | os.PathLike[str] | None, empty: bool
+    path: str | os.PathLike[str],
+    *,
+    root: str | os.PathLike[str] | None,
+    empty: bool,
+    require_created: bool = False,
 ) -> bool:
     """Delete *path* if APM may, after a cleanup left it *empty*; return whether it did.
 
     *empty* is the caller's content fact: the file now holds only APM's empty
     skeleton. *root* (project or home) bounds the file: without it, or when
     any component below it is a link, nothing is deleted. A non-regular file
-    (link, FIFO) is never deleted or followed.
+    (link, FIFO) is never deleted or followed. With *require_created* (hook
+    files, #4962) the content proof of an unrecorded or legacy file is not
+    enough: only a record that APM created the file deletes it.
     """
     from apm_cli.integration.write_seam import unlink
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.path_security import has_symlink_component, user_link_logical_path
 
     path = Path(path)
     if not empty or root is None or not _regular(path):
         return False
     if has_symlink_component(Path(root), path):
         return False
+    # Behind a followed -g user link (a dotfiles ~/.cursor) only a file APM's own
+    # record shows it created is removed, as without the link; the link stays (R158).
+    through_user_link = user_link_logical_path(path) is not None
     try:
         store = _Store.load()
         key, row = store.lookup(path)
@@ -810,7 +990,9 @@ def delete_emptied_config(
         # A record APM cannot read proves nothing either way; one under another path
         # (a second mount) means the unrecorded fallback never applies (#5189).
         return False
-    if origin is Origin.PREEXISTING:
+    if origin is Origin.PREEXISTING or (
+        (require_created or through_user_link) and origin is not Origin.CREATED
+    ):
         return False
     if origin is Origin.CREATED:
         try:
@@ -825,6 +1007,6 @@ def delete_emptied_config(
         store.files.pop(key, None)
         try:
             store.save()
-        except OSError:
+        except (OSError, _UnreadableStore):
             _log.debug("Could not forget the record of %s", path, exc_info=True)
     return True

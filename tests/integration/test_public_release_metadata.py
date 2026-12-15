@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import pytest
 import requests
 
 from apm_cli.commands.self_update import get_latest_version_for_self_update
+from apm_cli.core.host_providers import GITHUB_URL_HINT
 from apm_cli.utils.version_checker import (
     ReleaseMetadataError,
     _reset_version_check_auth_resolver_for_tests,
@@ -543,14 +545,18 @@ def test_metadata_redirects_explain_final_endpoint(surface: str, tmp_path: Path)
 
 @pytest.mark.parametrize("channel", ["stable", "prerelease"])
 def test_malformed_github_host_stays_quiet_or_structured(channel: str) -> None:
-    """The owner translates URL parsing errors before transport or token resolution."""
+    """The owner translates URL parsing errors before transport or token resolution.
+
+    The refusal is the GITHUB_URL owner's hint (R119), the line self-update prints.
+    """
     with (
         patch.dict(os.environ, {"GITHUB_URL": "https://[invalid"}, clear=True),
         patch("requests.get", side_effect=AssertionError("network forbidden")),
     ):
         assert get_latest_version_from_github(include_prerelease=channel == "prerelease") is None
-        with pytest.raises(ReleaseMetadataError, match="Check GITHUB_URL"):
+        with pytest.raises(ReleaseMetadataError, match=re.escape(GITHUB_URL_HINT)) as refused:
             get_latest_version_for_self_update(channel)
+        assert "[invalid" not in str(refused.value)
 
 
 def _metadata_helper() -> str:

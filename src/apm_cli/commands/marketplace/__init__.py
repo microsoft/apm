@@ -433,6 +433,7 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         fragment_ref = parsed.fragment_ref
         effective_ref = parsed.ref
         is_direct_url = parsed.is_direct_url
+        _note_git_routed_json(logger, parsed.git_routed_json)
         # Without a #ref fragment the source is the argument itself.
         source_arg = source.strip()
         _confirm_alias_replacement(logger, name, url, yes)
@@ -629,6 +630,16 @@ def add(source, name, ref, branch, host, catalog_path, verbose, yes=False, offli
         if verbose:
             logger.progress(traceback.format_exc(), symbol="info")
         sys.exit(1)
+
+
+def _note_git_routed_json(logger: CommandLogger, git_routed_json: bool) -> None:
+    """Say which URLs are hosted catalogs when a ``.json`` URL routes as git (#5950)."""
+    if git_routed_json:
+        logger.progress(
+            "Only HTTPS URLs whose file name ends in 'marketplace.json' are fetched "
+            "as hosted catalogs; this URL is treated as a git repository.",
+            symbol="info",
+        )
 
 
 def _should_warn_unpinned_git_url(
@@ -879,6 +890,12 @@ def browse(name, verbose, offline=False):
         sys.exit(1)
 
 
+def _warn_unsupported_plugins(logger, marketplace_name, manifest):
+    """Report each catalog entry a refresh skipped for its source type (#5886)."""
+    for plugin in manifest.unsupported_plugins:
+        logger.warning(plugin.warning(marketplace_name), symbol="warning")
+
+
 @marketplace.command(
     short_help="Refresh marketplace cache (all, or NAME)",
     help=(
@@ -912,6 +929,7 @@ def update(name, verbose):
                 f"Marketplace '{name}' updated ({len(manifest.plugins)} plugin{'' if len(manifest.plugins) == 1 else 's'})",
                 symbol="check",
             )
+            _warn_unsupported_plugins(logger, source.name, manifest)
             return
 
         sources = get_registered_marketplaces()
@@ -926,6 +944,7 @@ def update(name, verbose):
                 logger.tree_item(
                     f"  {s.name} ({len(manifest.plugins)} plugin{'' if len(manifest.plugins) == 1 else 's'})"
                 )
+                _warn_unsupported_plugins(logger, s.name, manifest)
             except Exception as exc:
                 failed.append(s.name)
                 logger.error(f"  {s.name}: {exc}", symbol="error")

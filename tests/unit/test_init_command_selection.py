@@ -416,3 +416,31 @@ class TestInitCommand:
             result = self.runner.invoke(cli, ["plugin", "init", "Invalid_Plugin_Name", "--yes"])
         assert result.exit_code == 1
         assert "Invalid plugin name" in result.output
+
+
+# ---------------------------------------------------------------------------
+# _prompt_target_selection
+# ---------------------------------------------------------------------------
+
+
+def test_prompt_lists_every_folder_detected_target_in_detection_order(capsys):
+    """The picker keeps the original seven in place and offers kiro, grok-build and pi."""
+    from apm_cli.commands.init import _prompt_target_selection
+
+    with patch("click.prompt", return_value=""):
+        chosen = _prompt_target_selection({"pi"}, {"pi": "(detected .pi/)"})
+
+    rows = [line.strip() for line in capsys.readouterr().out.splitlines() if ". [" in line]
+    assert rows == [
+        "1. [ ] copilot",
+        "2. [ ] claude",
+        "3. [ ] cursor",
+        "4. [ ] opencode",
+        "5. [ ] codex",
+        "6. [ ] gemini",
+        "7. [ ] windsurf",
+        "8. [ ] kiro",
+        "9. [ ] grok-build",
+        "10. [x] pi  (detected .pi/)",
+    ]
+    assert chosen == ["pi"]

@@ -34,6 +34,18 @@ not import `@AGENTS.md`, compile warns, because Claude Code does not load
 `AGENTS.md` while such a `CLAUDE.md` exists. See
 [Claude Code](https://code.claude.com/docs/en/memory#agents-md).
 
+`AGENTS.md` has no file-type scoping. Compile writes each file-type
+instruction (for example `applyTo: "**/*.py"`) under a
+``## Files matching `**/*.py` `` heading, in the `AGENTS.md` of a folder its
+placement optimizer picks to cover every matching file, usually their closest
+common folder. A pattern whose files spread across most of the project, or that
+matches no file, goes to the root `AGENTS.md` (a pattern that matches no file but
+names an existing folder, such as `docs/**/*.md`, goes to that folder's).
+Copilot reads both `AGENTS.md` and `.github/instructions/`, so in a project
+that also targets Copilot it can see
+the same instruction twice. Compile keeps it in `AGENTS.md` so every harness
+that reads `AGENTS.md` gets it.
+
 The root `CLAUDE.md` also imports installed packages' root
 `CLAUDE.md` files using manifest and lockfile paths, including transitive
 packages, ADO `org/project/repo` layouts, and deeper repository or subdirectory
@@ -67,8 +79,8 @@ cleaned up with the same hash and user-edit safeguards as `apm install` --
 this also includes merge-hook config/sidecar entries (see
 [Hooks and commands](../../../producer/write-primitives/#hooks-and-commands)
 for what those files are) even though compile does not itself *deploy* hooks.
-Because this step can rewrite `apm.lock.yaml`, a non-dry-run compile refuses a
-lockfile written by a newer APM before it changes any file.
+Because this step can rewrite `apm.lock.yaml`, a non-dry-run compile refuses an
+unsupported lockfile format before it changes any file.
 
 **When you actually need it:** compile is **optional for the
 `copilot` target** -- GitHub Copilot natively reads
@@ -219,13 +231,21 @@ only when its expected native rule matches the install renderer's output.
 Missing, unrelated, changed, or unsafe rules leave that instruction in the
 compiled fallback. This uses the user rules directory, including an absolute
 `CLAUDE_CONFIG_DIR` outside your home, not the current project's rules. Other
-targets retain their existing output.
+targets retain their existing output. A native rule reached through your own
+symlink counts as delivered, so it is not repeated in the CLAUDE.md fallback.
+
+For Copilot, `apm compile -g` writes no root file. Copilot reads user-scope
+instructions from `~/.copilot/instructions/`, which `apm install -g` already
+fills, and no Copilot reader loads `~/.copilot/AGENTS.md`. The exception is
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS`: when it lists the Copilot directory, Copilot
+CLI reads that `AGENTS.md`, so `--clean` keeps it and prints an `[i]` note.
 
 The complete Claude instruction selection is checked by the compiled-output
 security policy before native-rule suppression or cleanup, including dry-run.
 Critical hidden characters fail compilation without changing the Claude root.
 
-An existing redundant user `CLAUDE.md` is retained until you explicitly clean it:
+An existing redundant user `CLAUDE.md`, or a `~/.copilot/AGENTS.md` written by
+an earlier version, is retained until you explicitly clean it:
 
 ```bash
 apm compile -g --clean --dry-run
@@ -270,8 +290,9 @@ apm compile -g
 `apm compile` generates root context files: `AGENTS.md`, `CLAUDE.md`,
 `GEMINI.md`, `.github/copilot-instructions.md` (see
 [Output layout per target](#output-layout-per-target) below for the
-full per-target breakdown). Teams that commit these files into source
-control face a consistency problem: without `target:` or `targets:` set in
+full per-target breakdown). These files are committed (see
+[What to commit](../../../concepts/how-apm-works/#what-to-commit)), which raises
+a consistency problem: without `target:` or `targets:` set in
 `apm.yml`, auto-detection decides which files to produce based on which tool
 folders exist on the current machine. A contributor with only `.claude/` locally
 produces `claude` output only; a developer who also has `.github/`
@@ -457,6 +478,11 @@ in subdirectories, this is the distributed default in effect; see
 for the rationale, or pass `--single-agents` for a single-file
 output.
 
+For placement, `applyTo: "src/*.py"` matches `src/a.py` but not
+`src/api/b.py`. Use `src/**/*.py` for both. Patterns without `/`
+still match against the relative path or the filename, so `*.py`
+matches Python files at any depth.
+
 Placement counts only authored files. `AGENTS.md`, `CLAUDE.md` and
 `GEMINI.md` files that carry the APM-generated marker header (that is,
 output from an earlier compile) do not count as `applyTo` matches, so
@@ -473,7 +499,7 @@ unchanged.
 | Code | Meaning |
 |------|---------|
 | 0 | Compilation succeeded (or `--validate` passed). |
-| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. |
+| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
 | 2 | Conflicting flags (e.g. `--all` combined with `--target`, or `--root` combined with `--watch`). |
 
 ## Related

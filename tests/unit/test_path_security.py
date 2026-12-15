@@ -16,6 +16,7 @@ from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.path_security import (
     PathTraversalError,
     decode_url_path_segments,
+    has_all_dot_component,
     parse_url_path_segments,
     validate_path_segments,
 )
@@ -485,3 +486,47 @@ def test_stepping_back_over_a_name_surrogate_reparse_point_counts_as_a_link(
     monkeypatch.setattr(Path, "lstat", _lstat)
 
     assert has_symlink_component(base, reparse / ".." / "a.md") is True
+
+
+@pytest.mark.parametrize(
+    ("path", "min_dots", "expected"),
+    [
+        ("a/[...slug].astro", 1, False),
+        ("a/a..b.md", 1, False),
+        ("a/ /b", 1, False),
+        ("a/. /b", 1, True),
+        ("a/.. /b", 1, True),
+        (r"a\. .\b", 1, True),
+        ("a/ ../b", 1, True),
+        ("a/. /b", 2, False),
+        ("a/./b", 2, False),
+        ("a/.. /b", 2, True),
+        ("a/...  /b", 2, True),
+    ],
+)
+def test_all_dot_components_include_trailing_dots_and_spaces(
+    path: str, min_dots: int, expected: bool
+) -> None:
+    """A component of dots and spaces counts once it has min_dots dots (Win32 strips both)."""
+    assert has_all_dot_component(path, min_dots=min_dots) is expected
+
+
+@pytest.mark.parametrize(
+    ("attributes", "tag", "expected"),
+    [
+        (0x400, 0xA0000003, True),  # mount point (directory junction)
+        (0x400, 0xA000000C, True),  # symbolic link
+        (0x400, 0x8000001B, False),  # app execution alias: not a name surrogate
+        (0, 0xA0000003, False),  # no reparse-point attribute
+        (0, 0, False),
+    ],
+)
+def test_a_name_surrogate_reparse_point_is_a_link(
+    attributes: int, tag: int, expected: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.utils.path_security import is_link_stat
+
+    info = SimpleNamespace(st_mode=0o040755, st_file_attributes=attributes, st_reparse_tag=tag)
+    assert is_link_stat(info) is expected

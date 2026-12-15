@@ -7,13 +7,429 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-15
+
+### Highlights
+
+- `apm install` keeps marketplace pins even when the project has no `apm.lock.yaml`. (#6285)
+- `apm audit --ci` tells policy warnings apart from clean passes, keeps fail-closed checks failing, and can tighten the policy with `--policy-add`. (#6323, #6335, #6354)
+- A published release and deprecation policy: `*.context.md` files keep working, and singular `target:` is removed in v0.43.0 or later. (#6303, #6308, #6351)
+- Long Windows checkout paths verify correctly, and unreadable files are named. (#6322)
+
+### Added
+
+- The compatibility page states the release policy: patch releases carry fixes only, and a breaking change needs two minor releases of deprecation warning first. It lists the guarantee for every frozen surface. (#6301, #6303)
+- `apm policy`, `apm deps why`, `apm pack`, `apm audit` and `apm init --discover` JSON objects now carry `"schema_version": 1`. (#6350)
+- `apm audit --ci --policy-add REF` (repeatable) tightens the discovered or `--policy` base policy in order; every named source must load. (#6354)
+
+### Deprecated
+
+- Singular `target:` in `apm.yml` will be removed in v0.43.0 or later (not before 2027-02-17). Use `targets:` or delete an empty key. (#6308)
+- `*.context.md` and `*.memory.md` files still work. Removal is postponed until a migration preserves relative links. (#6351)
+
+### Fixed
+
+- `apm audit --ci` warns, without failing, when a shared user-wide config lacks an MCP entry your install wrote, or cannot be read. (#6087)
+- A package you declare now wins a same-name skill over a deeper transitive one in every skill folder; equal-depth collisions keep last-writer and warn. (#6165)
+- Repeated `apm install -g <local dirs>`: a stray file or link at the listing probe's scratch path no longer stops the re-pass record. (#6269)
+- `apm install` preserves marketplace pins without `apm.lock.yaml`. Use `apm update`, `--update` or `--refresh` to update, or `--accept-ref-change` for this install. (#6285)
+- Repeated `apm install -g` of unchanged local plugins replays reliably: opening the git cache no longer rewrites its folder permissions on every run. (#6294)
+- `apm compile`: a single `*` in `applyTo` now stays within one folder, so `src/*.py` no longer lands in `src/api/AGENTS.md`; `**` crosses folders. (#6319)
+- `apm install` verifies long Windows staging paths and reports unreadable files or directories instead of a commit mismatch. (#6322)
+- `apm audit --ci` JSON identifies policy warnings and counts them in `summary.warned` without changing whether the check passes. (#6323)
+- `apm audit --ci` evaluates `dependency-content-hashes` before fail-fast stops, so a missing content hash still fails the audit under `enforcement: warn`. (#6335)
+- When a failed update cannot restore the previous copy, the error now says to confirm the restore before deleting the named staging folder. (#6347)
+- Git error messages no longer print the password of an scp-style remote or the part after a space in an https password. (#6348)
+- `apm install --target <t>`, when every target is a disabled experimental one, prints the enable hint and writes no lockfile or `apm_modules/`. (closes #6328, #6353)
+- `apm install` prints the warning about required MCP environment variables without a value once per install, also when it updates an existing server entry. (#6373)
+- MCP server entries are now rendered only from values declared in the manifest. (#6374)
+- A repeat `apm install` with nothing to change no longer creates an empty `.vscode/` directory in a project without one. (closes #6366, #6381)
+- `apm audit --ci` now says to run `apm install` and commit for re-rendered files; teammates then need APM 0.40.3+ for `apm install --frozen`. (#6384)
+
+## [0.40.3] - 2026-12-14
+
+### Highlights
+
+- Two security fixes, each with what to do: proxy credentials on a non-default port, and hook approval prompts. (#6102, #6256)
+- MCP and hook entries you edited are kept, not overwritten or deleted. (#6038, #6070, #6175)
+- Hooks of packages a pull drops are now retired. (#4701, #6263)
+- Repeated `apm install -g <local dirs>` runs about 10x faster. (#6053)
+
+### Changed
+
+- Local plugin re-passes no longer hash each cached copy twice. If a local plugin's cached copy in `apm_modules` changes while `apm install` runs, install stops with "The cached copy of <plugin> changed while it was being installed (<file>); nothing was recorded." and deploys nothing; re-run `apm install` to reinstall the plugin from its source. (#5877)
+- Repeated `apm install -g <local dirs>` on Linux and macOS replays about 10x faster; the first re-run after a change costs about 5% more, an unrelated new file at the top of your home keeps the fast path, and a replay re-installs whenever its record cannot prove nothing changed. (#6053, #6088, #6092, #6181)
+- `apm uninstall` of the last dependency now keeps an empty `apm.lock.yaml` so teammates' installs clean up the removed files (#6077)
+- `apm approve`, `apm run --list` and `apm install --verbose` show hook and script commands in outline only, other arguments as `[REDACTED]`; read the listed file. `apm approve` names each hook file's event, hook `env` values print only as exact references (`$NAME`, `${NAME}`, `${{ secrets.NAME }}`), and every command and source string APM prints goes through the same redaction. (#6100)
+- `apm marketplace add` accepts `claude-marketplace.json` URLs and fetches a GitHub repository URL whose name ends in `marketplace.json` as a hosted file (append `.git` for git); output hides catalog URL queries and `token=VALUE` lockfile refs, naming such patches `<package>@token.patch`. (#6136)
+
+### Deprecated
+
+- `*.context.md` and `*.memory.md` context files are deprecated: `apm compile` and `apm install` warn once per run; they work unchanged in this version and stop working in v0.41.0. To migrate, move their text into a skill's `references/` folder. (#6129)
+
+### Fixed
+
+- After a pull drops a package, `apm install` or `apm prune` removes its unedited receipted files and `apm audit --ci` reports them. `apm install --frozen` now fails like `apm audit --ci` while such a file is on disk, deleting nothing: run `apm install` once to remove it. (#4701)
+- `apm install -g --target opencode` now writes to `$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is an absolute path, and `apm uninstall -g` removes a package from each user root you installed it under (`XDG_CONFIG_HOME`, `CODEX_HOME`), whatever the order of their paths. After changing `XDG_CONFIG_HOME`, see environment variables (harness home variables) to fully remove packages installed under the earlier value. (#5928)
+- `apm list` now treats an existing relative folder such as `docs/skills` as a folder, the same as `./docs/skills`; a name that is not a folder still matches by name. (#6036)
+- Removing, deselecting or uninstalling an MCP server keeps a config entry you edited (or a VS Code entry named only by its short name) and reports it; `apm uninstall` prints the step: remove the entry from the named file, then run `apm install`. A registry MCP server installed by APM 0.25-0.34 is kept, with a warning, on first removal; delete it by hand if unwanted. (#6038, #6175)
+- `apm install` retires an MCP entry a refused deselection left behind once you restore APM's entry, and `apm install --frozen` refuses, like `apm audit --ci`, an entry kept for a deselected runtime: remove each named entry from its file, then run `apm install`. (#6043, #6091)
+- Re-declaring or reinstalling an MCP server keeps a JetBrains Copilot entry you edited, including a copy in the obsolete config file, and reports it; APM no longer overwrites or adopts a same-name entry it did not write, or moves an edited one out of the obsolete file: rename, move or remove it, then rerun. (#6070)
+- User-scope installs no longer deploy primitive files from the top level of the home directory, or hook files in a top-level `hooks/` folder: keep them in `~/.apm/` (hooks in `~/.apm/hooks/`). (closes #6054, #6055)
+- `apm update` and `apm lock` now name a refused home directory as `~`, so the remedy stays runnable when its path is not ASCII (#6060)
+- `apm update --dry-run` no longer runs `pre-update` or `pre-install` lifecycle scripts; a dry run now runs none. (#6062)
+- `apm install` now names each hook entry it retires from a merged config (file, event, matcher) and no longer reports "No changes" after one. (#6063)
+- `apm install` keeps MCP configs that store resolved values owner-only, removing group and other permissions before the value is written; an unchanged file owned by another user is only named. (#6066)
+- A non-UTF-8 agent file is now named once, with the remedy to re-save it as UTF-8 instead of fixing permissions. (#6067)
+- Standalone binaries now replay an unchanged `apm install` from its verified-state record, as pip installs already did: the binary runs the same entry. The records live in `$APM_HOME/verdicts` (default `~/.apm/verdicts`); delete that directory to clear them. (#6069)
+- `apm install --dry-run` now lists the merged hook entries the real install would retire, for the project's own hooks and every package on disk, following the same approval and target decisions, and names each package it cannot preview with the remedy (#6079)
+- `apm update` installs a virtual package's newly added children and removes dropped ones in one update, based on #5896 by @ChaitanyaRangu (#6097)
+- Cursor rules derived from an instruction's first line keep dotted names and numbers, such as `package.json` or `3.12`, in their description. (#6098)
+- Under `unmanaged_files: deny`, installs judge config writes through a linked governed directory at their real path, count configs under target roots a bundle creates, and can refuse writes that pass today to `.github/lsp.json`, `opencode.json` or `.claude/skills/apm-lsp/.claude-plugin/plugin.json`: list them in `unmanaged_files.exclude` or set `action: warn`. Parking a Claude hook update for approval now succeeds. (#6099, #6116, #6174)
+- With your home directory reached through a symbolic link, user-scope installs now handle stale MCP entries the same way for Claude Code, Cursor and Codex; a config folder that is itself a link below home (for example `~/.cursor`) is never accepted as proof, so its entry is now kept with a note where earlier releases removed it. (#6101)
+- A proxy archive refused for a symbolic link now keeps the previously installed package and names the link member, relative to the package. (#6103)
+- `apm install` and `apm update` without `--skill` keep the skill set of a `skills/` folder as in 0.40.1; newly discovered skill folders are installed only when named with `--skill`. (#6105)
+- `apm pack` builds the bundle manifest from `apm.yml`, never from a `plugin.json` an earlier pack wrote; keep custom fields in a root `plugin.json`. (closes #5737, #6107)
+- `apm targets` lists an enabled experimental target declared in `apm.yml` as active, as `apm install` deploys it. (#6109)
+- Repeated `apm install` calls in one long-running process read the current `apm.yml`, so added dependencies deploy and plugin versions reach the lock (#6110)
+- Gemini, Antigravity and Codex MCP launcher arguments no longer carry an unset `{name}` or unexpanded `${VAR}` as text, and existing entries heal on the next install; arguments using `${input:ID}` are skipped, with a warning, on every target. An unset `${VAR}` in Antigravity or Codex user-scope arguments now fails install for that target until you set it and rerun `apm install`. (#6065, #6115)
+- `apm install` names each `.apm/skills` skill of a dependency that its root `skills/` folder keeps from deploying, instead of dropping it silently. (#6128)
+- `apm prune` re-keys a survivor now declared directly or reached through a symlink, and prunes former parents nothing needs (#6133)
+- MCP error messages name the setting without its value, and command output masks the values of APM credential environment variables. (#6135)
+- After `apm lock` re-keys local identities, a local Claude plugin without `apm.yml` keeps its MCP omission, so `apm audit --ci` passes without re-selecting (#6147)
+- `apm install` writes Copilot hook files as flat entries Copilot CLI runs; a hook group with a specific matcher is skipped for Copilot with a warning. (#6162)
+- `apm install -g` writes OpenCode skills once to `~/.agents/skills`, and names any harness that reads a skill from two folders (not yet for local bundles; #6254). (#6166)
+- Diagnostic summaries show control characters in package names, messages and details as visible `\xNN` escapes instead of sending them to the terminal. (#6198)
+- `apm install --dry-run`, also with a package or `--mcp`, now fails on an unreadable or newer-format lockfile, like the real install. (#6227)
+- After a pull drops a hook package from `apm.lock.yaml`, `apm install` now retires its merged hook entry instead of leaving it running. (#6263)
+- A targeted `apm update <pkg>` no longer fails with "Available semver tags: []" when another dependency uses a range on package-scoped tags (#6282)
+- On Windows, `apm install` treats directory junctions in local packages like symlinks: one pointing outside the package stops the install and is named. (#6283)
+- `apm preview` now ends with a runnable `apm run` hint that names each `--param` with a `<value>` placeholder instead of a masked value (#6287)
+
+### Security
+
+- A registry proxy configured on a non-default port (`PROXY_REGISTRY_URL`, or the deprecated `ARTIFACTORY_BASE_URL`) could have its credential (`PROXY_REGISTRY_TOKEN` or `ARTIFACTORY_APM_TOKEN`) sent to the same host's default port. Affects v0.8.2 through v0.40.2. If you use such a proxy, upgrade every client, then revoke and replace the proxy credential. (#6102)
+- `apm approve` and the `apm install` trust prompt list every command a hook file runs, masked, and name the file on disk; earlier versions could show only the first. If you approved hook packages on 0.40.2 or earlier, run `apm approve --list`, read those packages' hook files, and run `apm deny <package>` for any you no longer trust (add `-g` for packages installed with `apm install -g`). (#6256)
+
+## [0.40.2] - 2026-12-13
+
+### Highlights
+
+- `apm install owner/repo` finds skills where `npx skills add` does, and `--skill` also matches a skill's frontmatter name. (#6005, #6013, #6017)
+- `apm install` accepts GitHub, GitLab and Azure Repos folder URLs. (#6010)
+- Credentials in dependency sources are masked in all output, and version-control metadata no longer deploys. (#6010, #6016, #6021)
+
+### Added
+
+- `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`; nested skills add a `skill_paths` lock field, so run `apm audit --ci` with 0.40.2 or later. (closes #5990, #6005, #6007)
+- `apm install PKG --skill NAME` also matches the `name` in a skill's SKILL.md frontmatter, ignoring ASCII case, as `npx skills add` does; names differing only in case are refused. (#6013, #6017)
+- `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref; such URL strings in `apm.yml` now fail, so write them as `git:` + `path:` + `ref:`. (#6010)
+- `apm plugin init --name` sets the plugin name for an in-place scaffold, replacing the removed `apm init --plugin --name`. -- by @AndresDvst (closes #4075, #5742)
+
+### Fixed
+
+- `apm install` without a terminal no longer prompts for or aborts on MCP environment variables; in CI it fills the GitHub MCP server's token from your APM token. (#5826)
+- Org policy `dependencies.require` is met by a transitive copy of the package, and `apm audit --ci`, `--frozen` and `apm install --mcp` check required packages' lock rows against what is installed; on a fresh checkout, run `apm install` before `apm audit --ci`. (#6011, #6018)
+- GitHub Enterprise Server paths keep their case, so their lockfiles load with or without `GITHUB_HOST`, and policy `allow`/`require` match that case exactly; run `apm install` once and commit `apm.lock.yaml`. (#5980)
+- Skill shadowing matches deployed names and survives a native plugin installed first; conflicting ranges below a selected release are checked again. (#5978)
+- `apm install` in registry-only mode finds a github.com or `*.ghe.com` package however its owner/repo is capitalised; other hosts keep the path as written. -- by @pearlatvg (closes #5984, #5986)
+- `apm view <name>` shows that package's own ref and commit, and asks for the full name when the short name matches several dependencies. (#6002)
+- `apm list` reads YAML settings and skill frontmatter through the shared bounded YAML loader, as the rest of APM does. -- reported by @YuvrajVerma09arch (closes #5994, #6008)
+- An exact pin of a pre-release version, such as `owner/repo#4.0.1-rc.1`, now resolves for git and marketplace dependencies. (#6012)
+- On macOS, pinned commits from repositories with branch or tag names differing only in case now install; failed checks show git's error. (#6022)
+- A skill folder name longer than 64 characters no longer deploys under a name ending in a hyphen; names that were already valid keep their folder. (#6023)
+- Gemini and Antigravity no longer write an npm MCP package twice when its runtime arguments already name it. -- reported by @Shizoqua (#5938)
+- `apm install` prints one `[!]` line per target naming each primitive kind it cannot deploy, and skips an agent file that is not valid UTF-8 with a warning. (#5931)
+- A changed `APM_HOME` now applies to user config reads and writes, and a config cached for another APM home is never served. -- by @MohammedAlkindi (closes #5420, #5425)
+- `apm install` refuses an `apm.yml` naming one local dependency directory twice, such as `./vendor/a` and `./vendor/a/`, before writing anything. -- by @Yshuro (#5466)
+- `apm install --mcp` no longer reports a registry required in `apm.yml` or `apm config` as unconfigured, and MCP-only manifests no longer block on it. (#5935)
+- Native plugin settings writers keep non-ASCII characters when updating Claude and Copilot settings files. (#5948)
+- A subdirectory dependency without a ref no longer clones the whole repository to find its default branch; `apm update` reads it with one `git ls-remote`. (#6024)
+- `apm update` and `apm lock` run below your home directory no longer adopt a stray `~/apm.yml`; they exit 1 and write nothing. (#6027)
+- Policy discovery reports a git remote it cannot read as `remote_unreadable` instead of no remote; scripts reading `apm policy status --json` should handle it. (#6037)
+
+### Security
+
+- Credentials in a package source are masked in all console output; they were never written to `apm.yml`, the lockfile, deployed files or the cache. If CI logs from an earlier version that used such a source are shared, rotate the token. (#6010, #6021)
+- Local copies, bundles, registry archives and `apm unpack` no longer deploy version-control metadata such as `.git`. Run `apm install --no-frozen` (add `--global` or `--root DIR` if you installed there) to remove any already deployed, and `apm cache clean` to drop copies cached by earlier versions. If such a folder was committed, rotate any credential in its `config`. (#6016)
+- Sources percent-encoded too deeply to check, refs git cannot name, and git URLs redirecting to another host are refused; install such a dependency at the final URL the error names. (#6021, #6024)
+- `apm install` hides every typed MCP environment value without a registry default, and Gemini CLI config references secret variables as `${NAME}`; set them in the environment Gemini starts from. (#5826, #5938)
+
+## [0.40.1] - 2026-12-10
+
+### Fixed
+
+- Antigravity hooks on `Read`, `Write` and `Edit` now fire: APM writes the `read_file`, `write_file` and `edit_file` tool names agy matches. -- reported by @AS-prog (closes #5922, #5967)
+- `apm compile` places an instruction whose sole `applyTo` pattern contains an escaped comma, as it does when that pattern is listed. -- by @Shizoqua (closes #5939, #5970)
+- `apm install <pkg> --skill X` filters only the named package, so a dependency without `X` no longer fails the install. -- reported by @desaiuditd, proposed by @rohitkrchandoliya (closes #5961, #5974)
+- `apm outdated` checks a dependency declared with an SSH URL over SSH, so dedicated SSH hosts no longer hang or report unknown. -- reported by @dmar-spec (closes #5954, #5968)
+- Install now fails, naming both requiring chains, when the release it selects for a package misses a version range another dependency declares, such as `^1.0.0` beside `^2.0.0`; reconcile the ranges. Some conflicts between dependencies at the same depth still resolve to the first range. -- reported by @mjrousos (closes #5959, #5969)
+- `apm install <pkg>`, `apm install --mcp` and installs that add an MCP server no longer report a declared `dependencies.require` package as missing. -- reported by @yogeek (closes #5964, #5971)
+- `apm install` resolves a version range from a marketplace that ships the `copilot` output, which now records the resolved plugin `version`. -- reported by @yogeek (closes #5963, #5973)
+- A project skill with the same name as a dependency's skill now replays with `apm install --frozen` and on other machines; the dependency's copy is not deployed. -- reported by @yogeek (closes #5962, #5972)
+- Installing with `sudo sh install.sh --prefix` leaves the APM bundle directory readable by every user, so non-root users can run `apm`. -- reported by @galzcommit (closes #5966, #5975)
+
+### Security
+
+- Requires filelock 4.3.3, which fixes the security advisories reported against earlier filelock releases. (#5947)
+
+## [0.40.0] - 2026-12-07
+
+### Highlights
+
+- `apm list` is now an offline inventory of your agent config: every skill, agent, instruction, hook, plugin and MCP server on disk for each detected harness, at project and user scope, grouped by folder with package, pin and lock state; `-f json` gives a versioned document. (#5812, #5916)
+- New `pi` target for the Pi coding agent: skills in `.agents/skills/`, prompts in `.pi/prompts/`, instructions in `AGENTS.md` and MCP servers in `.pi/mcp.json` (user scope under `~/.pi/agent/` or `$PI_CODING_AGENT_DIR`); auto-detected and part of `--target all`. (closes #2908, #5771, #5785, #5906)
+- `apm install` is faster, most of all with many local plugins: fewer modules at start-up, one walk per package, copy-on-write clones, and reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
+
+### Breaking changes and upgrade notes
+
+- Bare `apm list` no longer prints `apm.yml` scripts; use the new `apm run --list`, which prints them without running anything. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
+- Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it where the harness starts; GitHub's own MCP server keeps its documented token variable.
+- An Antigravity project `.agents/mcp_config.json` never receives values resolved from the environment: such servers are skipped with a warning, and the next `apm install` removes old entries. Rotate any secret that was in a committed `.agents/mcp_config.json`. (#5915)
+- Claude Code user scope now writes `${VAR}` MCP references instead of values; set them where Claude Code starts and run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json`. (#5919)
+
+### Changed
+
+- Copilot user-scope hooks anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
+- On Antigravity user scope, Hermes and Windsurf, a hand edit that changes only an MCP value is no longer reported on install, and `apm uninstall` removes that server's entry. (#5915)
+
+### Fixed
+
+- `apm compile --target all` describes `.grok/` and places `applyTo` instructions there like other harness roots. (#5743)
+- `apm uninstall` removes empty shared deploy roots (`.agents/`, `agent-data/`); `apm init` offers `kiro` and `grok-build`; unsupported-primitive warnings print once. (#5771)
+- `apm install --dry-run` shows an Agent Plugins dependency the selected targets exclude as skipped, with the real install's diagnostic. (#5784)
+- MCP header values given as a mapping are checked like list-form headers, and `--frozen` skips registry servers a normal install skips. (#5814)
+- Enabled experimental targets work in `apm.yml` `targets:` like `--target`, and are retired by the next `apm install` when removed. (#5816)
+- `apm install` removes skill copies an earlier APM layout left in per-client folders, only when their bytes match. (#5836)
+- `apm install` and `apm update` remove `__pycache__` folders from deployed skills, as `apm uninstall` already did. (#5837)
+- Local plugin reuse refuses any path that points into the staging area. (#5850)
+- The apm-usage skill's documentation links resolve after install. -- by @SihanUdayaratna03 (closes #5848, #5884)
+- `apm install` deploys skill files with consecutive dots in their names, such as Astro's `[...slug].astro`. -- by @sergio-sisternes-epam (closes #5889, #5890)
+- `apm update` previews and removes the final dependency dropped from `apm.yml`, preserving edited deployments and configured services. -- by @dcaayushd (closes #5892, #5893)
+- Explicit marketplace refreshes succeed for catalogs that list a source type APM cannot install, naming each skipped plugin once. (#5910)
+- Commit-pinned HTTPS dependencies authenticate again when Git config resets the credential helper list and then adds a helper. (#5913)
+- `apm audit --ci` no longer fails intermittently with "Directory not empty" after a read-only commit reachability check. -- reported by @hcoona (closes #5888, #5917)
+- `apm update <key>` always updates the dependency with that exact key, even when a virtual package of the same repository is declared first. (#5925)
+- `apm update` moves a marketplace plugin to the subdirectory its catalog now names. (#5926)
+- Claude-style plugin agents deployed to OpenCode without `mode:` get `mode: all`, so OpenCode can run them as subagents. (#5932)
+
+
+## [0.39.4] - 2026-12-02
+
+### Highlights
+
+- Links to a sibling skill, from skills, instructions, prompts and commands, now point at the deployed skill copy, not gitignored `apm_modules/`. (#5539, #5741)
+- `apm pack` keeps MCP passthrough keys such as `oauth`, and after `apm prune` it leaves out dependencies that are now dev-only. (#5735, #5780)
+
+### Breaking changes and upgrade notes
+
+- Run `apm install` once after upgrading so sibling-skill links are re-rendered; until then `apm audit` reports them as drift. (#5539, #5741)
+- Gemini and Codex MCP configurations now reference environment variables by name, so define those variables in the environment where you start the harness. (#5777)
+- A Codex MCP server whose environment entry references a differently named variable, or embeds one in text, is skipped with a warning; rename the key to match the variable. (#5777)
+
+### Changed
+
+- Native Claude install admits plugins with documented inert `plugin.json` fields such as `types`; only effect-bearing and unknown keys park. -- reported by @dangnhdev (closes #5732, #5734)
+
+### Fixed
+
+- Links to a sibling skill deployed in the same harness folder, from skills, instructions, prompts and commands, point at the deployed copy, not `apm_modules/`. -- by @Yshuro (closes #5531, #5539); reported by @tterazak-te (closes #5733, #5741)
+- `apm pack` keeps MCP passthrough keys such as `oauth` from `apm.yml` servers in the plugin bundle, as `apm install` does; secrets stay stripped. -- reported by @danbuchal-mom (closes #5730, #5735)
+- `apm pack` right after `apm prune` no longer ships a dependency now reachable only through dev dependencies; prune records it as dev-only. (closes #5776, #5780)
+- MCP: environment variables are written as references in the form each harness documents (Gemini, Codex) instead of resolved values; a Codex server whose env names a different variable is skipped with a warning; dependency values a harness would execute as a command are refused. (#5777)
+
+Full list of changes: https://github.com/microsoft/apm/compare/v0.39.3...v0.39.4
+
+## [0.39.3] - 2026-12-01
+
+### Highlights
+
+- Installs resolve a dependency's commit through `git ls-remote` when the commits API is rate-limited or failing, on every host, so the lockfile never holds a dependency without its commit. (#5566, #5591)
+- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, `-g` writes through dotfiles links you own and `uninstall -g` removes through them only what it wrote, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684, #5720)
+- Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one. (#5631, #5643)
+
+Before you upgrade, skim the upgrade notes: some commands now stop with a named fix instead of continuing.
+
+### Upgrade notes
+
+- Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked hook config at install, uninstall and prune (exit 1), and `-g` refuses a link another user owns; at project scope, uninstall and prune refuse a link below the deploy root by name before any change. (#5598, #5720)
+- Add new MCP or hook config paths to `unmanaged_files.exclude`, or use `warn`: `unmanaged_files: deny` counts the configs an install writes, except `.claude/settings.local.json`. (closes #5472, #5453, #5482)
+- Set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` if you used `~/.copilot/AGENTS.md`: `apm compile -g` no longer writes it. (#5558)
+- On GHE.com, allow `https://api.<subdomain>.ghe.com` through your proxy or firewall: API requests go there instead of `/api/v3`. (#5581)
+- Set `GITHUB_URL` to a full `https://` URL; mixed-case hosts keep working. (#5606)
+- Run `apm approve <package>` again after reinstalling a package: `apm uninstall` removes its `executables.allow` approval, and `apm.yml` rewrites are atomic. (#5699)
+- Run `apm approve` once for MCP servers of a local package outside the project: it is now locked by relative path. (closes #5418, #5485)
+- Prefer `path` in marketplace sources: `github` sources honour `subdir` and `apm update` migrates a v0.39.2 root lock, while an invalid catalog subdirectory, traversal, `%2e` or a control character is refused by name. (#5638, #5676, #5615)
+
+### Changed
+
+- Repeat installs do less work: outside CI the first `apm install --frozen` after `apm install` takes the verified fast path, and each repository's refs are listed at most once per run. (#5423, #5605)
+- Failures name their exact fix: helper tools such as az and npm name the skipped project path, and upgrade failures name a full commit SHA, `mcp.trust_transitive: true`, a lockfile regeneration or the policy refusal. (#5481, #5484)
+
+### Fixed
+
+- Commit resolution: a rate-limited or failing commits API now falls back to `git ls-remote` on the same host, and unpinned virtual files follow the default branch; only if both fail does install stop, naming the dependency, instead of locking it without a commit. Artifactory is unchanged. (#5566, #5573, #5591, #5603)
+- Local bundles: withdrawing a bundle's approval no longer deletes a hook config or entry you edited; APM moves it, inactive and restorable, to `.apm/disabled-hooks/` (`$APM_HOME/disabled-hooks/` with `-g`), also on `apm install <bundle>`. (#5677, #5686, #5695)
+- Hook entries: uninstall keeps your own, byte-identical and shared entries and the scripts they run, and stops without changes on an edited, unrecorded or linked hook config; install removes entries a package no longer ships; a bare-string entry or undocumented event is skipped with one warning. (#5569, #5602, #5656, #5684, #5690, #5647, #5712, #5604, closes #5570, #5660, #5685)
+- Hook scopes: a home-rooted project and `-g` keep each other's entries through install, uninstall and prune, `apm install -g` no longer deploys `~/.apm/` twice (run `apm install` in `~` to restore it), and `apm audit --ci` checks only project entries. (#5645, #5648, #5654, #5674, closes #5658, #5688, #5662)
+- Hook commands: only commands that stay inside the package and use no shell expansion (`$(...)`, backticks, `eval`, here-docs, subshells) are deployed; rewrite others and rerun `apm install`. (#5600)
+- Config and lock files: a hook config that is not valid JSON is no longer overwritten, a leading BOM is kept, a FIFO or other non-regular lockfile, hook config or context file no longer hangs, and a crashed install's `apm.yml` is restored; the command names the file. (#5609, #5678, closes #5619, #5626, #5627, #5652, #5599, #5622, #5454, #5487)
+- Local packages and update: local packages install from read-only sources such as the Nix store, `apm update` redeploys a changed one, case-variant diamond paths install, and `apm install <pkg>` configures only the MCP servers it adds. (closes #5544, #5564, #5463, #5489, #5457, #5492, #5562, #5618)
+- Windows and user paths: `apm uninstall` retries a briefly held file on Windows and removes a symlink in a read-only `apm_modules` without following it; `apm install -g` keeps an unchanged recreated home's receipts, and `compile -g` explains a kept user root. (closes #5495, #5568, #5601, #5616, #5634, #5653, #5589)
+- Antigravity: `applyTo: "**"` rules render as always-on, hook commands are relative to `.agents/`, a hook whose matcher names no Antigravity tool (use names such as `run_command`) is skipped with a warning while the rest deploy, and uninstall removes its entries and scripts. (#5563, #5590, #5580, #5665)
+- Plugins, skills and git: native Claude plugins with displayName, documentation, support, privacy or terms URLs or a contained icon install, an agent's skill link points at the deployed copy, a warm partial git cache is reused, and an HTML ref listing fails with a named error. (#5715, #5535, #5623, closes #5687, #5689, #5640)
+
+### Security
+
+- Git credentials are scoped to the configured host; a redirect to a different host stops with a named error. (#5631)
+- Git commands APM starts never answer a credential prompt; a GitHub rate limit sends no credential, and anonymous-first requests read none until challenged. (#5643, #5679)
+
+Full list of changes: https://github.com/microsoft/apm/compare/v0.39.2...v0.39.3
+
+## [0.39.2] - 2026-11-30
+
+### Breaking changes and upgrade notes
+
+- APM 0.37.0 to 0.39.1 refuse a lockfile that 0.39.2 rewrites; move CI and update-bot APM bundles to 0.39.2 first. (#5554)
+
+### Fixed
+
+- A lockfile from a newer APM in a supported format now warns instead of refusing and keeps unknown fields; clean checkouts install to its recorded targets. (closes #5549, #5554)
+
+## [0.39.1] - 2026-11-26
+
+### Fixed
+
+- Marketplace plugins whose tag pin and new catalog SHA name one commit now install and re-pin; `--accept-ref-change` on `apm install` accepts a real change (closes #5526, #5528)
+- An agent's link to a sibling skill the same install deploys now points at the committed deployed skill, not gitignored `apm_modules/`, so fresh clones keep working links (#5529)
+- Self-listed prompt and agent files of a remote plugin now lock at the plugin's commit, with no `cache-pin` warning per file (closes #5525, #5530)
+
+## [0.39.0] - 2026-11-25
+
+### Highlights
+
+- Faster everyday commands: a fresh `apm install` is 2-2.4x faster than v0.38.1, re-running it with nothing to change is 3-7x faster, and `apm audit` uses up to 44% less CPU. (#5330, #5353, #4993, #5383, #5018)
+- `apm uninstall` adds `--trust-lockfile`, re-anchors still-needed local dependencies, and cleans up bundles, orphaned MCP servers and emptied settings. (#4650, #4964, #4679, #4900, #4955)
+- Interrupted installs recover on the next run, keeping and reporting paths you edited or that fail permission checks; cache, extraction and deploy paths are hardened. (#4982, #5016, #4891, #4976, #5146)
+- Upgrade notes: stricter org policy, exact dependency refs, and helper tools that resolve only from PATH outside the project. (#4920, #4827, #4853, #4970, #5006)
+
+### Breaking changes and upgrade notes
+
+- Plain `apm audit` exits 1 on drift when a required org policy cannot be resolved, naming the cause; restore access to the org policy. (#4920)
+- Any non-empty org policy now requires an `mcp.allow` entry per transitive MCP server unless it sets `mcp.trust_transitive: true`; add entries or opt in. (#4827)
+- A self-defined transitive MCP server you trusted in 0.38 with `--trust-transitive-mcp` is parked and removed on your first plain 0.39 install. To keep it, run `apm approve <pkg>` and then `apm install` again; if your org policy blocks transitive servers not listed in `mcp.allow`, the policy owner must also add it there.
+- **BREAKING:** Under a blocking org policy, `apm install` now refuses `manifest.scripts: deny`, `unmanaged_files.action: deny` and `dependencies.max_depth` violations; fix the named field. (#4853)
+- **BREAKING:** A dependency `ref` must exactly name an origin branch or tag (prefix `refs/heads/` or `refs/tags/` if both exist), and pinned commits must be reachable; Artifactory pins are exempt. (#4970)
+- Commit verdicts are recorded anew after upgrading: run each install online once before relying on offline or locked replays. (#5173)
+- APM's helper tools (git, az, npm and others) and the setup scripts it runs resolve programs only from PATH outside the project; install them there. Your scripts are unaffected. (#5006, #5059)
+- `apm.lock.yaml` is now parsed with libyaml; a hand-edited lockfile with nonstandard YAML may be rejected, so regenerate it with `apm install`. (#4893)
+- MCP and LSP servers named or keyed `__proto__`, `constructor` or `prototype` (any case) are now refused; rename them before installing again. (#4990)
+- An older or side-by-side apm sharing `APM_HOME` refuses config writes until you remove `APM_HOME/deployment-receipts/config-files`, which drops deletion protection for emptied user-created MCP and hook configs. (closes #5037, #5060)
+- `apm install` keeps a journal left by an earlier apm's interrupted install and exits non-zero; restore the paths its `journal.jsonl` lists by hand. (#5117)
+- Claude instructions: install-only projects keep the 0.37 `.claude/rules/` layout; compiled `AGENTS.md` keeps working. (#5394)
+- Org policy still does not govern `-g` (user-scope) installs, updates and uninstalls; tracked in #3703. (#5041)
+
+### Added
+
+- `apm uninstall --trust-lockfile` deletes a file lacking deployment evidence only when its bytes match `apm.lock.yaml` and no receipt or render exists. (closes #4295, #4650)
+- `apm deps list` shows declared MCP server counts and recorded deployment targets for installed packages. -- by @xtong629 (closes #2976, #3747)
+- Installs keep a verified copy of each deployed file in the machine cache, keyed by its lockfile hash, for faster reinstalls. (#4846)
+
+### Changed
+
+- `apm pack --format plugin` ships one rendering per primitive and names the dropped ones; bundle installs convert packed instructions to each target's rule format. (closes #3686, #4693)
+- `apm outdated` and other ref listings for public github.com dependencies run about 2x faster, with no git process per dependency. (#4960)
+- Cold `apm install` fetches pinned github.com commits in-process, including token, monorepo and Windows installs, up to 2x faster; proxied or customized git setups still use git. (#5330, #5351, #5353, #5376, #5377)
+- Authenticated and non-github.com installs spawn about half as many git processes and write checkouts straight from the git pack. (#5341, #5366)
+- `apm install` and `apm update` reuse git config and origin ref lists within one command and verify cached checkouts without a git process per package. (#5283, #5318, #5410)
+- Repeat `apm install` on an unchanged project replays the verified no-op, also on GitLab and Azure DevOps, about 3x faster at 10 packages and 6-7x at 50 than v0.38.1. (#4893, #4993, #5331, #5383)
+- `apm install` uses less CPU on large projects through fewer lockfile parses and path resolutions, byte-identical libyaml lockfile writes and lighter journaling. (#4888, #5132, #5204, #5325, #5333, #5354, #5361, #5367, #5372, #5374, #5382)
+- `apm audit` replays byte-copy packages from verified install records, using up to 44% less CPU on large projects; `APM_AUDIT_RECORDS=0` disables it. (#5018)
+
+### Fixed
+
+- Helper tools such as git installed under your home directory are now found when apm runs outside a project. (#5470)
+- `apm install` now deletes a `.mcp.json` or `.claude/settings.json` it created once its last entry leaves, and omits an empty `mcp_target_servers`. (#4862)
+- `apm install` and `apm uninstall` keep an empty `.mcp.json` or hook config you created, drop hook entries of undeclared dependencies, and merge hooks in full-install order. (closes #4867; #4959, #5122, #5298)
+- `apm install` removes a whole Claude plugin's `enabledPlugins` entry from a harness `targets:` no longer declares; the remaining harness keeps it. (#4895)
+- `apm audit --ci` now fails with `native-mcp-drift`, naming the server and config file, when you edit an MCP entry APM recorded writing. (closes #4757, #4905)
+- Without `apm.lock.yaml`, `apm install` and `apm audit --ci` report MCP entries a dropped runtime target left; a re-cloned project sets old MCP write evidence aside once. (closes #4784; #4953, #5403)
+- A failed `apm install` that keeps an edited MCP entry now records the new MCP entries it wrote in `apm.lock.yaml`. (#4847)
+- A blocked LSP server update no longer deletes the server's OpenCode entry when the new config moves it to a socket transport. (#4885)
+- `apm install --only apm --frozen` replays recorded MCP omissions without enabling MCP. -- reported by @Melivo (#5416)
+- `apm install --mcp` and local-bundle installs apply a plain install's policy warnings and previews; a refused `--root` install removes directories it created. (#4991, #5094)
+- `apm install --root` now checks `unmanaged_files` against the destination's org policy, also for `--mcp` installs. (closes #4983, #4985)
+- Under `fetch_failure_default=warn`, `apm install` prints a one-time notice when org policy is unavailable and lifecycle scripts will run; the posture is unchanged. (closes #4913)
+- `apm install --target claude` keeps Claude Code command frontmatter such as `disable-model-invocation` and `effort`; inline `hooks` stay withheld with a warning. -- by @abhishekacharya200 (closes #3067, #3748, #4910, #4932)
+- A command prompt with a non-string frontmatter key (such as `1:`) is skipped with a warning naming it; the other commands still install. (#4971)
+- Frontmatter errors name the key or line instead of crashing, and `apm install` prints a resolution error once and names a malformed hook event. (#5160, #5220, #5284, #5306)
+- `apm init --discover` and `apm compile` explain that a root `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` stays in place and is not APM content. -- by @AndresDvst (closes #3228, #3737)
+- `apm install` and `apm compile` refuse to write through a symlinked, dangling or looping directory link or onto a special file, naming the link and next step. (#5174, #5186, #5295, #5306)
+- After an interrupted install, `apm install` restores hook, MCP, sidecar and bundle files it changed, keeping and reporting paths you edited or failing permission checks. (closes #5009, #5038, #5039, #5051; #4982, #5016, #5042, #5053, #5098, #5110, #5153)
+- Crash recovery keeps an MCP config directory whose mode you changed and a staging file you edited, restores cleaned configs and killed skill writes, and ignores other workspaces' journals. (#5115, #5131, #5401, #5409, #5440)
+- An interrupted `apm compile` or install stops its lifecycle command script even when Ctrl+C or SIGTERM lands while the script is starting. (#5412)
+- `apm install`, `apm approve` and other trust readers report a rejected org policy inheritance chain as a named error, not a traceback. (#4947)
+- `apm approve` refuses, before writing, a package an org deny, other-store deny or dependency policy blocks, including key-only bundles and aliased `replace:` dependencies. (#4928, #5407, #5419)
+- Local bundle Markdown declaring `hooks` waits for bundle key approval, and denying or revoking that approval retires its hooks in every target. (#5252, #5304)
+- `apm audit`, `apm install` and `apm uninstall` keep hooks, bundle Markdown and Claude registrations consistent across relocated roots and refusals. (closes #5189, #5246, #5312, #5308)
+- `skills: ["*"]` installs every skill a dependency ships, through the loose route, as documented; `["*"]` cannot be mixed with names. (#5000)
+- `apm install` warns for each dependency installed as a native plugin, and a trusted Claude Code folder's first session loads its native plugin skills and hooks. (#5014, #5230)
+- A parked native Claude replacement keeps and names the loose files it would replace, also under `CLAUDE_CONFIG_DIR`, and leaves no stale lock claims. (#5044, #5118, #5120, #5152)
+- `apm install` warns when a Claude agent's `tools` list names no Claude Code tool, instead of silently deploying a zero-tool agent. (#5357)
+- `apm install` on a fresh clone no longer fails with an empty local package path when the lockfile records a project-owned `.claude/rules` file. (#5337)
+- A converged `apm install` of a project without packages no longer leaves an empty `apm_modules` directory behind. (#5175)
+- `apm pack` names a native plugin installed whole as not packed, instead of refusing with a looping `apm install` hint. (#5266)
+- Marketplace catalogs are read only from their registered origin; ref pins belong to the catalog, and rebinding an alias needs confirmation. (closes #5177; #4970, #5090, #5243)
+- `apm install` resolves an object-form marketplace declaration under `registries.default`, and `apm update`'s alias-rebind advice runs as printed. (#5267, #5269)
+- `apm install <pkg>#<ref>` changes only an object-form dependency's `ref`, and `dependencies.max_depth` accepts a dependency declared directly under another ref. (#5168, #5413)
+- A branch or tag dependency installs the commit it was admitted at, even if the ref moves mid-install. (#5195)
+- GHE Cloud and GitHub Enterprise Server installs keep your Git `http.sslBackend`, `sslCAInfo` and `sslCAPath`, so corporate TLS setups work on Windows. (#5391)
+- `apm uninstall` keeps a file a local bundle still owns, and exits non-zero when it reports a package failure. (closes #4703, #4715)
+- `apm uninstall` no longer keeps an MCP server alive for a package `apm.yml` no longer declares and nothing still needs. (#4900)
+- `apm uninstall` names canvas extensions among retired kinds only when the lock records them as deployed, so a Claude-only install says hooks. (#4839)
+- `apm uninstall -g` now deletes an emptied Claude `settings.json` APM created under a `CLAUDE_CONFIG_DIR` outside HOME instead of leaving `{}`. (#4955)
+- `apm uninstall --trust-lockfile` fails when a safety check keeps a file and names every kept member; uninstall keeps tracking hook files it could not remove. (#4844, #4866, #4952, #5047)
+- `apm uninstall` of a local dependency another package still needs re-anchors it under that package, so later installs and `--frozen` change nothing. (closes #4999, #5091, #5102; #4964, #5011, #5143, #5148, #5163, #5170)
+- `apm uninstall` re-anchoring keeps a copy that links or compiled `AGENTS.md` name, restores receipts after interruption, and names stale copies or unrecorded replace rules. (closes #5058, #5097, #5133; #5141, #5142, #5149, #5198, #5217, #5228)
+- `apm uninstall <bundle>` removes a local bundle's hooks, scripts and lock claims, reaches partly retired or aliased bundles, and finishes interrupted record updates. (closes #3700, #4987, #5003; #4679, #4903, #4992, #5099)
+- `apm uninstall <bundle>` keeps scripts a user hook still runs, including `./x.sh`, `cd <dir> &&` and `cwd` forms, and refuses malformed `hook_files` records. (#5166, #5208, #5212, #5296)
+- `apm prune` removes orphaned transitive local dependencies and their LSP entries, refuses before changing anything when it cannot finish, and keeps lockfile rows stable. (#4994, #5183, #5239, #5262, #5390)
+- `apm uninstall` and `apm prune` keep an LSP server entry you edited after install, with a warning naming it. (#5350)
+- `apm audit` no longer fails a JavaScript hook on the module-type `package.json` that `apm install` deploys with it. (closes #4921, #4929)
+- `apm audit --ci` now checks deployed transitive Codex native plugins against `mcp.allow` under `mcp.trust_transitive: false`. (closes #4937, #4938)
+- `apm audit --ci` passes after `apm install -g` when a user-root Claude hook runs only an inline command. (closes #4837, #4883)
+- `apm audit --ci` allow-list advice names a runnable next step and a selector that works under `default_host`, and follows uninstall's hook-link rule. (closes #4570, #5007, #5008, #5035; #4596, #5015, #5101, #5214)
+- `apm audit` prints each drifted file on one line with escaped names, names edited local bundle hooks, and replays nested and mixed-layout skills. (#5171, #5191, #5294)
+- `apm uninstall` reports a failed survivor rebuild as an error and exits non-zero instead of printing `Uninstall complete`. (closes #4954, #5422)
+- `apm uninstall` and `apm prune` treat case or Unicode variants of one local directory as one package; `apm install` merges older duplicate lock rows. (#5426)
+- `apm prune` keeps and names a dropped local package while a remote dependency it brought in is still recorded under it. (closes #5238, #5449)
+- A narrowed install that skips a runtime no longer blocks a later MCP removal from retiring the new entry after a refused edit. (#5436)
+- `apm install` updates an LSP server entry whose `${CLAUDE_PLUGIN_ROOT}` package moved, instead of keeping it as a user edit. (closes #4872, #5437)
+- APM keeps an emptied hook settings file it has no creation record for, and warns, instead of deleting it. (#5445)
+- Two apm processes sharing `APM_HOME` no longer drop each other's config file records, so your files keep their deletion protection. (closes #5270, #5444)
+- After restoring an older `apm.lock.yaml`, one `apm install` records a local skill's own deployed file instead of skipping it as unmanaged. (#5452)
+- `apm install` migrates a legacy `approvals.yml` only during a full install, not while checking whether the fast path applies. (#5429)
+- `apm plugin init <name>` rejects an invalid plugin name before creating the project directory, leaving nothing on disk. (closes #5404, #5464)
+- `apm marketplace init --name X` with an existing `apm.yml` writes `name: X` in the `marketplace:` block instead of ignoring the flag. (closes #5405, #5465)
+
+### Security
+
+- Harden the package cache: `apm install` rebuilds or refuses checkouts that do not match their commit or APM-written config, and `apm audit --ci` reports a modified cache. (#4891, #4902, #5175)
+- Pinned org policies are re-verified on cached reads, and a cached policy stays fresh for at most 24 hours. (#4961)
+- Harden bundle and archive extraction so entry names resolve the same way on every OS and size limits are enforced. (#4976, #4978, #4979, #5017)
+- Align Codex and Hermes MCP config writes with the safeguards the other MCP clients already apply. (#4986)
+- Harden deploy path prefix checks; `apm install -g` deploys skills when `CLAUDE_CONFIG_DIR` is `$HOME` itself. (#5146)
+- Harden link handling in hook record writes, tree copies and removal, rollback, deploy, replay and no-op installs; Windows directory junctions count as links. (#5042, #5066, #5209, #5308, #5442, #5450)
+- Harden crash-recovery replay and `APM_HOME` permission checks; replayed files honor your umask, and on Windows and macOS a path with an ACL is kept and reported. (#5194, #5364, #5385, #5388, #5439)
+- `pip install apm-cli` now requires GitPython 3.1.41 or later, which carries the upstream Windows fixes for CVE-2023-40590 and CVE-2024-22190. (#5010)
+
 ## [0.38.1] - 2026-11-23
 
 ### Highlights
 
 - `apm install` now enforces org policy `manifest.content_types.allow` on the primitive kinds each package ships. (#4838)
 - `apm install -g` fixes for user-root primitives, shared skill directories, context links, dropped Claude targets and `CLAUDE_CONFIG_DIR` hooks. (#4684, #4868, #4880, #4751, #4795)
-- Upgrade notes: content-type policy, native plugin `.gitattributes`, merged hook entries and kept MCP entries can now fail installs or `apm audit --ci`. (#4838, #4842, #4798, #4818)
+- Upgrade notes: content-type policy, native plugin `.gitattributes`, merged hook entries, kept MCP entries and kept edited hooks can now fail installs or `apm audit --ci`. (#4838, #4842, #4798, #4818, #4678)
 
 ### Breaking changes and upgrade notes
 
@@ -21,6 +437,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm install` refuses native plugins when `.agents/plugins/.gitattributes` lets git convert their bytes; end that file with `* -text` or delete it. (#4842)
 - `apm audit --ci` fails, and `apm install` warns, on merged hook entries matching a denied or unapproved package's hook with no valid ownership evidence; remove entries you did not add. (#4798)
 - Without a lockfile, `apm install` retires undeclared local bundle MCP entries it can prove unchanged, and `apm audit --ci` fails on kept ones; remove or redeclare them. (closes #4801, #4818)
+- `apm install` keeps edited hook files, hook scripts, canvas extensions and LSP entries, exiting 1 when one blocks new content; move it aside and rerun. (closes #4626, #4678)
 
 ### Changed
 
@@ -34,9 +451,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first `apm install -g` after upgrading updates an edited user-root skill when switching between targets sharing `~/.agents/skills` (Copilot, Codex). (closes #4813, #4868)
 - `apm audit --ci` no longer reports drift after a clean `apm install -g` of a user-root agent that links to a context file. (closes #4832, #4880)
 - `apm install --mcp` refuses a name that collides with your own `.mcp.json` entry before writing, leaving `apm.yml` and `.github/` unchanged. (#4803)
+- A plain `apm install` keeps an edited output of the project's own `.apm/` primitives and exits 0, as it already does for dependency outputs. (closes #4873, #4892)
+- `apm install --frozen` names the locked package it could not re-download, and why, instead of a misleading MCP-declarations error. (#4912)
 - `apm uninstall` names the executable kinds it retires from a no-longer-allowed survivor, such as LSP servers or canvas extensions, instead of always saying hooks. (closes #4567, #4662)
 - When `apm uninstall` keeps a dependency another package needs, every lock entry it reaches, including virtual subdirectory packages, matches what `apm install` records. (#4811, #4848, #4870)
+- `apm uninstall` refuses, before changing anything, to remove a local dependency another installed package still needs, and names that package. (#4890)
 - `apm install <bundle>`, `apm install --mcp` and `apm mcp install` also warn about kept MCP entries, and kept-entry warnings are accurate. (#4908)
+- `apm approve` refuses a local bundle key another trust layer still denies before writing, leaving `apm.yml` and the user store unchanged. (#4934)
 - `apm prune --dry-run` lists native plugins a real prune would retire, and `apm prune` exits 1 when it cannot check their approvals and policy. (#4845)
 - `apm pack` in a Claude project refuses, naming `apm install`, when a shipped dependency's installed copy is missing, unless that package excludes Claude in `targets:`. (closes #4850, #4824, #4858)
 - The policy docs no longer say user-scope org policy ships in 0.38; `apm install -g` still skips org policy until 0.39. (#4806)

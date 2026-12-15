@@ -27,6 +27,9 @@ Resolution order matches `apm compile`:
    `apm targets` itself, but reflected by `compile` and `install`).
 2. `targets:` field in `apm.yml`.
 3. Auto-detection via filesystem signals (see [Detection signals](#detection-signals)).
+4. When nothing is detected, the targets `apm.lock.yaml` recorded (source
+   `apm.lock.yaml recorded targets`), for example on a clone whose harness
+   folders are gitignored.
 
 Use this command before `apm compile` or `apm install` to confirm
 what auto-detection resolves to. If APM lists a target you do not
@@ -54,6 +57,13 @@ future use. They are not implemented yet.
 The `agent-skills` meta-target is a multi-harness fan-out for shared
 `.agents/skills/` output. It is not a harness and is excluded from the
 default table.
+
+An enabled experimental target declared in `apm.yml` (see
+[`apm experimental`](../experimental/)) is listed as active, with its source,
+in every view. A disabled one is not a valid target. A target that writes to
+native storage shows where it writes: `copilot-app` its `~/.copilot/` store
+(`data.db`) and `copilot-cowork` its Cowork skills folder, or `n/a` when that
+store is not on this machine.
 
 ## Examples
 
@@ -105,6 +115,7 @@ match per target is enough to activate it.
 | `opencode` | `.opencode/` directory | `.opencode/` |
 | `windsurf` | `.windsurf/` directory | `.windsurf/` |
 | `kiro` | `.kiro/` directory | `.kiro/` |
+| `pi` | `.pi/` directory | `.pi/` (skills in `.agents/skills/`) |
 | `agent-skills` | Meta-target; never auto-detected. Opt in via `targets:` in `apm.yml` or `--target agent-skills` on `apm install` / `apm update` (compile is a no-op for this target). | `.agents/` |
 
 Notes:
