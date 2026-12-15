@@ -114,22 +114,36 @@ def _replacement_operation_counts(index_cls) -> dict[int, int]:
     return counts
 
 
+def _growth(counts: dict[int, int]) -> float:
+    """Work at the largest size over work at the smallest."""
+    return counts[max(counts)] / counts[min(counts)]
+
+
 class TestReplacementIndexScaling:
     """ReplacementIndex must stay O(R+E), counted rather than timed (#6391).
 
-    Threshold: at most 10x the work for 10x rules and edges (measured 9.997x,
-    a per-edge dict lookup); a scan of every rule per edge gives ~65x.
+    Limit: 25x growth for 10x rules and edges, the geometric midpoint of the
+    owner's 9.98x (a per-edge dict lookup) and the seeded rule scan's 65.5x:
+    sqrt(9.98 * 65.5) ~= 25.6. The owner must also stay at or below half the
+    limit, so headroom drift fails with its own message instead of a flake.
     """
+
+    LIMIT = 25.0
 
     def test_operation_count_grows_linearly(self) -> None:
         counts = _replacement_operation_counts(ReplacementIndex)
-        assert _grows_linearly(counts), (
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
             f"Replacement matching ran {counts[500]} lines for 500 rules and "
-            f"{counts[50]} for 50, an O(R*E) regression"
+            f"{counts[50]} for 50 ({growth:.2f}x), an O(R*E) regression"
+        )
+        assert growth <= self.LIMIT / 2, (
+            f"Replacement matching grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
         # Negative control: the same lookup with a rule scan per edge fails the guard.
         seeded = _replacement_operation_counts(_SeededQuadraticReplacementIndex)
-        assert not _grows_linearly(seeded), seeded
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
@@ -659,23 +673,32 @@ class TestShouldExcludeScaling:
 
     Both test paths are designed to NOT match the pattern, exercising the full
     backtracking path before rejection -- the worst case for recursive matchers.
-    Threshold: at most 10x the work for 10x depth (measured ~5x, since path
-    resolution adds a fixed cost); rematching every path prefix gives ~26x.
+    Limit: 12x growth for 10x depth, the geometric midpoint of the owner's
+    5.3x (path resolution adds a fixed cost) and the seeded prefix rematch's
+    25.8x: sqrt(5.3 * 25.8) ~= 11.7. The owner must also stay at or below half
+    the limit, so headroom drift fails with its own message instead of a flake.
     """
+
+    LIMIT = 12.0
 
     def test_operation_count_grows_linearly(self, tmp_path):
         from apm_cli.utils.exclude import should_exclude
 
         counts = _should_exclude_operation_counts(should_exclude, tmp_path / "owner")
-        assert _grows_linearly(counts), (
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
             f"should_exclude ran {counts[50]} lines at depth 50 and "
-            f"{counts[5]} at depth 5, a super-linear regression"
+            f"{counts[5]} at depth 5 ({growth:.2f}x), a super-linear regression"
+        )
+        assert growth <= self.LIMIT / 2, (
+            f"should_exclude grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
         # Negative control: the same answer after rematching every prefix fails the guard.
         seeded = _should_exclude_operation_counts(
             _seeded_quadratic_should_exclude, tmp_path / "seeded"
         )
-        assert not _grows_linearly(seeded), seeded
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
