@@ -119,6 +119,9 @@ def candidate_workspaces(
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if global_scope:
         return [(InstallScope.USER, None, True)]
+    if command[:1] == ("lifecycle",) and command[1:2] in ((), ("validate",), ("test",)):
+        # These read the user manifest's lifecycle block too (core/lifecycle_scripts.py).
+        return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if verb == "list":
         from apm_cli.lens.ci_scope import is_ci
 
