@@ -84,8 +84,9 @@ def _canonical(reference, anchor: Path) -> str:
 def _locked_source_keys(lockfile, anchor: Path, keys: set[str], unresolved: set[str]) -> None:
     """Add each locked local source, resolved one entry at a time.
 
-    An entry that does not resolve keeps its lexical path when it has one; an
-    entry with no knowable location (a missing parent) is named in *unresolved*.
+    An entry that does not resolve keeps its lexical path when it has one and is
+    named in *unresolved*: without its canonical folder no path is provably
+    outside it, so cleanup fails closed.
     """
     from apm_cli.deps.path_anchoring import build_local_parent_index, resolve_local_dep_dir
 
@@ -105,8 +106,8 @@ def _locked_source_keys(lockfile, anchor: Path, keys: set[str], unresolved: set[
             )
             keys.add(_key(str(source)))
         except Exception:  # this entry alone is unresolvable; the others still count
-            if not anchored:
-                unresolved.add(row.local_path or row.get_unique_key())
+            # Its lexical spelling may be a link alias, not the physical folder: fail closed.
+            unresolved.add(row.local_path or row.get_unique_key())
 
 
 def _declared_source_keys(anchor: Path) -> tuple[set[str], set[str]]:
@@ -255,8 +256,8 @@ def _warn_unresolved(diagnostics, project_root: Path, user_scope: bool, names) -
         remedy = remedy.with_command(f"{remedy.command} -g")
     diagnostics.warn(
         f"Lockfile entry {', '.join(names)} has no resolvable source folder (its parent "
-        "is missing), so cleanup keeps any path it cannot prove lies outside a local "
-        f"source. {remedy.sentence()}"
+        "is missing or inconsistent), so cleanup keeps any path it cannot prove lies "
+        f"outside a local source. {remedy.sentence()}"
     )
 
 
