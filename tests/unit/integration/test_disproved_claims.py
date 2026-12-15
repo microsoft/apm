@@ -124,3 +124,89 @@ def test_a_shared_claim_needs_every_owners_render(
     assert user.read_text(encoding="utf-8").endswith("# Shared\n")
     assert (result.disproved == [_PATH]) is dropped
     assert (_PATH in result.retained) is not dropped
+
+
+_MEMBER = ".github/skills/notes/SKILL.md"
+
+
+@pytest.mark.parametrize(
+    ("directory_owner_render", "dropped"),
+    [("lacks-path", True), ("has-path", False), ("unavailable", False)],
+)
+def test_a_member_claim_needs_its_skill_directory_owners_render(
+    tmp_path: Path, directory_owner_render: str, dropped: bool
+) -> None:
+    """Without the whole locked render, an enclosing skill directory's owner counts too."""
+    root = tmp_path / "project"
+    user = root / _MEMBER
+    user.parent.mkdir(parents=True)
+    user.write_text("# My own skill\n", encoding="utf-8")
+    lacks = tmp_path / "render-a"
+    lacks.mkdir()
+    has = tmp_path / "render-b"
+    (has / _MEMBER).parent.mkdir(parents=True)
+    (has / _MEMBER).write_text("# Rendered\n", encoding="utf-8")
+    renders = {
+        "a": lacks,
+        "b": {"lacks-path": lacks, "has-path": has, "unavailable": None}[directory_owner_render],
+    }
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        render=lambda owner: renders.get(owner) if owner is not None else None,
+        owners={_MEMBER: ("a",), ".github/skills/notes": ("b",)},
+        default_owners={_MEMBER: ("a",)},
+        kept=(),
+    )
+
+    result = remove_stale_deployed_files(
+        [_MEMBER],
+        root,
+        dep_key="a",
+        targets=None,
+        diagnostics=DiagnosticCollector(),
+        evidence=evidence.dropping_disproved_claims(),
+        recorded_hashes={_MEMBER: compute_file_hash(user)},
+        receipt_retirements=[],
+    )
+
+    assert user.read_text(encoding="utf-8") == "# My own skill\n"
+    assert (result.disproved == [_MEMBER]) is dropped
+    assert (_MEMBER in result.retained) is not dropped
+
+
+@pytest.mark.parametrize(("other_hash", "dropped"), [(False, True), (True, False)])
+def test_conflicting_recorded_hashes_keep_the_claim(
+    tmp_path: Path, other_hash: bool, dropped: bool
+) -> None:
+    """Owners that record different hashes for the path cannot disprove it (req-lk-024)."""
+    root = tmp_path / "project"
+    user = root / _PATH
+    user.parent.mkdir(parents=True)
+    user.write_text("---\napplyTo: '**'\n---\n# Shared\n", encoding="utf-8")
+    render_dir = tmp_path / "render"
+    render_dir.mkdir()
+    recorded = {compute_file_hash(user)}
+    if other_hash:
+        recorded.add("sha256:" + "2" * 64)
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        recorded_hashes={_PATH: frozenset(recorded)},
+        render=lambda _owner: render_dir,
+        kept=(),
+    )
+
+    result = remove_stale_deployed_files(
+        [_PATH],
+        root,
+        dep_key="a",
+        targets=None,
+        diagnostics=DiagnosticCollector(),
+        evidence=evidence.dropping_disproved_claims(),
+        recorded_hashes={_PATH: compute_file_hash(user)},
+        receipt_retirements=[],
+    )
+
+    assert (result.disproved == [_PATH]) is dropped
+    assert (_PATH in result.retained) is not dropped

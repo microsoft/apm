@@ -6,7 +6,7 @@ path: this run did not deploy it (it is stale), it is not a kept value (#4230),
 the deployment receipts were read without error and none names it, the
 render of the locked package version ran and does not produce it (the cleanup
 verdict is already ``unproven``), and the file was not edited since its lock
-row was written (its bytes match a hash the lock records, or it records none).
+row was written (its bytes match the one hash the lock records, or it records none).
 Unavailable or inconclusive evidence keeps today's retention. The file is never
 touched; the decision reads the receipts and renders the verdict already
 loaded, and hashes the file only for a claim every other check disproves.
@@ -15,6 +15,7 @@ loaded, and hashes the file only for a claim every other check disproves.
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 
@@ -47,15 +48,32 @@ class DisprovedClaims:
                 return False
         except OSError:
             return False
-        # The whole locked render, else the render of EVERY owner of the claim:
-        # one owner whose render could not run leaves it inconclusive, so it stays.
+        # The whole locked render, else the render of EVERY owner of the claim,
+        # its enclosing skill directory and its alias spellings: one owner whose
+        # render could not run, or that produces the path, leaves it claimed.
         if self._render is None:
             return False
         if self._render_root(None) is None:
-            owners = self._default_owners_of(claim)
+            owners = self._owners_of(claim)
             if not owners or any(self._render_root(owner) is None for owner in owners):
                 return False
+            if self._an_owner_renders(claim):
+                return False
         return not self._edited_since_recorded(claim, physical)
+
+    def _an_owner_renders(self, claim: str) -> bool:
+        """Whether any owner's locked render holds *claim* (or cannot be checked for it)."""
+        relative = Path(claim)
+        if "://" in claim:
+            return True
+        if relative.is_absolute():
+            try:
+                relative = relative.relative_to(self._deploy_root)
+            except ValueError:
+                return True
+        return any(
+            os.path.lexists(root / relative) for root in self._rendered_roots(claim, pooled=True)
+        )
 
     def _recorded_envelopes(self, claim: str) -> set[str]:
         """The distinct hashes apm.lock.yaml records for *claim* across its owners."""
@@ -68,16 +86,20 @@ class DisprovedClaims:
         }
 
     def _edited_since_recorded(self, claim: str, physical: Path) -> bool:
-        """Whether *physical* differs from every hash the lock records for *claim*.
+        """Whether *physical* may differ from the hash the lock records for *claim*.
 
         A deployed file the user edited keeps its claim and today's notice;
         only a row whose bytes still match (or that records no hash) is disproved.
+        Owners that record two or more distinct hashes cannot all match, so the
+        claim stays, as under the req-lk-024 consent exception.
         """
         from apm_cli.utils.content_hash import compute_file_hash
 
         recorded = self._recorded_envelopes(claim)
         if not recorded:
             return False
+        if len(recorded) > 1:
+            return True
         try:
             return compute_file_hash(physical) not in recorded
         except OSError:
