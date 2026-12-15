@@ -120,10 +120,15 @@ def render_post_install_summary(
             force=force,
         )
     settle = getattr(logger, "settle_transcript", None)
-    if settle is not None and settle(
-        succeeded=result.disposition is InstallDisposition.SUCCESS and error_count == 0,
-        diagnostics=apm_diagnostics,
-        elapsed_seconds=elapsed_seconds,
+    # Only InstallLogger's own True settles the transcript; any other logger
+    # gets the full summary.
+    if settle is not None and (
+        settle(
+            succeeded=result.disposition is InstallDisposition.SUCCESS and error_count == 0,
+            diagnostics=apm_diagnostics,
+            elapsed_seconds=elapsed_seconds,
+        )
+        is True
     ):
         apply_install_command_outcome(result)
         return result
