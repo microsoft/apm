@@ -292,16 +292,48 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
     return edited
 
 
+def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
+    """Defense-in-depth: a scratch dir must NOT live inside the project tree.
+
+    Prevents the replay engine from accidentally writing into the live
+    project (which would defeat the read-only contract).
+    """
+    project_root = project_root.resolve()
+    scratch_root = scratch_root.resolve()
+    try:
+        scratch_root.relative_to(project_root)
+    except ValueError:
+        return
+    raise RuntimeError(
+        f"drift scratch dir {scratch_root!s} is inside project tree "
+        f"{project_root!s}; refusing to proceed"
+    )
+
+
 def replay_skill_winners(
-    prepared, converged_targets, attributing: bool = False, skill_integrator=None, declared=None
+    prepared,
+    converged_targets,
+    attributing: bool = False,
+    skill_integrator=None,
+    declared=None,
+    *,
+    config=None,
 ):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 
     *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
     the replay deploys or serves; the root's own entry takes no part. Each claims the skill names it would deploy
     with the targets its recorded layout selects, at its locked depth, and
-    ``select_skill_winners`` decides once, as install does.
+    ``select_skill_winners`` decides once, as install does. A replay *config* supplies
+    the attribution mode and the manifest's declaration order (#6300).
     """
+    if config is not None:
+        from apm_cli.core.scope import manifest_root
+        from apm_cli.install.skill_winners import project_declaration_order
+
+        attributing = config.on_package is not None
+        root = manifest_root(config.project_root, user_scope=config.user_scope)
+        declared = project_declaration_order(root)
     if skill_integrator is not None:
         skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
     if attributing:

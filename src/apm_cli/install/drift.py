@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
-from apm_cli.core.scope import InstallScope, get_source_root, manifest_file, manifest_root
+from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
 )
@@ -79,6 +79,7 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
     _make_integrators,
@@ -88,7 +89,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
-from apm_cli.install.skill_winners import project_declaration_order, ranked
+from apm_cli.install.skill_winners import ranked
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
 from apm_cli.utils.console import STATUS_SYMBOLS
 from apm_cli.utils.guards import _ReadOnlyProjectGuard
@@ -175,24 +176,6 @@ from apm_cli.utils.normalization import (  # noqa: E402, F401  -- re-exported; t
 # ---------------------------------------------------------------------------
 # Scratch directory lifecycle
 # ---------------------------------------------------------------------------
-
-
-def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
-    """Defense-in-depth: a scratch dir must NOT live inside the project tree.
-
-    Prevents the replay engine from accidentally writing into the live
-    project (which would defeat the read-only contract).
-    """
-    project_root = project_root.resolve()
-    scratch_root = scratch_root.resolve()
-    try:
-        scratch_root.relative_to(project_root)
-    except ValueError:
-        return
-    raise RuntimeError(
-        f"drift scratch dir {scratch_root!s} is inside project tree "
-        f"{project_root!s}; refusing to proceed"
-    )
 
 
 def _make_scratch_root(project_root: Path) -> Path:
@@ -715,11 +698,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                 integrators["skill"].skill_winners = replay_skill_winners(
                     prepared,
                     converged_targets,
-                    config.on_package is not None,
-                    integrators["skill"],
-                    project_declaration_order(
-                        manifest_root(config.project_root, user_scope=config.user_scope)
-                    ),
+                    skill_integrator=integrators["skill"],
+                    config=config,
                 )
                 for lock_dep, install_path, package_info, selection in ranked(prepared, config):
                     dep_key = lock_dep.get_unique_key()

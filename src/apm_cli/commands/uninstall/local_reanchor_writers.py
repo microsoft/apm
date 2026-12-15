@@ -55,7 +55,7 @@ def carried_writers(
     from ...core.scope import manifest_root
     from ...install.skill_winners import project_declaration_order
 
-    declared = project_declaration_order(manifest_root(project_root, user_scope=False))
+    declared = project_declaration_order(manifest_root(project_root, user_scope=False), post)
     records = _file_records(post)
     skill_roots = _skill_roots()
 

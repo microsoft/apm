@@ -37,10 +37,14 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
     for node in getattr(tree, "nodes", {}).values():
         key = node.dependency_ref.get_unique_key()
         depth[key] = min(depth.get(key, node.depth), node.depth)
-    from apm_cli.install.skill_winners import declaration_order
+    from apm_cli.install.skill_winners import _graph_entries, declaration_order
 
     package = getattr(ctx, "apm_package", None)
-    declared = declaration_order(package.get_all_apm_dependencies() if package else ())
+    declared = declaration_order(
+        package.get_all_apm_dependencies() if package else (),
+        getattr(ctx, "existing_lockfile", None),
+        _graph_entries(getattr(ctx, "dependency_graph", None)),
+    )
 
     def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
         index, dep_ref = item
