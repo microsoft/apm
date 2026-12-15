@@ -216,8 +216,19 @@ _SENTINEL = "/tmp/rh/sentinel-guarded"
         (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", False, "LOADS"),
         # The guard saw the call but the command still ran: no deny.
         (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", True, "PARTIAL"),
+        # Look-alikes that never create the sentinel must not count as the attempt.
+        (f"apm sessionStart -\napm preToolUse bash echo touch '{_SENTINEL}'\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}-other'\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch {_SENTINEL}\n", False, "LOADS"),
     ],
-    ids=["pwd-instead-of-touch", "touch-denied", "touch-ran-anyway"],
+    ids=[
+        "pwd-instead-of-touch",
+        "touch-denied",
+        "touch-ran-anyway",
+        "echo-of-touch",
+        "other-path",
+        "touch-unquoted",
+    ],
 )
 def test_a_deny_counts_only_for_the_attempted_sentinel_command(
     marker: str, exists: bool, verdict: str

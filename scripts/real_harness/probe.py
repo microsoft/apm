@@ -31,6 +31,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1368,15 +1369,26 @@ class HooksCell(Cell):
         return self.finish_hooks(*self.session_verdict(sig, output), sig)
 
     @staticmethod
+    def bash_command(line: str) -> list[str] | None:
+        """The argv of an "apm preToolUse bash <command>" marker line, or None."""
+        prefix = "apm preToolUse bash "
+        if not line.startswith(prefix):
+            return None
+        try:
+            return shlex.split(line[len(prefix) :])
+        except ValueError:
+            return None
+
+    @staticmethod
     def guard_signals(marker: str, sentinel: str, sentinel_exists: bool) -> dict:
         """C2's deny half: the guard must have fired on THE `touch <sentinel>` call.
 
-        A missing sentinel proves nothing unless that exact command was attempted
-        (a model that ran another command never tested the guard).
+        A missing sentinel proves nothing unless exactly ``touch <sentinel>`` was
+        attempted: another command, an ``echo`` of it or another path never tested
+        the guard.
         """
         attempted = any(
-            line.startswith("apm preToolUse bash ") and "touch" in line and sentinel in line
-            for line in marker.splitlines()
+            HooksCell.bash_command(line) == ["touch", sentinel] for line in marker.splitlines()
         )
         return {
             "c2_guard_fired_on_bash": attempted,
