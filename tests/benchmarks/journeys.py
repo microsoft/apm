@@ -869,6 +869,18 @@ _REPLAY_LINE = "[i] verdict record: "
 # Journeys whose setup keeps the installed project between their own samples.
 # install-noop does not: a kept project would replay from sample 2 on.
 _KEEP_INSTALLED = ("install-noop-replay",)
+# The release budget's fresh cells (#6279): with --trace-fresh they carry the
+# verdict-record trace too, so each sample proves the shipped entrypoint ran
+# ("attested": a full install that wrote its record). Off by default.
+FRESH_TRACE_JOURNEYS = ("install-cold", "install-cold-auth")
+
+
+def _journey(name: str, args: argparse.Namespace) -> Journey:
+    """*name*'s journey, with the verdict-record trace on a fresh cell under --trace-fresh."""
+    journey = JOURNEYS[name]
+    if getattr(args, "trace_fresh", False) and name in FRESH_TRACE_JOURNEYS:
+        return replace(journey, env=(*journey.env, *_REPLAY_TRACE))
+    return journey
 
 
 def _setup_replay(ctx: Context) -> None:
@@ -1623,8 +1635,13 @@ def _git_sha() -> str:
 
 
 def resolve_apm(explicit: str | None) -> list[str]:
+    if explicit:
+        # An explicit CLI is the build under test: never substitute another apm for it.
+        if not Path(explicit).is_file():
+            raise SystemExit(f"--apm {explicit}: no such file (no fallback to another apm)")
+        return [str(Path(explicit).resolve())]
     venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
+    candidates = [os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return [str(Path(candidate).resolve())]
@@ -1710,7 +1727,7 @@ def run(args: argparse.Namespace) -> dict:
                 first = index == 0 and rtt_index == 0
                 names = _journeys_for(fixture, rtt, first, wanted, args.rtt_journeys)
                 for journey in names:
-                    record = measure(ctx, JOURNEYS[journey], args)
+                    record = measure(ctx, _journey(journey, args), args)
                     report["results"].append(record)
                     _progress(record)
                     _write(report, out)
@@ -2049,6 +2066,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
         "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
+    )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release budget (#6279): the fresh install journeys also carry the "
+        "verdict-record trace, so every sample proves the shipped entrypoint ran",
     )
     run_parser.add_argument(
         "--preset",

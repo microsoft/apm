@@ -1,0 +1,223 @@
+"""The release budget's bench harness (#6279): verified artifacts, no fallback, VOID proof."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import sys
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.benchmarks import ci_bench, journeys, release_engagement
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+
+_SPEC = importlib.util.spec_from_file_location(
+    "fetch_release_apm",
+    Path(__file__).resolve().parents[2] / "scripts" / "perf" / "fetch_release_apm.py",
+)
+fetch_release_apm = importlib.util.module_from_spec(_SPEC)
+sys.modules["fetch_release_apm"] = fetch_release_apm
+_SPEC.loader.exec_module(fetch_release_apm)
+
+
+# -- the published artifact or nothing ---------------------------------------------
+
+_WHEEL = b"the published apm-cli wheel"
+_WHEEL_NAME = "apm_cli-0.40.3-py3-none-any.whl"
+
+
+def _pypi(wheel_bytes: bytes, digest: str | None) -> dict[str, bytes]:
+    entry = {"packagetype": "bdist_wheel", "filename": _WHEEL_NAME, "url": "https://files/w.whl"}
+    entry["digests"] = {"sha256": digest} if digest else {}
+    return {
+        fetch_release_apm.PYPI_JSON.format(version="0.40.3"): json.dumps(
+            {"urls": [entry]}
+        ).encode(),
+        "https://files/w.whl": wheel_bytes,
+    }
+
+
+def test_a_tampered_wheel_fails_before_it_is_installed(tmp_path: Path) -> None:
+    published = hashlib.sha256(_WHEEL).hexdigest()
+    urls = _pypi(b"a tampered wheel", published)
+
+    code = fetch_release_apm.main(["pypi", "0.40.3", "--dest", str(tmp_path)], urls.__getitem__)
+
+    assert code == 3
+    assert not (tmp_path / "dl" / _WHEEL_NAME).exists()
+    assert not (tmp_path / ".venv").exists()
+
+
+def test_a_wheel_without_a_published_digest_fails(tmp_path: Path) -> None:
+    code = fetch_release_apm.main(
+        ["pypi", "0.40.3", "--dest", str(tmp_path)], _pypi(_WHEEL, None).__getitem__
+    )
+
+    assert code == 2
+    assert not (tmp_path / ".venv").exists()
+
+
+def _bundle(content: bytes) -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tar:
+        info = tarfile.TarInfo("apm-linux-x86_64/apm")
+        info.size = len(content)
+        tar.addfile(info, io.BytesIO(content))
+    return data.getvalue()
+
+
+def test_a_tampered_binary_bundle_fails_before_it_is_extracted(tmp_path: Path) -> None:
+    asset = "apm-linux-x86_64.tar.gz"
+    published = hashlib.sha256(_bundle(b"published binary")).hexdigest()
+    urls = {
+        fetch_release_apm.RELEASE_ASSET.format(version="0.40.3", name=f"{asset}.sha256"): (
+            f"{published}  {asset}\n".encode()
+        ),
+        fetch_release_apm.RELEASE_ASSET.format(version="0.40.3", name=asset): _bundle(b"tampered"),
+    }
+
+    with pytest.raises(fetch_release_apm.ArtifactError) as raised:
+        fetch_release_apm.install_binary("0.40.3", tmp_path, urls.__getitem__, "apm-linux-x86_64")
+
+    assert raised.value.code == 3
+    assert not (tmp_path / "apm-linux-x86_64").exists()
+
+
+def test_a_digest_asset_naming_another_file_is_refused() -> None:
+    with pytest.raises(fetch_release_apm.ArtifactError) as raised:
+        fetch_release_apm.release_digest(
+            "0" * 64 + "  apm-darwin-arm64.tar.gz", "apm-linux-x86_64.tar.gz"
+        )
+
+    assert raised.value.code == 2
+
+
+# -- an explicit CLI is the build under test ---------------------------------------
+
+
+def test_an_explicit_apm_that_does_not_exist_never_falls_back(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="no fallback"):
+        journeys.resolve_apm(str(tmp_path / "missing" / "apm"))
+
+
+def test_an_explicit_apm_resolves_to_itself(tmp_path: Path) -> None:
+    apm = tmp_path / "apm"
+    apm.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    assert journeys.resolve_apm(str(apm)) == [str(apm.resolve())]
+
+
+# -- install=sha keeps the exact harness command lines ------------------------------
+
+
+def _abab_argvs(tmp_path: Path, **extra) -> list[list[str]]:
+    calls: list[list[str]] = []
+    args = SimpleNamespace(
+        out=str(tmp_path),
+        base_apm="B",
+        new_apm="N",
+        profile=False,
+        pairs=1,
+        fixtures="tree-10",
+        journeys="install-noop",
+        rtt="30",
+        work_counts=True,
+        **extra,
+    )
+    ci_bench.abab(args, run=lambda argv: calls.append(argv) or 0)
+    return calls
+
+
+def test_the_default_run_keeps_the_parent_command_lines(tmp_path: Path) -> None:
+    out = tmp_path.resolve()
+    common = ["--fixtures", "tree-10", "--journeys", "install-noop", "--rtt", "30"]
+    common += ["--rtt-journeys", "install-noop", "--runs", "1", "--counts"]
+    load = ["--max-load", "1000000", "--load-wait-min", "0"]
+    counted = str(Path(ci_bench.tempfile.gettempdir()) / "apm-bench-work-counts")
+
+    assert _abab_argvs(tmp_path) == [
+        ["run", "--apm", "B", *common, *load, "--work", str(out / "work" / "base"),
+         "--out", str(out / "runs" / "base-00")],
+        ["run", "--apm", "N", *common, *load, "--work", str(out / "work" / "new"),
+         "--out", str(out / "runs" / "new-00")],
+        ["run", "--apm", "B", *common, "--count-fs", "--serial-resolve", *load, "--work", counted,
+         "--out", str(out / "runs" / "counts-base")],
+        ["run", "--apm", "N", *common, "--count-fs", "--serial-resolve", *load, "--work", counted,
+         "--out", str(out / "runs" / "counts-new")],
+    ]  # fmt: skip
+
+
+def test_a_binary_release_run_traces_fresh_and_skips_the_counted_run(tmp_path: Path) -> None:
+    calls = _abab_argvs(tmp_path, trace_fresh=True, population="binary")
+
+    assert len(calls) == 2
+    assert all(argv[-1] == "--trace-fresh" for argv in calls)
+
+
+def test_trace_fresh_adds_the_verdict_trace_to_fresh_journeys_only() -> None:
+    on, off = SimpleNamespace(trace_fresh=True), SimpleNamespace(trace_fresh=False)
+
+    assert journeys._REPLAY_TRACE[0] in journeys._journey("install-cold", on).env
+    assert journeys._REPLAY_TRACE[0] in journeys._journey("install-cold-auth", on).env
+    assert journeys._journey("install-warm", on) is journeys.JOURNEYS["install-warm"]
+    assert journeys._journey("install-cold", off) is journeys.JOURNEYS["install-cold"]
+
+
+# -- VOID unless every sample proves the shipped entrypoint ran ---------------------
+
+
+def _cells(journey: str, outcomes: list[str | None]) -> dict:
+    def record(outcome: str | None) -> dict:
+        return {"samples": [{"replay": outcome} if outcome is not None else {}]}
+
+    return {
+        ("tree-10", journey, 30): {
+            side: [(f"s/{i:02d}", record(o)) for i, o in enumerate(outcomes)]
+            for side in ("base", "new")
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("journey", "good", "bad"),
+    [
+        ("install-cold", "attested", None),
+        ("install-cold", "attested", "attested miss (no record), hit"),
+        ("install-noop-replay", "hit", "miss (expired), recorded"),
+    ],
+)
+def test_a_sample_without_its_entrypoint_outcome_voids_the_cell(
+    journey, good, bad, tmp_path
+) -> None:
+    valid = release_engagement.evaluate(_cells(journey, [good, good]), tmp_path, "binary", 2)
+    void = release_engagement.evaluate(_cells(journey, [good, bad]), tmp_path, "binary", 2)
+
+    assert [c["verdict"] for c in valid] == ["VALID"]
+    assert [c["verdict"] for c in void] == ["VOID"]
+
+
+def test_too_few_samples_void_the_cell(tmp_path: Path) -> None:
+    cells = release_engagement.evaluate(_cells("install-cold", ["attested"]), tmp_path, "binary", 2)
+
+    assert cells[0]["verdict"] == "VOID"
+
+
+def test_binary_counts_are_not_applicable_and_pip_counts_need_a_counter_log(tmp_path: Path) -> None:
+    cells = _cells("install-cold", ["attested", "attested"])
+    for side in ("base", "new"):
+        run = tmp_path / f"counts-{side}"
+        run.mkdir()
+        record = {"fixture": "tree-10", "journey": "install-cold", "rtt_ms": 30, "fs": {}}
+        (run / "journeys-1.json").write_text(json.dumps({"results": [record]}), encoding="utf-8")
+
+    binary = release_engagement.evaluate(cells, tmp_path, "binary", 2)
+    pypi = release_engagement.evaluate(cells, tmp_path, "pypi", 2)
+
+    assert binary[0]["counts"].startswith("N/A") and binary[0]["verdict"] == "VALID"
+    assert pypi[0]["counts"] == "missing" and pypi[0]["verdict"] == "VOID"
