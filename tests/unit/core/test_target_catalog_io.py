@@ -7,9 +7,6 @@ from apm_cli.cli import cli
 from apm_cli.core.target_catalog import (
     accepted_target_values,
 )
-from apm_cli.core.target_detection import (
-    parse_target_field,
-)
 
 pytestmark = [
     pytest.mark.component,
@@ -69,31 +66,8 @@ def test_deprecated_aliases_are_accepted_but_never_advertised(tmp_path) -> None:
     assert "vscode" not in str(excinfo.value)
 
 
-def test_manifest_agents_value_is_not_reported_as_a_flag(tmp_path) -> None:
-    """`target: agents` warns once, from the manifest owner, never as `--target agents`."""
-    import warnings as _warnings
-    from pathlib import Path
-
-    from apm_cli.core.target_detection import (
-        AgentsTargetDeprecationWarning,
-        agents_alias_was_detected,
-    )
-
-    with _warnings.catch_warnings(record=True) as caught:
-        _warnings.simplefilter("always")
-        parse_target_field("agents", source_path=Path(tmp_path) / "apm.yml")
-    assert not agents_alias_was_detected()
-    assert not [w for w in caught if issubclass(w.category, AgentsTargetDeprecationWarning)]
-
-    with _warnings.catch_warnings(record=True) as caught:
-        _warnings.simplefilter("always")
-        parse_target_field("agents")
-    assert agents_alias_was_detected()
-    assert [w for w in caught if issubclass(w.category, AgentsTargetDeprecationWarning)]
-
-
 _VALID_TARGETS_LINE = (
-    "Valid targets: agent-skills, agents (alias of copilot), agy (alias of antigravity), "
+    "Valid targets: agent-skills, agy (alias of antigravity), "
     "all, antigravity, claude, codex, copilot, copilot-app, copilot-cowork, cursor, "
     "gemini, grok-bot, grok-build, grok-cloud, hermes, intellij, kiro, openclaw, "
     "opencode, pi, vscode (deprecated alias of copilot), windsurf"
