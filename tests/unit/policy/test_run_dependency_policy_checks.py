@@ -459,6 +459,7 @@ class TestMcpChecksInResolvedSet:
         assert len(mcp_check_names) == 6, (
             "MCP checks should run when mcp_deps=[] (explicitly provided)"
         )
+        assert "mcp-pinned-version" in mcp_check_names
 
 
 # -- Target / compilation checks -----------------------------------

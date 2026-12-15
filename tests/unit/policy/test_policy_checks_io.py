@@ -1016,6 +1016,7 @@ class TestRunPolicyChecks:
         policy = ApmPolicy()
         result = run_policy_checks(tmp_path, policy)
         assert len(result.checks) == 23
+        assert "mcp-pinned-version" in {check.name for check in result.checks}
         # Default policy = all checks pass
         assert result.passed
 
