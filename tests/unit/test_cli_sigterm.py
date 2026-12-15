@@ -21,6 +21,7 @@ pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="POSIX signals"),
     pytest.mark.promise("P-LAW-transaction.committed_command_finishes"),
 ]
+pytest_plugins = ["pytester"]
 
 _PROBE = textwrap.dedent(
     """
@@ -352,6 +353,41 @@ def test_a_sigterm_swallowed_while_its_owner_is_half_initialised_stops_before_th
         interrupted = True
     assert interrupted
     assert not lock.exists()
+
+
+def test_a_request_after_a_mid_import_cell_is_cleared_from_the_restored_owner(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mid-import cell leaves ``apm_cli.core.termination`` naming its replacement while
+    monkeypatch restores ``sys.modules``; the reset fixture must still clear the owner
+    the next test's request lands on, or it leaks into every later test (#6457)."""
+    import importlib
+
+    import apm_cli.core
+
+    name = "apm_cli.core.termination"
+    owner = importlib.import_module(name)
+    monkeypatch.setattr(apm_cli.core, "termination", owner)  # undo the inner re-import
+    pytester.makeconftest("from tests.conftest import _forget_termination_request\n")
+    pytester.makepyfile(
+        f"""
+        import contextlib, importlib, sys
+
+        def test_a_mid_import_cell(monkeypatch):
+            monkeypatch.setitem(sys.modules, {name!r}, None)
+            monkeypatch.delitem(sys.modules, {name!r})
+            importlib.import_module({name!r})
+
+        def test_a_later_test_records_a_request():
+            with contextlib.suppress(KeyboardInterrupt):
+                importlib.import_module({name!r}).request_termination()
+        """
+    )
+    result = pytester.runpytest_inprocess("-q", "-o", "addopts=", "-p", "no:cacheprovider")
+
+    result.assert_outcomes(passed=2)
+    assert importlib.import_module(name) is owner
+    assert not owner._requested
 
 
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(

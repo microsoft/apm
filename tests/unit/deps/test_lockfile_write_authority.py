@@ -560,6 +560,41 @@ def test_a_flush_failing_on_its_second_lockfile_republishes_both_on_retry(
     assert second.read_text(encoding="utf-8") == DOC_B
 
 
+def test_a_sigterm_delivered_while_a_failed_commit_puts_lockfiles_back_finishes_the_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Publication failed first; a SIGTERM landing mid-restore must not leave the new
+    lockfile beside the abandoned deploys: the restore completes, the failure is reported
+    (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, calls = os.replace, []
+
+    def fail_second_then_signal_mid_restore(source: str, destination: str) -> None:
+        calls.append(destination)
+        if len(calls) == 2:
+            raise PermissionError(13, "Permission denied")
+        if len(calls) == 3:  # the first lockfile's restore
+            request_termination()
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second_then_signal_mid_restore)
+    abandoned: list[str] = []
+    raised: BaseException | None = None
+    try:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(first, DOC_B)
+            stage_lockfile(second, DOC_B)
+            unless_lockfile_commits(lambda: abandoned.append("abandoned"))
+    except BaseException as exc:  # a KeyboardInterrupt here is the bug
+        raised = exc
+
+    assert type(raised) is LockfileCommitError
+    assert len(calls) == 3
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+    assert abandoned == ["abandoned"]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
 def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
     lock: Path, monkeypatch: pytest.MonkeyPatch

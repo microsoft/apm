@@ -689,9 +689,11 @@ def _commit(scope: _WriteScope) -> None:
             scope.if_uncommitted.clear()
             note_durable_commit()
     except BaseException as error:
-        _unpublish(published, scope.replaced, error)
-        scope.pending.clear()
-        scope.pending.update(batch)
+        # A SIGTERM must not stop the put-back half way while abandonment still runs.
+        with termination_held():
+            _unpublish(published, scope.replaced, error)
+            scope.pending.clear()
+            scope.pending.update(batch)
         raise
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
