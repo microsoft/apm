@@ -5696,33 +5696,8 @@ The schemas below define this specification's normative structural contract.
 | Policy (`apm-policy.yml`) | [`schemas/policy-v0.1.schema.json`](/apm/specs/schemas/policy-v0.1.schema.json) (JSON Schema 2020-12).   |
 | Proposed replacement manifest | [`schemas/manifest-source-replacements-v1.schema.json`](/apm/specs/schemas/manifest-source-replacements-v1.schema.json), distinct opt-in candidate, not ratified. |
 | Proposed replacement lock version 3 | [`schemas/lockfile-source-replacements-v1.schema.json`](/apm/specs/schemas/lockfile-source-replacements-v1.schema.json), distinct candidate, not ratified. |
-| OpenAPM 1.0.0-rc.1 manifest (proposed; outside the v0.1 contract) | [`schemas/manifest-1.0.0-rc.1.schema.json`](/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json) (JSON Schema 2020-12); see the note below. |
 | Claude-Code marketplace (informational, emitted output) | `tests/fixtures/schemas/claude-code-marketplace.schema.json`         |
 | Claude-Code plugin (informational, emitted output)      | `tests/fixtures/schemas/claude-code-plugin.schema.json`              |
-
-> **OpenAPM 1.0.0-rc.1 manifest resource (proposed; outside the v0.1 contract).**
-> The versioning decision on issue #6299
-> (https://github.com/microsoft/apm/issues/6299#issuecomment-7741872899) starts
-> the compatibility guarantee at 1.0.0 and fixes the membership of the OpenAPM
-> 1.0.0-rc.1 file set by that release candidate's release-ledger entry;
-> `manifest-1.0.0-rc.1.schema.json` is the first member published. Under that
-> decision the rc.1 cut takes the constraints of the proposed 0.1.48 manifest
-> candidate; only the resource's `$id`, `title`, `description` and one
-> `$comment` differ from it. The cut therefore adopts no manifest-structure
-> amendment these constraints reject; such an amendment enters a later release
-> candidate under a new `$id`. If the cut does not take exactly these
-> constraints, this resource is not listed in its release-ledger entry, the cut
-> is numbered rc.2 or later, and this `$id` is never reassigned. The bytes are
-> final at this `$id`, are pinned by sha256 in
-> `tests/spec_conformance/published_schema_digests.json`, and stay unchanged
-> when a later release candidate or 1.0.0 supersedes the resource. It carries no
-> compatibility guarantee: a later 1.x resource need not accept every manifest
-> this one accepts, each later APM release decides whether it still accepts a
-> manifest naming this `$id`, and projects naming it are expected to move to the
-> 1.0.0 resource. It does not change what this v0.1 Working Draft requires.
-> Adopting it in `$schema` needs an APM release that recognises its `$id`; a
-> manifest naming it does not name the Section 4.8.1 replacement selector, so
-> [req-rpl-001](#req-rpl-001) does not admit `replace:` under it.
 
 Consumers checking the structural constraints for [req-mf-025](#req-mf-025)
 can use the 0.1.41 resources (noting their known rejections of valid dependency
