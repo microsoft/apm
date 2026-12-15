@@ -28,6 +28,7 @@ from .kept_mcp_audit import audit_claims
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
+from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -2004,6 +2005,22 @@ def run_baseline_checks(
             )
         )
         or any(_run(check) for check in obsolete_mcp_copy_checks(project_root, lock))  # #4792
+        # Shared user-wide entries are config consistency: a caller that runs install's own
+        # MCP phase (mcp_config_consistency=False) reconciles them, so the fast path skips
+        # building the audit MCP view here (#4864: one lockfile read on install-noop).
+        # A failed scratch replay is config-consistency's to report.
+        or (
+            mcp_config_consistency
+            and prepared_replay_error is None
+            and any(
+                map(
+                    _run,
+                    _shared_mcp(
+                        manifest, lock, resolved_targets, user_scope, no_policy, prepared_replay
+                    ),
+                )
+            )
+        )
     ):
         return result
 

@@ -2039,10 +2039,12 @@ class MCPIntegrator:
             Number of MCP servers newly configured or updated.
         """
         from apm_cli.core.command_logger import library_output
+        from apm_cli.core.null_logger import NullCommandLogger
         from apm_cli.integration.mcp_integrator_install import run_mcp_install
 
-        # Client adapters emit through the command's logger (#4089).
-        with library_output(logger):
+        # Client adapters emit through the command's logger (#4089); without one,
+        # a single fallback spans the whole integration so once-per-run warnings hold.
+        with library_output(logger or NullCommandLogger()):
             return run_mcp_install(
                 mcp_deps,
                 runtime=runtime,
