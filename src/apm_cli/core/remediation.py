@@ -209,6 +209,21 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
+LOCKFILE_LOCAL_UNRESOLVED = _entry(
+    "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
+)
+# A file an older apm rendered in a shape this release retired (#6382).
+STALE_RENDER_REFRESH = _entry(
+    "stale-render-refresh", "apm install", "render it in the current shape"
+)
+# Adopt the current shape where a frozen install keeps a stale render (#6382).
+STALE_RENDER_ADOPT = _entry(
+    "stale-render-adopt",
+    "apm install --no-frozen",
+    "render it in the current shape",
+    then="commit the result",
+)
 # A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
 KEPT_HOOK_ENTRY_REMOVE = _entry(
     "kept-hook-entry-remove",
@@ -789,6 +804,18 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# apm profile apply (#5757): personal skills need this checkout's current team install.
+PROFILE_TEAM_INSTALL = _entry(
+    "profile-team-install", "apm install", "install the team dependencies in this checkout first"
+)
+# apm profile apply (#5757): a profile applied with skills it no longer selects.
+PROFILE_RESET_FIRST = _entry(
+    "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
+)
+# apm profile apply (#5757): a destination changed after planning checked it.
+PROFILE_APPLY_AGAIN = _entry(
+    "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"
+)
 # A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
 HOME_MANIFEST_NEW_PROJECT = _entry(
     "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"

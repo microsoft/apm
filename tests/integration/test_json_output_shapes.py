@@ -435,6 +435,29 @@ OUTDATED = {
     "errors?": _ERRORS,
 }
 JSON_ERROR = {**_LIST_HEADER, "errors": _ERRORS}
+_UPDATE_PIN = {"ref": _STR_OR_NULL, "commit": _STR_OR_NULL}
+UPDATE_CHANGE = {
+    "package": str,
+    "lock_key": str,
+    "action": str,
+    "from": _UPDATE_PIN,
+    "to": _UPDATE_PIN,
+    "observed": _STR_OR_NULL,
+}
+UPDATE = {
+    **_LIST_HEADER,
+    "data": {
+        "scope": str,
+        "selected": [str],
+        "dry_run": bool,
+        "assume_yes": bool,
+        "outcome": str,
+        "plan": {"available": bool, "changes": [UPDATE_CHANGE], "unchanged": int},
+        "observed": {"applied": int, "not-applied": int, "unknown": int, "attempted": bool},
+        "cache_restored": bool,
+    },
+    "errors?": _ERRORS,
+}
 DEPS_LIST_PACKAGE = {
     "name": str,
     "version": _STR_OR_NULL,
@@ -1006,6 +1029,25 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
+@pytest.mark.parametrize("case", ["lockfile-directory", "unloadable-policy"])
+def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#6318: an APM ClickException and a report-less error exit print AUDIT_ERROR."""
+    cli = _Cli(tmp_path, apm_binary_path)
+    if case == "lockfile-directory":
+        (cli.project / LOCKFILE_NAME).mkdir()
+        result = cli.run("audit", "--ci", "--format", "json")
+    else:
+        result = cli.run("audit", "--ci", "--format", "json", "--policy", str(tmp_path / "x.yml"))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert _mismatches(payload, AUDIT_ERROR) == []
+    assert _seeded_breaks(payload, AUDIT_ERROR)
+
+
 def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
     cli = _Cli(tmp_path, apm_binary_path)
     cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [copilot, claude]\n")
@@ -1160,3 +1202,35 @@ def test_deps_list_json_keeps_its_inventory_shape(tmp_path: Path, apm_binary_pat
     assert _mismatches(payload, DEPS_LIST) == []
     assert _seeded_breaks(payload, DEPS_LIST)
     _assert_nested_breaks(payload, DEPS_LIST, "data", "scopes", 0, "packages", 0)
+
+
+def test_update_json_preview_keeps_its_report_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("pkg/apm.yml", "name: pkg\nversion: 1.0.0\n")
+    cli.write("pkg/.apm/instructions/a.instructions.md", "---\napplyTo: '**'\n---\nA\n")
+    cli.write(
+        "apm.yml",
+        "name: demo\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - ./pkg\n",
+    )
+
+    result = cli.run("update", "--dry-run", "--format", "json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["data"]["outcome"] == "preview"
+    assert payload["data"]["plan"]["changes"], result.stdout
+    assert _mismatches(payload, UPDATE) == []
+    assert _seeded_breaks(payload, UPDATE)
+    _assert_nested_breaks(payload, UPDATE, "data", "plan", "changes", 0)
+
+
+def test_update_json_refusal_keeps_its_error_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+
+    result = cli.run("update", "--check", "--format", "json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["errors"][0]["code"] == "self-update-forward-refused"
+    assert _mismatches(payload, JSON_ERROR) == []
+    assert _seeded_breaks(payload, JSON_ERROR)
