@@ -314,26 +314,32 @@ def u4a_frozen_tolerance(
 ) -> list[str]:
     """U4a: the producer's ``install --frozen`` on the candidate's state passes or refuses as documented.
 
-    A pass must leave every lockfile byte for byte: a frozen install that exits
-    0 while rewriting the candidate's lock (dropping fields it does not know)
-    is a finding. *step.after* is captured before the lane restores the state.
+    A pass must leave every durable file byte for byte: a frozen install that
+    exits 0 while rewriting the candidate's lock (dropping fields it does not
+    know) or damaging a deployed file is a finding. *step.after* is captured
+    before the lane restores the state, which the later audit probe never sees.
     """
     if step.returncode == 0:
-        return _frozen_lock_rewrites(step, before)
+        return _frozen_writes(step, before)
     if _format_refusal(step, before, advanced=lock_version_advanced):
         return []
     return [f"U4a producer 'install --frozen' exit {step.returncode}: {step.output[-800:]}"]
 
 
-def _frozen_lock_rewrites(step: Any, before: Mapping[str, bytes] | None) -> list[str]:
+def _frozen_writes(step: Any, before: Mapping[str, bytes] | None) -> list[str]:
+    """Every durable file a passing frozen downgrade changed, added or removed.
+
+    A frozen install on consistent state writes nothing: the lock and every
+    deployed file must keep the candidate's bytes. Records stay out (RECORDS).
+    """
     if before is None:
-        return ["U4a producer 'install --frozen' exit 0: no candidate state to compare the lock to"]
-    locks = sorted(key for key in set(before) | set(step.after) if _is_lock(key))
+        return ["U4a producer 'install --frozen' exit 0: no candidate state to compare to"]
+    old, new = _durable(before), _durable(step.after)
     return [
         f"U4a producer 'install --frozen' exit 0 but "
-        f"{'removed' if key not in step.after else 'rewrote'} {key}"
-        for key in locks
-        if before.get(key) != step.after.get(key)
+        f"{'removed' if key not in new else 'added' if key not in old else 'rewrote'} {key}"
+        for key in sorted(set(old) | set(new))
+        if old.get(key) != new.get(key)
     ]
 
 

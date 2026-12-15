@@ -388,3 +388,24 @@ def test_a_frozen_downgrade_that_exits_0_but_rewrites_the_lock_is_a_u4a_finding(
     ]
     unchanged = _step(0, after=dict(_STATE))
     assert oracles.u4a_frozen_tolerance(unchanged, lock_version_advanced=False, before=_STATE) == []
+
+
+def test_a_frozen_downgrade_that_exits_0_but_damages_a_deployed_file_is_a_u4a_finding() -> None:
+    """The later audit probe runs on restored state, so U4a judges the frozen post-state."""
+    skill = "project/.github/skills/alpha/SKILL.md"
+    before = {**_STATE, skill: b"alpha\n"}
+    corrupted = _step(0, after={**_STATE, skill: b"corrupted\n"})
+    deleted = _step(0, after=dict(_STATE))
+    assert oracles.u4a_frozen_tolerance(corrupted, lock_version_advanced=False, before=before) == [
+        f"U4a producer 'install --frozen' exit 0 but rewrote {skill}"
+    ]
+    assert oracles.u4a_frozen_tolerance(deleted, lock_version_advanced=False, before=before) == [
+        f"U4a producer 'install --frozen' exit 0 but removed {skill}"
+    ]
+    record = {**before, "home/.apm/verdicts/v.json": b"{}"}
+    assert (
+        oracles.u4a_frozen_tolerance(
+            _step(0, after=record), lock_version_advanced=False, before=before
+        )
+        == []
+    )
