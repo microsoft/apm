@@ -361,8 +361,9 @@ def _fetch_gitlab_ancestry(
             continue
         # The nearest non-absent namespace is the leaf: only it is pinned.
         pin = None
-        # A pin mismatch or a contract this reader cannot read never falls back.
-        if result.outcome in ("hash_mismatch", "unsupported_schema"):
+        from .outcome_routing import refuses_stale_fallback
+
+        if refuses_stale_fallback(result):
             return result
         if result.policy is None:
             failure = failure or result

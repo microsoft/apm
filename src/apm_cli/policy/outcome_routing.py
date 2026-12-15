@@ -39,6 +39,15 @@ from apm_cli.policy.inheritance import PolicyInheritanceError
 RETRY_OUTCOMES = frozenset({"cached_stale", "cache_miss_fetch_fail", "incomplete_chain"})
 
 
+def refuses_stale_fallback(result: PolicyFetchResult) -> bool:
+    """A fetched policy that must block now, never be replaced by a cached one.
+
+    A pin mismatch is a trust assertion; an unreadable ``$schema`` contract
+    (#6626) means the cached rules may no longer be the author's.
+    """
+    return result.outcome in (POLICY_HASH_MISMATCH_OUTCOME, "unsupported_schema")
+
+
 def keep_policy_answer(result: PolicyFetchResult) -> bool:
     """Reuse a policy answer within one command unless a retry there may change it."""
     return result.outcome not in RETRY_OUTCOMES

@@ -2052,7 +2052,9 @@ def _write_cache(
     policy_file = cache_dir / f"{key}.yml"
     meta_file = cache_dir / f"{key}.meta.json"
 
-    serialized = _cache_document(policy)
+    serialized = _serialize_policy(policy)
+    # The contract lines lead the cached document (_cache_document, #6626).
+    serialized = contract_header(policy) + serialized
     fingerprint = _policy_fingerprint(serialized)
 
     # The document and its metadata are one pair: a reader rejects a document

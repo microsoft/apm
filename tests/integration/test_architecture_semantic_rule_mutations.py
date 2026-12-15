@@ -513,8 +513,9 @@ def test_policy_schema_cannot_gain_a_second_reader() -> None:
     rule_id = "registry_delegation.manifest_schema_negotiation"
     path = "src/apm_cli/policy/discovery.py"
     original = _source(path)
-    assert original.count('pin = meta.get("policy_schema")') == 1
-    mutation = original.replace('pin = meta.get("policy_schema")', 'pin = meta.get("$schema")')
+    target = 'raw_bytes_hash = meta.get("raw_bytes_hash", "") or ""'
+    assert original.count(target) == 1
+    mutation = original.replace(target, 'raw_bytes_hash = meta.get("$schema") or ""')
     clean = run_selected_rules(ROOT, (rule_id,))
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutation})
     assert not report.failures
