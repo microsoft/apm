@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm view --registry` now reports an unreadable `apm.yml` and its fix instead of saying the registry is not configured. (#6569)
 - Pressing Ctrl+C right after `apm install` writes `apm.lock.yaml` now finishes the install instead of rolling `apm.yml` back under the new lockfile. (#6574)
 - On Windows, a copied, moved, restored or re-cloned project whose APM-written files are unchanged keeps installing instead of refusing its receipts. (#6594)
+- `apm audit --ci --policy org` fails closed when it replaces `APM_POLICY_SOURCE` and resolves no org policy. (#6678)
+- `apm audit` and a frozen `apm install` give the restore remedy for a lock-matching managed file that is not a known earlier rendering. (#6680)
 
 ### Security
 
