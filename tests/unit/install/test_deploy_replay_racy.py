@@ -94,6 +94,25 @@ def test_a_nanosecond_stamp_at_or_after_the_opening_is_never_trusted(
         _settles_with(monkeypatch, _stamp(_BASE + 5, _BASE + 5), _BASE + 5)
 
 
+def test_a_journal_opened_in_the_tick_of_a_put_back_lockfile_settles_on_its_commit(
+    tmp_path: Path,
+) -> None:
+    """Replay at an install's entry can put the prior lockfile back, and that install then
+    opens its journal in the same clock tick: the one same-process lockfile write before a
+    journal. Its commit still settles it; without one, nothing rolls back."""
+    from apm_cli.deps.lockfile_write_authority import restore_lockfile_bytes
+    from apm_cli.install.deploy_replay_state import lock_digest, lock_stat
+
+    restore_lockfile_bytes(get_lockfile_path(tmp_path), b"lockfile_version: '1'\n")
+    stat = lock_stat(tmp_path)
+    assert stat is not None
+    header = {"workspace": str(tmp_path), "lock_stat": stat, "opened_ns": max(stat[3], stat[4])}
+
+    assert settles(header, {"commit": lock_digest(tmp_path)}, lambda: None) is True
+    with pytest.raises(LockUnknown):
+        settles(header, {}, lambda: None)
+
+
 @pytest.mark.parametrize(
     "mtime", [_BASE - 10 * _S + 7, _BASE - 10 * _S], ids=["nanosecond-fs", "whole-second-mtime"]
 )

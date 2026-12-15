@@ -714,7 +714,7 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     if not errors and (
         not _present_re(materialization, re.compile(r"^class MaterializationSlots\b"))
-        or not _present(resolver, "slots = MaterializationSlots(modules_dir)")
+        or not _present(resolver, "slots = MaterializationSlots(modules_dir, consumer_root)")
         or not _present(resolver, "collision = slots.claim(dep_ref, parent)")
         or not _present(resolver, "if self._reject_shared_slots(tree, slots,")
     ):

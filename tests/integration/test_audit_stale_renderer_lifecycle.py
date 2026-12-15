@@ -303,15 +303,10 @@ def test_text_json_and_sarif_agree_on_a_stale_file(tmp_path: Path, apm_binary_pa
     assert report["passed"] is True
     assert report["summary"]["warned"] == 1
     assert report["drift"] == {"drift": []}
-    # SARIF reports failed checks only: no drift error for the stale file, as text and JSON.
+    # SARIF reports warn-mode checks (#6463), but a stale file is no SARIF result:
+    # no drift error and no warning, as text and JSON.
     assert sarif["runs"][0]["results"] == []
     assert sarif["runs"][0]["tool"]["driver"]["rules"] == []
-    # Opting in to warn-mode checks (#6532) still makes a stale file no SARIF result.
-    flagged = json.loads(
-        world.run(*_AUDIT, "--format", "sarif", "--sarif-include-warnings", expected=0).stdout
-    )
-    assert flagged["runs"][0]["results"] == []
-    assert flagged["runs"][0]["tool"]["driver"]["rules"] == []
 
 
 def test_retired_renders_run_only_for_a_drifted_file(
@@ -486,7 +481,9 @@ def test_an_advisory_and_a_stale_file_report_together(
     subprocess.run(["git", "init", "-q", str(world.root)], check=True, env=world.env)
     world.run(*_INSTALL, expected=0)
     world.seed_retired()
-    (world.root / ".gitattributes").write_text("*.md text\n", encoding="utf-8")
+    # Opted in (#6621): a locked project without the line gets no generated-marking finding.
+    attributes = "# apm: generated-marking on\n*.md text\n"
+    (world.root / ".gitattributes").write_text(attributes, encoding="utf-8")
 
     text = world.run(*_AUDIT, expected=0)
     report = json.loads(world.run(*_AUDIT, "--format", "json", expected=0).stdout)
