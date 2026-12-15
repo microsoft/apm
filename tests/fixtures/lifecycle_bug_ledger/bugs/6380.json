@@ -1,0 +1,17 @@
+{
+  "issue": 6380,
+  "pr": 6387,
+  "fixed_in": "Unreleased",
+  "summary": "Two more URL userinfo shapes (an @ inside the password, a trailing email) reached git diagnostics unredacted.",
+  "why_missed": "The redaction corpus after #6340 still lacked userinfo holding a second @.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password"
+  ],
+  "negative_control": "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password"
+}

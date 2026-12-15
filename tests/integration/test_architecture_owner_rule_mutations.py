@@ -477,6 +477,57 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
 
 
 @pytest.mark.parametrize(
+    ("path", "original"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).\n"
+            "    raise_if_terminated()\n",
+            id="lockfile-entry",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped "
+            "there stops here.\n    raise_if_terminated()\n",
+            id="lockfile-before-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "            # Published, not yet durable: a SIGTERM dropped while publishing puts it "
+            "all back.\n            raise_if_terminated()\n",
+            id="lockfile-after-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/install/diff_apply.py",
+            "            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)\n",
+            id="fast-apply-before-settle",
+        ),
+        pytest.param(
+            "src/apm_cli/install/pipeline.py",
+            "    raise_if_terminated()\n",
+            id="phase-boundary",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "                    if self._deploy_journal is not None:  # nothing durable yet "
+            "(#6457)\n                        raise_if_terminated()\n",
+            id="frozen-commit-before-settle",
+        ),
+    ],
+)
+def test_every_sigterm_safe_point_is_guarded(path: str, original: str) -> None:
+    """Dropping any install SIGTERM safe point fails the termination guard (#6457)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.sigterm_termination_request"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
@@ -664,6 +715,31 @@ def test_lockfile_load_row_projection_routes_through_ledger_codec(
     path: str, original: str, replacement: str
 ) -> None:
     """Skipping per-row legacy projection on load is the ledger codec's decision (#4733)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-provenance-state"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            "elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
+            "elif child_rel in disproved:",
+            id="member-verdict-deleted",
+        ),
+    ],
+)
+def test_a_skill_member_deletion_cannot_drop_its_evidence_verdict(
+    original: str, replacement: str
+) -> None:
+    """A tracked member's deletion still asks its own evidence verdict (#3701, #5865)."""
+    path = "src/apm_cli/integration/cleanup.py"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "install-deployment-provenance-state"
@@ -2300,8 +2376,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if not self.keeps_nothing(",
+            "            elif not self.keeps_edited_output(",
+            "            elif not self.keeps_nothing(",
             id="hook-file-bypasses-owner",
         ),
         pytest.param(
@@ -2343,8 +2419,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if True or not self.keeps_edited_output(",
+            "            elif not self.keeps_edited_output(",
+            "            elif True or not self.keeps_edited_output(",
             id="gate-short-circuited",
         ),
         pytest.param(
@@ -2474,6 +2550,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-journal-kill-points",
+        rule_id="contracts-tests-journal-kill-points",
+        path="tests/lifecycle/crash/kill_points.py",
+        old='        KillPoint(_MANIFEST, "ManifestJournal.seal", "install-package"),\n',
+        new="",
+        intent="A journal phase loses its kill point: the crash grid stops killing it (#5515).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journey-oracle-owner",
         rule_id="contracts-tests-journey-oracle-owner",
         path="tests/lifecycle/obligation_space.py",
@@ -2488,6 +2572,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        mutating = mutates(args)\n",
         new="        mutating = args[0] in MUTATING_COMMANDS\n",
         intent="The journey runner decides mutating steps apart from oracles.mutates (#5510).",
+    ),
+    MutationCase(
+        guard_id="contracts-tests-shipped-entrypoint-launch",
+        rule_id="contracts-tests-shipped-entrypoint-launch",
+        path="tests/integration/test_tls_input_startup.py",
+        old='[*apm_engine_command, "install"],',
+        new='[sys.executable, "-m", ' + '"apm_cli.cli", "install"],',
+        intent="A harness starts APM as python -m apm_cli.cli, skipping the shipped entrypoint.",
     ),
     MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
@@ -3840,6 +3932,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-retired-render-stale",
+        rule_id="install-deployment-retired-render-stale",
+        path="src/apm_cli/install/drift.py",
+        old="    begin_capture(scratch_root)",
+        new="    pass",
+        intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
+    ),
+    MutationCase(
         guard_id="install-deployment-sealed-registry-probe",
         rule_id="install-deployment-sealed-registry-probe",
         path="src/apm_cli/utils/yaml_io.py",
@@ -3862,6 +3962,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='        validate_server_name(self.name, "LSP")\n',
         new='        if not self.name.isprintable():\n            raise ValueError("bad LSP name")\n',
         intent="LSP server names stop using the shared server-name rule.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-shell-bookkeeping-env",
+        rule_id="install-deployment-shell-bookkeeping-env",
+        path="src/apm_cli/install/local_repass_record.py",
+        old='_VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})',
+        new='_VOLATILE_ENV = frozenset({"_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID", "PWD"})',
+        intent="The re-pass record keeps a local copy of the shell bookkeeping list.",
     ),
     MutationCase(
         guard_id="install-deployment-single-file-materialization",
@@ -3975,6 +4083,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    policy = getattr(discover_policy_with_chain(project_root), "policy", None)\n'
         ),
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-unfinished-gate-liveness",
+        rule_id="install-deployment-unfinished-gate-liveness",
+        path="src/apm_cli/cli.py",
+        old="    if advice is None or record_owner_alive(manifest_record_path(workspace)):\n",
+        new="    if advice is None:\n",
+        intent="The reader gate stops on a crash record without asking whether its install runs.",
     ),
     MutationCase(
         guard_id="install-deployment-uninstall-absence-proof",
@@ -4437,6 +4553,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The plugin bundle format packs files without the credential-file refusal.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-pack-lock-check",
+        rule_id="marketplace-integrations-pack-lock-check",
+        path="src/apm_cli/core/build_orchestrator.py",
+        old="            raise LockCommitCheckError(plan.lock_check)\n",
+        new="            pass\n",
+        intent="--strict-lock stops refusing a catalog commit apm.lock.yaml does not record.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
@@ -4687,6 +4811,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
     ),
     MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/deps/cli.py",
+        old='source_free_message("Error listing dependencies", e)',
+        new='f"Error listing dependencies: {e}"',
+        intent="A --format json error repeats exception text that may quote MCP values.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-lens-observation",
         rule_id="registry_delegation.lens_observation",
         path="src/apm_cli/lens/verdict.py",
@@ -4754,6 +4886,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Doctor status icons hard-code glyphs instead of console STATUS_SYMBOLS.",
     ),
     MutationCase(
+        guard_id="registry-delegation-personal-state-readers",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/pack.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm pack starts reading the private per-checkout personal skill record.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-policy-target-projection",
         rule_id="registry_delegation.policy_target_projection",
         path="src/apm_cli/policy/policy_checks.py",
@@ -4790,6 +4930,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="return discover_policy_with_chain(_policy_root(ctx))",
         new="return discover_policy_with_chain(ctx.project_root)",
         intent="User-scope install policy discovery reads the deploy root again.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-sigterm-termination-request",
+        rule_id="registry_delegation.sigterm_termination_request",
+        path="src/apm_cli/cli.py",
+        old="    request_termination()\n",
+        new="    raise KeyboardInterrupt\n",
+        intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
     ),
     MutationCase(
         guard_id="registry-delegation-target-vocabulary",
@@ -5343,6 +5491,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-link-copy-release",
+        rule_id="transport-platform-link-copy-release",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        robust_copytree(src, dst, symlinks=True)\n",
+        new="        shutil.copytree(src, dst, symlinks=True)\n",
+        intent="A directory entry is copied with its links without dropping proofs at the destination.",
+    ),
+    MutationCase(
         guard_id="transport-platform-ls-remote-tag-commits",
         rule_id="transport-platform-ls-remote-tag-commits",
         path="src/apm_cli/marketplace/ref_resolver.py",
@@ -5522,6 +5678,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='decode_url_path_segments(parsed.path, context="sourceBase")',
         new="parsed.path  # dropped decode_url_path_segments",
         intent="sourceBase parsing skips containment-checked URL path decoding.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new='    scrubbed = re.sub(r"(://)[^/@\\s]+@", rf"\\1{_REDACTED}@", text)',
+        intent="The .mcp.json value scrubber regrows its own first-'@' user-info regex.",
     ),
     MutationCase(
         guard_id="transport-platform-windows-stable-path",
@@ -6394,12 +6558,78 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
         intent="The Codex legacy migration drops its verified-names gate (#4792).",
     ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))",
+        new="observer.refusal = (UPDATE_FAILED, exc.format_message())",
+        intent="An apm update --format json refusal repeats a Click message that may quote lockfile values.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="        message = source_free_message(_FAILED, exc)\n",
+        new="        message = str(exc)\n",
+        intent="An apm update --format json failure launders exception text through a local.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old='        print(f"[x] {message}", file=sys.stderr)\n',
+        new="        exc.show(file=sys.stdout)\n",
+        intent="An apm update --format json failure prints the raw exception to stdout through click.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/deployment_plan.py",
+        old="        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()\n",
+        new="        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()\n",
+        intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=(
+            '    replacement = r"\\1***@"\n'
+            '    scrubbed = re.sub(r"(://)[^/@\\s]+@", replacement, text)'
+        ),
+        intent="A user-info regex writes its mask through a name bound to the replacement.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
+        intent="A user-info regex runs through a bare sub imported from re.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
     case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
 )
+
+
+def test_a_json_failure_may_show_the_click_detail_on_stderr() -> None:
+    """Negative case: click's default show() writes stderr, where diagnostics belong,
+    so it is not a JSON-document write and the guard stays quiet."""
+    path = "src/apm_cli/commands/_update_json.py"
+    original = '        print(f"[x] {message}", file=sys.stderr)\n'
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.json_error_source_free"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "        exc.show()\n")}
+    )
+    assert report.failures == ()
+    assert not any(item.rule_id == rule for item in report.violations), report.violations
 
 
 @cache

@@ -1,0 +1,37 @@
+{
+  "issue": 6489,
+  "pr": 6509,
+  "fixed_in": "Unreleased",
+  "summary": "A lockfile entry that names only a directory was marked as the directory itself in .gitattributes, which git never applies to the files inside, so they stayed unmarked and apm audit reported a correct block as stale. A directory-only claim now stands for its real files inside the project; merge targets, the project root, .git and paths outside the project are never marked. Another spelling of a merge target on a case-insensitive volume is not marked, an entry that cannot be inspected keeps its lines and makes audit report the marking as not fully evaluated, and the verdict record keys an in-project MCP config linked outside the project by its target.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "marking.claims_mark_exact_files"
+  ],
+  "why_missed": "the marking cells only used locks that list every deployed file, so no oracle compared the marked set with the claimed files when a claim named a directory. The count budgets are blind to the marking path: every journey world (tests/integration/test_perf_count_budgets.py) installs into a project outside any git work tree, so sync_generated_marking returns before _marked_paths and fs.scandir_calls never saw the review fold that walked skill directories already listed by their hashed claims; the counter row that would catch it is an install-50-skills-in-repo journey (the same 50-skill world under git init, fs.scandir_calls and fs.lstat_calls), measured on the composed tree; until then test_a_directory_listed_by_hashed_file_claims_is_never_walked is the guard.",
+  "negative_control": "mutation: src/apm_cli/install/helpers/gitattributes.py _claim_path, drop the is_anchored_path component check -> test_anchored_or_escaping_claims_mark_and_walk_nothing[D:/outside] fails with marked files outside the project",
+  "regression_tests": [
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_directory_only_claim_is_marked_file_by_file",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_audit_checks_each_file_under_a_directory_only_claim",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_project_root_claim_never_marks_the_whole_project",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_directory_only_claim_stands_for_its_real_files",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_anchored_or_escaping_claims_mark_and_walk_nothing",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_another_spelling_of_a_merge_target_is_never_marked",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so",
+    "tests/integration/test_verdict_record.py::test_an_in_project_mcp_config_linked_outside_is_keyed_by_its_target",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_every_spelling_a_host_opens_as_git_is_refused",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_walk_never_enters_a_git_alias",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_adapter_that_cannot_name_its_config_marks_nothing_new",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_nested_directory_claim_never_hides_its_ancestor_files",
+    "tests/integration/test_verdict_record.py::test_an_mcp_config_reached_through_a_link_then_dotdot_is_keyed_by_its_target",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_directory_listed_by_hashed_file_claims_is_never_walked",
+    "tests/unit/install/test_gitattributes_opt_out_walk.py::test_an_opted_out_repository_never_walks_or_warns_about_a_directory_claim",
+    "tests/unit/install/test_gitattributes_directory_shape.py::test_a_missing_directory_claim_never_prunes_its_ancestor",
+    "tests/unit/install/test_gitattributes_directory_shape.py::test_an_uninspectable_directory_claim_keeps_the_marking_and_audit_says_so"
+  ],
+  "known_gaps": [
+    "When an MCP config root outside the project (for example XDG_CONFIG_HOME) is a symlink into the project, the merge-target exclusion is lexical, so that config file can be marked generated under an expanded directory claim; review diffs are collapsed, file contents are not changed."
+  ]
+}

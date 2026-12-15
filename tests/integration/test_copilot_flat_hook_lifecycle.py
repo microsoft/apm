@@ -55,7 +55,8 @@ _DOCUMENT = {
         "PreToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     }
 }
@@ -92,7 +93,8 @@ _EARLIER_NESTED = {
         "preToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     },
     "version": 1,
@@ -121,21 +123,32 @@ def test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups(
         ("command", "echo start", 10)
     ]
     assert "timeout" not in session[0]
-    assert [e["command"] for e in hooks["preToolUse"]] == ["echo any-tool"]
+    # #6530: the 'Bash' guard keeps Copilot's tool names; match-all has no matcher.
+    assert [(e["command"], e.get("matcher")) for e in hooks["preToolUse"]] == [
+        ("echo any-tool", None),
+        ("echo bash-only", "bash|powershell"),
+    ]
 
     output = " ".join((result.stdout + result.stderr).split())
-    # I9: two 'Bash' groups under one event give one line, not two identical ones.
-    assert output.count("matcher 'Bash'") == 1, output
-    assert "matcher 'Bash' (2 groups) has no Copilot equivalent" in output, output
+    # I9: two 'Notebook.*' groups under one event give one line, not two identical ones.
+    assert output.count("matcher 'Notebook.*'") == 1, output
+    assert "matcher 'Notebook.*' (2 groups) has no Copilot equivalent" in output, output
+    assert "matcher 'Bash'" not in output, output
     assert "skipped for Copilot only" in output
     assert "Claude and other targets keep it" in output
 
     claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
-    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash", "Bash"]
+    assert [group.get("matcher") for group in claude["PreToolUse"]] == [
+        "*",
+        "Bash",
+        "Notebook.*",
+        "Notebook.*",
+    ]
     assert [group["hooks"][0]["command"] for group in claude["PreToolUse"]] == [
         "echo any-tool",
         "echo bash-only",
-        "echo bash-too",
+        "echo notebook-only",
+        "echo notebook-too",
     ]
     assert claude["SessionStart"][0]["hooks"][0]["command"] == "echo start"
 
@@ -260,5 +273,63 @@ def test_audit_keeps_edit_guidance_for_an_edited_earlier_render(
     assert "Move the edited files aside, then run 'apm install' to restore the locked content" in (
         said
     ), said
+    assert "renders them differently" not in said, said
+    assert generated.read_bytes() == edited
+
+
+def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377: a frozen install names the one re-render step and leaves files and lock as they were."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    earlier = generated.read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-earlier", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert (
+        "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
+        "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root DIR "
+        "or --global if specified), then commit the result"
+    ) in said, said
+    assert "aside" not in said, said
+    assert "were still deployed" not in said, said
+    assert generated.read_bytes() == earlier
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+    adopted = runner.run(("install", "--no-frozen"), scenario_id="frozen-adopt", cwd=root, env=env)
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert generated.read_bytes() == flat_bytes
+    again = runner.run(("install", "--frozen"), scenario_id="frozen-again", cwd=root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377 control: under --frozen an edited 0.39.x render keeps the edited-file advice."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-edit-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    _record_as_039_render(env, root, generated)
+    user_edit = json.loads(json.dumps(_EARLIER_NESTED))
+    user_edit["hooks"]["sessionStart"][0]["hooks"][0]["command"] = "echo edited-by-user"
+    edited = _write_earlier(generated, user_edit)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-edited", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert "Move the edited files aside, then run 'apm install'" in said, said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
