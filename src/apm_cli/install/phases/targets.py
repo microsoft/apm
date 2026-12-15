@@ -448,7 +448,9 @@ def _resolve_targets_by_scope(
 
     try:
         _v2_targets = materialize_project_target_profiles(
-            ctx.project_root, _resolved.targets, ctx.created_target_roots
+            ctx.project_root,
+            [*_resolved.targets, *(t for t in ctx.personal_targets if t not in _resolved.targets)],
+            ctx.created_target_roots,
         )
     except PermissionError as exc:
         if ctx.logger:
@@ -513,6 +515,9 @@ def run(ctx: InstallContext) -> None:
         from apm_cli.core.target_catalog import expand_all
 
         _explicit = list(expand_all("install"))
+    from apm_cli.install.harness_overlay import select_personal_targets
+
+    select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)

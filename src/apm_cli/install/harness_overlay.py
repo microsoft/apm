@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 # Where a personal harness choice came from, in the order they are consulted.
 SOURCE_FLAG = "--target"
 SOURCE_SAVED = "saved for this clone"
+SOURCE_CONFIG = "your apm config default"
 SOURCE_SESSION = "running inside"
 SOURCE_HOME = "installed in your home folder"
 SOURCE_UNTRACKED = "untracked project folder"
@@ -189,9 +190,33 @@ def _project_dir(name: str) -> str | None:
 
 
 def _known_harnesses() -> tuple[str, ...]:
+    """Harnesses an automatic source may select: exactly those auto-detect selects.
+
+    Reuses auto-detect's own allowlist, so experimental, opt-in and user-only
+    targets (antigravity, copilot-app, copilot-cowork, grok-cloud, ...) are
+    never picked from a home or project folder; name them explicitly instead.
+    """
+    from apm_cli.core.target_detection import SIGNAL_SCAN_ORDER
+
+    return tuple(sorted(SIGNAL_SCAN_ORDER))
+
+
+def configured_default() -> tuple[str, ...]:
+    """The ``apm config`` install target as personal harnesses; ``()`` when unset.
+
+    An explicit choice, so any known harness counts; an unknown or stale name
+    is ignored and ``all`` never makes everything personal.
+    """
+    from apm_cli.config import get_install_target
+    from apm_cli.core.target_detection import canonical_target_token
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    return tuple(sorted(KNOWN_TARGETS))
+    value = get_install_target(create_config=False)
+    if value is None:
+        return ()
+    parts = value.split(",") if isinstance(value, str) else [str(part) for part in value]
+    names = (canonical_target_token(part.strip()) for part in parts if part.strip())
+    return tuple(dict.fromkeys(name for name in names if name in KNOWN_TARGETS))
 
 
 def personal_choice(
@@ -202,13 +227,17 @@ def personal_choice(
 ) -> PersonalChoice:
     """Find this developer's harnesses, first source that names any wins.
 
-    Order: the choice saved for this clone, the session the command runs in,
+    Order: the choice saved for this clone, the ``apm config`` default, the
+    session the command runs in,
     harness folders in the home folder, then untracked harness folders in the
     project. A tracked project folder is the team's signal and never counts.
     """
     saved = read_saved_choice(project_root)
     if saved is not None:
         return PersonalChoice(saved, SOURCE_SAVED)
+    configured = configured_default()
+    if configured:
+        return PersonalChoice(configured, SOURCE_CONFIG)
     env = os.environ if env is None else env
     home = Path.home() if home is None else home
     names = _known_harnesses()
@@ -236,13 +265,18 @@ def personal_choice(
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
+def _mode(split: TargetSplit) -> str:
+    """``declared``, ``inferred`` or ``legacy``; the overlay is off only in legacy mode."""
+    return split.mode
+
+
 def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoice:
     """The personal harnesses of one run: ``--target`` beyond the team set wins, minus team.
 
-    The overlay exists only when apm.yml declares ``targets:`` (``[]`` included).
-    Without it the project runs in legacy mode and nothing is personal.
+    The overlay exists when the team set is declared (apm.yml ``targets:``,
+    ``[]`` included) or inferred; in legacy mode nothing is personal.
     """
-    if split.declared is None:
+    if _mode(split) == "legacy":
         return PersonalChoice((), choice.source)
     team_set = set(split.team)
     requested = tuple(name for name in split.outside if name not in team_set)
@@ -629,3 +663,115 @@ def remove_personal_target(
         path for path, entry in load_receipt(project_root).items() if entry.harness not in removed
     ]
     return updated, unchanged, retire_personal(project_root, keep)
+
+
+# --- Install wiring ----------------------------------------------------------
+
+
+def _run_split(ctx) -> TargetSplit | None:
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    package = getattr(ctx, "apm_package", None)
+    if package is None:
+        return None
+    return split_declared_targets(package_target_selection(package), ctx.target_override)
+
+
+def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
+    """Choose this developer's harnesses for the run and record them on ``ctx``.
+
+    The targets phase deploys them next to the team set; the lockfile seam
+    routes their records to the personal receipt. A first-run detected choice
+    is saved for this clone, and the run names where the choice came from.
+    Project scope only.
+    """
+    ctx.personal_targets = ()
+    split = _run_split(ctx)
+    if user_scope or split is None or _mode(split) == "legacy":
+        return ()
+    if _mode(split) == "inferred" and git_dir(ctx.project_root) is None:
+        return ()
+    saved = read_saved_choice(ctx.project_root)
+    personal = personal_targets(split, personal_choice(ctx.project_root))
+    if not personal.harnesses:
+        return ()
+    if saved is None and personal.source != SOURCE_FLAG:
+        save_choice(ctx.project_root, personal.harnesses)
+    ctx.personal_targets = personal.harnesses
+    if ctx.logger:
+        from apm_cli.core.target_detection import provenance_line
+
+        ctx.logger.info(
+            provenance_line(
+                personal.harnesses, f"your harness, {personal.source}; not in apm.lock.yaml"
+            )
+        )
+    return personal.harnesses
+
+
+def withhold_conflicting_personal(ctx, conflicts) -> bool:
+    """Withhold personal harnesses whose outputs would replace a file APM did not write.
+
+    Only a conflict every affected target of which is personal is withheld: the
+    team install never fails for a personal harness, and a file the team
+    commits (or the user wrote) is never overwritten. Returns whether any
+    harness was withheld, so the caller re-plans without it.
+    """
+    personal = set(getattr(ctx, "personal_targets", ()) or ())
+    dropped: dict[str, list[str]] = {}
+    for conflict in conflicts:
+        # A conflict lists every skill target of the plan; only those whose
+        # folders hold the path write it.
+        writers = {
+            name
+            for name in conflict.targets
+            if any(_under(conflict.path, root) for root in team_read_roots([name]))
+        }
+        if not conflict.untrusted and writers and writers <= personal:
+            for name in writers:
+                dropped.setdefault(name, []).append(conflict.path)
+    if not dropped:
+        return False
+    ctx.targets = [t for t in ctx.targets if t.name not in dropped]
+    ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in dropped)
+    if ctx.logger:
+        for name, paths in sorted(dropped.items()):
+            ctx.logger.warning(
+                f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
+                f"exists and APM did not write it, so it is kept. To share {name} with "
+                f"the team, run: apm targets add {name}"
+            )
+    return True
+
+
+def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
+    """Move this run's personal-harness records out of the team lock into the receipt.
+
+    A record the prior lockfile already held stays with the team (S3 keeps it
+    until the explicit migration). Personal files no longer produced for a
+    still-personal harness are retired; edited ones are kept.
+    """
+    personal = set(getattr(ctx, "personal_targets", ()) or ())
+    if not personal:
+        return records
+    from apm_cli.core.target_detection import canonical_target_token
+
+    held = set(prior_ledger.records) if prior_ledger is not None else set()
+    team: dict = {}
+    produced: dict[str, ReceiptEntry] = {}
+    for key, record in records.items():
+        target = canonical_target_token(record.locator.target)
+        if target not in personal or key in held:
+            team[key] = record
+            continue
+        digest = file_digest(ctx.project_root / record.locator.value)
+        if digest is not None:
+            produced[record.locator.value] = ReceiptEntry(target, digest)
+    previous = load_receipt(ctx.project_root)
+    keep = {path for path, entry in previous.items() if entry.harness not in personal}
+    retire_personal(ctx.project_root, keep | set(produced))
+    current = load_receipt(ctx.project_root)
+    current.update(produced)
+    save_receipt(ctx.project_root, current)
+    return team

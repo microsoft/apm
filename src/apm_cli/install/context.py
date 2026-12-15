@@ -70,6 +70,8 @@ class InstallContext:
     # populated from the configured default (``apm config target``), this is
     # set to "apm config target" so provenance output is not misattributed.
     target_override_source: str | None = None
+    # This developer's harnesses this run (install/harness_overlay.py, #5955).
+    personal_targets: tuple[str, ...] = ()
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

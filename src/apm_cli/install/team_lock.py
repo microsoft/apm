@@ -43,6 +43,10 @@ def apply_team_records(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import DeploymentLedger
+    from apm_cli.install.harness_overlay import route_personal_records
+
+    # A developer's personal harness records go to the per-clone receipt (S4).
+    records = route_personal_records(ctx, records, prior_ledger)
 
     records = team_records(ctx, records, prior_ledger)
     if records or authoritative_empty:

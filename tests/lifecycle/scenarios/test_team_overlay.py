@@ -30,9 +30,12 @@ def _known(reason: str, match: str) -> pytest.MarkDecorator:
 
 
 def _team_project(world: TeamWorld, *, declared: tuple[str, ...] = ("claude",)) -> Dev:
-    """Ana (Claude Code) sets up the shared project and pushes it with its lockfile."""
+    """Ana (Claude Code) sets up the shared project and pushes it with its lockfile.
+
+    *declared* is apm.yml ``targets:``; ``()`` declares the empty team set.
+    """
     ana = world.dev("ana", harness="claude")
-    targets = f"targets: [{', '.join(declared)}]\n" if declared else ""
+    targets = f"targets: [{', '.join(declared)}]\n"
     ana.write(".gitignore", "apm_modules/\n")
     ana.write("CLAUDE.md", "# Team\n")
     ana.write("packages/review/SKILL.md", _SKILL)
@@ -48,7 +51,13 @@ def _team_project(world: TeamWorld, *, declared: tuple[str, ...] = ("claude",)) 
 
 
 def _args(dev: Dev, result) -> tuple:
-    return (dev.name, *result.command[-2:], result.returncode, result.stdout[-1500:])
+    return (
+        dev.name,
+        *result.command[-2:],
+        result.returncode,
+        result.stdout[-4000:],
+        result.stderr[-4000:],
+    )
 
 
 def _exclude_block(dev: Dev) -> list[str] | None:
@@ -63,7 +72,6 @@ def _exclude_block(dev: Dev) -> list[str] | None:
     return [line for line in lines[starts[0] + 1 : end] if line.strip()]
 
 
-@_known("a personal harness outside the declared team set gets nothing", r"has no review/")
 def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -84,13 +92,14 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
     assert "your harness" in result.stdout.lower(), args
 
 
-@_known("two harness folders stop install as ambiguous", r"install exited 2")
-def test_two_personal_harnesses_never_stop_install(tmp_path: Path) -> None:
+@_known(
+    "an empty declared team set is refused as an empty targets list",
+    r"'targets:' in apm\.yml is empty",
+)
+def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world, declared=())
     bob = world.dev("bob", harness=("cursor", "codex"))
-    for folder in (".cursor", ".codex"):
-        (bob.project / folder).mkdir()
     lock_before = world.lock_bytes(bob)
 
     result = bob.apm("install")
@@ -101,12 +110,9 @@ def test_two_personal_harnesses_never_stop_install(tmp_path: Path) -> None:
     for harness in ("cursor", "codex"):
         oracles.harness_receives(bob, harness, ["review"], args=args)
     oracles.no_personal_files(bob, ["cursor", "codex"], args=args)
+    oracles.selection_names_source(result, ["cursor", "codex"], args=args)
 
 
-@_known(
-    "a --target outside the declared team set rewrites or refuses the team lock",
-    r"install --target cursor exited [1-9]|bob changed apm\.lock\.yaml",
-)
 def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -122,7 +128,6 @@ def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -
     oracles.no_personal_files(bob, ["cursor"], args=args)
 
 
-@_known("personal outputs get no managed exclude block", r"no apm personal harness block")
 def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -142,7 +147,6 @@ def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Pat
     assert bob.status() == [], args
 
 
-@_known("a tracked team file is overwritten or skipped silently", r"no skipped-tracked line")
 def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
@@ -161,7 +165,6 @@ def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> No
     assert bob.status() == [], args
 
 
-@_known("a personal harness outside the declared team set gets nothing", r"has no review/")
 def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)

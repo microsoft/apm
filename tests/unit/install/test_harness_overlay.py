@@ -133,8 +133,11 @@ def test_outside_git_the_choice_lives_under_apm_home(tmp_path: Path, home: Path)
     assert overlay.read_saved_choice(project) == ()
 
 
-def _split(declared, team, outside=()) -> TargetSplit:
-    return TargetSplit(declared=declared, team=tuple(team), outside=tuple(outside), source="x")
+def _split(declared, team, outside=(), mode=None) -> TargetSplit:
+    mode = mode or ("legacy" if declared is None else "declared")
+    return TargetSplit(
+        declared=declared, team=tuple(team), outside=tuple(outside), source="x", mode=mode
+    )
 
 
 def test_a_target_flag_beyond_the_team_set_is_the_personal_choice() -> None:
@@ -148,10 +151,12 @@ def test_a_target_flag_beyond_the_team_set_is_the_personal_choice() -> None:
     ) == PersonalChoice((), overlay.SOURCE_SAVED)
 
 
-def test_legacy_mode_without_declared_targets_has_no_overlay() -> None:
+def test_only_legacy_mode_has_no_overlay() -> None:
     saved = PersonalChoice(("codex",), overlay.SOURCE_SAVED)
 
     assert overlay.personal_targets(_split(None, ["claude"]), saved).harnesses == ()
+    inferred = _split(None, ["claude"], mode="inferred")
+    assert overlay.personal_targets(inferred, saved).harnesses == ("codex",)
     assert overlay.personal_targets(_split((), []), saved).harnesses == ("codex",)
 
 
@@ -485,3 +490,42 @@ def test_targets_add_local_never_touches_apm_yml(
     assert "Your harnesses in this clone: cursor" in result.output
     assert manifest.read_bytes() == before
     assert overlay.read_saved_choice(project) == ("cursor",)
+
+
+@pytest.mark.parametrize(
+    ("home_dir", "expected"),
+    [(".gemini/config", ("gemini",)), (".grok", ("grok-build",))],
+    ids=["gemini-config-is-not-antigravity", "grok-is-not-grok-cloud"],
+)
+def test_home_folders_select_only_what_auto_detect_selects(
+    tmp_path: Path, home: Path, home_dir: str, expected: tuple[str, ...]
+) -> None:
+    project = _repo(tmp_path / "p")
+    (home / home_dir).mkdir(parents=True)
+
+    choice = overlay.personal_choice(project, env={}, home=home)
+
+    assert choice == PersonalChoice(expected, overlay.SOURCE_HOME)
+
+
+def test_an_opt_in_target_is_personal_only_when_named(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    (project / "copilot-cowork").mkdir()
+
+    assert overlay.personal_choice(project, env={}, home=home).harnesses == ()
+    overlay.add_personal_target(project, ["antigravity"])
+    assert overlay.read_saved_choice(project) == ("antigravity",)
+
+
+def test_the_apm_config_default_ranks_after_the_saved_choice(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _repo(tmp_path / "p")
+    (home / ".claude").mkdir()
+    monkeypatch.setattr("apm_cli.config.get_install_target", lambda **_: "cursor,all,bogus")
+
+    assert overlay.personal_choice(project, env={}, home=home) == PersonalChoice(
+        ("cursor",), overlay.SOURCE_CONFIG
+    )
+    overlay.save_choice(project, ["codex"])
+    assert overlay.personal_choice(project, env={}, home=home).source == overlay.SOURCE_SAVED
