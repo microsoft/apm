@@ -12,7 +12,10 @@ Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 from __future__ import annotations
 
 import re
+import tarfile
+import zipfile
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 from apm_cli.core.deployment_ledger import LOCAL_STATE_DIR
 from apm_cli.integration.targets import KNOWN_TARGETS, target_compile_family
@@ -41,6 +44,8 @@ _SHARED_FILES = {
         target_compile_family(KNOWN_TARGETS[harness]) in ("agents", "vscode")
     ),
 }
+# Files several harnesses read and no single one owns (the record's shared files).
+SHARED_FILES = ("AGENTS.md", ".mcp.json")
 # The target-selection diagnostic: "[i] Targets: claude, cursor  (source: apm.yml)".
 _SELECTION = re.compile(r"Targets:\s*(?P<names>[^(\n]*?)\s*\(source:\s*(?P<source>[^)\n]+)\)")
 
@@ -205,3 +210,48 @@ def harness_receives(dev: Dev, harness: str, skills: Iterable[str], *, args) -> 
         if not any((dev.project / folder / name / "SKILL.md").is_file() for folder in dirs)
     ]
     _fail("team.harness_receives", violations, args)
+
+
+def archive_entries(archive: Path) -> list[str]:
+    """Member file paths of a tar or zip archive, or the files under a bundle folder."""
+    if archive.is_dir():
+        return sorted(p.relative_to(archive).as_posix() for p in archive.rglob("*") if p.is_file())
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as bundle:
+            return sorted(name for name in bundle.namelist() if not name.endswith("/"))
+    with tarfile.open(archive) as bundle:
+        return sorted(member.name for member in bundle.getmembers() if member.isfile())
+
+
+def archive_team_only(
+    entries: Iterable[str], *, personal: Iterable[str], team: Iterable[str] = (), args
+) -> None:
+    """archive.team_only: an archive (``apm pack``, or a project archived without git)
+    holds only team outputs, never a personal harness's files.
+
+    *entries* are project-relative paths, optionally under one bundle folder
+    (``web-1.0.0/.cursor/...``), as ``archive_entries`` lists them.
+    """
+    owned = _minus(_owned(personal), _owned(team))
+    violations = [
+        f"archive holds {entry}"
+        for entry in entries
+        if _in(entry, owned) or _in(entry.partition("/")[2], owned)
+    ]
+    _fail("archive.team_only", violations, args)
+
+
+def shared_files_untouched(before: Snapshot, after: Snapshot, *, who: str, args) -> None:
+    """shared.files_untouched: a personal deploy never writes, rewrites or removes a file
+    no single harness owns (AGENTS.md, .mcp.json).
+
+    Call it around a command whose team set is already converged, so any change to
+    a shared file comes from the personal deploy.
+    """
+    violations = [
+        f"{who} {'wrote' if path not in before else 'removed' if path not in after else 'rewrote'}"
+        f" {path}"
+        for path in SHARED_FILES
+        if before.get(path) != after.get(path)
+    ]
+    _fail("shared.files_untouched", violations, args)
