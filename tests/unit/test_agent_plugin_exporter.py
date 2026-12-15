@@ -748,6 +748,42 @@ def test_agent_bundle_archive_refuses_cleanup_of_source_project(tmp_path: Path) 
     assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
 
 
+def test_agent_bundle_archive_refuses_mixed_case_source_checkout_cleanup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Case-equivalent source and cleanup paths are treated as overlapping on macOS."""
+    project = _write_agent_project(tmp_path / "Agent-Pack-1.2.3")
+    manifest = project / "apm.yml"
+    skill = project / ".apm" / "skills" / "demo" / "SKILL.md"
+    # On a case-insensitive volume this is the same directory as project. Make
+    # that filesystem fact observable while the test runs on any host OS.
+    bundle_dir = tmp_path / "agent-pack-1.2.3"
+    bundle_dir.mkdir(exist_ok=True)
+    import os
+
+    samefile = os.path.samefile
+
+    def samefile_with_casefold(left, right):
+        left_path, right_path = Path(left), Path(right)
+        if (
+            left_path.parent == right_path.parent
+            and left_path.name != right_path.name
+            and left_path.name.casefold() == right_path.name.casefold()
+        ):
+            return True
+        return samefile(left, right)
+
+    monkeypatch.setattr("apm_cli.utils.path_security.os.path.samefile", samefile_with_casefold)
+
+    with pytest.raises(ValueError, match="overlaps the source project"):
+        export_agent_plugin_bundle(project, tmp_path, archive=True)
+
+    assert manifest.is_file()
+    assert skill.is_file()
+    assert bundle_dir.is_dir()
+    assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
+
+
 _DECLARED_DEPS = {
     "apm": "  apm:\n    - acme/tools\n",
     "mcp": "  mcp:\n    - name: srv\n      registry: false\n      transport: stdio\n      command: srv\n",

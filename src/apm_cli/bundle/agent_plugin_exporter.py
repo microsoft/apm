@@ -43,8 +43,7 @@ from ..utils.archive import (
 )
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_warning
-from ..utils.path_security import ensure_path_within, safe_rmtree
-from ..utils.paths import is_within
+from ..utils.path_security import ensure_path_within, filesystem_containment, safe_rmtree
 from ..utils.realpath import resolve_path
 from .credential_files import refuse_credential_files
 from .export_common import (
@@ -169,7 +168,7 @@ def _refuse_archive_cleanup_overlapping_project(bundle_dir: Path, project_root: 
     """Refuse archive cleanup when its target is or contains the source project."""
     resolved_bundle = resolve_path(bundle_dir)
     resolved_project = resolve_path(project_root)
-    if is_within(resolved_project, resolved_bundle):
+    if filesystem_containment(resolved_project, resolved_bundle) is not False:
         raise ValueError(
             "Cannot create Agent Plugin archive: the existing bundle directory "
             f"overlaps the source project: {resolved_bundle}"
