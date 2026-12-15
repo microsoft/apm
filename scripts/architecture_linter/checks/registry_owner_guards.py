@@ -62,6 +62,7 @@ from scripts.architecture_linter.checks.registry_deprecation_catalog import (
     check_deprecation_catalog_text,
 )
 from scripts.architecture_linter.checks.registry_output_guards import (
+    json_schema_version_findings,
     library_output_findings,
 )
 from scripts.architecture_linter.checks.registry_shared import (
@@ -257,7 +258,7 @@ _APM_HOME_OWNER = "src/apm_cli/core/scope.py"
 
 
 _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
-    "src/apm_cli/config.py": "CONFIG_DIR = os.fspath(get_apm_home())",
+    "src/apm_cli/config.py": "return os.fspath(get_apm_home())",
     "src/apm_cli/core/lifecycle_scripts.py": "return get_manifest_path(InstallScope.USER)",
     "src/apm_cli/core/script_trust.py": 'return get_apm_home() / "scripts-trust.json"',
     "src/apm_cli/core/script_executors.py": 'return get_apm_home() / "logs" / "scripts.log"',
@@ -285,6 +286,7 @@ _USER_ROOT_CONSUMER_NEEDLES: dict[str, str] = {
         'return str(resolve_user_root("copilot") / "mcp-config.json")'
     ),
     "src/apm_cli/adapters/client/hermes.py": 'resolve_user_root("hermes")',
+    "src/apm_cli/adapters/client/opencode.py": 'return resolve_user_root("opencode") / "opencode.json"',
     "src/apm_cli/copilot_plugins/settings.py": 'return resolve_user_root("copilot")',
     "src/apm_cli/integration/canvas_integrator.py": 'user_root_is_default("copilot")',
     "src/apm_cli/integration/lsp_integrator.py": "return resolve_user_root(self.runtime)",
@@ -1018,8 +1020,9 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
     """User-facing output must route through the CommandLogger / console owner.
 
     Combines the AC12 doctor-status guard, the #3754 policy-discovery guard
-    and the #4089 library-output guard (MCP client adapters and the safe
-    installer emit through CommandLogger); all report under
+    the #4089 library-output guard (MCP client adapters and the safe
+    installer emit through CommandLogger) and the #6310 JSON schema_version
+    owner check; all report under
     ``registry_delegation.output_diagnostics``.
     """
     rule_id = "registry_delegation.output_diagnostics"
@@ -1028,6 +1031,7 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
         *_target_error_status_findings(provider, rule_id),
         *_policy_discovery_output_findings(provider, rule_id),
         *library_output_findings(provider, rule_id),
+        *json_schema_version_findings(provider, rule_id),
     )
 
 
@@ -1525,6 +1529,35 @@ def _check_apm_home_resolution(provider: FactsProvider) -> Iterable[Violation]:
                         column=getattr(node, "col_offset", 0) + 1,
                     )
                 )
+        for node in index.nodes:
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                (isinstance(func, ast.Name) and func.id == "get_apm_home")
+                or (isinstance(func, ast.Attribute) and func.attr == "get_apm_home")
+            ):
+                continue
+            cur: ast.AST = node
+            deferred = False
+            while (parent := index.parent(cur)) is not None:
+                if (isinstance(parent, ast.Lambda) and cur is parent.body) or (
+                    isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and any(cur is stmt for stmt in parent.body)
+                ):
+                    deferred = True
+                    break
+                cur = parent
+            if not deferred:
+                findings.append(
+                    violation(
+                        rule_id,
+                        path,
+                        "get_apm_home must not be called at module level",
+                        line=getattr(node, "lineno", 1),
+                        column=getattr(node, "col_offset", 0) + 1,
+                    )
+                )
     return findings
 
 
@@ -1940,7 +1973,8 @@ RULES: tuple[Rule, ...] = (
         description=(
             "User-facing status symbols must come from utils/console.py STATUS_SYMBOLS; "
             "policy discovery returns diagnostics as data, not logger output; MCP client "
-            "adapters and the safe installer emit through CommandLogger."
+            "adapters and the safe installer emit through CommandLogger; JSON object "
+            "output takes schema_version from utils/json_output.py."
         ),
         check=_check_output_diagnostics,
     ),

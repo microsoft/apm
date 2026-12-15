@@ -13,6 +13,7 @@ import math
 import pytest
 
 from tests.fixtures.perf.count_budgets import (
+    AA_JITTER,
     JOURNEYS,
     SKILL_JOURNEYS,
     compare,
@@ -57,6 +58,56 @@ def test_a_row_without_reason_or_pr_or_beyond_its_slack_is_refused() -> None:
 
 def test_slack_is_one_or_five_percent() -> None:
     assert [slack(n) for n in (0, 10, 20, 21, 1000)] == [1, 1, 1, 2, 50]
+
+
+def test_a_jittering_counter_gets_its_aa_jitter_plus_one_as_slack() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=6)}
+    accepted = row_problems(rows)
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=7)}
+
+    rejected = row_problems(rows)
+
+    assert not any(p.startswith("outdated fs.scandir_calls") for p in accepted)
+    assert any(
+        p.startswith("outdated fs.scandir_calls: budget 7 exceeds measured 2 + slack 4")
+        for p in rejected
+    )
+
+
+def test_an_exact_counter_keeps_the_standard_slack() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.realpath_calls": _row(2, budget=4)}
+
+    problems = row_problems(rows)
+
+    assert "fs.realpath_calls" not in AA_JITTER
+    assert any(
+        p.startswith("outdated fs.realpath_calls: budget 4 exceeds measured 2 + slack 1")
+        for p in problems
+    )
+
+
+def test_a_jittering_counter_tightens_only_below_its_aa_jitter_slack() -> None:
+    rows = {"fs.scandir_calls": _row(60, budget=64)}
+
+    within = compare("uninstall", {"fs.scandir_calls": 56}, rows)
+    below = compare("uninstall", {"fs.scandir_calls": 55}, rows)
+
+    assert within == ([], [])
+    assert below == (
+        [],
+        ["uninstall fs.scandir_calls: observed 55, budget 64: tighten to 59 in a PR"],
+    )
+
+
+def test_a_row_level_jitter_field_is_refused() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=6, jitter=3)}
+
+    problems = row_problems(rows)
+
+    assert "outdated fs.scandir_calls: jitter is not a row field; AA_JITTER holds it" in problems
 
 
 def test_over_budget_and_unbudgeted_counters_fail_with_the_diff() -> None:

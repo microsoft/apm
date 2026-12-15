@@ -581,6 +581,11 @@ class LSPIntegrator:
         return builtins.set(servers)
 
     @staticmethod
+    def config_path(runtime: str, project_root: Path, *, user_scope: bool) -> Path:
+        """Return the config file *runtime* holds its LSP servers in."""
+        return _LSP_TARGET_SPECS[runtime].path(project_root, user_scope=user_scope)
+
+    @staticmethod
     def matching_entry_names(
         lsp_deps: list, runtime: str, *, project_root: Path, user_scope: bool
     ) -> builtins.set:

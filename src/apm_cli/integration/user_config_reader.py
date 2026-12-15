@@ -216,6 +216,20 @@ def read_user_json_view(
     return {}
 
 
+def config_view_from_text(client: Any, text: str, path: Path, shown: str | None = None) -> Any:
+    """*client*'s view of config *text* it did not read itself (#5649, #4792).
+
+    The adapter's ``config_from_text`` for a non-JSON format or layout, else the
+    BOM-aware JSON parse; blank text holds no servers.
+    """
+    parse = getattr(client, "config_from_text", None)
+    if parse is not None:
+        return parse(text, path)
+    if not text.lstrip(UTF8_BOM).strip():
+        return {}
+    return parse_user_json(text, path, shown=shown, require_object=True)
+
+
 def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
     """Why MCP cleanup could not rewrite *client*'s config at *path*, or ``None`` (#5593).
 
@@ -234,13 +248,7 @@ def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
         return None
     try:
         text = decode_user_config(raw, path, kind="config", shown=shown)
-        parse = getattr(client, "config_from_text", None)
-        if parse is not None:
-            data = parse(text, path)
-        elif not text.lstrip(UTF8_BOM).strip():
-            data = {}
-        else:
-            data = parse_user_json(text, path, shown=shown, require_object=True)
+        data = config_view_from_text(client, text, path, shown=shown)
     except UnparseableUserConfigError as exc:
         return str(exc)
     except Exception as exc:  # an adapter's own parser: name the type, never the content
@@ -415,3 +423,45 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
     """
     if len(stats.get("refusals", [])) != mark[1]:
         stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])
+
+
+def config_parses_as_object(
+    config: str | None, *, jsonc: bool = False, servers_key: str | None = None
+) -> bool:
+    """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
+    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864).
+    A TOML config also needs its *servers_key* table, when present, to be a table under
+    the one object-server-table rule: Codex ``mcp_servers = 3`` is unusable (#6393)."""
+    if config is None:
+        return True
+    path = Path(config)
+    try:
+        if not path.is_file():  # a directory at the config path holds no entry APM wrote
+            return not path.exists()
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
+        if not text.strip():
+            return True
+        if path.suffix == ".toml":
+            import tomllib
+
+            from apm_cli.core.conflict_detector import object_server_table
+
+            document = tomllib.loads(text)
+            return not servers_key or object_server_table(document, servers_key) is not None
+        elif path.suffix in {".yaml", ".yml"}:
+            from apm_cli.utils.yaml_io import load_yaml_str
+
+            return isinstance(load_yaml_str(text), dict | None)
+        elif path.suffix == ".json":
+            if jsonc:
+                from apm_cli.adapters.client.intellij import (
+                    _strip_jsonc_comments,
+                    _strip_jsonc_trailing_commas,
+                )
+
+                text = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+            return isinstance(json.loads(text), dict)
+    except Exception:
+        return False
+    return True

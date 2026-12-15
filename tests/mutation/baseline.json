@@ -110,19 +110,19 @@
       ]
     },
     "lockfile-normalization": {
-      "accepted_survivors": [
-        "apm_cli.deps.lockfile._normalize_exec_status__mutmut_12",
-        "apm_cli.deps.lockfile._normalize_lockfile_host_type__mutmut_13"
-      ],
-      "equivalent_survivors": {},
+      "accepted_survivors": [],
+      "equivalent_survivors": {
+        "apm_cli.deps.lockfile._normalize_lockfile_host_type__mutmut_18": "Swaps the ', ' separator in the Supported values list for 'XX, XX'; _ALLOWED_HOST_TYPES holds the single value 'gitlab' (accepted_host_types()), and a one-element join emits no separator, so the message is unchanged."
+      },
       "functions": [
         "_normalize_lockfile_host_type",
         "_normalize_exec_status"
       ],
-      "kill_rate_floor": 0.9259,
+      "kill_rate_floor": 0.9756,
       "source": "src/apm_cli/deps/lockfile.py",
       "test_seams": [
-        "tests/unit/deps/test_lockfile_field_properties.py"
+        "tests/unit/deps/test_lockfile_field_properties.py",
+        "tests/unit/deps/test_lockfile_unsupported_value_read.py"
       ]
     },
     "lockfile-write-authority": {
@@ -157,8 +157,7 @@
     "policy-outcome-routing": {
       "accepted_survivors": [],
       "equivalent_survivors": {
-        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": "getattr default None vs False: bool() of both is False.",
-        "apm_cli.policy.outcome_routing.classify_discovery_outcome__mutmut_15": "getattr default None vs '': both are falsy, so 'or \"unknown\"' yields the same source."
+        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": "getattr default None vs False: bool() of both is False."
       },
       "functions": [
         "classify_discovery_outcome",
@@ -208,30 +207,10 @@
       ]
     },
     "subset-selection": {
-      "accepted_survivors": [
-        "apm_cli.models.dependency.subsets._levenshtein_distance__mutmut_9",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_10",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_17",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_18",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_2",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_22",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_24",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_25",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_26",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_3",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_4",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_7",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_9",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_10",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_2",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_21",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_22",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_3",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_4",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_7",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_9"
-      ],
-      "equivalent_survivors": {},
+      "accepted_survivors": [],
+      "equivalent_survivors": {
+        "apm_cli.models.dependency.subsets._levenshtein_distance__mutmut_9": "range(len(right) + 2) adds one trailing cell to the first row only; the loop reads previous[j] and previous[j - 1] for j <= len(right), runs at least once (an empty left returned earlier), and replaces previous with a row of the right length before previous[-1] is returned."
+      },
       "functions": [
         "skill_subset_filter_tokens",
         "parse_skill_subset",
@@ -239,7 +218,7 @@
         "_closest_target",
         "_levenshtein_distance"
       ],
-      "kill_rate_floor": 0.8581,
+      "kill_rate_floor": 0.9937,
       "source": "src/apm_cli/models/dependency/subsets.py",
       "test_seams": [
         "tests/unit/test_skill_subset_persistence.py",

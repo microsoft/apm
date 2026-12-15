@@ -396,7 +396,8 @@ def test_pins_list_hooks_and_gated_servers(tmp_path: Path) -> None:
         ("mcp", "search-index"),
     ]
     summary = pins[1].summary
-    assert "NODE_OPTIONS=--require x" in summary, "code-loading values are shown"
+    # Names only, unless a value is a pure $NAME reference (#5990 G1-c, regent 21:13).
+    assert "NODE_OPTIONS" in summary and "--require" not in summary
     assert "SECRET" in summary and "=v" not in summary, "other values stay hidden"
 
 

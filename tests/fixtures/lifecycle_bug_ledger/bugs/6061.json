@@ -1,0 +1,16 @@
+{
+  "issue": 6061,
+  "fixed_in": "Unreleased",
+  "summary": "APM wrote Copilot hook files in Claude's nested shape (event -> groups -> hooks), which Copilot CLI does not run. Copilot hook files now hold flat entries, one per handler; a group with a specific matcher has no Copilot equivalent and is skipped for Copilot only, with one warning per matcher, while Claude and the other targets keep it.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.untranslatable_fail_closed"
+  ],
+  "regression_tests": [
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_nested_file_from_an_earlier_apm_is_rewritten_flat_unless_edited",
+    "tests/unit/integration/test_hook_native_metadata.py::test_copilot_payload_check_rejects_nested_groups_and_accepts_flat_entries"
+  ]
+}

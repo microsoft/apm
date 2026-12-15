@@ -1149,36 +1149,182 @@ def _text_throttle_after_first_listing(world) -> None:
     )
 
 
-@pytest.mark.parametrize("op", ["install", "update"])
-def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(
-    lifecycle_world, op
-) -> None:
+def _text_throttle_every_listing(world) -> None:
+    """Every info/refs on the origin answers 403 with a plain-text throttle body."""
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"Content-Type": "text/plain; charset=utf-8"},
+        body=_TEXT_THROTTLE,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+
+def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(lifecycle_world) -> None:
+    """A pinned commit is verified at the origin; a text throttle there names the remedy.
+
+    A default-branch dependency reads its commit from the one listing (#6014), so
+    the commit that still needs a separate check is a pinned one.
+    """
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    head = subprocess.run(
+        ["git", "-C", str(world.services.served_repository(SECOND)), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=world.env,
+    ).stdout.strip()
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [f"{SECOND}#{head}"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
+    before = lock_path.read_bytes() if lock_path.exists() else None
+    _text_throttle_every_listing(world)
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == before
+    assert not _null_rows(world)
+    assert (
+        "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
+    ), out
+    assert "is reachable (HTTP 403 rate limit)" in out, out
+    assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _authorized(world) == []
+
+
+def test_a_default_branch_update_needs_one_listing_under_a_later_throttle(lifecycle_world) -> None:
+    """#6014: an update of a default-branch dependency reads its new commit from one listing."""
     world = lifecycle_world
     _second_package(world)
     _project(world)
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     manifest["dependencies"]["apm"] = [SECOND]
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert _install(world).returncode == 0
+    repo = world.services.served_repository(SECOND)
+    tree = world.root / "throttle-update"
+    subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go v2"), encoding="ascii"
+    )
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+    subprocess.run(
+        ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+    )
+    subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    v2 = subprocess.run(
+        ["git", "-C", str(tree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=world.env,
+    ).stdout.strip()
+    _text_throttle_after_first_listing(world)
+
+    seen_before = len(world.services.proxy.observations)
+
+    result = _refresh_lock(world)
+
+    out = _out(result)
+    assert result.returncode == 0, out
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert {row.get("resolved_commit") for row in lock["dependencies"]} == {v2}, lock
+    ref_requests = [
+        r
+        for r in world.services.proxy.observations[seen_before:]
+        if r.host == GITHUB_HOST and r.method == "GET" and "/info/refs" in r.path
+    ]
+    assert len(ref_requests) == 1, [(r.method, r.path) for r in ref_requests]
+    assert _authorized(world) == []
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_default_branch_with_every_listing_throttled_fails_closed_without_a_credential(
+    lifecycle_world, op
+) -> None:
+    """#6014: a default-branch dependency whose every listing is throttled fails closed."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
     if op == "update":
         assert _install(world).returncode == 0
-        repo = world.services.served_repository(SECOND)
-        tree = world.root / "throttle-update"
-        subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
-        (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
-            RULE.format("go v2"), encoding="ascii"
-        )
-        ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
-        subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
-        subprocess.run(
-            ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
-        )
-        subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
-    _text_throttle_after_first_listing(world)
+    before = lock_path.read_bytes() if lock_path.exists() else None
+    _text_throttle_every_listing(world)
+    result = _install(world) if op == "install" else _refresh_lock(world)
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out
+    flat = " ".join(out.split())
+    assert (
+        "GitHub rate-limited the anonymous request to github.com (HTTP 403 rate limit), "
+        "and APM sends no credential on a rate limit. Set APM_GITHUB_AUTH_FIRST=1 to "
+        "authenticate GitHub requests up front" in flat
+    ), out
+    assert flat.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == before
+    assert not _null_rows(world)
+    assert _authorized(world) == []
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_text_throttle_while_verifying_a_moved_pin_fails_naming_the_remedy(
+    lifecycle_world, op
+) -> None:
+    """A pin moved to a new commit is verified at the origin; a text throttle there
+    names the remedy, for update as for install (the old update oracle, reachable form)."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    repo = world.services.served_repository(SECOND)
+
+    def rev(path) -> str:
+        return subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=world.env,
+        ).stdout.strip()
+
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [f"{SECOND}#{rev(repo)}"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert _install(world).returncode == 0
+    tree = world.root / "throttle-moved-pin"
+    subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go v2"), encoding="ascii"
+    )
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+    subprocess.run(
+        ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+    )
+    subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    manifest["dependencies"]["apm"] = [f"{SECOND}#{rev(tree)}"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
+    before = lock_path.read_bytes()
+    _text_throttle_every_listing(world)
 
     result = _install(world) if op == "install" else _refresh_lock(world)
 
     out = _out(result)
     assert result.returncode == 1, out
+    assert lock_path.read_bytes() == before
+    assert not _null_rows(world)
     assert (
         "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
     ), out

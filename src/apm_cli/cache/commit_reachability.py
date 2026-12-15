@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import threading
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
@@ -337,6 +338,37 @@ def _unreachable_cause(
         else None
     )
     return throttled or _challenged_listing(sha, where, url, failure, env)
+
+
+def _git_error_cause(sha: str, where: str, failure: BaseException) -> str | None:
+    """The redacted error git printed for a failed check, or ``None`` when it printed none.
+
+    A git failure is named as git reported it (#6015); only a failure git
+    explained nothing about keeps the network-access message.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+    from ..utils.git_env import redact_git_diagnostic
+
+    if not isinstance(failure, subprocess.CalledProcessError):
+        return None
+    stderr = failure.stderr
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    lines = [
+        line.strip()
+        for line in redact_git_diagnostic(stderr or "").splitlines()
+        if line.strip() and not line.strip().startswith("warning:")
+    ]
+    if not lines:
+        return None
+    detail = printable_ascii_text(" ".join(lines))
+    if len(detail) > 600:
+        detail = detail[:597] + "..."
+    return (
+        f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag: "
+        f"git failed: {detail} Fix the cause git reports and re-run, or pin a branch or "
+        "tag instead."
+    )
 
 
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:
@@ -1134,9 +1166,10 @@ def _exact_tip(url: str, ref: str, env, *, probed: bool = False) -> str:
     try:
         return exact_branch_or_tag_sha(records, ref, where)
     except RuntimeError as exc:
-        if wanted & {name for _tip, name in records}:
+        names = {name for _tip, name in records}
+        if wanted & names:
             raise CommitNotReachableError(str(exc)) from exc
-        raise _NoSuchRef(str(exc)) from exc
+        raise _NoSuchRef(f"{exc}{case_variant_note(names, ref)}") from exc
 
 
 def _resolved_commit(downloader, dep_ref, resolved) -> tuple[str | None, bool]:
@@ -1214,12 +1247,18 @@ def require_reachable_commit(
         )
     except (subprocess.SubprocessError, OSError) as exc:
         raise _Unverified(
-            _unreachable_cause(sha, where, url, exc, env) or unverifiable, exc
+            _unreachable_cause(sha, where, url, exc, env)
+            or _git_error_cause(sha, where, exc)
+            or unverifiable,
+            exc,
         ) from exc
     if listing.returncode != 0:
         failure = _git_failure(listing, url)
         raise _Unverified(
-            _unreachable_cause(sha, where, url, failure, env) or unverifiable, failure
+            _unreachable_cause(sha, where, url, failure, env)
+            or _git_error_cause(sha, where, failure)
+            or unverifiable,
+            failure,
         )
     records = []
     for line in (listing.stdout or "").splitlines():
@@ -1227,7 +1266,9 @@ def require_reachable_commit(
         records.append((tip.strip().lower(), name.strip()))
     tips = {tip for tip, name in records if name.startswith("refs/heads/")}
     tips.update(tag_commit_shas(records)[0].values())
-    if sha in tips or (records and _reached_in(cache_root, url, shard_key, sha, env, persist)):
+    if sha in tips or (
+        records and _reached_in(cache_root, url, shard_key, sha, env, persist, records)
+    ):
         if canonical is not None and persist:
             _record(marker, canonical)
         return
@@ -1237,6 +1278,84 @@ def require_reachable_commit(
     )
 
 
+def _fold_ref_name(name: str) -> str:
+    """A ref name as a case- and normalization-insensitive filesystem compares it."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def case_colliding_names(names) -> bool:
+    """Whether two ref names (or their directories) differ only in case or normalization.
+
+    Git's files backend cannot store them on a case-insensitive filesystem
+    (default macOS), so they must never be fetched under their own names (#6015).
+    """
+    seen: dict[str, str] = {}
+    for name in names:
+        parts = name.split("/")
+        for end in range(1, len(parts) + 1):
+            path = "/".join(parts[:end])
+            if seen.setdefault(_fold_ref_name(path), path) != path:
+                return True
+    return False
+
+
+# A branch or tag name Git itself could store (git check-ref-format): the
+# names come from the remote, so nothing else may reach the refspecs git reads.
+_UNSAFE_REF_NAME = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|/\.|\.lock(?:/|$)|^[-.]|[./]$")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _fetchable_ref_name(name: str) -> bool:
+    prefix = next((p for p in ("refs/heads/", "refs/tags/") if name.startswith(p)), None)
+    if prefix is None:
+        return False
+    short = name[len(prefix) :]
+    return (
+        bool(short)
+        and _UNSAFE_REF_NAME.search(short) is None
+        and not any(part.startswith(("-", ".")) for part in short.split("/"))
+    )
+
+
+def case_variant_note(names, ref: str) -> str:
+    """The sentence naming origin refs that match *ref* only in case, or ``""``.
+
+    A name that differs only in case is another ref, never this one (#6015):
+    each such full ref name is listed once, and the ref is never folded.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+
+    wanted = {ref} if ref.startswith("refs/") else {f"refs/heads/{ref}", f"refs/tags/{ref}"}
+    folded = {_fold_ref_name(name) for name in wanted}
+    variants = sorted({n for n in names if n not in wanted and _fold_ref_name(n) in folded})
+    if not variants:
+        return ""
+    listed = ", ".join(printable_ascii_text(name) for name in variants)
+    return (
+        f" The origin has {listed}, which differ only in letter case; "
+        "refs are matched exactly, so spell the ref as the origin does."
+    )
+
+
+def _exact_name_refspecs(records) -> dict[str, tuple[str, str]]:
+    """Collision-free local ref -> (origin ref name, listed commit) for every head and tag.
+
+    A name Git could not store as a branch or tag is left out: it cannot be
+    fetched, and leaving it out can only refuse, never admit.
+    """
+    import hashlib
+
+    from ..deps.git_remote_ops import tag_commit_shas
+
+    commits = {name: tip for tip, name in records if name.startswith("refs/heads/")}
+    commits.update(tag_commit_shas(records)[0])
+    return {
+        f"refs/apm-reach/{hashlib.sha256(name.encode('utf-8')).hexdigest()}": (name, commit)
+        for name, commit in commits.items()
+        if _fetchable_ref_name(name) and _FULL_SHA.fullmatch(commit)
+    }
+
+
 def _reached_in(
     cache_root: Path,
     url: str,
@@ -1244,8 +1363,27 @@ def _reached_in(
     sha: str,
     env: dict[str, str] | None,
     persist: bool,
+    records=(),
 ) -> bool:
     stage = _stage()
+    if case_colliding_names(name for _tip, name in records):
+        # Names that differ only in case are fetched by exact name into
+        # collision-free refs of a fresh repository, never the shared cache:
+        # no ref from an earlier fetch can answer (#6015).
+        import tempfile
+
+        with tempfile.TemporaryDirectory(
+            prefix="apm-reach-", ignore_cleanup_errors=True
+        ) as scratch:
+            return _reached_by_refs(
+                Path(scratch),
+                url,
+                shard_key,
+                sha,
+                env,
+                scratch=True,
+                exact_names=_exact_name_refspecs(records),
+            )
     if persist and stage is not None:
         # An open install attempt fetches into its scratch, never the cache.
         return _reached_by_refs(stage.scratch_root(), url, shard_key, sha, env, scratch=True)
@@ -1266,8 +1404,13 @@ def _reached_by_refs(
     env: dict[str, str] | None,
     *,
     scratch: bool = False,
+    exact_names: dict[str, tuple[str, str]] | None = None,
 ) -> bool:
     """Fetch the origin's heads and tags (commits only) and ask whether one contains *sha*.
+
+    With *exact_names* (local ref -> origin ref name and listed object), each
+    origin ref is fetched by its exact name into its collision-free local ref,
+    and only a ref that still holds the object the listing named may answer.
 
     Containment, not object presence: objects a since-deleted ref brought in
     stay in the repository but no current head or tag contains them. The
@@ -1336,13 +1479,24 @@ def _reached_by_refs(
                     check=True,
                 )
                 invalidate_git_config(repo)
+                if exact_names is None:
+                    fetch = ["--prune", "origin", *_REACH_REFSPECS]
+                    feed: dict = {"stdin": subprocess.DEVNULL}
+                else:
+                    # --no-tags: an auto-followed tag would be stored under its own name.
+                    fetch = ["--no-tags", "--stdin", "origin"]
+                    feed = {
+                        "input": "".join(
+                            f"+{name}:{local}\n" for local, (name, _tip) in exact_names.items()
+                        )
+                    }
                 run_git_text(
-                    [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
+                    [*git, "fetch", "-q", "--filter=tree:0", *fetch],
                     capture_output=True,
                     timeout=600,
                     env=fetch_env,
-                    stdin=subprocess.DEVNULL,
                     check=True,
+                    **feed,
                 )
                 return fetch_env
 
@@ -1356,8 +1510,17 @@ def _reached_by_refs(
             probe = run_git_text(
                 [
                     *git,
-                    *("for-each-ref", "--count=1", "--format=%(refname)"),
-                    *("--contains", sha, "refs/heads/", "refs/tags/"),
+                    *(
+                        ("for-each-ref", "--count=1", "--format=%(refname)")
+                        if exact_names is None
+                        else ("for-each-ref", "--format=%(refname) %(objectname) %(*objectname)")
+                    ),
+                    *("--contains", sha),
+                    *(
+                        ("refs/heads/", "refs/tags/")
+                        if exact_names is None
+                        else ("refs/apm-reach/",)
+                    ),
                 ],
                 capture_output=True,
                 env={**child_env, "GIT_NO_LAZY_FETCH": "1"},
@@ -1368,12 +1531,23 @@ def _reached_by_refs(
         # like the listing.
         raise _Unverified(
             _unreachable_cause(sha, _sanitize_url(url), url, exc, env)
+            or _git_error_cause(sha, _sanitize_url(url), exc)
             or f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
             "branch or tag: the first install of a pinned commit needs network access once. "
             "Re-run with network access, or pin a branch or tag instead.",
             exc,
         ) from exc
-    return probe.returncode == 0 and bool((probe.stdout or "").strip())
+    if probe.returncode != 0:
+        return False
+    if exact_names is None:
+        return bool((probe.stdout or "").strip())
+    # Proven by object: the containing ref holds what the listing named for it.
+    for line in (probe.stdout or "").splitlines():
+        local, held, *peeled = line.split()
+        commit = (peeled[0] if peeled else held).lower()
+        if local in exact_names and exact_names[local][1] == commit:
+            return True
+    return False
 
 
 def _drop_promisor(git: list[str], env: dict[str, str]) -> None:

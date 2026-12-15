@@ -8,12 +8,13 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import copy
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.compilation.link_resolver import UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
+from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -271,6 +272,17 @@ def _sha256_or_none(path: Path) -> str | None:
         return None
 
 
+class _AnchoredKeys:
+    """*keys* looked up with *anchor* prefixed: an O(1) view, never a copy."""
+
+    def __init__(self, keys, anchor: str) -> None:
+        self._keys = keys
+        self._anchor = anchor
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and self._anchor + key in self._keys
+
+
 class BaseIntegrator:
     """Shared infrastructure for file-level integrators.
 
@@ -388,10 +400,21 @@ class BaseIntegrator:
         if force:
             return False
         rel_parts = PurePosixPath(rel_key).parts
-        if 0 < len(rel_parts) <= len(target_path.parts) and (
-            stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
-            is not None
-        ):
+        # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
+        anchor = rel_key[: len(PurePath(rel_key).anchor)]
+        if anchor:
+            # An absolute key (a user root outside HOME, #5928) is probed from the
+            # filesystem root; inventory keys keep their anchor.
+            alias = stored_alias(
+                Path(target_path.anchor),
+                rel_key[len(anchor) :],
+                _AnchoredKeys(managed_files, anchor),
+            )
+        elif 0 < len(rel_parts) < len(target_path.parts):
+            alias = stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
+        else:
+            alias = None
+        if alias is not None:
             # A managed file renamed upstream only by case/normalization is
             # still APM-owned on case-insensitive filesystems: its stored
             # spelling is the managed key (set lookups, no inventory scan).
@@ -1475,7 +1498,9 @@ class BaseIntegrator:
                 narrowed_local = False
 
             for root in scan_roots:
-                primitives = discover_primitives(root)
+                # An undecodable file is named once, by the install's own
+                # classification warning (I9), not again by this context scan.
+                primitives = discover_primitives(root, report_undecodable=False)
                 self.link_resolver.register_contexts(primitives)
             # Context and memory links render in live deployment coordinates
             # for every package, the $HOME user root included (#4832).
@@ -1704,7 +1729,9 @@ class BaseIntegrator:
         results: list[Path] = []
         seen: set = set()
 
-        dirs = [package_path]
+        # HOME's own top level is never content: the user scope's synthetic local
+        # package is only its APM source subdirectories (#830).
+        dirs = [] if is_user_scope_source_root(package_path) else [package_path]
         if subdirs:
             dirs.extend(package_path / s for s in subdirs)
 

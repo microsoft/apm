@@ -48,6 +48,7 @@ from ...deps.lockfile_write_authority import (
 )
 from ...hook_contract import HookContractError
 from ...install.errors import PolicyViolationError
+from ...install.helpers.gitattributes import keeps_generated_marking
 from ...install.locking import serialized_lifecycle
 from ...install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ...models.apm_package import APMPackage
@@ -304,7 +305,6 @@ class _LockPersistence:
     """Outcome of the survivor lock save that gates native reconciliation."""
 
     saved: bool
-    removal_pending: bool
 
 
 def _persist_uninstall_lockfile(
@@ -313,24 +313,20 @@ def _persist_uninstall_lockfile(
     logger: CommandLogger,
     integration_cleanup: IntegrationCleanupOutcome,
     *,
-    defer_empty_removal: bool = True,
+    keep_empty: bool = True,
 ) -> _LockPersistence:
     """Bind actual survivor writes only after final lock persistence succeeds.
 
-    With ``defer_empty_removal``, an empty lock is written instead of removed so
-    an interrupted last-package native cleanup can retry from authoritative
-    survivors; the caller removes it afterwards (``removal_pending``).
+    With ``keep_empty``, the last package's removal leaves an empty lock instead
+    of none: an interrupted native cleanup retries from authoritative survivors,
+    and a teammate's pull keeps a baseline to clean up against (#3188).
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
     from .lockfile_state import lockfile_has_persisted_state
 
-    removal_pending = False
     try:
-        if lockfile_has_persisted_state(lockfile):
+        if keep_empty or lockfile_has_persisted_state(lockfile):
             lockfile.write(lockfile_path)
-        elif defer_empty_removal:
-            lockfile.write(lockfile_path)
-            removal_pending = True
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)
@@ -347,7 +343,7 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
-    return _LockPersistence(saved=saved, removal_pending=removal_pending)
+    return _LockPersistence(saved=saved)
 
 
 def _hold_native_registration(native_before, logger: CommandLogger) -> None:
@@ -443,8 +439,6 @@ def _persist_lock_then_resync_native(
         native_before=native_before,
         lockfile_path=lockfile_path,
     )
-    if saved is not None and saved.removal_pending:
-        remove_lockfile(lockfile_path)
 
 
 def _preflight_uninstall_writes(
@@ -534,6 +528,7 @@ def _refuse_unvalidated_paths(
     if refusal := foreign_link_refusal(Path(deploy_root) / path for path in rejected):
         logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
         sys.exit(1)
+    _refuse_moved_user_root(rejected, logger, user_scope=scope is InstallScope.USER)
     logger.error("Uninstall stopped: apm.lock.yaml records paths APM does not manage:")
     for path in rejected:
         logger.error(f"  - {path}")
@@ -541,6 +536,23 @@ def _refuse_unvalidated_paths(
         "Restore apm.lock.yaml from version control or "
         f"{LOCKFILE_UNMANAGED_PATHS.clause()}; no APM writes were made."
     )
+    sys.exit(1)
+
+
+def _refuse_moved_user_root(paths, logger, *, user_scope: bool) -> None:
+    """Stop with the honest limit when recorded files sit under an earlier user root.
+
+    No ``apm install`` repair is offered: none converges for this shape yet (#5928).
+    """
+    from ...integration.user_root_paths import moved_user_root_lines
+
+    lines = moved_user_root_lines(list(paths)) if user_scope else []
+    if not lines:
+        return
+    logger.error("Uninstall stopped: " + lines[0])
+    for line in lines[1:]:
+        logger.error(line)
+    logger.progress("No APM writes were made.")
     sys.exit(1)
 
 
@@ -947,6 +959,8 @@ def _refuse_uninstall_without_evidence(
         return frozenset(claim for claim, _ in refused)
     _cleanup_staged_local_refreshes(staged_refreshes, modules_dir)
     logger.render_summary()
+    # Only the refused files: another profile's rows are kept, never "no longer managed".
+    _refuse_moved_user_root([claim for claim, _ in refused], logger, user_scope=user_scope)
     logger.error(
         "Uninstall refused: deleting these tracked files needs deployment evidence that "
         "APM wrote them. Nothing was removed; apm.yml and apm.lock.yaml were not changed."
@@ -1164,7 +1178,7 @@ def _finish_selected_profile_uninstall(
             lockfile_path,
             logger,
             IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0),
-            defer_empty_removal=False,
+            keep_empty=False,
         )
     logger.success(
         f"Uninstall complete: removed {_count_noun(retained_count, 'package')} "
@@ -1228,6 +1242,7 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
 )
 @click.pass_context
 @serialized_lifecycle
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.UNINSTALL)
 def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     """Remove APM packages from apm.yml and apm_modules (like npm uninstall).
@@ -1785,10 +1800,12 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                     " The package was already removed from apm.yml."
                 )
             elif isinstance(cleanup_error, MCPUninstallCleanupError):
+                # A kept entry's refusal already names its one remedy (#4864 R-U).
                 recovery = (
-                    f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-                    " Lock ownership was retained."
-                )
+                    ""
+                    if cleanup_error.remedied
+                    else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
+                ) + " Lock ownership was retained."
             logger.error(
                 "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
                 f"{cleanup_error}{recovery}"

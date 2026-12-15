@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from shutil import rmtree
+from shutil import copytree, rmtree
 
 
 def _owned_entries_by_source(canonical: bytes) -> dict[str | None, list[str]]:
@@ -59,6 +59,13 @@ def _clear_path(path: Path) -> None:
         rmtree(path)
         return
     path.unlink()
+
+
+def _copy_install_tree(source: Path, target: Path) -> None:
+    """Clone one materialized package tree into the scratch modules root."""
+    _clear_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copytree(source, target, symlinks=True)
 
 
 def _make_integrators():
@@ -283,3 +290,79 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
         except (OSError, ValueError, TypeError):
             edited.append((rel, []))
     return edited
+
+
+def replay_skill_winners(
+    prepared, converged_targets, attributing: bool = False, skill_integrator=None
+):
+    """The one same-name skill decision for a replay, before its first scratch write (#5832).
+
+    *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
+    the replay deploys or serves; the root's own entry takes no part. Each claims the skill names it would deploy
+    with the targets its recorded layout selects, at its locked depth, and
+    ``select_skill_winners`` decides once, as install does.
+    """
+    if skill_integrator is not None:
+        skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
+    if attributing:
+        # A per-package attribution (an uninstall re-anchor) needs every provider's
+        # own render; its caller picks the writer with the selector itself.
+        from apm_cli.install.skill_winners import NO_COLLISIONS
+
+        return NO_COLLISIONS
+    from apm_cli.install.audit_target_roots import replay_targets
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.skill_winners import (
+        SkillClaim,
+        decided_skill_sources,
+        effective_skill_names,
+        node_id,
+        select_skill_winners,
+        skill_target_names,
+    )
+    from apm_cli.install.target_filter import resolve_effective_package_targets
+    from apm_cli.native_plugins.scopes import record_harnesses
+
+    claims = []
+    for lock_dep, _install_path, package_info, selection in prepared:
+        if not lock_dep.depth:
+            continue  # the root's own skills deploy outside the selector, as install does
+        dependency_ref = getattr(package_info, "dependency_ref", None)
+        # The targets the replay deploys this package to, narrowed as its deploy is.
+        targets = resolve_effective_package_targets(
+            replay_targets(converged_targets, recorded_paths=lock_dep.deployed_files),
+            effective_dependency_selection(dependency_ref).target_subset,
+            package_info,
+            None,
+            lock_dep.get_unique_key(),
+        ).targets
+        record = lock_dep.native_plugin
+        native = (
+            frozenset()
+            if record is None
+            else record_harnesses(lock_dep.package_type, record.marketplace_path)
+        )
+        target_names = skill_target_names(targets, native)
+        if not target_names:
+            continue  # deploys no skill this replay, so shadows nothing
+        claims.append(
+            SkillClaim(
+                dep_key=lock_dep.get_unique_key(),
+                depth=lock_dep.depth,
+                node_id=node_id(dependency_ref),
+                names=effective_skill_names(
+                    package_info,
+                    selected=selection.skill_subset,
+                    skill_pairing=selection.skill_pairing,
+                    target_names=target_names,
+                    source_selection=(
+                        decided_skill_sources(
+                            skill_integrator, package_info, selection.skill_subset
+                        )
+                        if skill_integrator is not None
+                        else None
+                    ),
+                ),
+            )
+        )
+    return select_skill_winners(claims)

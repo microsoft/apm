@@ -80,6 +80,7 @@ class TestTransitiveEscapeHatches:
         logger = _make_logger()
         with patch.object(logger, "policy_disabled") as mock_disabled:
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
                 no_policy=True,
@@ -96,6 +97,7 @@ class TestTransitiveEscapeHatches:
         logger = _make_logger()
         with patch.object(logger, "policy_disabled") as mock_disabled:
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
                 no_policy=False,

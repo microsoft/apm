@@ -1,0 +1,15 @@
+{
+  "issue": 5922,
+  "fixed_in": "Unreleased",
+  "summary": "Antigravity hook matchers for Read, Write and Edit were written with the retired view_file, write_to_file and replace_file_content names, so agy never fired those hooks.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_file_routing.py::test_antigravity_renders_native_rules_and_hooks",
+    "tests/unit/integration/test_antigravity_target.py::test_antigravity_hook_matcher_passthrough_and_dedupe"
+  ]
+}

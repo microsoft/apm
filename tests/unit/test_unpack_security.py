@@ -192,6 +192,24 @@ class TestUnpackDestinationContainment:
 
         assert not any(output.rglob("*"))
 
+    def test_listed_vcs_metadata_is_never_unpacked(self, tmp_path):
+        """A bundle listing .git files under a managed directory unpacks only the skill (#6016)."""
+        bundle = _build_bundle_dir(
+            tmp_path,
+            {
+                ".claude/skills/s/SKILL.md": "---\nname: s\n---\n",
+                ".claude/skills/s/.git/config": "[remote]\n",
+                ".claude/skills/s/.GIT/HEAD": "ref\n",
+            },
+        )
+        output = tmp_path / "fresh"
+        output.mkdir()
+
+        unpack_bundle(bundle, output)
+
+        written = sorted(p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file())
+        assert written == [".claude/skills/s/SKILL.md"]
+
     @pytest.mark.parametrize(
         "unportable",
         [

@@ -346,3 +346,68 @@ class TestTargetsHonourManifest:
         assert {name for name, status in rows.items() if status == "active"} == set(
             expand_all("install")
         )
+
+
+# ---------------------------------------------------------------------------
+# Every active target is listed (#5819)
+# ---------------------------------------------------------------------------
+
+_VIEWS = {"table": [], "json": ["--json"], "json-all": ["--json", "--all"]}
+
+
+def _active(view: str, output: str) -> dict[str, str | None]:
+    """Each active target and its source, as the view prints it."""
+    if view != "table":
+        return {r["target"]: r["source"] for r in json.loads(output) if r["status"] == "active"}
+    active: dict[str, str | None] = {}
+    for line in output.splitlines():
+        words = line.split()
+        if len(words) >= 3 and words[1] == "active":
+            active[words[0]] = words[2]
+    return active
+
+
+class TestTargetsListEveryActiveTarget:
+    @pytest.mark.parametrize("view", sorted(_VIEWS))
+    def test_an_enabled_experimental_target_declared_in_apm_yml_is_listed_active(
+        self, runner: CliRunner, project: Path, view: str
+    ) -> None:
+        from apm_cli.core import experimental
+
+        _project(project, manifest_targets=["openclaw"])
+        experimental.enable("openclaw")
+        try:
+            result = runner.invoke(targets, _VIEWS[view])
+        finally:
+            experimental.disable("openclaw")
+
+        assert result.exit_code == 0, result.output
+        assert _active(view, result.output) == {"openclaw": "apm.yml"}, result.output
+        assert "Create a harness config" not in result.output
+
+    @pytest.mark.parametrize("view", sorted(_VIEWS))
+    def test_a_disabled_experimental_target_is_never_listed_active(
+        self, runner: CliRunner, project: Path, view: str
+    ) -> None:
+        _project(project, manifest_targets=["openclaw"])
+
+        result = runner.invoke(targets, _VIEWS[view])
+
+        # Refused as install refuses it: no row, active or not, is printed.
+        assert result.exit_code == 2, result.output
+        assert "Unknown target 'openclaw'" in result.output
+        assert "openclaw     active" not in result.output
+        assert '"status": "active"' not in result.output
+
+    @pytest.mark.parametrize("view", sorted(_VIEWS))
+    def test_an_explicit_only_target_declared_in_apm_yml_keeps_todays_visibility(
+        self, runner: CliRunner, project: Path, view: str
+    ) -> None:
+        """Stable explicit-only rows are unchanged: listed only under --json --all."""
+        _project(project, manifest_targets=["agent-skills"])
+
+        result = runner.invoke(targets, _VIEWS[view])
+
+        assert result.exit_code == 0, result.output
+        expected = {"agent-skills": "apm.yml"} if view == "json-all" else {}
+        assert _active(view, result.output) == expected, result.output

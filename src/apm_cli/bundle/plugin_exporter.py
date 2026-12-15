@@ -534,6 +534,7 @@ def _find_or_synthesize_plugin_json(
     apm_yml_path: Path,
     *,
     suppress_missing_warning: bool = False,
+    written=None,
     logger=None,
 ) -> dict:
     """Locate an existing ``plugin.json`` or synthesise one from ``apm.yml``."""
@@ -543,6 +544,7 @@ def _find_or_synthesize_plugin_json(
         project_root,
         apm_yml_path,
         suppress_missing_warning=suppress_missing_warning,
+        written=written,
         logger=logger,
     )
 
@@ -1227,16 +1229,19 @@ def export_plugin_bundle(
                 f"remote references (e.g., 'owner/repo') before packing."
             )
 
-    # 3. Find or synthesize plugin.json
+    # 3. Find or synthesize plugin.json; never from a manifest this pack writes (#5737)
+    from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
+    from .formats import BundleFormat
+
+    written = pack_written_manifests(project_root, apm_yml_path, BundleFormat.CLAUDE_PLUGIN)
     plugin_json = _find_or_synthesize_plugin_json(
         project_root,
         apm_yml_path,
         suppress_missing_warning=_has_marketplace_block(apm_yml_path),
+        written=written,
         logger=logger,
     )
-    from ..utils.helpers import find_plugin_json
-
-    authored_manifest = find_plugin_json(project_root)
+    authored_manifest = bundle_manifest_source(project_root, written)
     plugin_json = _reconcile_plugin_json_version(
         plugin_json,
         pkg_version,

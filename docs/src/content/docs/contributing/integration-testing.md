@@ -49,7 +49,7 @@ APM uses a tiered approach to integration testing:
 - **Learning ledger**: `tests/fixtures/lifecycle_bug_ledger/` (one JSON file per row, such as `bugs/<issue>.json`, so concurrent PRs do not conflict) maps representative escaped defects to generalized laws, oracle tiers, phases, and executable regression node IDs, including coverage of already-correct behavior. Use same-workspace transitions to prove survivor ownership and scoped cleanup. It is not a bug-count census; `tests/quality/test_lifecycle_bug_ledger.py` validates its taxonomy and links.
 - **Spine state machine**: `tests/lifecycle/machines/test_m_spine.py` uses Hypothesis to generate guarded install, dry-run, audit, tamper, repair, declaration, prune, update, lock, compile and frozen sequences through the lifecycle driver (`python -m apm_cli.cli` on PR, the packaged binary on the nightly). The model tracks declaration, materialization, integrity, and lock state independently of the product lockfile. Its mandatory and generated project, global-canonical, and global-aliased replays verify that ordinary reinstall preserves edited skill bytes and their original deployment hashes. After prune removes ownership, ordinary install must refuse the retained user file without changing its bytes or durable state. Deliberate repair uses existing `install --force` consent, then checks exact source bytes, installed lock state, and a clean audit. Every command, including those the shared helpers run, is followed by `check_cross_cutting`, so each step keeps I1-I9 and earns receipts; per-rule write-set snapshots stay as before. The mandatory spine replays once per world; later examples restore that post-spine world in place. PR shards run 4 derandomized examples per variant; the nightly explores 25 (`APM_SPINE_MAX_EXAMPLES=25`).
 - **GATE state machine**: `tests/lifecycle/machines/test_m_gate.py` drives the lifecycle driver (`python -m apm_cli.cli` on PR, the packaged binary on the nightly) through declare, approve, deny, revoke, org-policy tightening, install, `install --frozen`, update, uninstall, prune and `audit --ci` for hook, LSP and native-plugin content, at project scope and at user scope with `APM_HOME` outside `HOME`. After every step `check_cross_cutting` (`tests/lifecycle/oracles.py`) checks lock/deployed agreement, idempotence, frozen/audit agreement, gate monotonicity (relative to the model: after each successful mutating step nothing is deployed that current approvals and policy do not allow), write sets, ASCII output, failure atomicity, exit codes and duplicated output. A cell that fails on `main` is a strict expected failure naming its tracking issue. Every step emits a `cell:` event; the mandatory spine must cover `tests/quality/gate_cell_obligations.json`, and a recorded mutant that skips the approval check must fail the machine. PR shards run 4 derandomized examples per scope; `.github/workflows/gate-machine-nightly.yml` builds the binary and explores 25 fresh examples per scope (`APM_LIFECYCLE_DRIVER=binary`, `APM_GATE_MAX_EXAMPLES=25`).
-- **Lifecycle family core**: `tests/lifecycle/` holds the shared pieces: a pure reference model (`model/state.py`, `model/expected.py`), a driver (`driver.py`, `APM_LIFECYCLE_DRIVER=engine|binary`), the cross-cutting oracle (`oracles.py`) and receipts (`receipts.py`). Each oracle law that applies to a step and passes writes one receipt; only the oracle module may write receipts. `tests/quality/promise_obligations.json` lists every obligation as `required`, with the witness test that must earn its receipt (checked inside the lifecycle shards), or in the `baseline` with the lane that will cover it. A new obligation must be in one of the two lists, and the 0.37 release needs an empty baseline.
+- **Lifecycle family core**: `tests/lifecycle/` holds the shared pieces: a pure reference model (`model/state.py`, `model/expected.py`), a driver (`driver.py`, `APM_LIFECYCLE_DRIVER=engine|binary`), the cross-cutting oracle (`oracles.py`) and receipts (`receipts.py`). Each oracle law that applies to a step and passes writes one receipt; only the oracle module may write receipts. `tests/quality/promise_obligations.json` lists every obligation as `required`, with the witness test that must earn its receipt (checked inside the lifecycle shards), or in the `baseline` with the lane that will cover it. A new obligation must be in one of the two lists, and the 0.37 release needs an empty baseline. A receipt also records the observed world, scope and fast-path `served` of its step, and a cell that claims one of them is credited only when the step observed it. Every journey oracle registers seeded faults in `tests/lifecycle/journeys/controls.py`; `test_negative_controls.py` (Lifecycle Smoke) fails when one stays green and reports the adequacy rate per oracle.
 - **Docs journeys**: `tests/lifecycle/journeys/test_journeys.py` replays the 25 journeys of `index.yaml` (one YAML file per journey; the schema is the module docstring) through the driver and applies output oracles O1-O13 plus `check_cross_cutting`. Golden journeys carry `lifecycle_smoke`; `.github/workflows/lifecycle-journeys.yml` runs all of them nightly on Linux, Windows and macOS, plus the full `tests/lifecycle` suite on Linux (PR and push CI run only the smoke subset), and on dispatch for a release-candidate `ref`, which must be a commit on `main` or a `release/*` branch (a first `resolve-ref` job refuses anything else before any checkout). Regenerate goldens with `python tests/lifecycle/journeys/regen_goldens.py`.
 - **Frozen under-recording**: the required smoke scenario and the generated model's mandatory project replay add a local skill without refreshing the lockfile, require frozen refusal with unchanged lockfile bytes, repair with ordinary install, and verify two byte-stable frozen replays. The scenario uses `ApmLifecycleRunner` in an isolated environment. It does not promise filesystem rollback: the new skill is deployed before refusal.
 - **Frozen local dependencies**: `test_frozen_local_path_lifecycle.py` uses the selected installed CLI to check direct and transitive source changes before deployment, including portable identities for packages inside the consumer project. It covers a fresh consumer with a separate empty cache, unchanged lock and managed bytes on refusal, preserved unrelated cache content, and recovery by restoring the source or explicitly accepting it with a normal install. This is separate from the root project's under-recording scenario above.
@@ -87,8 +87,10 @@ APM uses a tiered approach to integration testing:
 - **Location**: `scripts/real_harness/probe.py`, `.github/workflows/real-harness.yml`; harness pins are npm lockfiles under `scripts/real_harness/npm/`
 - **Purpose**: Prove that pinned Claude Code and Copilot CLI releases actually load a plugin APM installs natively, not only that the files exist
 - **Cells**: harness x environment (TUI in tmux, git worktree, `-p`) x scope (user, project), plus Claude diagnostic cells (second session, absolute path, no folder trust, native `claude plugin install`, worktree branches), and two #1120 cells: two packages whose native plugins ship the same skill name, and the same plugin name from two packages (refused)
-- **Evidence**: the plugin's SessionStart hook marker, its stdio MCP server's JSON-RPC log, the skill in the `claude -p` init event or `copilot skill list`. Claude never reaches a model; Copilot sessions need the `real-harness` environment token, available only to schedule and dispatch runs on main, so those cells report BLOCKED elsewhere
+- **Evidence**: the plugin's SessionStart hook marker, its stdio MCP server's JSON-RPC log, the skill in the `claude -p` init event or `copilot skill list`. Claude never reaches a model; Copilot sessions authenticate with the workflow's `GITHUB_TOKEN` (`copilot-requests: write`), passed only to schedule and dispatch runs on main, so those cells report BLOCKED elsewhere
 - **Verdicts**: `scripts/real_harness/expected.json` records each cell's expected verdict, known bugs included. `probe.py check` fails on any divergence except BLOCKED; a fix flips its cells
+
+The planned release-proof lanes (target acceptance, upgrade from last tag, remedy execution, evidence validity) are designed in [Release proof design](../release-proof-design/).
 
 ## Running Tests Locally
 
@@ -523,7 +525,7 @@ environment end-to-end; for local iteration prefer the direct
 ### GitHub Actions Workflow
 
 **On PR and merge queue:**
-1. PR-time unit checks and the hermetic Lifecycle Smoke gate run first; merge queue adds the global coverage floor (`Coverage Combine (Linux)`) and Linux smoke, integration, and release-validation gates. Integration runs in up to 16 shards planned like the release pipeline's, in about 16-18 minutes.
+1. PR-time unit checks and the hermetic Lifecycle Smoke gate run first; merge queue adds the global coverage floor (`Coverage Combine (Linux)`) and Linux smoke, integration, and release-validation gates. Integration runs in up to 24 shards planned like the release pipeline's, in about 18-20 minutes.
 
 Architecture ratchet contracts and the real architecture-scaling test run in
 separate Linux jobs, each with the same five-minute setup-to-cleanup limit.
@@ -631,7 +633,7 @@ version is already on PyPI.
 On qualifying PRs and merge groups, `Spec conformance gate` requires three
 serial pytest shards on isolated runners plus the statement check. Only the
 statement job's full collection is used to regenerate `CONFORMANCE.{json,md}`.
-On every PR, `Windows Compatibility Gate` requires three shards on parallel
+On every PR, `Windows Compatibility Gate` requires four shards on parallel
 Windows runners (units with four xdist workers, then serial `windows_compat`
 integration); `Lifecycle Smoke (Linux)` and the two
 `Build & Test` shards are split the same way. The seeds in
@@ -651,7 +653,9 @@ pytest collection; they are not lists of tests to run.
 - **Windows**: `scripts/windows/test-integration.ps1`.
 - **macOS**: Intel is one job running `windows_compat or platform_sensitive`.
   Apple Silicon runs the unit suite in its own job, in parallel with the build
-  job that runs `lifecycle_smoke or windows_compat or platform_sensitive`. Mark OS-, filesystem- or
+  job. Three `Integration Tests (macOS arm64)` shards then run
+  `lifecycle_smoke or windows_compat or platform_sensitive` against that
+  build's binary, balanced by measured macOS durations. Mark OS-, filesystem- or
   shell-sensitive integration tests `platform_sensitive`.
 
 `create-release` requires a pushed tag and every release-bound lane. Only a
@@ -821,7 +825,7 @@ Promotion integration tests run on:
 - **Linux**: ubuntu-24.04 (x86_64), ubuntu-24.04-arm (arm64)
 - **Windows**: windows-latest (x86_64)
 - **macOS Intel**: macos-15-intel (x86_64), with the `windows_compat or platform_sensitive` subset, native binary startup, and isolated release validation
-- **macOS Apple Silicon**: macos-latest (arm64), with unit tests and the `lifecycle_smoke or windows_compat or platform_sensitive` subset
+- **macOS Apple Silicon**: macos-latest (arm64), with unit tests and the `lifecycle_smoke or windows_compat or platform_sensitive` subset in three shards
 
 **Python Version**: 3.12 (standardized across all environments)
 **Package Manager**: uv (for fast dependency management and virtual environments)

@@ -34,6 +34,18 @@ not import `@AGENTS.md`, compile warns, because Claude Code does not load
 `AGENTS.md` while such a `CLAUDE.md` exists. See
 [Claude Code](https://code.claude.com/docs/en/memory#agents-md).
 
+`AGENTS.md` has no file-type scoping. Compile writes each file-type
+instruction (for example `applyTo: "**/*.py"`) under a
+``## Files matching `**/*.py` `` heading, in the `AGENTS.md` of a folder its
+placement optimizer picks to cover every matching file, usually their closest
+common folder. A pattern whose files spread across most of the project, or that
+matches no file, goes to the root `AGENTS.md` (a pattern that matches no file but
+names an existing folder, such as `docs/**/*.md`, goes to that folder's).
+Copilot reads both `AGENTS.md` and `.github/instructions/`, so in a project
+that also targets Copilot it can see
+the same instruction twice. Compile keeps it in `AGENTS.md` so every harness
+that reads `AGENTS.md` gets it.
+
 The root `CLAUDE.md` also imports installed packages' root
 `CLAUDE.md` files using manifest and lockfile paths, including transitive
 packages, ADO `org/project/repo` layouts, and deeper repository or subdirectory
@@ -278,8 +290,9 @@ apm compile -g
 `apm compile` generates root context files: `AGENTS.md`, `CLAUDE.md`,
 `GEMINI.md`, `.github/copilot-instructions.md` (see
 [Output layout per target](#output-layout-per-target) below for the
-full per-target breakdown). Teams that commit these files into source
-control face a consistency problem: without `target:` or `targets:` set in
+full per-target breakdown). These files are committed (see
+[What to commit](../../../concepts/how-apm-works/#what-to-commit)), which raises
+a consistency problem: without `target:` or `targets:` set in
 `apm.yml`, auto-detection decides which files to produce based on which tool
 folders exist on the current machine. A contributor with only `.claude/` locally
 produces `claude` output only; a developer who also has `.github/`
@@ -464,6 +477,11 @@ in subdirectories, this is the distributed default in effect; see
 [Where compiled context files land](../../../consumer/choose-harnesses/#compiled-outputs)
 for the rationale, or pass `--single-agents` for a single-file
 output.
+
+For placement, `applyTo: "src/*.py"` matches `src/a.py` but not
+`src/api/b.py`. Use `src/**/*.py` for both. Patterns without `/`
+still match against the relative path or the filename, so `*.py`
+matches Python files at any depth.
 
 Placement counts only authored files. `AGENTS.md`, `CLAUDE.md` and
 `GEMINI.md` files that carry the APM-generated marker header (that is,

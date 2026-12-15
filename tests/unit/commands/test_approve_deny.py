@@ -1449,6 +1449,52 @@ def test_key_only_bundle_approve_refuses_a_denylisted_bundle_source(
     assert manifest.read_bytes() == before
 
 
+@pytest.mark.parametrize("pattern", ["ghes.corp.test/org/*", "**/Repo"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current-record", "v0.40.1-record"])
+def test_bundle_approve_denies_a_respelled_ghes_package_it_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, pattern: str
+) -> None:
+    """A deny matches a bundled GHES package in any case on the approve path (#5965)."""
+    from types import SimpleNamespace
+
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.bundle_admission import bundle_policy_subjects
+    from apm_cli.install.local_bundle_pending import record_bundle_executables
+
+    manifest, _config = _bundle_project(tmp_path, monkeypatch)
+    bundle_source = tmp_path / "bundle-source"
+    bundle_source.mkdir()
+    bundle_lock = LockFile()
+    bundle_lock.add_dependency(
+        LockedDependency(repo_url="Org/Repo", host="ghes.corp.test", resolved_commit="a" * 40)
+    )
+    bundle_lock.write(bundle_source / "apm.lock.yaml")
+    subjects = bundle_policy_subjects(
+        SimpleNamespace(source_dir=bundle_source, package_id="bun", plugin_json={"name": "bun"})
+    )
+    record_bundle_executables(
+        manifest.parent, "bun", _BUNDLE_KEY, ["hooks"], policy_subjects=subjects
+    )
+    record_path = manifest.parent / "apm_modules" / ".local-bundle-pending.json"
+    if legacy:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        for group in record["bundles"]["bun"]["policy_subjects"].values():
+            for item in group:
+                del item["deny_case_insensitive_identity_prefix_segments"]
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    before = (manifest.read_bytes(), record_path.read_bytes())
+    policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(deny=(pattern,)))
+
+    with _serve_policy(policy):
+        result = CliRunner().invoke(approve_cmd, [_BUNDLE_KEY])
+
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "ghes.corp.test/Org/Repo is denied by org policy (dependency-denylist:" in flat, flat
+    assert "Nothing written." in flat
+    assert (manifest.read_bytes(), record_path.read_bytes()) == before
+
+
 @pytest.mark.parametrize(
     ("dependencies", "refused"),
     [
@@ -1623,3 +1669,48 @@ def test_approve_refuses_a_denylisted_local_replacement() -> None:
         assert "is denied by org policy (dependency-denylist: denied by pattern:" in flat
         assert "approving cannot lift it" in flat
         assert Path("apm.yml").read_bytes() == before
+
+
+def test_bundle_approve_refuses_a_v0401_record_that_disagrees_with_its_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v0.40.1 record that rebuilds to another identity asks for a reinstall (#5965)."""
+    from types import SimpleNamespace
+
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.bundle_admission import bundle_policy_subjects
+    from apm_cli.install.local_bundle_pending import record_bundle_executables
+
+    manifest, _config = _bundle_project(tmp_path, monkeypatch)
+    bundle_source = tmp_path / "bundle-source"
+    bundle_source.mkdir()
+    bundle_lock = LockFile()
+    bundle_lock.add_dependency(
+        LockedDependency(repo_url="Org/Repo", host="ghes.corp.test", resolved_commit="a" * 40)
+    )
+    bundle_lock.write(bundle_source / "apm.lock.yaml")
+    subjects = bundle_policy_subjects(
+        SimpleNamespace(source_dir=bundle_source, package_id="bun", plugin_json={"name": "bun"})
+    )
+    record_bundle_executables(
+        manifest.parent, "bun", _BUNDLE_KEY, ["hooks"], policy_subjects=subjects
+    )
+    record_path = manifest.parent / "apm_modules" / ".local-bundle-pending.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    for group in record["bundles"]["bun"]["policy_subjects"].values():
+        for item in group:
+            del item["deny_case_insensitive_identity_prefix_segments"]
+            if item["canonical_ref"] == "Org/Repo":
+                item["case_insensitive_identity_prefix_segments"] = 2
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    before = (manifest.read_bytes(), record_path.read_bytes())
+    policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(deny=("x/**",)))
+
+    with _serve_policy(policy):
+        result = CliRunner().invoke(approve_cmd, [_BUNDLE_KEY])
+
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "no authoritative dependency references are available" in flat, flat
+    assert "reinstall the bundle to refresh its policy subjects" in flat, flat
+    assert (manifest.read_bytes(), record_path.read_bytes()) == before

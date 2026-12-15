@@ -43,6 +43,16 @@ dependencies:
     - ../sibling-repo/my-package
 ```
 
+`apm install` also takes the web URL of a folder: GitHub
+`https://github.com/o/r/tree/<ref>/<path>`, GitLab
+`https://gitlab.com/g/sub/r/-/tree/<ref>/<path>` and Azure Repos
+`https://dev.azure.com/org/proj/_git/repo?path=/<path>&version=GB<branch>`
+(`GT<tag>`, `GC<full SHA>`). It saves the result as `git:` + `path:` + `ref:`.
+A ref containing `/` is resolved with one listing of the remote's refs. Only
+`apm install <url>` reads these URLs: as a dependency string in `apm.yml`
+they are refused, so write the object form there. `github:`/`gitlab:`
+prefixes and `/blob/` file URLs are refused.
+
 Local paths written with backslashes (`.\pkg`, `..\pkg`, `~\pkg`) are
 normalised to `/` on read and behave exactly like `./pkg`, `../pkg` and
 `~/pkg`. Windows drive-letter and UNC paths are not normalised.
@@ -215,7 +225,7 @@ instead so `@` remains reserved for git usernames and version syntax.
 |-------|----------|-------------|
 | `git` | REQUIRED | Clone URL (HTTPS, SSH, or FQDN shorthand). The literal `parent` inherits the consuming package's repo. |
 | `path` | OPTIONAL | Subdirectory or file within the repo (virtual package). |
-| `ref` | OPTIONAL | Branch, tag, or commit SHA. Matches a branch or tag exactly (use `refs/heads/` or `refs/tags/` when a name is both); a SHA must be reachable from a branch or tag (checked once, online). Refused: a tail match (`feature` for `team/feature`) and refs that are not a branch or tag, such as `head` or `pull/7/head`. |
+| `ref` | OPTIONAL | Branch, tag, or commit SHA. Matches a branch or tag exactly (use `refs/heads/` or `refs/tags/` when a name is both). For Git-origin dependencies, APM verifies that a pinned SHA, including a lockfile commit, is reachable from an origin branch or tag (checked once, online; an offline first install fails closed). On explicit or transparent Artifactory routes, APM does not perform this check; it trusts the proxy's upstream configuration. Refused: a tail match (`feature` for `team/feature`) and refs that are not a branch or tag, such as `head` or `pull/7/head`. |
 | `alias` | OPTIONAL | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
 | `type` | OPTIONAL | Set to `gitlab` for self-managed GitLab on a bespoke hostname. Generic hosts do not receive APM-managed PATs on HTTP file reads. See the [lockfile spec](https://microsoft.github.io/apm/reference/lockfile-spec/#lockfile-identity-keys) for keying rules. |
 | `allow_insecure` | OPTIONAL | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
@@ -228,6 +238,12 @@ asks for `alpha` on `claude`, another for `gamma` on `copilot`; `alpha` deploys
 only for Claude and `gamma` only for Copilot, in any declaration order.
 `apm.lock.yaml` records this as `subset_pairings`, and `--frozen` fails if the
 pairing changed.
+
+When a repository's skills live outside a root `SKILL.md` and `skills/<name>/`
+(for example in `.agents/skills/`), `apm.lock.yaml` records each skill's folder
+as `skill_paths`. `apm install` and `--frozen` deploy exactly those folders,
+even if the repository adds skills later; `apm update` looks again and prints
+`[+] new skill <name> from <folder>` for each one it adds.
 
 `apm_modules/` paths do not include the host, so `acme/tool` and
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
@@ -248,6 +264,12 @@ copies; `apm audit` flags missing or edited ones.
 
 Git [skill collections](https://microsoft.github.io/apm/reference/package-types/)
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
+A package without `apm.yml` is searched where `npx skills add` searches: top-level
+folders, `skills/` and agent folders such as `.claude/skills/` up to three levels, then any
+folder up to five levels. Without a selection, a package with `skills/<name>/` folders
+installs exactly those and names the skills found elsewhere. Same-name skills in one folder
+tree install only when picked with `--skill <path>`; `metadata.internal: true` skills outside
+`skills/<name>/` only when named.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
 in later releases. `"*"` is a whole-list token: `["*", "name"]` is refused, and
@@ -388,8 +410,11 @@ is a semver range or bare version number, the resolver lists the package
 repository's git tags (the catalog's tags only for in-catalog packages)
 using the `source.tag_pattern` emitted by `apm pack`. The package-level
 `tag_pattern` overrides `marketplace.build.tagPattern`. APM filters by the
-constraint and picks the highest matching tag. Old `marketplace.json` files
-that omit `source.tag_pattern` fall back to `{name}--v{version}`. Patterns
+constraint and picks the highest matching tag. A source without
+`source.tag_pattern` (the Copilot CLI catalog has no such key) derives it from
+its rendered `ref` and the plugin `version` (`review-v1.0.0` + `1.0.0` ->
+`review-v{version}`) only when the ref is a tag that ends with that exact version;
+otherwise it falls back to `{name}--v{version}`. Patterns
 must contain exactly one `{version}` placeholder, and a no-match does not
 silently become a raw ref or consult a different repository. Use
 object-form `version: v1.0.1` or `apm install pkg@catalog#v1.0.1` for a literal
@@ -403,6 +428,10 @@ instead: `apm install pkg@catalog` writes `{id, registry, version}` to
 without the catalog, through a registry declared in `apm.yml`, like any
 registry dependency.
 Unknown keys in a marketplace entry are rejected.
+Two root marketplace entries that resolve to the same Git source are refused
+by `apm install` before any write (the lockfile records one marketplace per
+source); keep one. `apm update` names the same cause for a project already
+installed that way: keep one entry, run `apm install`, then `apm update`.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
 version). If the catalog later points that version at another commit, install
@@ -645,7 +674,7 @@ records without source-pin provenance are not adopted. Save the pinned declarati
 run `apm uninstall -g <dependency>`, then
 `apm install -g <saved-pinned-dependency> --target codex`.
 
-**Gitea and Gogs (self-hosted or vendor-hosted):** virtual packages resolve via the host's `/{owner}/{repo}/raw/{ref}/{path}` URL first, then fall back to the Contents API (v1 native, v3 Gogs-compat). Direct GitLab nested-group repos (`group/subgroup/repo`) require the object form (`git: <full-url>`, `path: <virtual>`) -- shorthand is ambiguous on >2-segment paths. **Exception:** when the dep routes through a registry proxy (explicit `host/artifactory/<key>/...` FQDN, or bare shorthand under `PROXY_REGISTRY_URL` + `PROXY_REGISTRY_ONLY=1`), the install-time boundary probe HEAD-walks the candidate splits against the proxy and locks in the first one whose archive responds, so nested-group shorthand works without the object form (#1472).
+**Gitea and Gogs (self-hosted or vendor-hosted):** virtual packages resolve via the host's `/{owner}/{repo}/raw/{ref}/{path}` URL first, then fall back to the Contents API (v1 native, v3 Gogs-compat). Direct GitLab nested-group repos (`group/subgroup/repo`) require the object form (`git: <full-url>`, `path: <virtual>`) -- shorthand is ambiguous on >2-segment paths. **Exception:** when the dep routes through a registry proxy (explicit `host/artifactory/<key>/...` FQDN, or bare shorthand under `PROXY_REGISTRY_URL` + `PROXY_REGISTRY_ONLY=1`), the install-time boundary probe HEAD-walks the candidate splits against the proxy and locks in the first one whose archive responds, so nested-group shorthand works without the object form (#1472). Proxy paths are case-sensitive: for a github.com or `*.ghe.com` dependency the proxy route also tries the lowercase owner/repo after every path as written returns 404; other hosts keep the path as written (#5984).
 
 > **Removed (#1094):** the legacy `.collection.yml` / `.collection.yaml` virtual-package form is no longer supported. Convert any `.collection.yml` to an `apm.yml` with a `dependencies:` section, then reference the resulting subdirectory as a regular subdirectory virtual package.
 
@@ -995,6 +1024,9 @@ fail with both dependency paths and requested refs; unequal ref strings alone
 are not a conflict when they resolve to the same commit. Align the root or
 parent manifest refs, then run `apm install` to regenerate the lockfile.
 `--frozen` rejects locked commits that drop an immutable transitive requirement.
+Semver ranges keep the release the shallowest declaration selects; when that
+release misses another declared range, install and `--frozen` fail naming both
+chains. APM does not search for a release that satisfies every range.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
 use recorded commits without ref discovery, including moved or deleted tags.
 New named refs may need a Git lookup to establish equivalence.

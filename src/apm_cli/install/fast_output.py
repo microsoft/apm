@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils.credential_rendering import display_ref
+
 PackageBody = Callable[[Any], None]
 
 
@@ -205,7 +207,7 @@ def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:
 
     dep_ref = dep.to_dependency_ref()
     name = str(dep_ref) if dep_ref.is_virtual else dep_ref.repo_url
-    ref = dep.resolved_ref or dep_ref.reference or ""
+    ref = display_ref(dep.resolved_ref or dep_ref.reference or "")
     sha = format_short_sha(dep.resolved_commit) if dep.resolved_commit else ""
     logger.download_complete(name, ref=ref, sha=sha, cached=cached)
 
@@ -222,7 +224,7 @@ def run_policy_gate(project_root: Path, manifest: Any, lock: Any, logger: Any) -
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.phases import policy_gate
 
-    locked = [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
+    locked = [dep.to_dependency_ref() for dep in lock.get_package_dependencies()]
     gate = SimpleNamespace(
         project_root=project_root,
         scope=InstallScope.PROJECT,
@@ -332,6 +334,7 @@ def check_merged_mcp(
         _AnnouncedPolicyLogger,
         _SilentLogger,
         enforce_mcp_policy,
+        mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
 
@@ -354,6 +357,7 @@ def check_merged_mcp(
     view = prepared.current_view
     enforce_mcp_policy(
         list(prepared.dependencies),
+        require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,
         target_decision=None,

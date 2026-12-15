@@ -63,6 +63,8 @@ def _package_zip() -> bytes:
 class _RecordingProxy(ThreadingHTTPServer):
     archive: bytes
     requests: list[tuple[str, str]]
+    # When set, only archive paths under this case-sensitive prefix exist (#5984).
+    published: str | None
 
 
 class _RecordingHandler(BaseHTTPRequestHandler):
@@ -71,6 +73,12 @@ class _RecordingHandler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         self.server.requests.append((self.command, self.path))
         target = urlparse(self.path)
+        published = self.server.published
+        if published is not None and not target.path.startswith(published):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.command == "GET" and target.hostname == _PROXY_HOST:
             body = self.server.archive
             self.send_response(200)
@@ -94,6 +102,7 @@ def _recording_proxy() -> Iterator[_RecordingProxy]:
     server = _RecordingProxy(("127.0.0.1", 0), _RecordingHandler)
     server.archive = _package_zip()
     server.requests = []
+    server.published = None
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

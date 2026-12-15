@@ -125,6 +125,10 @@ runs:
       shell: bash
       run: python3 scripts/check_committed_symlinks.py
 
+    - name: Lint - no src/ or tests/ file restored from another file's backup (S89)
+      shell: bash
+      run: python3 scripts/check_restored_backup.py
+
     - name: Lint - uv.lock sources are PyPI only
       shell: bash
       run: python3 scripts/check_uv_lock_sources.py

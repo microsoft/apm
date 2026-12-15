@@ -58,6 +58,20 @@ def test_git_for_windows_system_config_keeps_the_gate_open() -> None:
     assert prefixes == ()
 
 
+def test_the_redirect_fence_keeps_the_gate_open() -> None:
+    """#6024 D1: git_env pins followRedirects=false on every network env; the
+    in-process fetch follows no redirect either, so the gate stays open."""
+    fence = [
+        Entry("http.followRedirects", "false"),
+        Entry("http.https://github.com/apm/probe.followRedirects", "false"),
+    ]
+
+    values, prefixes = fetch._classify([*GIT_FOR_WINDOWS_SYSTEM, *fence])
+
+    assert values["http.sslbackend"] == "openssl"
+    assert prefixes == ()
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -69,6 +83,7 @@ def test_git_for_windows_system_config_keeps_the_gate_open() -> None:
         ("core.gitProxy", "proxy-command"),
         ("core.askPass", "askpass"),
         ("protocol.allow", "never"),
+        ("http.followRedirects", "true"),
     ],
 )
 def test_each_key_that_changes_gits_request_closes_the_gate_by_name(key: str, value: str) -> None:

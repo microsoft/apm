@@ -20,9 +20,11 @@ _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 # (file, function): places that declare or report the escape hatch, never advise it.
 _DECLARES_THE_ESCAPE_HATCH = frozenset(
     {
+        ("commands/audit.py", "_audit_additions"),
         ("commands/audit.py", "audit"),
         ("commands/audit.py", "_audit_ci_gate"),
         ("commands/_helpers.py", "explicit_policy_option"),
+        ("commands/_helpers.py", "refuse_no_policy_with_selected_source"),
         ("commands/install.py", "install"),
         ("commands/lock.py", "lock"),
         ("install/phases/policy_gate.py", "_is_policy_disabled"),

@@ -55,10 +55,17 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    reject_manifest_before_write,
+    reject_manifest_file_before_write,
     render_apm_dependency_failure,
 )
-from apm_cli.install.finalization import close_install_contexts
+from apm_cli.install.finalization import (
+    close_install_contexts,
+    owes_elapsed_line,
+    restore_apm_verbose,
+)
 from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
 from apm_cli.install.insecure_policy import (
@@ -355,6 +362,7 @@ def _resolve_package_references(
                 auth_resolver=auth_resolver,
                 verbose=bool(logger and logger.verbose),
                 logger=logger,
+                allow_insecure=allow_insecure,
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
@@ -383,9 +391,8 @@ def _resolve_package_references(
 
         if dep_ref.is_insecure:
             if not allow_insecure:
-                # The reason string embeds the full URL already, so skip
-                # logger.validation_fail (which prepends "{package} -- ") to
-                # avoid rendering the URL twice. Use logger.error directly.
+                # The reason embeds the full URL; logger.error avoids the URL
+                # rendering twice via logger.validation_fail's "{package} -- ".
                 reason = _format_insecure_dependency_requirements(
                     _get_insecure_dependency_url(dep_ref)
                 )
@@ -677,9 +684,8 @@ def _validate_and_add_packages_to_apm_yml(
 # MCP CLI helpers (W3 --mcp flag)
 # ---------------------------------------------------------------------------
 
-# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py
-# per LOC budget. Re-bind module-level names for back-compat with tests
-# that still patch ``apm_cli.commands.install._warn_*``.
+# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py (LOC
+# budget); names stay re-bound for tests patching ``apm_cli.commands.install._warn_*``.
 
 
 @lockfile_writer(LockfileWriter.INSTALL_MCP)
@@ -1108,6 +1114,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
+@keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
     packages,
@@ -1235,7 +1242,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
-            readable=not dry_run,  # before --mcp or a bundle writes anything (#5549)
+            preview=dry_run,  # before --mcp or a bundle writes anything (#5549, #6224)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)
@@ -1249,16 +1256,16 @@ def install(  # noqa: PLR0913
         from apm_cli.install.commit_gate import refuse_denied_install_entry
 
         # Before any entry (local bundle, --mcp, dependency pipeline) writes.
+        _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
         refuse_denied_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT,
+            _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
+            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT, dry_run=dry_run, logger=logger
-        )
+        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
@@ -1474,6 +1481,7 @@ def install(  # noqa: PLR0913
         from ..core.scope import (
             ensure_user_dirs,
             get_apm_dir,
+            get_deploy_root,
             get_manifest_path,
             get_modules_dir,
         )
@@ -1496,9 +1504,6 @@ def install(  # noqa: PLR0913
             dry_run=dry_run,
             has_packages=bool(packages),
         )
-
-        # Project root for integration (used by both dep and local integration)
-        from ..core.scope import get_deploy_root
 
         project_root = get_deploy_root(scope)
 
@@ -1559,6 +1564,7 @@ def install(  # noqa: PLR0913
                 )
             sys.exit(1)
 
+        reject_manifest_file_before_write(manifest_path, scope)  # before marketplaces (#5455)
         reconcile_user_marketplaces_or_exit(manifest_path, scope, logger=logger, dry_run=dry_run)
         outcome = None
         if packages:
@@ -1731,10 +1737,9 @@ def install(  # noqa: PLR0913
         close_install_contexts(_root_redirect, transaction, _created_root, command_result)
         if dry_run_manifest_tmp is not None:
             dry_run_manifest_tmp.cleanup()
-        # F5 (#1116): render minimal elapsed-time line on exit paths that
-        # did not already render the full install summary. Best-effort:
-        # never let a render failure mask the original exception/exit.
-        if not summary_rendered and logger is not None:
+        # F5 (#1116): an exit path without the full summary renders the elapsed
+        # time. Best-effort: a render failure never masks the original exit.
+        if owes_elapsed_line(summary_rendered, logger):
             with contextlib.suppress(Exception):
                 elapsed = time.perf_counter() - install_started_at
                 if (
@@ -1745,10 +1750,7 @@ def install(  # noqa: PLR0913
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.
-        if _apm_verbose_prev is None:
-            os.environ.pop("APM_VERBOSE", None)
-        else:
-            os.environ["APM_VERBOSE"] = _apm_verbose_prev
+        restore_apm_verbose(_apm_verbose_prev)
 
     if command_result is not None:
         from apm_cli.install.outcome import apply_install_command_outcome
@@ -1851,8 +1853,8 @@ def _install_apm_packages(ctx, outcome):
     ) | {"frozen": frozen_disposition.replay}
 
     if ctx.dry_run:
-        preview = None
-        if should_install_apm and has_any_apm_deps and APM_DEPS_AVAILABLE:
+        preview, own = None, _project_has_root_primitives(ctx.project_root)
+        if should_install_apm and (has_any_apm_deps or own) and APM_DEPS_AVAILABLE:
             preview = pipeline_preview(
                 lambda: _install_apm_dependencies(
                     apm_package,
@@ -1913,9 +1915,9 @@ def _install_apm_packages(ctx, outcome):
     enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
     apm_count = 0
 
-    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
-
-    reject_undeployable_manifest_targets(apm_package, logger)  # before the lockfile rename
+    reject_manifest_before_write(  # before hooks, scripts or the lock
+        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config
+    )
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
     reconcile_scope_bundle_hooks(
@@ -2034,10 +2036,9 @@ def _install_apm_packages(ctx, outcome):
         except Exception as e:
             raise render_apm_dependency_failure(e, logger, verbose=ctx.verbose) from e
     elif should_install_apm and not has_any_apm_deps:
-        logger.verbose_detail("No APM dependencies found in apm.yml")
-        from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+        from apm_cli.install.helpers.no_work import settle_dependency_free
 
-        release_undeclared_marketplaces(_cli_project_root, ctx.scope, logger)  # #5258
+        settle_dependency_free(_cli_project_root, ctx.scope, apm_package, logger)
 
     service_result = reconcile_services.settle(install_result)
     ctx.target_decision = service_result.target_decision
