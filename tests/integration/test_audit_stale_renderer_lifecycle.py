@@ -307,14 +307,17 @@ def test_text_json_and_sarif_agree_on_a_stale_file(tmp_path: Path, apm_binary_pa
     assert sarif["runs"][0]["tool"]["driver"]["rules"] == []
 
 
-def test_retired_renders_run_only_for_a_drifted_file(tmp_path: Path, apm_binary_path: Path) -> None:
+def test_retired_renders_run_only_for_a_drifted_file(
+    tmp_path: Path, apm_binary_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
     from tests.fixtures.perf.counters import run_counted
 
     world = _installed(tmp_path, apm_binary_path)
 
     def renders() -> int:
+        # The call counter instruments Python startup; a frozen binary would count 0.
         result, counts = run_counted(
-            [str(apm_binary_path), *_AUDIT],
+            [*apm_engine_command, *_AUDIT],
             cwd=world.root,
             env=world.env,
             log=tmp_path / "counts.jsonl",
