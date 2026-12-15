@@ -759,6 +759,49 @@ def test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps(
     assert after == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_prune_draws_a_tied_child_by_the_promoted_survivors_new_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6435: q and the promoted p both declare c at depth 1. Under p's old key
+    (``local:vendor/p``) q ranks first; under the key apm.yml gives it
+    (``./vendor/p``) p does, so install records c under p, and prune must too."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    project = tmp_path / "proj"
+    (project / ".claude").mkdir(parents=True)
+    graph = _Graph(
+        names=["c", "d", "k", "p", "q"],
+        edges={"c": [], "d": [], "k": [("p", "../p")], "p": [("c", "../c")], "q": [("c", "../c")]},
+        roots=["d", "k", "q"],
+    )
+    for name in graph.names:
+        _write_package(project / "vendor", graph, name)
+    _write_project(project, graph)
+    installed = _run(project, "install")
+    assert installed.exit_code == 0, installed.output
+    assert _graph_rows(project)["c"]["resolved_by"] == "_local/q"
+    graph.roots = ["k", "p", "q"]  # drop d, declare p directly
+    _write_project(project, graph)
+
+    pruned = _run(project, "prune")
+    lock = (project / "apm.lock.yaml").read_bytes()
+    rows = _graph_rows(project)
+    clear_apm_yml_cache()
+    resolved = _run(project, "install", "--no-frozen")
+    monkeypatch.chdir(tmp_path)
+
+    assert pruned.exit_code == 0, pruned.output
+    assert "d" not in rows  # negative control: the undeclared root still goes
+    assert rows["p"]["resolved_by"] is None, rows["p"]
+    assert (rows["c"]["resolved_by"], rows["c"]["declaring_parent"]) == (
+        "_local/p",
+        "./vendor/p",
+    ), rows["c"]
+    assert resolved.exit_code == 0, resolved.output
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
 _DEPTH_PASS = "apm_cli.commands.prune._depths_from_recorded_parents"
 # Fixed seeds whose prune main wrote with a depth inconsistent with its parent (#6421).
 # 0, 22, 93, 161 and 180 were promoted survivors' rows: prune promotes those now (#6435).
