@@ -345,6 +345,7 @@ def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
         _policy(require_pinned_version=True), leaf_mcp={"require_pinned_version": False}
     )
     child, check = project.audit("pinned-version-child-off")
+    assert child.returncode == 1, child.stdout + child.stderr
     assert check["passed"] is False, child.stdout
     assert sorted(check["details"]) == sorted(_EXPECTED)
 

@@ -143,7 +143,7 @@ def run_mcp_policy_preflight(
     from ...models.apm_package import APMPackage
     from ...models.dependency.mcp import MCPDependency
     from ...policy.install_preflight import PolicyBlockError
-    from ...policy.mcp_version_pinning import root_mcp_policy_inputs
+    from ...policy.mcp_version_pinning import McpPolicySubjects, root_mcp_policy_inputs
     from ..commit_gate import enforce_mcp_policy, mcp_gate_apm_deps, refuse_blocked_mcp
 
     resolved_transport = transport
@@ -174,7 +174,11 @@ def run_mcp_policy_preflight(
             # APM writes this server on every selected runtime, so it is always
             # a policy subject; target policy judges the selection itself.
             enforce_mcp_policy(
-                [dependency],
+                # The pin rule judges this server as apm.yml will declare it (#6590).
+                McpPolicySubjects(
+                    [dependency],
+                    root_mcp_policy_inputs(manifest, adding=dependency, adding_dev=dev),
+                ),
                 require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
                 brought_in_by=None,
                 runtime=None,
@@ -186,8 +190,6 @@ def run_mcp_policy_preflight(
                 dry_run=logger.dry_run,
                 effective_target=target_decision.canonical_targets,
                 effective_target_source=target_decision.source,
-                # The pin rule judges this server as apm.yml will declare it (#6590).
-                root_mcp_deps=root_mcp_policy_inputs(manifest, adding=dependency, adding_dev=dev),
             )
     except PolicyBlockError as exc:
         refuse_blocked_mcp(logger, exc)

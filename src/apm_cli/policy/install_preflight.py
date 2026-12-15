@@ -148,7 +148,6 @@ def run_policy_preflight(
     apm_deps: Iterable | RequireOnlySubjects | RequiredGraphSubjects,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
-    root_mcp_deps=None,
     no_policy: bool = False,
     logger,
     dry_run: bool = False,
@@ -172,14 +171,13 @@ def run_policy_preflight(
         gate) is judged against ``dependencies.require`` alone: the allow,
         deny and pin checks see no APM packages.
     mcp_deps:
-        Iterable of ``MCPDependency``, or ``None`` to skip MCP checks.
+        Iterable of ``MCPDependency``, or ``None`` to skip MCP checks. A
+        :class:`~apm_cli.policy.mcp_version_pinning.McpPolicySubjects` also
+        carries the root declarations ``mcp.require_pinned_version`` judges.
     mcp_brought_in_by:
         Transitive MCP server name -> direct apm.yml dependency key that
         brings it in (``CurrentMcpConfigView.brought_in_by``), so removal
         hints name an entry the user can remove.
-    root_mcp_deps:
-        Every MCP declaration of the root manifest (production and dev), which
-        ``mcp.require_pinned_version`` judges instead of the merged set.
     effective_target:
         ``EffectiveTargetDecision.canonical_targets`` of the resolved target
         selection, for compilation-target policy.
@@ -284,7 +282,7 @@ def run_policy_preflight(
             policy,
             mcp_deps=mcp_deps,
             mcp_brought_in_by=mcp_brought_in_by,
-            root_mcp_deps=root_mcp_deps,
+            root_mcp_deps=getattr(mcp_deps, "roots", None),
             effective_target=effective_target,
             effective_target_source=effective_target_source,
             registries=registries,

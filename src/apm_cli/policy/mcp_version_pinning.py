@@ -47,6 +47,15 @@ def unpinned_reason(version: object) -> str | None:
     return f"'{text}' is not an exact version ({_FIX})"
 
 
+class McpPolicySubjects(list):
+    """The merged MCP servers an install gate judges, still a list, carrying the root
+    declarations the pin rule judges (*roots*, from :func:`root_mcp_policy_inputs`)."""
+
+    def __init__(self, merged, roots) -> None:
+        super().__init__(merged)
+        self.roots = list(roots)
+
+
 def root_mcp_policy_inputs(apm_package, *, adding=None, adding_dev=False, brought=None) -> list:
     """The one decision on which root-manifest MCP servers an install or audit judges.
 
@@ -57,13 +66,15 @@ def root_mcp_policy_inputs(apm_package, *, adding=None, adding_dev=False, brough
     judges the root servers its packages also declare (*brought*, #5555); every
     other install and audit judges every root declaration, production and dev.
     """
-    prod = list(apm_package.get_mcp_dependencies()) if apm_package is not None else []
-    dev = list(apm_package.get_dev_mcp_dependencies()) if apm_package is not None else []
+    if apm_package is None:
+        return [] if adding is None else [adding]
     if adding is not None:
+        prod = list(apm_package.get_mcp_dependencies())
+        dev = list(apm_package.get_dev_mcp_dependencies())
         written, other = (dev, prod) if adding_dev else (prod, dev)
         kept = [s for s in written if s.name == adding.name][1:]
         return [adding, *kept, *(s for s in other if s.name == adding.name)]
-    declared = prod + dev
+    declared = list(apm_package.get_all_mcp_dependencies())  # production and dev
     return declared if brought is None else [s for s in declared if s.name in brought]
 
 
