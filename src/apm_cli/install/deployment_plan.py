@@ -323,13 +323,12 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-    import sys
-
     from apm_cli.claude_plugins.admission import plan_native_claude_plugin
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name
@@ -355,7 +354,7 @@ def prepare_package_deployment(  # noqa: PLR0913
         and (verdict.reason != "unapproved-executables" or verdict.detail)
     )
     skip_bin, reason = resolve_bin_skip(
-        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()
+        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()
     )
     if skip_bin and bin_skip_reason_override is not None:
         reason = bin_skip_reason_override
@@ -402,7 +401,9 @@ def prepare_package_deployment(  # noqa: PLR0913
                 package_name, package_info, allow_executables, ctx=ctx
             ),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
-            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not sys.stdout.isatty())[0],
+            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
+                0
+            ],
             policy=org_policy,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,

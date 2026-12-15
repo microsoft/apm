@@ -2566,6 +2566,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
     ),
     MutationCase(
+        guard_id="contracts-tests-shipped-entrypoint-launch",
+        rule_id="contracts-tests-shipped-entrypoint-launch",
+        path="tests/integration/test_tls_input_startup.py",
+        old='[*apm_engine_command, "install"],',
+        new='[sys.executable, "-m", ' + '"apm_cli.cli", "install"],',
+        intent="A harness starts APM as python -m apm_cli.cli, skipping the shipped entrypoint.",
+    ),
+    MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
         rule_id="contracts-tests-taxonomy-classification",
         path="tests/quality/taxonomy_inventory_plugin.py",
@@ -4085,6 +4093,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-unfinished-gate-liveness",
+        rule_id="install-deployment-unfinished-gate-liveness",
+        path="src/apm_cli/cli.py",
+        old="    if advice is None or record_owner_alive(manifest_record_path(workspace)):\n",
+        new="    if advice is None:\n",
+        intent="The reader gate stops on a crash record without asking whether its install runs.",
+    ),
+    MutationCase(
         guard_id="install-deployment-uninstall-absence-proof",
         rule_id="install-deployment-uninstall-absence-proof",
         path="src/apm_cli/commands/uninstall/cli.py",
@@ -4714,6 +4730,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The Build ID owner loses its canonical verification entry point.",
     ),
     MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/install/overlay_state.py",
+        old="    checkout = _checkout(project_root)\n    return None if checkout is None",
+        new=(
+            "    checkout = _checkout(project_root)\n"
+            "    if checkout is not None:\n"
+            '        (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    return None if checkout is None"
+        ),
+        intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
         rule_id="registry_delegation.cli_startup_imports",
         path="src/apm_cli/cli.py",
@@ -4876,6 +4905,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    return "[i]" if check.informational else "[+]"'
         ),
         intent="Doctor status icons hard-code glyphs instead of console STATUS_SYMBOLS.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-personal-state-readers",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/pack.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm pack starts reading the private per-checkout personal skill record.",
     ),
     MutationCase(
         guard_id="registry-delegation-policy-target-projection",
@@ -6543,6 +6580,38 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The Codex legacy migration drops its verified-names gate (#4792).",
     ),
     MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))",
+        new="observer.refusal = (UPDATE_FAILED, exc.format_message())",
+        intent="An apm update --format json refusal repeats a Click message that may quote lockfile values.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="        message = source_free_message(_FAILED, exc)\n",
+        new="        message = str(exc)\n",
+        intent="An apm update --format json failure launders exception text through a local.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old='        print(f"[x] {message}", file=sys.stderr)\n',
+        new="        exc.show(file=sys.stdout)\n",
+        intent="An apm update --format json failure prints the raw exception to stdout through click.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/deployment_plan.py",
+        old="        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()\n",
+        new="        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()\n",
+        intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
+    ),
+    MutationCase(
         guard_id="transport-platform-userinfo-redaction-owner",
         rule_id="transport-platform-userinfo-redaction-owner",
         path="src/apm_cli/core/plugin_manifest.py",
@@ -6567,6 +6636,21 @@ EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
     case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
 )
+
+
+def test_a_json_failure_may_show_the_click_detail_on_stderr() -> None:
+    """Negative case: click's default show() writes stderr, where diagnostics belong,
+    so it is not a JSON-document write and the guard stays quiet."""
+    path = "src/apm_cli/commands/_update_json.py"
+    original = '        print(f"[x] {message}", file=sys.stderr)\n'
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.json_error_source_free"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "        exc.show()\n")}
+    )
+    assert report.failures == ()
+    assert not any(item.rule_id == rule for item in report.violations), report.violations
 
 
 @cache
@@ -8174,6 +8258,12 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
             "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
             "ManifestTargetDeclaration.from_mapping(data, apm_yml_path).selection",
             id="reinit-bypasses-rewrite-mapping",
+        ),
+        pytest.param(
+            "src/apm_cli/install/phases/finalize.py",
+            "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
+            "tuple(undeclared)",
+            id="compile-hint-bypasses-replacement-owner",
         ),
         pytest.param(
             "src/apm_cli/commands/init.py",

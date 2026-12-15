@@ -722,6 +722,14 @@ pages:
     cli: [apm compile, apm list, apm preview, apm run]
     flags: [--param, --verbose]
     schemas: [.prompt.md, apm.yml]
+- path: docs/src/content/docs/reference/cli/profile.md
+  title: apm profile
+  persona: cross
+  promise: cross
+  documents_symbols:
+    cli: [apm install, apm list, apm profile, apm profile apply, apm profile delete, apm profile reset, apm profile save]
+    flags: [--dry-run, --verbose]
+    schemas: [SKILL.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/reference/cli/prune.md
   title: apm prune
   persona: cross

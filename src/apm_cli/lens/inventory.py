@@ -865,6 +865,26 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     readers = readers if readers is not None else _readers()
     contexts = _scope_contexts(ctx)
     layers = [read_layer(scope_ctx) for scope_ctx in contexts]
+    profiles_applied: list[str] = []
+    # Personal profiles apply only to a team project, so a folder without
+    # apm.yml has none (and `apm list` keeps its import budget there).
+    # CI never reads personal state (#5757): a CI run lists no personal copies.
+    if (
+        "project" in (ctx.get("scopes") or ())
+        and not ctx.get("ci")
+        and _has_manifest(ctx.get("cwd"))
+    ):
+        from .overlay_layer import read_overlay_layer
+        from .personal_layer import read_personal_layer
+
+        personal, profiles_applied = read_personal_layer(ctx["cwd"])
+        if personal is not None:
+            layers.append(personal)
+        # A personal harness's files come from this clone's overlay receipt,
+        # never from the lock (#6608).
+        overlay = read_overlay_layer(ctx["cwd"])
+        if overlay is not None:
+            layers.append(overlay)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}
@@ -889,7 +909,7 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         "skipped": sorted(scan.skipped),
         "target": single,
         "name": name,
-        "profiles_applied": [],
+        "profiles_applied": profiles_applied,
         "has_manifest": has_manifest,
         "ancestor_manifest": None if has_manifest else _ancestor_manifest(cwd),
         "order_rules": {

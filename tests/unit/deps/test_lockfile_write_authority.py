@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import click
@@ -22,7 +24,9 @@ from apm_cli.deps.lockfile_write_authority import (
     lockfile_write_scope,
     observe_lockfile_writers,
     provisional_lockfile_writes,
+    put_back_replaced_lockfile,
     remove_lockfile,
+    replaced_lockfile,
     restore_lockfile_bytes,
     stage_document,
     stage_lockfile,
@@ -382,6 +386,45 @@ def test_a_commit_failing_on_its_second_lockfile_puts_the_first_back(
         request_termination()
 
 
+def test_the_abort_restores_once_and_a_failed_retry_ends_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One owner undoes a publish: the abort's put-back never rewrites a restored lockfile.
+
+    Each attempt publishes the first lockfile and restores it once (2 writes); the abort's
+    put-back then finds nothing to restore. The scope-exit retry is ONE fresh all-or-none
+    attempt (#6457): it fails on the second lockfile again, so the first gets 4 writes in
+    all and every lockfile in the batch ends as it was: the first with its prior bytes,
+    the second still absent (#6383).
+    """
+    first, second = _two_locks(tmp_path)
+    replace, writes = os.replace, []
+
+    def fail_second(source: str, destination: str) -> None:
+        writes.append(Path(destination))
+        if Path(destination) == second:
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    # Leaving the scope retries the whole re-staged batch, which fails again on the second,
+    # and its error would replace a failed assert, so observe inside and assert outside.
+    with pytest.raises(LockfileCommitError), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+        with pytest.raises(LockfileCommitError):
+            flush_lockfile_writes()
+        after_restore = first.read_bytes(), writes.count(first)
+        forgotten = replaced_lockfile(first), put_back_replaced_lockfile(first)
+
+    assert after_restore == (DOC_A.encode("utf-8"), 2), writes  # its publish, one restore
+    assert forgotten == ((False, None), False)
+    assert writes.count(first) == 4, writes  # the retry's publish, then its one restore
+    assert writes.count(second) == 2, writes  # the flush, then exactly one retry
+    assert first.read_bytes() == DOC_A.encode("utf-8")  # its prior bytes
+    assert not second.exists()  # it had none: never published, nothing left behind
+
+
 def test_a_sigterm_between_two_lockfiles_restores_the_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -563,28 +606,18 @@ def test_a_sigterm_delivered_while_a_failed_commit_puts_lockfiles_back_finishes_
     assert abandoned == ["abandoned"]
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
-def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
-    lock: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The prior-bytes snapshot reads through the lockfile opener: a FIFO never blocks it."""
+def _commit_in_a_thread(lock: Path, swap_point: Callable[[], None] | None) -> list[BaseException]:
+    """Commit DOC_B to *lock* in a thread; fail if it blocks, return what it raised."""
     import threading
 
-    from apm_cli.deps.lockfile_regular import LockfileNotRegularError
-
-    lock.write_text(DOC_A, encoding="utf-8")
-
-    def swap_in_a_fifo(path: Path) -> None:
-        path.unlink()
-        os.mkfifo(path)
-
-    monkeypatch.setattr("apm_cli.deps.lockfile.ensure_lockfile_writable", swap_in_a_fifo)
     raised: list[BaseException] = []
 
     def commit() -> None:
         try:
             with lockfile_write_scope(LockfileWriter.INSTALL):
                 stage_lockfile(lock, DOC_B)
+                if swap_point is not None:
+                    before_lockfile_commit(swap_point)
         except BaseException as exc:
             raised.append(exc)
 
@@ -593,9 +626,44 @@ def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocki
     worker.join(timeout=10)
     if worker.is_alive():  # unblock the reader before failing
         os.close(os.open(lock, os.O_WRONLY | os.O_NONBLOCK))
-    assert not worker.is_alive()
+    assert not worker.is_alive(), "the commit blocked on the FIFO"
+    return raised
+
+
+def _swap_in_a_fifo(path: Path) -> None:
+    path.unlink()
+    os.mkfifo(path)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_a_fifo_swapped_in_before_the_commit_reads_it_is_refused_without_blocking(
+    lock: Path,
+) -> None:
+    """The prior-bytes snapshot reads through the lockfile opener: a FIFO never blocks it."""
+    from apm_cli.deps.lockfile_regular import LockfileNotRegularError
+
+    lock.write_text(DOC_A, encoding="utf-8")
+    # After staging, before the commit's one read of the prior bytes.
+    raised = _commit_in_a_thread(lock, lambda: _swap_in_a_fifo(lock))
+
     assert len(raised) == 1
     assert isinstance(raised[0], LockfileNotRegularError)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_a_fifo_swapped_in_after_the_writability_check_is_replaced_unread(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the one read, nothing reads the lockfile again: the atomic write replaces
+    a FIFO swapped in there without blocking, and leaves a regular lockfile."""
+    lock.write_text(DOC_A, encoding="utf-8")
+    monkeypatch.setattr("apm_cli.deps.lockfile.ensure_lockfile_writable", _swap_in_a_fifo)
+
+    raised = _commit_in_a_thread(lock, None)
+
+    assert raised == []
+    assert stat.S_ISREG(os.lstat(lock).st_mode)
+    assert lock.read_text(encoding="utf-8") == DOC_B
 
 
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:

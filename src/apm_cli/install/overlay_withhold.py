@@ -1,0 +1,138 @@
+"""What the personal harness overlay withholds, and how each withhold is named.
+
+A personal harness never edits a shared or merged settings file and never
+double-runs a team harness's hooks; :mod:`apm_cli.install.harness_overlay`
+decides the run, this module records those withholds and names each once
+(as a transcript fact when the logger renders facts).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+
+
+def merged_config_files(project_root: Path, harness: str) -> list[str]:
+    """Project files *harness* merges entries into (its hook settings and MCP config)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    files: list[str] = []
+    config = _MERGE_HOOK_TARGETS.get(harness)
+    target = KNOWN_TARGETS.get(harness)
+    if config is not None and target is not None and target.root_dir:
+        files.append(f"{target.root_dir}/{config.config_filename}")
+    try:
+        from apm_cli.factory import ClientFactory
+
+        mcp = Path(
+            ClientFactory.create_client(harness, project_root=project_root).get_config_path()
+        )
+        files.append(mcp.resolve().relative_to(project_root.resolve()).as_posix())
+    except Exception:
+        pass
+    return files
+
+
+# Harness pairs where one imports the other's hooks (Cursor reads Claude hook
+# files: integration/hook_cursor_preflight.py), so a hook in both runs twice.
+_HOOK_IMPORT_PAIRS: tuple[frozenset[str], ...] = (frozenset({"cursor", "claude"}),)
+
+
+def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...]) -> None:
+    """Withhold a personal harness's hooks when a team harness imports them (the
+    team wins; the team install never fails) or when they live in a merged
+    settings file, which APM never edits for one developer (QL P2)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    team_set = set(team)
+    for name in harnesses:
+        withheld = getattr(ctx, "personal_withheld", {}) or {}
+        if name in _MERGE_HOOK_TARGETS and "hooks" not in withheld.get(name, frozenset()):
+            ctx.personal_withheld = {**withheld, name: withheld.get(name, frozenset()) | {"hooks"}}
+            ctx.personal_hook_clash = {
+                **(getattr(ctx, "personal_hook_clash", None) or {}),
+                name: "",
+            }
+        clash = sorted(
+            other
+            for pair in _HOOK_IMPORT_PAIRS
+            if name in pair
+            for other in pair - {name}
+            if other in team_set
+        )
+        if not clash:
+            continue
+        withheld = getattr(ctx, "personal_withheld", {}) or {}
+        ctx.personal_withheld = {**withheld, name: withheld.get(name, frozenset()) | {"hooks"}}
+        ctx.personal_hook_clash = {
+            **(getattr(ctx, "personal_hook_clash", None) or {}),
+            name: clash[0],
+        }
+
+
+def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
+    """Hand a withheld merge to the install transcript as a fact (its renderer
+    words it); a logger without that API prints the one [!] line itself."""
+    record = getattr(ctx.logger, "record_withheld", None)
+    if record is not None:
+        package = getattr(ctx, "apm_package", None)
+        servers = package.get_mcp_dependencies() if package is not None else ()
+        record(name, path, kind, len(servers))
+        return
+    noun = "hooks" if kind == "hooks" else "MCP servers"
+    ctx.logger.warning(
+        f"Not writing your {name} {noun}: git tracks {path}, and APM never "
+        f"writes your entries into a shared file. To share {name} with the "
+        f"team, run: apm targets add {name}"
+    )
+
+
+def _record_hint(ctx, text: str) -> None:  # the transcript keeps it through compaction
+    getattr(ctx.logger, "record_hint", ctx.logger.info)(text)
+
+
+def withheld_kinds(ctx, harness: str) -> frozenset[str]:
+    """The primitive kinds withheld from personal *harness* this run."""
+    return (getattr(ctx, "personal_withheld", None) or {}).get(harness, frozenset())
+
+
+def note_withheld_hooks(ctx, harness: str, package: str, count: int) -> None:
+    """Count, once per package, the hooks personal *harness* does not receive."""
+    seen = getattr(ctx, "personal_withheld_seen", None) or set()
+    if (harness, package) in seen:
+        return
+    ctx.personal_withheld_seen = seen | {(harness, package)}
+    counts = getattr(ctx, "personal_withheld_hooks", None) or {}
+    ctx.personal_withheld_hooks = {**counts, harness: counts.get(harness, 0) + count}
+
+
+def _name_import_withholds(ctx) -> None:
+    """Name each withheld imported hook once, only when the run integrated hooks."""
+    clashes = getattr(ctx, "personal_hook_clash", None) or {}
+    counts = getattr(ctx, "personal_withheld_hooks", None) or {}
+    ctx.personal_hook_clash = {}
+    if not clashes or not ctx.logger:
+        return
+    record = getattr(ctx.logger, "record_withheld", None)
+    for name, team in sorted(clashes.items()):
+        count = counts.get(name, 0)
+        if count <= 0:
+            continue
+        files = merged_config_files(ctx.project_root, team or name)
+        path = files[0] if files else (team or name)
+        if record is not None:
+            record(name, path, "hooks-import" if team else "hooks-merged", count)
+            continue
+        if not team:
+            ctx.logger.warning(
+                f"Not writing your {name} hooks: {path} is a shared settings file APM never "
+                f"edits for one developer. To share {name} with the team, run: "
+                f"apm targets add {name}"
+            )
+            continue
+        ctx.logger.warning(
+            f"Not writing your {name} hooks: the team's {team} hooks ({path}) also run "
+            f"in {name}, so they would run twice. To share {name} with the team, run: "
+            f"apm targets add {name}"
+        )

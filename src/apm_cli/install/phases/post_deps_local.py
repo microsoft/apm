@@ -49,6 +49,10 @@ def run(ctx: InstallContext) -> None:
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
+    from apm_cli.install.harness_overlay import publish_personal
+
+    # The run's lockfile is staged: personal state now waits for its commit (S4).
+    publish_personal(ctx)
     if not ctx.local_deployed_files and not ctx.old_local_deployed and not ctx.local_hooks_merged:
         return
 
@@ -148,6 +152,12 @@ def run(ctx: InstallContext) -> None:
         user_scope=is_user_scope(getattr(ctx, "scope", None)),
     )
 
+    from apm_cli.install.harness_overlay import route_personal_local
+
+    # A personal harness's local outputs go to the per-clone receipt (S4, T1).
+    _files, _hashes, _ledger = route_personal_local(
+        ctx, list(_files), dict(_hashes), _ledger, _prior_ledger
+    )
     DeploymentLedgerCodec.replace_context_local_files(ctx, sorted(_files))
     DeploymentLedgerCodec.replace_legacy_owner(
         _persist_lock,
@@ -164,6 +174,7 @@ def run(ctx: InstallContext) -> None:
     _existing_for_cmp = _LF.read(_lock_path)
     if not _existing_for_cmp or not _persist_lock.is_semantically_equivalent(_existing_for_cmp):
         _persist_lock.save(_lock_path)
+    publish_personal(ctx)
 
 
 def _dependency_claimed_paths(ctx: InstallContext) -> frozenset[str]:

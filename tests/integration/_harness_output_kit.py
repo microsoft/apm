@@ -120,10 +120,10 @@ class HarnessScene:
     def close(self) -> None:
         self._stack.close()
 
-    def start_registry(self, document: Mapping[str, Any]) -> str:
+    def start_registry(self, document: Mapping[str, Any], *more: Mapping[str, Any]) -> str:
         """Start one local registry and allow its loopback port for children."""
         factory = LocalMcpRegistryFactory(self.isolated.root / f"registry-{len(self._registries)}")
-        registry = self._stack.enter_context(factory.start(document))
+        registry = self._stack.enter_context(factory.start(document, *more))
         self._registries.append(registry)
         ports = [str(urlparse(item.url).port) for item in self._registries]
         self.env["APM_TEST_LOOPBACK_PORTS"] = ",".join(ports)

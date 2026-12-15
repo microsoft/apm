@@ -1,0 +1,463 @@
+"""Per-clone files of the personal harness overlay (#5955): git probes, the
+overlay state file, the managed ``.git/info/exclude`` block and the personal
+receipt with its retirement.
+
+:mod:`apm_cli.install.harness_overlay` decides; this module keeps the files
+those decisions are recorded in. The state file lives under the checkout's
+own git dir through ``personal/store.py`` (its single owner); outside git
+there is no state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+_STATE_NAME = "harness-overlay"
+
+
+def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+    """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
+    from apm_cli.cache.cached_repo import inert_git_args
+    from apm_cli.utils.git_env import get_git_executable
+
+    try:
+        return subprocess.run(
+            [get_git_executable(), *inert_git_args(), "-C", str(project_root), *args],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def git_dir(project_root: Path) -> Path | None:
+    """This worktree's own git dir, or ``None`` outside git."""
+    done = git_run(project_root, "rev-parse", "--absolute-git-dir")
+    if done is None or done.returncode != 0:
+        return None
+    return Path(done.stdout.decode("utf-8").strip())
+
+
+def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+    """The subset of project-relative *paths* git tracks (one batched call)."""
+    wanted = sorted(set(paths))
+    if not wanted:
+        return frozenset()
+    # Paths relative to the project, not the repository root: a project in a
+    # monorepo subfolder compares like for like.
+    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
+    if done is None or done.returncode != 0:
+        return frozenset()
+    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    return frozenset(
+        path
+        for path in wanted
+        if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
+    )
+
+
+def state_path(project_root: Path, *, create: bool = False) -> Path | None:
+    """This clone's one overlay state file, in its own git dir (it moves with the clone).
+
+    It holds the saved choice, the once-per-clone hints and the receipt. Outside
+    git there is no personal state at all: no file and no write under APM_HOME
+    (#5955, I5).
+    """
+    from apm_cli.personal.store import checkout_state_file
+
+    checkout = _checkout(project_root)
+    return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
+
+
+def _checkout(project_root: Path):
+    """This project's checkout, read without running git; ``None`` outside git or on a link."""
+    from apm_cli.personal.store import ProfileError, find_checkout
+
+    try:
+        return find_checkout(project_root)
+    except ProfileError:
+        return None
+
+
+def in_git_checkout(project_root: Path) -> bool:
+    """Whether *project_root* is in a git checkout (read from ``.git``, no spawn)."""
+    return _checkout(project_root) is not None
+
+
+def _read_state(project_root: Path) -> dict:
+    path = state_path(project_root)
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(project_root: Path, key: str, value: object) -> Path | None:
+    """Set one section of the state file, keeping the others; ``None`` outside git.
+
+    Written only when its bytes change, and never created just to hold nothing
+    (an empty receipt or hint list), so a converged install writes no state (I2).
+    """
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    path = state_path(project_root)
+    if path is None:
+        return None
+    state = _read_state(project_root)
+    empty = not (value.get("files") if isinstance(value, dict) else value)
+    if key not in state and empty and key != "choice":
+        return path if path.exists() else None
+    state["version"] = 1
+    state[key] = value
+    text = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return path
+    except OSError:
+        pass
+    state_path(project_root, create=True)
+    atomic_write_text(path, text)
+    return path
+
+
+# --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
+
+# How the exclude file is named to the developer (the transcript renders it).
+EXCLUDE_DISPLAY = ".git/info/exclude"
+BLOCK_START = "# >>> APM-managed personal harness files: "
+BLOCK_END = "# <<< APM-managed personal harness files: "
+_PATTERN_SPECIALS = frozenset("*?[\\")
+
+
+def _rev_parse(project_root: Path, *flags: str) -> Path | None:
+    done = git_run(project_root, "rev-parse", *flags)
+    if done is None or done.returncode != 0:
+        return None
+    text = done.stdout.decode("utf-8").strip()
+    return (project_root / text).resolve() if text else None
+
+
+def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
+    """``(info/exclude path, worktree root)``, or ``None`` outside git.
+
+    The exclude file lives in the COMMON git dir, so every worktree of a
+    repository shares it; each worktree keeps its own block.
+    """
+    common = _rev_parse(project_root, "--git-common-dir")
+    top = _rev_parse(project_root, "--show-toplevel")
+    if common is None or top is None:
+        return None
+    return common / "info" / "exclude", top
+
+
+def exclude_pattern(relative: str) -> str:
+    """An exact, anchored gitignore pattern for one repository-relative file."""
+    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
+    if escaped.endswith(" "):
+        escaped = escaped[:-1] + "\\ "
+    return "/" + escaped
+
+
+def _block_key(worktree: Path) -> str:
+    text = worktree.as_posix()
+    return "".join(char if " " <= char <= "~" else "?" for char in text)
+
+
+def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
+    """*existing* with this worktree's block set to *files*; every other byte kept.
+
+    An empty *files* removes the block. Sibling worktrees' blocks and lines
+    APM did not write are never rewritten.
+    """
+    key = _block_key(worktree)
+    start, end = BLOCK_START + key, BLOCK_END + key
+    lines = existing.splitlines(keepends=True)
+    stripped = [line.rstrip("\r\n") for line in lines]
+    first = next((i for i, line in enumerate(stripped) if line == start), None)
+    last = (
+        next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
+        if first is not None
+        else None
+    )
+    patterns = sorted({exclude_pattern(path) for path in files})
+    block = [f"{start}\n", *(f"{p}\n" for p in patterns), f"{end}\n"] if patterns else []
+    if first is not None and last is not None:
+        return "".join(lines[:first] + block + lines[last + 1 :])
+    if not block:
+        return existing
+    prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
+    return prefix + "".join(block)
+
+
+def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
+    """Set this worktree's managed block to exactly *files*; ``None`` outside git.
+
+    *files* are paths relative to *project_root*; they are written relative to
+    the worktree root. The file is rewritten only when its bytes change.
+    """
+    located = exclude_target(project_root)
+    if located is None:
+        return None
+    exclude, worktree = located
+    offset = project_root.resolve().relative_to(worktree).as_posix()
+    # Every project in this worktree keeps its own lines in the one block.
+    others = [
+        path
+        for path, entry in _receipt_files(project_root).items()
+        if entry.get("project", ".") != offset
+    ]
+    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    try:  # no newline translation: foreign lines and sibling blocks keep every byte
+        existing = exclude.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        existing = ""
+    updated = render_exclude(existing, worktree, rooted)
+    if updated != existing:
+        from apm_cli.utils.atomic_io import atomic_write_text
+
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(exclude, updated, normalize_line_endings=False)
+    return exclude
+
+
+# --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
+
+WITHHELD_EDITED = "the file there is not one APM wrote for you"
+
+
+@dataclass(frozen=True)
+class ReceiptEntry:
+    harness: str
+    sha256: str
+    owner: str = ""  # the package that deployed it ("." for the project's own .apm/)
+
+
+@dataclass(frozen=True)
+class RetireResult:
+    deleted: tuple[str, ...] = ()
+    kept_edited: tuple[str, ...] = ()
+
+
+def _root_identity(project_root: Path) -> list[int]:
+    stat = project_root.resolve().stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def file_digest(path: Path) -> str | None:
+    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def contained_file(project_root: Path, relative: str) -> bool:
+    """Whether *relative* stays inside the project with no linked folder or file on the way."""
+    from apm_cli.utils.path_security import has_symlink_component
+
+    path = project_root / relative
+    return not has_symlink_component(project_root, path) and not path.is_symlink()
+
+
+def lock_claims(project_root: Path) -> frozenset[str]:
+    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return frozenset()
+    if lock is None:
+        return frozenset()
+    ledger = DeploymentLedgerCodec.from_lockfile(lock)
+    return frozenset(record.locator.value for record in ledger.records.values())
+
+
+def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
+    """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
+    shared .agents/skills root) or one a link reaches: those are never personal."""
+    tracked = tracked_paths(project_root, produced) | lock_claims(project_root)
+    return {
+        path: entry
+        for path, entry in produced.items()
+        if path not in tracked and contained_file(project_root, path)
+    }
+
+
+def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
+    """The personal files APM wrote in this project, by project-relative path.
+
+    A receipt recorded for another directory (a new project at a moved
+    clone's old path) is ignored, so it can never delete that project's files.
+    """
+    data = _read_state(project_root).get("receipt")
+    try:
+        # By identity, not path: a moved clone keeps its receipt, while a new project
+        # at a moved one's old path never inherits it.
+        if _root_identity(project_root) not in data["roots"].values():
+            return {}
+        offset = _offset(project_root)
+        prefix = "" if offset == "." else offset + "/"
+        return {
+            path[len(prefix) :]: ReceiptEntry(
+                str(entry["harness"]), str(entry["sha256"]), str(entry.get("owner", ""))
+            )
+            for path, entry in data["files"].items()
+            if entry.get("project", ".") == offset
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _root_offset(project_root: Path, root: str) -> str | None:
+    try:
+        return Path(root).relative_to(_worktree_root(project_root)).as_posix()
+    except ValueError:
+        return None
+
+
+def _worktree_root(project_root: Path) -> Path:
+    """The working tree holding *project_root*: the nearest folder with a ``.git``."""
+    project = project_root.resolve()
+    for candidate in (project, *project.parents):
+        if os.path.lexists(candidate / ".git"):
+            return candidate
+    return project
+
+
+def _offset(project_root: Path) -> str:
+    """*project_root* relative to its working tree (``.`` at the top)."""
+    return project_root.resolve().relative_to(_worktree_root(project_root)).as_posix()
+
+
+def _receipt_files(project_root: Path) -> dict:
+    """Every project's receipt entries in this checkout, by worktree-relative path."""
+    data = _read_state(project_root).get("receipt")
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, dict) else {}
+
+
+def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
+    """Record the personal files and keep the exclude block in step with them."""
+    offset = _offset(project_root)
+    prefix = "" if offset == "." else offset + "/"
+    data = _read_state(project_root).get("receipt")
+    roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
+    merged = {
+        path: entry
+        for path, entry in _receipt_files(project_root).items()
+        if entry.get("project", ".") != offset
+    }
+    for name, entry in files.items():
+        merged[prefix + name] = {
+            "harness": entry.harness,
+            "project": offset,
+            "sha256": entry.sha256,
+            **({"owner": entry.owner} if entry.owner else {}),
+        }
+    identity = _root_identity(project_root)
+    roots = {root: ident for root, ident in roots.items() if ident != identity}
+    roots[project_root.resolve().as_posix()] = identity
+    live = {entry.get("project", ".") for entry in merged.values()}
+    payload = {
+        # A project whose receipt is empty leaves the map; the others keep theirs.
+        "roots": {
+            root: identity
+            for root, identity in sorted(roots.items())
+            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+        },
+        "files": dict(sorted(merged.items())),
+    }
+    path = _write_state(project_root, "receipt", payload)
+    if path is not None:
+        sync_exclude(project_root, files)
+    return path
+
+
+def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
+    """Remove personal files no longer wanted: only bytes APM recorded writing.
+
+    A missing file just leaves the receipt. An edited file is kept, named once
+    and stays excluded from git. Folders emptied by a removal are pruned up to
+    the project root. A git-tracked or lock-recorded path is the team's: it
+    leaves the receipt and is never deleted. A path reached through a linked folder is never read
+    or deleted, so nothing outside the project is touched.
+    """
+    receipt = load_receipt(project_root)
+    wanted = set(keep)
+    tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+    remaining: dict[str, ReceiptEntry] = {}
+    deleted: list[str] = []
+    edited: list[str] = []
+    for name, entry in sorted(receipt.items()):
+        if name in tracked:
+            continue
+        if name in wanted:
+            remaining[name] = entry
+            continue
+        path = project_root / name
+        if not contained_file(project_root, name):
+            edited.append(name)
+            remaining[name] = entry
+            continue
+        current = file_digest(path)
+        if current is None:
+            continue
+        if current != entry.sha256:
+            edited.append(name)
+            remaining[name] = entry
+            continue
+        path.unlink()
+        deleted.append(name)
+        _prune_empty_parents(project_root, path.parent)
+    save_receipt(project_root, remaining)
+    return RetireResult(tuple(deleted), tuple(edited))
+
+
+def _prune_empty_parents(project_root: Path, folder: Path) -> None:
+    root = project_root.resolve()
+    current = folder
+    while current.resolve() != root and root in current.resolve().parents:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
+
+
+def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
+    """Retire the personal files of packages *lockfile* no longer installs (uninstall
+    removes what install deployed, personal outputs included); returns one kept
+    note per edited file left in place."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.remediation import kept_note
+
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    alive = {".", *(o for r in ledger.records.values() for o in r.owners)}
+    for key, dep in lockfile.dependencies.items():
+        alive |= {
+            n for n in (key, getattr(dep, "repo_url", None), getattr(dep, "local_path", None)) if n
+        }
+    receipt = load_receipt(project_root)
+    keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
+    if keep == set(receipt):
+        return []
+    result = retire_personal(project_root, keep)
+    return [
+        kept_note(
+            f"your edited personal file {path}",
+            "APM did not write its bytes",
+            "Delete it yourself if you no longer need it.",
+        )
+        for path in result.kept_edited
+    ]

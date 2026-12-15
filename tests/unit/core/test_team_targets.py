@@ -215,13 +215,6 @@ def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
         pytest.param(["claude"], None, None, (("claude",), (), "declared"), id="declared"),
         pytest.param(["claude"], "cursor", None, ((), ("cursor",), "declared"), id="outside"),
         pytest.param(
-            ["claude", "copilot"],
-            "all",
-            None,
-            (("claude", "copilot"), (), "declared"),
-            id="declared-all",
-        ),
-        pytest.param(
             None,
             None,
             {"claude", "copilot"},
@@ -243,3 +236,36 @@ def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> Non
     split = split_declared_targets(manifest, flag, team)
 
     assert (split.team, split.outside, split.mode) == expected
+
+
+def test_a_user_scope_split_is_legacy_whatever_the_user_manifest_declares() -> None:
+    """Team targets are a project-manifest concept: -g never refuses or filters (#5955)."""
+    from apm_cli.core.target_detection import split_declared_targets
+
+    split = split_declared_targets(["copilot"], "claude", user_scope=True)
+
+    assert (split.mode, split.team, split.outside) == ("legacy", ("claude",), ())
+    assert split_declared_targets(["copilot"], "claude").outside == ("claude",)
+
+
+@pytest.mark.parametrize(
+    ("declared", "flag", "team", "outside"),
+    [
+        (["copilot"], "agents", ("copilot",), ()),
+        (["copilot"], "agy", (), ("antigravity",)),
+        (["claude", "copilot"], "all", ("claude", "copilot"), None),
+    ],
+    ids=["alias-selects-the-team-harness", "alias-outside", "all-is-every-harness"],
+)
+def test_the_split_compares_the_profiles_the_run_deploys(declared, flag, team, outside) -> None:
+    """--target is split by the harnesses it deploys, so the lock never drops a
+    deployed harness's record silently (all) and an alias of a team harness is in."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
+
+    split = split_declared_targets(declared, flag)
+
+    deployed = set(EffectiveTargetDecision([flag], "--target flag").canonical_targets)
+    assert split.team == team
+    assert set(split.team) | set(split.outside) == deployed
+    if outside is not None:
+        assert split.outside == outside
