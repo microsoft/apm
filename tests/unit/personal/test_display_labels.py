@@ -61,13 +61,8 @@ def test_no_text_interpolates_a_raw_source(module: str) -> None:
         ("https://u:a/b@host/o/r", "https://host/o/r"),
         ("https://u:a#b@host/o/r", "https://host/o/r"),
         ("https://u:p@ss@host/o/r#ref=x", "https://host/o/r#ref=x"),
-        (
-            "https://host.example:8443/o/r@v1#release=2",
-            "https://host.example:8443/o/r@v1#release=2",
-        ),
-        ("https://host.example/o/r@v1", "https://host.example/o/r@v1"),
-        ("https://u:1234/Rest0q@h.example", "https://h.example"),
-        ("https://u:1234/Rest0q@h.example/o/r#v1", "https://h.example/o/r#v1"),
+        ("https://host:8443/o/r@v1#release=2", "https://host:8443/o/r@v1#release=2"),
+        ("https://host/o/r@v1", "https://host/o/r@v1"),
         ("acme/review#release=2", "acme/review#release=2"),
         ("ghp_PRIVATE_CANARY@host.example/o/r#v1", "host.example/o/r#v1"),
         ("alice:pa@ss@host.example/o/r#v1", "host.example/o/r#v1"),
@@ -91,6 +86,48 @@ def test_strip_userinfo_matches_the_shared_authority_split(given: str, stored: s
     from apm_cli.personal.store import strip_userinfo
 
     assert strip_userinfo(given) == stored
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://host:8443/o/r@v1#release=2",
+        "https://host/o/r@v1",
+        "https://ghes/o/r@v1",
+        "https://ghes:8443/o/r@v1",
+    ],
+)
+def test_a_ref_after_any_host_round_trips_byte_identical(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An '@' after a valid host[:port] is the ref, never userinfo, dotted host or
+    not: the saved, reloaded and recorded source is the input, byte for byte."""
+    from apm_cli.personal import store
+    from apm_cli.personal.plan import _parse
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+
+    store.save_profile("round-trip", (source,))
+    recorded = _parse(source, None, ref=SimpleNamespace(is_local=False)).source
+    reread = store._parse_profile(
+        {"skills": {"s": {"source": recorded, "dirs": {}}}, "files": {}, "state": "applied"}
+    )
+
+    assert store.load_profile("round-trip").sources == (source,)
+    assert recorded == source
+    assert reread.skills["s"].source == source
+
+
+@pytest.mark.parametrize(
+    "given", ["https://u:1234/Rest0q@h.example", "https://u:1234/Rest0q@h.example/o/r#v1"]
+)
+def test_a_port_shaped_password_is_masked_on_display(given: str) -> None:
+    """``u:1234`` reads as host:port to storage, which keeps it as written; display
+    masks it through the authority heuristic, so the password never renders."""
+    from apm_cli.personal.store import display_source
+
+    shown = display_source(given)
+    assert "Rest0q" not in shown and "u:1234" not in shown, shown
 
 
 @pytest.mark.parametrize(
