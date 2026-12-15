@@ -1,7 +1,7 @@
 """Lifecycle invariant I10 flags removal through a link, never unlinking (#6453).
 
-A path removed below a link or below a link's target was deleted through the
-link. Retiring a plain copy, or removing the link itself, deletes nothing
+A path removed below a link's target was deleted through the link (a path
+below a link itself: test_removals_below_a_link_rule.py). Retiring a plain copy, or removing the link itself, deletes nothing
 through a link and stays silent.
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.oracles import removals_through_links
-from tests.utils.artifact_snapshot import ArtifactEntry, ArtifactSnapshot, ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 
 pytestmark = [
     pytest.mark.component,
@@ -55,17 +55,3 @@ def test_i10_flags_only_removal_through_a_link(tmp_path: Path, remove: str, flag
 
     assert bool(found) is flagged, found
     assert (root / "real" / "skill" / "SKILL.md").exists() is (remove != "real/skill/SKILL.md")
-
-
-def test_i10_flags_a_removal_below_a_link(tmp_path: Path) -> None:
-    # Capture never descends into a link, so a path below one comes from a recorded set.
-    link = ArtifactEntry(relative_path="link", kind="symlink", fingerprint="elsewhere")
-    below = ArtifactEntry(relative_path="link/skill/SKILL.md", kind="file", fingerprint="0")
-    before = ArtifactSnapshotSet(
-        snapshots=(("home", ArtifactSnapshot(tmp_path, True, (link, below))),)
-    )
-    after = ArtifactSnapshotSet(snapshots=(("home", ArtifactSnapshot(tmp_path, True, (link,))),))
-
-    assert removals_through_links(before, after) == [
-        "removed home:link/skill/SKILL.md at link home:link"
-    ]
