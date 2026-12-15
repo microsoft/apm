@@ -601,13 +601,19 @@ def flush_lockfile_writes() -> None:
         _commit(scope)
 
 
-def _unpublish(published: list[tuple[Path, bytes | None]], error: BaseException) -> None:
+def _unpublish(
+    published: list[tuple[Path, bytes | None]],
+    replaced: dict[Path, bytes | None],
+    error: BaseException,
+) -> None:
     """A commit stopped: put every written key back, so none of them commits.
 
     Each restoration is attempted; one that fails is noted on *error*, which stays the
-    error the command reports.
+    error the command reports. The one owner of undoing a publish: it also forgets each
+    key as replaced, so the abort path never writes a restored lockfile again (#6383).
     """
     for key, before in reversed(published):
+        replaced.pop(key, None)
         try:
             if before is None:
                 key.unlink(missing_ok=True)
@@ -669,7 +675,7 @@ def _commit(scope: _WriteScope) -> None:
         # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.
         raise_if_terminated()
     except BaseException as error:
-        _unpublish(published, error)
+        _unpublish(published, scope.replaced, error)
         raise
     # The lockfile is on disk: a later failing action must not undo the deploys it records,
     # and a later SIGTERM lets the command finish instead of rolling it back (#6457).

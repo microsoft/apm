@@ -22,7 +22,9 @@ from apm_cli.deps.lockfile_write_authority import (
     lockfile_write_scope,
     observe_lockfile_writers,
     provisional_lockfile_writes,
+    put_back_replaced_lockfile,
     remove_lockfile,
+    replaced_lockfile,
     restore_lockfile_bytes,
     stage_document,
     stage_lockfile,
@@ -380,6 +382,36 @@ def test_a_commit_failing_on_its_second_lockfile_puts_the_first_back(
     assert not second.exists()
     with pytest.raises(KeyboardInterrupt):  # not durable: a SIGTERM still rolls back
         request_termination()
+
+
+def test_an_unpublished_lockfile_is_restored_once_and_never_again_by_the_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One owner undoes a publish: the restore writes the first lockfile back exactly once
+    and forgets it as replaced, so the abort path never writes it again (#6383, #6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, writes = os.replace, []
+
+    def fail_second(source: str, destination: str) -> None:
+        writes.append(Path(destination))
+        if Path(destination) == second:
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    # Leaving the scope retries the still-staged second lockfile, which fails again.
+    with pytest.raises(LockfileCommitError), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+        with pytest.raises(LockfileCommitError):
+            flush_lockfile_writes()
+        assert first.read_bytes() == DOC_A.encode("utf-8")
+        assert writes.count(first) == 2, writes  # its publish, then exactly one restore
+        assert replaced_lockfile(first) == (False, None)
+        assert put_back_replaced_lockfile(first) is False
+
+    assert writes.count(first) == 2, writes
+    assert first.read_bytes() == DOC_A.encode("utf-8")
 
 
 def test_a_sigterm_between_two_lockfiles_restores_the_first(
