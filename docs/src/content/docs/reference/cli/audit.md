@@ -153,7 +153,7 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). SARIF reports each of their details as a `warning`-level result.
+a clean run). SARIF does not report them.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -361,7 +361,8 @@ never enough, since one commit can edit a file and its lock hash together.
 `apm audit --ci` prints one warning per stale file,
 `<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
 in a `stale-render` check that passes with `"warned": true`, so a stale file
-alone does not fail the gate. Run `apm install` to re-render it. Edited bytes,
+alone does not fail the gate (SARIF, like other warned checks, omits it).
+`apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
 a missing lock entry, or a shape no retired renderer produces stay failing
 drift.
 

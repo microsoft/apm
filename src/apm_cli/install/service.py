@@ -344,8 +344,12 @@ class InstallService:
                 # withheld whether this install can report success.  The
                 # pipeline still deploys, as `npm ci` does.
                 from apm_cli.install.frozen_withdrawal import frozen_capture
+                from apm_cli.install.retired_renders import frozen_scope
 
-                with frozen_capture(_frozen_lockfile_path(request)) as withheld:
+                with (
+                    frozen_capture(_frozen_lockfile_path(request)) as withheld,
+                    frozen_scope(_frozen_lockfile_path(request)),  # #6382
+                ):
                     result = self._run_pipeline(request)
             else:
                 withheld = None

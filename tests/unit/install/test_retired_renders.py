@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import pytest
 
+from apm_cli.install import retired_renders
 from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs, RetiredRender
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-retired-render-stale")]
@@ -91,3 +92,18 @@ def _edited_render(table):
 )
 def test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition(mutate) -> None:
     assert _ratchet(mutate(RETIRED_RENDERS))
+
+
+def test_captured_inputs_survive_the_live_render_mutating_them(tmp_path) -> None:
+    """The live alias merge extends a hook list it was handed (#6382 review)."""
+    retired_renders.begin_capture(tmp_path)
+    hooks = {"PreToolUse": [], "preToolUse": [{"hooks": [{"type": "command", "command": "a"}]}]}
+    target = tmp_path / ".github" / "hooks" / "kit-events.json"
+
+    retired_renders.note_render_inputs(
+        "copilot", "hooks", target, payload={"hooks": hooks}, hooks=hooks, event_map={}
+    )
+    hooks["PreToolUse"].append({"type": "command", "command": "a"})
+
+    captured = retired_renders._CAPTURES.pop(str(tmp_path))[str(target)]
+    assert captured.values["hooks"]["PreToolUse"] == []

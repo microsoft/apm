@@ -20,11 +20,12 @@ is never edited or removed (``tests/unit/install/test_retired_renders.py``).
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -89,8 +90,22 @@ RETIRED_RENDERS: tuple[RetiredRender, ...] = (
     ),
 )
 
-# Scratch root -> {absolute rendered path -> inputs}, filled only during a replay.
+# Scratch root -> {absolute rendered path -> inputs}, filled only during a replay
+# (or, for the live deploy root, during a frozen install).
 _CAPTURES: dict[str, dict[str, RenderInputs]] = {}
+
+
+@dataclass
+class _FrozenScope:
+    """A frozen install's deploy root, its committed lock and the files it kept."""
+
+    deploy_root: Path
+    lock: LockFile
+    hashes: dict[str, list[str]] | None = None
+    kept: list[tuple[str, RetiredRender]] = field(default_factory=list)
+
+
+_FROZEN: list[_FrozenScope] = []
 
 
 def begin_capture(scratch_root: Path) -> None:
@@ -99,20 +114,20 @@ def begin_capture(scratch_root: Path) -> None:
 
 
 def note_render_inputs(target: str, primitive: str, path: Path, **values: Any) -> None:
-    """Keep *values* for *path* when a replay renders it; a no-op anywhere else.
+    """Keep *values* for *path* during a drift replay or frozen install; else a no-op.
 
-    Only targets and primitives a retired render covers are kept. The values
-    are kept as given: the caller must not mutate them after this call.
+    Only targets and primitives a retired render covers are kept, as deep
+    copies: the live render may go on to mutate what it passed in.
     """
     if not _CAPTURES or not any(
         entry.target == target and entry.primitive == primitive for entry in RETIRED_RENDERS
     ):
         return
-    key = str(path)
-    for root, store in _CAPTURES.items():
-        if key.startswith(root + os.sep):
-            store[key] = RenderInputs(target, primitive, dict(values))
-            return
+    for key in (str(path), *((str(path.resolve()),) if _FROZEN else ())):
+        for root, store in _CAPTURES.items():
+            if key.startswith(root + os.sep):
+                store[key] = RenderInputs(target, primitive, copy.deepcopy(values))
+                return
 
 
 def render_retired(entry: RetiredRender, inputs: RenderInputs) -> str:
@@ -120,35 +135,118 @@ def render_retired(entry: RetiredRender, inputs: RenderInputs) -> str:
     return entry.render(inputs.values)
 
 
-def _locked_hash_matches(path: str, deployment_root: Path, lock: LockFile) -> bool:
+def _locked_hashes(lock: LockFile) -> dict[str, list[str]]:
+    """Project-relative path -> every active ledger hash recorded for it."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import LocatorKind
+
+    hashes: dict[str, list[str]] = {}
+    for record in DeploymentLedgerCodec.from_lockfile(lock).records.values():
+        if (
+            record.active_owner
+            and record.locator.kind == LocatorKind.PROJECT_RELATIVE
+            and record.content_hash
+        ):
+            hashes.setdefault(record.locator.value, []).append(record.content_hash)
+    return hashes
+
+
+def _locked_hash_matches(expected: list[str], file_path: Path) -> bool:
+    """Exactly one locked hash, and it is the regular file's hash."""
     from apm_cli.utils.content_hash import compute_file_hash
 
-    expected = [
-        record.content_hash
-        for record in DeploymentLedgerCodec.from_lockfile(lock).records.values()
-        if record.active_owner
-        and record.locator.kind == LocatorKind.PROJECT_RELATIVE
-        and record.locator.value == path
-        and record.content_hash
-    ]
-    file_path = deployment_root / path
     if len(expected) != 1 or file_path.is_symlink() or not file_path.is_file():
         return False
     return compute_file_hash(file_path) == expected[0]
 
 
-def _is_retired_render(inputs: RenderInputs, deployed: bytes) -> bool:
-    """Whether *deployed* is a retired render, compared as the drift diff compares."""
-    from apm_cli.utils.normalization import _normalize
+def _retired_entry(inputs: RenderInputs, deployed: bytes) -> RetiredRender | None:
+    """The retired renderer whose output *deployed* exactly is; only line endings may differ.
 
-    deployed = _normalize(deployed)
-    return any(
-        _normalize(render_retired(entry, inputs).encode("utf-8")) == deployed
-        for entry in RETIRED_RENDERS
-        if entry.target == inputs.target and entry.primitive == inputs.primitive
+    Never the drift diff's ``_normalize``: it drops ``<!-- Build ID -->`` text
+    anywhere, even inside a JSON hook command (#6382 review). No content
+    marker is stripped.
+    """
+    from apm_cli.utils.normalization import _normalize_line_endings
+
+    deployed = _normalize_line_endings(deployed)
+    return next(
+        (
+            entry
+            for entry in RETIRED_RENDERS
+            if entry.target == inputs.target
+            and entry.primitive == inputs.primitive
+            and _normalize_line_endings(render_retired(entry, inputs).encode("utf-8")) == deployed
+        ),
+        None,
     )
+
+
+@contextlib.contextmanager
+def frozen_scope(lockfile_path: Path) -> Iterator[None]:
+    """Let a frozen install keep a file a retired renderer wrote (#6382 amendment).
+
+    On a clean exit prints one ``[i]`` line per kept file, naming the release
+    that retired its shape and the adoption step.
+    """
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.policy.ci_checks import resolve_audit_scope
+
+    lock = LockFile.read(lockfile_path) if lockfile_path.is_file() else None
+    if lock is None:
+        yield
+        return
+    deploy_root, _user_scope, _targets = resolve_audit_scope(lockfile_path.parent, lock)
+    scope = _FrozenScope(Path(deploy_root).resolve(), lock)
+    root = str(scope.deploy_root)
+    _FROZEN.append(scope)
+    _CAPTURES[root] = {}
+    try:
+        yield
+    finally:
+        _FROZEN.remove(scope)
+        _CAPTURES.pop(root, None)
+    from apm_cli.core.remediation import STALE_RENDER_ADOPT
+    from apm_cli.utils.console import _rich_info
+
+    for path, entry in scope.kept:
+        _rich_info(
+            f"{path} was rendered by an apm older than {entry.retired_in}; kept unchanged. "
+            f"{STALE_RENDER_ADOPT.sentence()}",
+            symbol="info",
+        )
+
+
+def keeps_stale_render(path: Path, rendered: str) -> bool:
+    """Whether a frozen install keeps *path*, a retired render, instead of writing *rendered*.
+
+    Only when the file differs from *rendered*, its hash is the one hash the
+    committed lock records for it, and its bytes equal a retired render of the
+    inputs this install captured (line endings aside). Writes nothing.
+    """
+    if not _FROZEN or not path.is_file() or path.is_symlink():
+        return False
+    from apm_cli.utils.normalization import _normalize_line_endings
+    from apm_cli.utils.paths import portable_relpath
+
+    scope = _FROZEN[-1]
+    path = path.resolve()  # the scope root is resolved; so is the captured key
+    inputs = _CAPTURES.get(str(scope.deploy_root), {}).get(str(path))
+    deployed = path.read_bytes()
+    if inputs is None or _normalize_line_endings(deployed) == _normalize_line_endings(
+        rendered.encode("utf-8")
+    ):
+        return False
+    rel = portable_relpath(path, scope.deploy_root)
+    if scope.hashes is None:
+        scope.hashes = _locked_hashes(scope.lock)
+    if not _locked_hash_matches(scope.hashes.get(rel, []), path):
+        return False
+    entry = _retired_entry(inputs, deployed)
+    if entry is None:
+        return False
+    scope.kept.append((rel, entry))
+    return True
 
 
 def mark_stale(
@@ -159,6 +257,7 @@ def mark_stale(
 ) -> list[DriftFinding]:
     """Re-kind each ``modified`` finding a retired renderer proves stale."""
     captured = _CAPTURES.get(str(scratch_root.resolve()), {})
+    locked: dict[str, list[str]] | None = None
     marked: list[DriftFinding] = []
     for finding in findings:
         inputs = (
@@ -166,10 +265,12 @@ def mark_stale(
             if finding.kind == "modified"
             else None
         )
+        if inputs is not None and locked is None:
+            locked = _locked_hashes(lock)  # once per audit, only when a capture applies
         if (
             inputs is not None
-            and _locked_hash_matches(finding.path, deployment_root, lock)
-            and _is_retired_render(inputs, (deployment_root / finding.path).read_bytes())
+            and _locked_hash_matches(locked.get(finding.path, []), deployment_root / finding.path)
+            and _retired_entry(inputs, (deployment_root / finding.path).read_bytes()) is not None
         ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)
@@ -183,20 +284,25 @@ def _refresh() -> Any:
 
 
 def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], list[str]]:
-    """Drift findings without stale ones, and one report line per stale file."""
+    """Drift findings without stale ones, and the path of each stale file."""
     drift: list[DriftFinding] = []
     stale: list[str] = []
     for finding in findings:
         if finding.kind == STALE_KIND:
-            stale.append(f"{finding.path}: rendered by an older apm; {_refresh().clause()}")
+            stale.append(finding.path)
         else:
             drift.append(finding)
     return drift, stale
 
 
-def stale_check(lines: list[str]) -> Any:
-    """The warned ``stale-render`` check for *lines*, or ``None`` when there are none."""
-    if not lines:
+def stale_line(path: str) -> str:
+    """The one report line for a stale file."""
+    return f"{path}: rendered by an older apm; {_refresh().clause()}"
+
+
+def stale_check(paths: list[str]) -> Any:
+    """The warned ``stale-render`` check for *paths*, or ``None`` when there are none."""
+    if not paths:
         return None
     from apm_cli.policy.models import CheckResult
 
@@ -204,7 +310,7 @@ def stale_check(lines: list[str]) -> Any:
         name=STALE_CHECK,
         passed=True,
         warned=True,
-        message=f"{len(lines)} file(s) rendered by an older apm",
-        details=list(lines),
+        message=f"{len(paths)} file(s) rendered by an older apm",
+        details=[stale_line(path) for path in paths],
         remediations=(_refresh(),),
     )

@@ -39,7 +39,7 @@ from apm_cli.hook_contract import (
     summarize_hook_command,
     walk_hook_commands,
 )
-from apm_cli.install.retired_renders import note_render_inputs
+from apm_cli.install.retired_renders import keeps_stale_render, note_render_inputs
 from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
@@ -1162,7 +1162,11 @@ class HookIntegrator(BaseIntegrator):
                 expected_content=json.dumps(rewritten, indent=2) + "\n",
             ):
                 # Write rewritten JSON; byte-identical output is unchanged (#4184).
-                if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
+                if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
+                    pass  # A frozen install keeps a provable retired render (#6382).
+                elif self.write_text_if_changed(
+                    target_path, json.dumps(rewritten, indent=2) + "\n"
+                ):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
                     # Only a (re)write announces a skipped group; a no-op settles (#6061).

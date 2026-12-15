@@ -1470,11 +1470,11 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
-                from ..install.retired_renders import split_stale
+                from ..install.retired_renders import split_stale, stale_line
 
                 drift_findings, stale = split_stale(drift_findings)
-                for line in stale:  # a stale file is named, never drift (#6382)
-                    click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
+                for path in stale:  # a stale file is named, never drift (#6382)
+                    click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path)}", err=True)
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
