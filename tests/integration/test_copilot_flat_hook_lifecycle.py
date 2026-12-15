@@ -333,3 +333,63 @@ def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
     assert "Move the edited files aside, then run 'apm install'" in said, said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
+
+
+_ALL_SKIPPED = {"hooks": {"PreToolUse": [_group("echo notebook-only", matcher="Notebook.*")]}}
+
+
+def _all_skipped_world(tmp_path: Path, document: dict):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create(_PACKAGE)
+    hook = sources.add_hook(package, "events", document)
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "flat-hook-consumer",
+        dependencies=({"path": str(package.root)},),
+        targets=("claude", "copilot"),
+    )
+    return isolated.subprocess_env(), consumer.root, hook
+
+
+def _lock_rows(root: Path) -> list[str]:
+    lock = yaml.safe_load((root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return [
+        row
+        for dep in lock.get("dependencies", [])
+        for row in dep.get("deployed_files", [])
+        if row.startswith(".github/hooks/")
+    ]
+
+
+def test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: nothing left to deploy for Copilot writes no empty hook file."""
+    env, root, _ = _all_skipped_world(tmp_path, _ALL_SKIPPED)
+
+    result = _install(apm_binary_path, env, root, "copilot-all-skipped-install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    assert _lock_rows(root) == []
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+    claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
+    assert claude["PreToolUse"][0]["matcher"] == "Notebook.*"
+
+
+def test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: a package edited down to skipped groups retires its Copilot file."""
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-all-skipped-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (root / _COPILOT).is_file()
+    hook.write_text(json.dumps(_ALL_SKIPPED), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-all-skipped-retire")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    assert _lock_rows(root) == []

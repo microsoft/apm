@@ -1130,6 +1130,10 @@ class HookIntegrator(BaseIntegrator):
                             continue
                     renamed_hooks[event_name] = entries
                 rewritten["hooks"] = renamed_hooks
+                if skipped_groups and not renamed_hooks:
+                    # Nothing left for Copilot: no file; cleanup retires an earlier one (#6261).
+                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
+                    continue
 
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
