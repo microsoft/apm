@@ -577,9 +577,11 @@ def run_skill_path_migration(ctx: Any) -> None:
 
 def _link_target(path: Path) -> str:
     try:
-        return os.readlink(path)
+        target = os.readlink(path)
     except OSError:
         return "a target APM cannot read"
+    # Shown to the user: Windows reports links and junctions with the \\?\ prefix.
+    return target[4:] if target.startswith("\\\\?\\") else target
 
 
 def _raise(error: OSError) -> None:
