@@ -297,6 +297,22 @@ def test_ambiguous_rows_never_count_as_match(project: Path, remote: _Remote, dup
     assert strict.exit_code == STRICT_EXIT, strict.output
 
 
+def test_non_string_lock_commit_is_not_verified(project: Path, remote: _Remote):
+    # An unquoted YAML number passes LockFile.read but is not a commit.
+    remote.refs["acme/demo"] = [RemoteRef("refs/tags/v1.0.0", COMMIT_A)]
+    _manifest(project, [_demo(ref="v1.0.0")])
+    _lock(project, [{"repo_url": "acme/demo", "resolved_commit": 1234567}])
+
+    result = _pack()
+    assert result.exit_code == 0, result.output
+    row = _entry(_payload(result))
+    assert row["status"] == "no_lock_commit"
+    assert row["lock_commit"] is None
+
+    strict = _pack("--strict-lock")
+    assert strict.exit_code == STRICT_EXIT, strict.output
+
+
 def test_ported_default_host_matches_its_lock_row(
     project: Path, remote: _Remote, monkeypatch: pytest.MonkeyPatch
 ):
