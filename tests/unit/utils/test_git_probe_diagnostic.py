@@ -162,6 +162,16 @@ def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) ->
     assert redact_git_diagnostic(text) == expected
 
 
+def test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password() -> None:
+    """A password with '@' and a space looks like a trailing email; redaction wins."""
+    message = redact_git_diagnostic(
+        "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com"
+    )
+
+    assert "pw" not in message
+    assert message.startswith("fatal: https://***@")
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     (
