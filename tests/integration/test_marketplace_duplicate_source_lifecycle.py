@@ -368,3 +368,38 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     assert sorted(labels) == ["example-plugin", "legacy"], rows
     assert labels["legacy"].endswith(_SUBDIR), rows
     assert labels["example-plugin"].endswith("plugins/moved-plugin"), rows
+
+
+def _with_pre_install_marker(world: _World, marker: Path) -> None:
+    """Add a trusted project ``pre-install`` script that writes *marker*."""
+    manifest = load_yaml(world.root / "apm.yml")
+    manifest["lifecycle"] = {
+        "pre-install": [{"type": "command", "bash": f"echo ran > '{marker.as_posix()}'"}]
+    }
+    dump_yaml(manifest, world.root / "apm.yml")
+    world.run("lifecycle", "trust", expected=0)
+
+
+@pytest.mark.parametrize(
+    ("mirror_subdir", "code"),
+    [
+        pytest.param("packages/review", 1, id="refused"),
+        pytest.param("packages/other", 0, id="valid-control"),
+    ],
+)
+def test_shared_source_refusal_fires_before_any_pre_install_script(
+    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int
+) -> None:
+    """#6448: the #6406 refusal fires before the project's pre-install script runs."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", mirror_subdir)
+    world.declare("acme", "mirror")
+    marker = tmp_path / "pre-install.ran"
+    _with_pre_install_marker(world, marker)
+
+    result = world.run(*_INSTALL, expected=code)
+
+    output = _one_line(result)
+    assert (_NAMED[0] in output) is (code == 1), output
+    assert marker.exists() is (code == 0), output
