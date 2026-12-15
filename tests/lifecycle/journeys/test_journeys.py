@@ -31,7 +31,8 @@ Journey YAML schema (``schema: 1``)
         scope: project           # project (default) | user: apm lines get the scope flag
         env: {K: V}              # env for this step's commands only
         edit:                    # applied before run (index kind "edit")
-          - {append: <path>, text: <text>}     # creates a missing file
+          - {append: <path>, text: <text>}     # creates a missing file ($HOME/<path>:
+                                               # a user file, as in an outcome below)
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
           - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
@@ -65,7 +66,8 @@ Journey YAML schema (``schema: 1``)
               has: {apm.lock.yaml: [<line>]}   # project file holds each line
               lacks: {apm.yml: [<line>]}       # project file (or its absence) lacks each
               absent: [<path>]                 # project path is gone
-                                 # ("$APM_HOME/config.json": user configuration)
+                                 # ("$APM_HOME/config.json": user configuration;
+                                 # "$HOME/.codex/AGENTS.md": a user-scope file)
         rerun: [apm install --frozen]  # O8a: must exit 0 after remediate (default:
                                  # the step's failing apm commands)
         diagnose:                # O8b on a red step: printed DIAGNOSTIC advice
@@ -138,6 +140,7 @@ from tests.lifecycle.oracles import (
     Evidence,
     ExpectedCell,
     Observation,
+    audit_warning_exit,
     check_cross_cutting,
     check_obligation,
     operation_for,
@@ -582,7 +585,7 @@ class JourneyRun:
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
                 continue
-            path = self.world.project / (edit.get("append") or edit["replace"])
+            path = _world_path(self.world, edit.get("append") or edit["replace"])
             text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1052,7 +1055,10 @@ class JourneyRun:
             errors = [line for line in lines if line.lstrip().startswith("[x]")]
             if errors and code == 0:
                 found.append(f"{command.line!r} printed {errors[0].strip()!r} but exited 0")
-            if code != 0 and not errors and not any("Error" in line for line in lines):
+            announced = errors or any("Error" in line for line in lines)
+            verb = driver.command_args(command.line)[0]
+            warned = audit_warning_exit(verb, code, f"{command.stdout}\n{command.stderr}")
+            if code != 0 and not announced and not warned:
                 found.append(f"{command.line!r} exited {code} without an [x] or error line")
             if "Usage:" in command.stderr and "Error:" in command.stderr and code != 2:
                 found.append(f"{command.line!r} usage error exited {code}, not 2")
@@ -1630,7 +1636,8 @@ def harness_variant_problems(journey: dict) -> list[str]:
 def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
     """The durable state a remediation advice promises, checked after it runs (#6277).
 
-    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration.
+    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration and
+    ``$HOME/<path>`` a user-scope file outside it (``~/.codex/AGENTS.md``).
     """
     if outcome is None:
         return []
@@ -1641,9 +1648,7 @@ def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
         return [f"the outcome of {advice!r} asserts nothing"]
 
     def resolve(path: str) -> Path:
-        if path.startswith("$APM_HOME/"):
-            return world.apm_home / path.removeprefix("$APM_HOME/")
-        return world.project / path
+        return _world_path(world, path)
 
     found = [
         f"after {advice!r} {path} still exists"
@@ -1670,6 +1675,14 @@ def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
             if line in text
         ]
     return found
+
+
+def _world_path(world, path: str) -> Path:
+    """A journey path: project-relative, ``$APM_HOME/<path>`` or ``$HOME/<path>``."""
+    for prefix, root in (("$APM_HOME/", "apm_home"), ("$HOME/", "home")):
+        if path.startswith(prefix):
+            return getattr(world, root) / path.removeprefix(prefix)
+    return world.project / path
 
 
 def _sub(text: str) -> str:

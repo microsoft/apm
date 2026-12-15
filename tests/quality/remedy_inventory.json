@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 875,
+  "unmapped_ceiling": 873,
   "ceiling_history": [
     {
       "from": 848,
@@ -1135,7 +1135,9 @@
       "command": "apm plugin init {+project_name+--yes+--target+targets+option+value}",
       "placeholders": [
         "{+project_name+--yes+--target+targets+option+value}"
-      ]
+      ],
+      "step": "P03:10",
+      "outcome": "the replacement scaffolds the plugin the removed flag asked for: second-plugin/plugin.json names second-plugin"
     },
     {
       "id": "src/apm_cli/commands/init.py::_resolve_init_targets | apm init --target <target,...>",
@@ -2599,7 +2601,9 @@
       "command": "apm audit --file %s",
       "placeholders": [
         "%s"
-      ]
+      ],
+      "step": "J10:9",
+      "outcome": "the audit inspects the file it names and leaves it as it was: ~/.codex/AGENTS.md still holds the U+200B it reports"
     },
     {
       "id": "src/apm_cli/compilation/user_root_context.py::compile_user_root_contexts | apm audit",
