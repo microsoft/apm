@@ -34,6 +34,7 @@ from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_re
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
+from .git_askpass_scope import scoped_askpass
 from .git_env_support import (
     _HELPER_FENCE_INTENT_ENV,
     GitConfigEntry,
@@ -112,20 +113,22 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
-_DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
-_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
+_DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
+    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/\n'\"]*@)?[^\s'\"<>]+"
+)
+_URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
+    r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
+)
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
 )
 _SECRET_ENV_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b("
-    r"ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
-    r"GITLAB_APM_PAT|GITLAB_TOKEN"
-    r")=[^\s]+"
+    r"(?i)\b(ADO_APM_PAT|GH_TOKEN|GITHUB_APM_PAT(?:_[A-Z0-9_]+)?|GITHUB_TOKEN|"
+    r"GITLAB_APM_PAT|GITLAB_TOKEN)=[^\s]+"
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"github_pat_[A-Za-z0-9_]{20,}|"
+    r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
     r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
     r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
@@ -134,9 +137,7 @@ _BARE_PLATFORM_TOKEN_RE = re.compile(
     r")(?![A-Za-z0-9_])"
 )
 _LABELLED_SECRET_RE = re.compile(
-    r"(?i)\b(token|password|secret|credential)"
-    r"(\s*(?:[:=]\s*|\s+))"
-    r"([A-Za-z0-9_.~+/-]{4,})"
+    r"(?i)\b(token|password|secret|credential)(\s*(?:[:=]\s*|\s+))([A-Za-z0-9_.~+/-]{4,})"
 )
 _SSH_KEY_PATH_RE = re.compile(
     r"(?i)((?:enter passphrase for key|identity file)\s+)(['\"]?)[^'\"\r\n]+(['\"]?)"
@@ -496,16 +497,15 @@ _NO_ANSWER_LOCK = threading.Lock()
 def non_answering_askpass() -> str:
     """Path of an askpass program that prints nothing and exits 1 (R177c).
 
-    A 401 is then never answered with prompt text as credentials, and git
-    fails with "could not read Username". Never empty: Windows drops an
-    empty variable and git would fall back to ``core.askPass``. The script is
-    a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
-    binary under PyInstaller). It lives in one private (0700) directory per
-    process, outside every project and APM's durable state (no command, not
-    even a dry run, writes it there), verified before first use and removed
-    at exit. A script that vanishes fails closed: git cannot run it and asks
-    nothing.
+    A 401 is never answered with prompt text as credentials: git fails with
+    "could not read Username". Never empty (Windows would fall back to
+    ``core.askPass``); a shell script (``.cmd`` on Windows), never the apm binary.
+    Its private (0700) temp folder, outside every project and durable state, is
+    the open ``askpass_scope()``'s (removed when it exits, #6499), else one per
+    process, removed at exit. A vanished script fails closed: git asks nothing.
     """
+    if (scoped := scoped_askpass()) is not None:
+        return scoped
     global _NO_ANSWER_ASKPASS
     with _NO_ANSWER_LOCK:
         if _NO_ANSWER_ASKPASS is None:
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = _URL_USERINFO_RE.sub(r"\1***@", without_url_secrets)
+    without_userinfo = _URL_USERINFO_RE.sub(r"\1\2***@", without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)

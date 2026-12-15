@@ -23,14 +23,15 @@ import json
 import os
 import re
 import sys
-import threading
 import time
-from collections.abc import ItemsView, Iterator, KeysView
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from apm_cli.install import verdict_core as _core
+from apm_cli.install.verdict_env_log import _ENV_READS, _env_log
+from apm_cli.install.verdict_env_log import SHELL_BOOKKEEPING_ENV as SHELL_BOOKKEEPING_ENV
 
 # The record primitives' owner is install/verdict_core.py; these names stay
 # importable here for the record's split-out modules.
@@ -117,6 +118,7 @@ ENV_ALLOWLIST = (
     "PATH",
     "PATHEXT",
     "PROGRAMDATA",
+    "PROGRAMFILES",
     "PROXY_REGISTRY_ONLY",
     "PROXY_REGISTRY_TOKEN",
     "PROXY_REGISTRY_URL",
@@ -132,11 +134,6 @@ ENV_ALLOWLIST = (
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
 )
-# Shell bookkeeping (#6339): the shell rewrites these on every nesting level,
-# command or `cd`. A whole-environment copy (a child process env) does not depend
-# on them, so _env_log does not key a copy's read of them; a read by name (an MCP
-# ${OLDPWD} placeholder) still keys them.
-SHELL_BOOKKEEPING_ENV = ("_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID")
 # Read by the CLI, but never part of a verdict or its output: test seams and the
 # fast-path trace switch (its line goes to stderr and is not recorded).
 ENV_NOT_VERDICT = (
@@ -213,6 +210,7 @@ _PROJECT_SURFACES = (
     ".apm-local/.gitignore",
     ".git/config",
     ".gitignore",
+    ".gitattributes",  # the generated-marking block (#3207)
     "apm.yml",
     "opencode.json",
 )
@@ -289,130 +287,6 @@ def _presentation() -> bytes:
             str(sys.stdout.encoding),
         )
     ).encode()
-
-
-_ENV_READS: set[str] = set()
-
-
-class _CopyReads:
-    """Shell bookkeeping reads made by a whole-environment copy (#6339).
-
-    Two shapes copy every value: ``dict(env)``, ``{**env}`` and ``env.copy()``
-    list ``env.keys()`` and then read each listed key in order; ``env.items()``
-    (a filtered copy, a subprocess ``env=``) reads each key as it walks. A
-    SHELL_BOOKKEEPING_ENV read inside such a copy is held and dropped only when
-    the copy completes. A read by name, a bare key walk, or a copy cut short
-    keys it.
-    """
-
-    def __init__(self, note: Any) -> None:
-        self.note = note
-        self.bookkeeping = frozenset(SHELL_BOOKKEEPING_ENV)
-        # Per thread: [listed names, next index, held]; the resolver reads from threads.
-        self.listed: dict[int, list[Any]] = {}
-        self.open: dict[int, set[str]] = {}
-
-    def hold(self) -> set[str]:
-        held: set[str] = set()
-        self.open[id(held)] = held
-        return held
-
-    def release(self, held: set[str]) -> None:
-        self.open.pop(id(held), None)
-
-    def keys_listed(self, names: list[Any]) -> None:
-        if names:
-            self.listed[threading.get_ident()] = [names, 0, self.hold()]
-
-    def read(self, name: Any) -> bool:
-        """True when this read is the next one a listed copy makes (and is accounted)."""
-        ident = threading.get_ident()
-        state = self.listed.get(ident)
-        if state is None:
-            return False
-        names, index, held = state
-        if names[index] != name:
-            del self.listed[ident]  # not a copy: what it held stays open, so keyed
-            return False
-        if name in self.bookkeeping:
-            held.add(name)
-        else:
-            self.note(name)
-        state[1] = index + 1
-        if state[1] == len(names):
-            del self.listed[ident]
-            self.release(held)
-        return True
-
-    def kept(self) -> set[str]:
-        """Bookkeeping reads of copies that never completed: inputs after all."""
-        return set().union(*self.open.values())
-
-
-@contextmanager
-def _env_log() -> Iterator[None]:
-    """Log each variable the recorded run reads by name (``get``, ``[]``, ``in``).
-
-    The static allowlist cannot see names built at run time (an MCP server's
-    ``${VAR}`` placeholders, an adapter's XDG root); the record keys every such
-    name too, so a change in any value the run consulted misses. Shell
-    bookkeeping read only by a whole-environment copy is not keyed (_CopyReads).
-    """
-    original = os.environ
-    base = type(original)
-    read, walk = base.__getitem__, base.__iter__
-    note = _ENV_READS.add
-    copies = _CopyReads(note)
-    listed = copies.listed
-    upper = os.name == "nt"
-
-    def _name(key: Any) -> Any:
-        return key.upper() if upper and isinstance(key, str) else key
-
-    class _ListedKeys(KeysView):  # type: ignore[type-arg]
-        def __iter__(self) -> Iterator[str]:
-            keys = list(walk(self._mapping))
-            yield from keys
-            copies.keys_listed([_name(key) for key in keys])  # a completed listing only
-
-    class _CopiedItems(ItemsView):  # type: ignore[type-arg]
-        def __iter__(self) -> Iterator[tuple[str, str]]:
-            held = copies.hold()
-            for key in walk(self._mapping):
-                name = _name(key)
-                (held.add if name in copies.bookkeeping else note)(name)
-                yield key, read(self._mapping, key)
-            copies.release(held)  # a completed walk only
-
-    # A run reads the environment tens of thousands of times: one call, no super().
-    class _Logged(base):  # type: ignore[misc,valid-type]
-        def __getitem__(self, key: Any) -> Any:
-            name = key.upper() if upper and isinstance(key, str) else key
-            if not (listed and copies.read(name)):
-                note(name)
-            return read(self, key)
-
-        def keys(self) -> KeysView[str]:
-            return _ListedKeys(self)
-
-        def items(self) -> ItemsView[str, str]:
-            return _CopiedItems(self)
-
-    logged = _Logged(
-        original._data,  # type: ignore[attr-defined]
-        original.encodekey,  # type: ignore[attr-defined]
-        original.decodekey,  # type: ignore[attr-defined]
-        original.encodevalue,  # type: ignore[attr-defined]
-        original.decodevalue,  # type: ignore[attr-defined]
-    )
-    # A logging view over the same mapping, never a different environment.
-    os.environ = logged  # type: ignore[assignment]  # noqa: B003
-    try:
-        yield
-    finally:
-        if os.environ is logged:
-            os.environ = original  # type: ignore[assignment]  # noqa: B003
-        _ENV_READS.update(copies.kept())
 
 
 _PROVEN_LOCK: list[bytes | None] = []
@@ -509,7 +383,7 @@ def _owner_surfaces(root: Path) -> list[str]:
     for runtime in sorted(ClientFactory.supported_clients()):
         try:
             adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
-            paths = [adapter.get_config_path()]
+            paths = [adapter.peek_config_path()]  # names the file; never creates its directory
             legacy = getattr(adapter, "get_legacy_config_path", None)
             if callable(legacy):
                 paths.append(legacy())
@@ -522,6 +396,12 @@ def _owner_surfaces(root: Path) -> list[str]:
             real = os.path.realpath(os.path.expanduser(str(path)))
             if real != inside and not real.startswith(inside + os.sep):
                 found.add(real)
+    from apm_cli.install.helpers.gitattributes import outside_attributes_file
+
+    # A subdirectory project's generated-marking block lives at the repository root (#3207).
+    marking = outside_attributes_file(Path(inside))
+    if marking is not None:
+        found.add(marking)
     return sorted(found)
 
 
@@ -572,6 +452,15 @@ def _inputs(
     user = Path(os.path.expanduser("~"))
     for rel in _USER_SURFACES:
         digest.file(f"user:{rel}", user / rel)
+    from apm_cli.native_plugins import claude_managed_policy
+
+    # Read-only system policy whose allowlist changes install output (#6411).
+    managed = claude_managed_policy.managed_settings_dir()
+    digest.file("claude-managed:file", managed / claude_managed_policy.MANAGED_FILE)
+    for rel, files, _dirs in _tree(str(managed / claude_managed_policy.DROP_IN_DIR)):
+        for entry in files:
+            name = f"{rel}/{entry.name}" if rel else entry.name
+            digest.file(f"claude-managed:d/{name}", entry.path)
     from apm_cli.install.locking import _LIFECYCLE_LOCK_NAME
 
     # Not verdict state: the MAC's key, and the held lifecycle lock (Windows locks it).
@@ -587,6 +476,7 @@ def _inputs(
                 name = f"{rel}/{entry.name}" if rel else entry.name
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
+    _key_selected_policy_file(digest)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -607,6 +497,21 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+
+
+def _key_selected_policy_file(digest: _Digest) -> None:
+    """A local APM_POLICY_SOURCE file is a live input (#5547); unset costs nothing.
+
+    The selected-source owner computes the content identity; this only keys it.
+    """
+    ref = (_env("APM_POLICY_SOURCE", read_by_run=True) or "").strip()
+    if not ref:
+        return
+    from apm_cli.policy.selected_source import selected_file_fingerprint
+
+    value = selected_file_fingerprint(ref)
+    if value is not None:
+        digest.put("policy-source-file", value)
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -635,16 +540,40 @@ def _body(digest: _Digest, record: dict) -> None:
 
 
 def _provable_row(field: Any) -> bool:
-    """A package copy with a locked content hash at a plain path (W3d R3).
+    """A git package copy with a locked content hash (W3d R3), at the repository
+    path or the subdirectory a virtual row selects (#6332).
 
-    Local, virtual and unhashed packages cannot be proven by a hit, so a run
+    Local, registry and unhashed packages cannot be proven by a hit, so a run
     over them records nothing instead of a record that could never hit.
     *field* reads one lock-row field (a mapping row or a LockedDependency).
     """
     repo = str(field("repo_url") or "")
     if not repo or ".." in repo.split("/") or not field("content_hash"):
         return False
-    return not (field("virtual_path") or field("source"))
+    return _package_parts(field) is not None and not field("source")
+
+
+def _package_parts(field: Any) -> list[str] | None:
+    """The row's copy below ``apm_modules`` (models/dependency/materialization.py):
+    the source-cased repository path, plus the selected subdirectory of a virtual
+    row. An aliased row or a virtual file row (other layouts) or an unsafe segment
+    is ``None``: a hit must hash the copy the install placed, never a leftover."""
+    if field("alias"):
+        return None
+    parts = str(field("materialization_repo_url") or field("repo_url") or "").split("/")
+    virtual = str(field("virtual_path") or "")
+    if virtual:
+        if virtual.endswith(_VIRTUAL_FILE_SUFFIXES):
+            return None
+        parts += virtual.split("/")
+    if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+        return None
+    return parts
+
+
+# models/dependency/reference.py VIRTUAL_FILE_EXTENSIONS (asserted equal in the cells):
+# importing the reference model costs a hit more than the whole replay.
+_VIRTUAL_FILE_SUFFIXES = (".prompt.md", ".instructions.md", ".agent.md")
 
 
 def _provable(lock: dict) -> bool:
@@ -666,7 +595,7 @@ def _deployed_rels(lock: dict) -> frozenset[str]:
 
 def _deployed_intact(root: Path, lock: dict) -> bool:
     """Every deployed file and package copy, re-hashed no-follow (QL D5)."""
-    from apm_cli.install.verdict_inputs import has_linked_parent, hash_blind
+    from apm_cli.install.verdict_inputs import has_linked_parent
     from apm_cli.utils.content_hash import canonical_digest
 
     if not _provable(lock):
@@ -680,24 +609,26 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
             if data is None or f"sha256:{canonical_digest(data)}" != expected:
                 return False
-        repo = str(dep.get("repo_url", ""))
+        parts = _package_parts(dep.get)
         expected = dep.get("content_hash")
-        package = root / "apm_modules" / Path(*repo.split("/"))
-        if package.is_symlink() or not package.is_dir():
+        package = root.joinpath("apm_modules", *parts) if parts else None
+        if package is None or package.is_symlink() or not package.is_dir():
             return False
         from apm_cli.deps.carried_license import verify_locked_package
 
         # The lock owner's hash-stream selection: framed only at lockfile version 4.
         framed = lock.get("lockfile_version") == _FRAMED_LOCKFILE_VERSION
         records = [_Row(item) for item in dep.get("carried_licenses") or ()]
-        if not verify_locked_package(package, str(expected), records, framed=framed):
-            return False  # the package bytes and its carried licence copies (W3d R3)
+        # The package bytes and its carried licence copies (W3d R3), in one walk that
+        # also refuses entries the hash skips: links, special files, excluded names.
+        if not verify_locked_package(
+            package, str(expected), records, framed=framed, whole_tree=True
+        ):
+            return False
         from apm_cli.install.cache_pin import marker_is_current
 
         if not marker_is_current(package, str(dep.get("resolved_commit") or "")):
             return False  # hashing skips .apm-pin; the full run's marker sync repairs it
-        if hash_blind(package):
-            return False
     return True
 
 
@@ -723,6 +654,21 @@ def _trace(message: str) -> None:
 
 class _Miss(Exception):
     """The record does not prove this run; the message (if any) is the trace reason."""
+
+
+def load_lock(lock_text: bytes) -> Any:
+    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
+    import yaml
+
+    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+
+
+def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> Any:
+    """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
+    from apm_cli.install import lock_projection
+
+    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    return projected if projected is not None else load_lock(lock_text)
 
 
 def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> tuple[dict, str]:
@@ -758,9 +704,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
     if dict(record.get("tags") or []).get("lock") != lock_tag:
         raise _Miss("inputs changed: lock")  # before any other input is read
-    import yaml
-
-    lock = yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+    lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
     digest = _Digest(key)
@@ -816,6 +760,9 @@ def run_disposition() -> str:
 
 def note_frozen(replay: bool) -> bool:
     """Note the run's effective frozen disposition (its single reader); returns it."""
+    from apm_cli.install.helpers.gitattributes import note_frozen_run
+
+    note_frozen_run(replay)  # a frozen run never writes .gitattributes (#3207)
     if _ACTIVE:
         _RUN_FROZEN[:] = [bool(replay)]
     return replay

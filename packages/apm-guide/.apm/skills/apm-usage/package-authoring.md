@@ -582,10 +582,11 @@ temperature: 0.7
 
 ### 3. Context (`*.context.md`, deprecated)
 
-Context files (`*.context.md`, `*.memory.md`) are deprecated: they work
-unchanged in this version and stop working in v0.41.0, and `apm compile` and
-`apm install` warn once per run. Do not author new ones. To migrate, move
-their text into a skill's `references/` folder and link it from that skill's
+Context files (`*.context.md`, `*.memory.md`) are deprecated but still work;
+removal is postponed until a migration preserves relative links. `apm compile`
+and `apm install` warn once per run. Do not author new ones. Leave a context
+file in place if instructions link to it. For content used only by a skill,
+you can move the text into that skill's `references/` folder and link it from
 `SKILL.md` as `references/<file>.md`.
 
 ### 4. Prompt / Agent Workflow (`*.prompt.md`)

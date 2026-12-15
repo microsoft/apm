@@ -186,7 +186,7 @@ class TestMCPServerOperations:
         ops = MCPServerOperations()
         assert ops is not None
 
-    @patch("apm_cli.registry.operations.requests.get")
+    @patch("requests.get")
     def test_mcp_operations_uses_registry(self, mock_get: Mock) -> None:
         """MCPServerOperations can be used with mocked requests."""
         mock_response = Mock()

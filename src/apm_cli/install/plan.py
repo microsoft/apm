@@ -36,14 +36,14 @@ Design notes
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from apm_cli.utils.console import STATUS_SYMBOLS
 from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.apm_package import APMPackage
@@ -171,6 +171,11 @@ class UpdatePlan:
     """Structured diff between current lockfile and a fresh resolution."""
 
     entries: tuple[PlanEntry, ...] = ()
+    # The verified source each ``(marketplace, package)`` declaration resolved
+    # to: what policy judges when the update changes nothing (#6321).
+    verified_sources: Mapping[tuple[str, str], DependencyReference] = field(
+        default_factory=dict, compare=False
+    )
 
     @property
     def has_changes(self) -> bool:
@@ -183,7 +188,7 @@ class UpdatePlan:
     def excluding(self, dep_keys: Iterable[str]) -> UpdatePlan:
         """Return the plan without *dep_keys* (shown elsewhere, e.g. as pin rewrites)."""
         skip = frozenset(dep_keys)
-        return UpdatePlan(entries=tuple(e for e in self.entries if e.dep_key not in skip))
+        return replace(self, entries=tuple(e for e in self.entries if e.dep_key not in skip))
 
     @property
     def summary_counts(self) -> dict[str, int]:
@@ -219,6 +224,7 @@ def build_update_plan(
     *,
     complete_resolved_dep_keys: Iterable[str] | None = None,
     resolved_content_hashes: dict[str, str] | None = None,
+    verified_sources: Mapping[tuple[str, str], DependencyReference] | None = None,
 ) -> UpdatePlan:
     """Compare an existing lockfile against freshly-resolved deps.
 
@@ -234,6 +240,8 @@ def build_update_plan(
             When present, locked entries missing from ``resolved_deps`` but
             still present in this set are retained as unchanged instead of
             being reported as removals.
+        verified_sources: The verified source each ``(marketplace, package)``
+            declaration resolved to, carried for the no-change policy pass.
 
     Returns:
         A frozen :class:`UpdatePlan` summarising the diff.
@@ -373,7 +381,7 @@ def build_update_plan(
         )
 
     plan_entries.sort(key=lambda e: (_ACTION_ORDER.get(e.action, 99), e.display_name or e.dep_key))
-    return UpdatePlan(entries=tuple(plan_entries))
+    return UpdatePlan(entries=tuple(plan_entries), verified_sources=dict(verified_sources or {}))
 
 
 _ACTION_ORDER = {

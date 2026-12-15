@@ -603,12 +603,48 @@ def test_include_syntax_the_reader_does_not_parse_is_never_recorded(
     assert not (_home(project) / "verdicts").exists()
 
 
-@pytest.mark.parametrize("row", ["  source: local\n", "  virtual_path: skills/x\n"])
+@pytest.mark.parametrize(
+    "row",
+    [
+        "  source: local\n",
+        "  virtual_path: prompts/x.prompt.md\n  is_virtual: true\n",
+        # The install places an aliased copy at apm_modules/<alias> (#6360 review).
+        "  alias: tool-copy\n",
+    ],
+)
 def test_a_package_copy_a_hit_cannot_prove_is_never_recorded(project: Path, row: str) -> None:
     with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
         handle.write(row)
     _record()
     assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys) -> None:
+    """#6332 (red at main: no record for a virtual row): the copy of a subdirectory row
+    lives where the materialization owner places it, and only that copy proves a hit."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    assert verdict_record._VIRTUAL_FILE_SUFFIXES == DependencyReference.VIRTUAL_FILE_EXTENSIONS
+    modules = project / "apm_modules"
+    (modules / "o" / "p").rename(modules / "copy")
+    (modules / "o" / "p" / "skills").mkdir(parents=True)
+    (modules / "copy").rename(modules / "o" / "p" / "skills" / "x")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write("  virtual_path: skills/x\n  is_virtual: true\n")
+    (project / "apm.yml").write_text(_MANIFEST.replace("- o/p", "- o/p/skills/x"), encoding="utf-8")
+    row = LockFile.read(project / "apm.lock.yaml").dependencies["o/p/skills/x"]
+    owner = row.to_dependency_ref().get_install_path(modules)
+    assert owner == modules / "o" / "p" / "skills" / "x"
+    cased = {"repo_url": "o/p", "materialization_repo_url": "O/P", "virtual_path": "skills/x"}
+    assert verdict_record._package_parts(cased.get) == ["O", "P", "skills", "x"]
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    shutil.rmtree(owner)
+    assert verdict_record.replay(["install"]) is False, "a missing selected copy replayed"
 
 
 def test_the_run_s_own_environment_changes_are_not_keyed(
@@ -1132,6 +1168,144 @@ def test_an_edited_file_named_like_a_hash_skipped_directory_misses(project: Path
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
+
+
+def _deepen_package(project: Path) -> Path:
+    """Give the package copy a nested payload file and relock its content hash."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    package = project / "apm_modules" / "o" / "p"
+    nested = package / ".apm" / "prompts" / "deep.prompt.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b"# deep prompt\n")
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    package_hash = compute_package_hash(package, framed=True)
+    lock = re.sub(r"content_hash: \S+", f"content_hash: {package_hash}", lock)
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+    return nested
+
+
+def test_the_replay_verifier_reads_each_package_file_once_without_stat_calls(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replay verifier reads every package file once and judges entries from the
+    directory listings alone (#6338): each directory is listed for the walk and once
+    more after the reads, and no entry below the copy's root is stat'ed."""
+    import io
+    from collections import Counter
+
+    import yaml
+
+    _deepen_package(project)
+    lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    package = os.path.realpath(project / "apm_modules" / "o" / "p")
+    listed: list[str] = []
+    opened: list[str] = []
+    stated: list[str] = []
+    real = {"scandir": os.scandir, "open": os.open, "io": io.open}
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def _under(path: object) -> str | None:
+        if isinstance(path, int):
+            return None
+        full = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
+        return full if full == package or full.startswith(package + os.sep) else None
+
+    def scandir(path: object = ".") -> object:
+        if (full := _under(path)) is not None:
+            listed.append(full)
+        return real["scandir"](path)  # type: ignore[arg-type]
+
+    def os_open(path: object, *args: object, **kwargs: object) -> int:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real["open"](path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def io_open(path: object, *args: object, **kwargs: object) -> object:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real["io"](path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def counting(real_call):  # type: ignore[no-untyped-def]
+        def call(path: object, *args: object, **kwargs: object) -> object:
+            if isinstance(path, (str, os.PathLike)):
+                text = os.path.normpath(os.fspath(path))
+                if text.startswith(package + os.sep):
+                    stated.append(text)
+            return real_call(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(io, "open", io_open)
+    monkeypatch.setattr(os, "stat", counting(real_stat))
+    monkeypatch.setattr(os, "lstat", counting(real_lstat))
+
+    intact = verdict_record._deployed_intact(project, lock)
+
+    monkeypatch.undo()
+    assert intact is True
+    directories = {package, os.path.join(package, ".apm"), os.path.join(package, ".apm", "prompts")}
+    assert Counter(listed) == dict.fromkeys(directories, 2)
+    payload = {
+        os.path.join(package, "apm.yml"),
+        os.path.join(package, ".apm", "prompts", "deep.prompt.md"),
+    }
+    assert payload <= set(opened)
+    assert sorted(set(opened)) == sorted(opened), "a package file was read twice"
+    if hasattr(os, "O_NOFOLLOW"):  # elsewhere open_regular_file lstats each file first
+        assert {os.path.basename(path) for path in stated} <= {".apm-pin"}, stated
+
+
+def _same_size_same_mtime(path: Path) -> None:
+    info = path.stat()
+    data = path.read_bytes()
+    path.write_bytes(data[:-2] + bytes([data[-2] ^ 0x01]) + data[-1:])
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert path.stat().st_size == info.st_size
+    assert path.stat().st_mtime_ns == info.st_mtime_ns
+
+
+_TAMPERS = {
+    "changed byte": lambda path: path.write_bytes(b"#" + path.read_bytes()[1:].upper()),
+    "truncation": lambda path: path.write_bytes(path.read_bytes()[:-3]),
+    "missing file": lambda path: path.unlink(),
+    "same size, same mtime": _same_size_same_mtime,
+}
+
+
+@pytest.mark.parametrize("where", ["deployed file", "package file", "nested package file"])
+@pytest.mark.parametrize("tamper", sorted(_TAMPERS))
+def test_a_tampered_replayed_file_forces_the_full_install(
+    project: Path, capsys, where: str, tamper: str
+) -> None:
+    """Every replayed file is fully hashed: no metadata shortcut proves a hit (#6338)."""
+    nested = _deepen_package(project)
+    _record()
+    assert verdict_record.replay(["install"]) is True
+    capsys.readouterr()
+    target = {
+        "deployed file": project / _REL,
+        "package file": project / "apm_modules" / "o" / "p" / "apm.yml",
+        "nested package file": nested,
+    }[where]
+    _TAMPERS[tamper](target)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_crlf_deployed_file_still_hits_on_its_canonical_hash(project: Path, capsys) -> None:
+    """The deployed-file hash is the engine's canonical one: CRLF hashes as LF."""
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r\n"))
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r"))
+    assert verdict_record.replay(["install"]) is False
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
