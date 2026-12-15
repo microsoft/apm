@@ -1363,16 +1363,23 @@ def _duplicated_line(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _fold(path: str) -> str:
+    """A path as the volume compares it: case-insensitive on Windows (C:\\Dotfiles is c:\\dotfiles)."""
+    import sys
+
+    return path.casefold() if sys.platform == "win32" else path
+
+
 def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
-    """``(root id, root-relative target) -> "<root id>:<link>"`` for every captured link
-    whose target lies inside a captured root, from the recorded readlink strings only."""
+    """``(root id, folded root-relative target) -> "<root id>:<link>"`` for every captured
+    link whose target lies inside a captured root, from the recorded readlink strings only."""
     import os
 
     from apm_cli.utils.path_security import strip_extended_prefix_text
 
     def canonical(path: object) -> str:
         # Windows readlink and resolve may spell a path \\?\C:\... or \\?\UNC\...
-        return os.path.normpath(strip_extended_prefix_text(os.fspath(path)))
+        return _fold(os.path.normpath(strip_extended_prefix_text(os.fspath(path))))
 
     roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
     targets: dict[tuple[str, str], str] = {}
@@ -1423,10 +1430,10 @@ def removals_through_links(
                 continue
             if path in links:
                 continue  # unlinking, even a link another link targets, deletes nothing
-            hit = next((p for p in ("", *chain) if (root_id, p) in targets), None)
+            hit = next((p for p in ("", *chain) if (root_id, _fold(p)) in targets), None)
             if hit is None:
                 continue
-            via = targets[(root_id, hit)]
+            via = targets[(root_id, _fold(hit))]
             if proven is not None and _proven_through(via, path[len(hit) :], proven):
                 continue
             found.append(f"removed {root_id}:{path} through link {via}")

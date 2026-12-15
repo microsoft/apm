@@ -67,3 +67,26 @@ def test_the_extended_prefix_owner_strips_drive_and_unc_spellings(spelled: str, 
     from apm_cli.utils.path_security import strip_extended_prefix_text
 
     assert strip_extended_prefix_text(spelled) == plain
+
+
+def test_i10_follows_a_link_target_spelled_in_another_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Windows volume is case-insensitive: a link to C:\\Dotfiles\\Claude names the
+    root captured as c:\\dotfiles\\claude. A folding volume is faked on any OS."""
+    from tests.lifecycle import oracles
+
+    monkeypatch.setattr(oracles, "_fold", str.casefold)
+    link = ArtifactEntry(relative_path=".claude", kind="symlink", fingerprint="/Dotfiles/Claude")
+    skill = ArtifactEntry(relative_path="Skills/x/SKILL.md", kind="file", fingerprint="0")
+    home = ("home", ArtifactSnapshot(Path("/home"), True, (link,)))
+    before = ArtifactSnapshotSet(
+        snapshots=(home, ("dotfiles", ArtifactSnapshot(Path("/dotfiles/claude"), True, (skill,))))
+    )
+    after = ArtifactSnapshotSet(
+        snapshots=(home, ("dotfiles", ArtifactSnapshot(Path("/dotfiles/claude"), True, ())))
+    )
+
+    assert removals_through_links(before, after) == [
+        "removed dotfiles:Skills/x/SKILL.md through link home:.claude"
+    ]
