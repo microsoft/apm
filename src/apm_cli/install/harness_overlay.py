@@ -242,6 +242,17 @@ def personal_choice(
     return detected_choice(project_root, env=env, home=home)
 
 
+def _installed_in_home(name: str, home: Path | None) -> bool:
+    """Whether *name*'s user folder exists: through the user-root owner (it honours
+    the harness's home variable, e.g. CODEX_HOME), or under an explicit *home*."""
+    if home is None:
+        from apm_cli.integration.targets import user_root_exists
+
+        return _harness_home_dir(name) is not None and user_root_exists(name)
+    folder = _harness_home_dir(name)
+    return folder is not None and (home / folder).is_dir()
+
+
 def detected_choice(
     project_root: Path,
     *,
@@ -254,13 +265,8 @@ def detected_choice(
     A tracked project folder is the team's signal and never counts.
     """
     env = os.environ if env is None else env
-    home = Path.home() if home is None else home
     names = _known_harnesses()
-    in_home = tuple(
-        name
-        for name in names
-        if (folder := _harness_home_dir(name)) is not None and (home / folder).is_dir()
-    )
+    in_home = tuple(name for name in names if _installed_in_home(name, home))
     # A session marker counts only for a harness installed here: a stray
     # environment variable alone never adds a personal target.
     session = tuple(
