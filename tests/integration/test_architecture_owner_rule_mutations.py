@@ -4435,6 +4435,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A rolled-back install keeps its staged ref pins for a later commit.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-shared-source",
+        rule_id="marketplace-integrations-shared-source",
+        path="src/apm_cli/marketplace/catalog_origin.py",
+        old="            raise MarketplaceProvenanceError(\n                shared_source_message(",
+        new="            raise MarketplaceProvenanceError(\n                str(",
+        intent="Update reports a stuck shared-source project with a message the owner does not render.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-source-admission",
         rule_id="marketplace-integrations-source-admission",
         path="src/apm_cli/marketplace/client.py",

@@ -244,8 +244,10 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
     from ..models.dependency import DependencyReference
     from .dependency_confusion import admit_marketplace_resolution
     from .resolver import resolve_marketplace_plugin
+    from .shared_source import declaration_label, shared_source_message
 
     restored: list[str] = []
+    declared = list(declared)
     for ref in declared:
         alias = getattr(ref, "marketplace_name", None)
         plugin = getattr(ref, "marketplace_plugin_name", None)
@@ -275,11 +277,30 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
             dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
             restored.append(f"{key} ({plugin}@{alias})")
             continue
+        if _declared_elsewhere(dep, declared):
+            # Another declaration holds this source's one lock label (#6406).
+            raise MarketplaceProvenanceError(
+                shared_source_message(
+                    declaration_label(dep.discovered_via, dep.marketplace_plugin_name),
+                    declaration_label(alias, plugin),
+                    key,
+                )
+            )
         raise MarketplaceProvenanceError(
             f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
             f"without its marketplace provenance. {_NEXT_STEP}"
         )
     return restored
+
+
+def _declared_elsewhere(dep: LockedDependency, declared: list[object]) -> bool:
+    """Whether *dep*'s lock label is another marketplace declaration in apm.yml."""
+    return bool(dep.discovered_via) and any(
+        getattr(ref, "is_marketplace", False)
+        and getattr(ref, "marketplace_name", None) == dep.discovered_via
+        and getattr(ref, "marketplace_plugin_name", None) == dep.marketplace_plugin_name
+        for ref in declared
+    )
 
 
 def _records_declared_origin(dep: LockedDependency, alias: str) -> bool:

@@ -9,6 +9,13 @@
       "guards": ["marketplace-integrations-authoring-source"]
     },
     {
+      "id": "marketplace-shared-source",
+      "decision": "Two root marketplace declarations resolving to one Git source: install refuses before fetching any package and update names the same cause, because apm.lock.yaml records one marketplace per Git source (#6406)",
+      "owner": "marketplace/shared_source.py (shared_source_message, declaration_label); deps/dependency_graph.py DependencyTree.claim_marketplace_source records the refusal for deps/apm_resolver.py; marketplace/catalog_origin.py _declared_row_keeps_provenance names it on update",
+      "selectors": ["src/apm_cli/marketplace/shared_source.py"],
+      "guards": ["marketplace-integrations-shared-source"]
+    },
+    {
       "id": "marketplace-locked-selection",
       "decision": "Requested-ref consistency against locked selection evidence: marketplace selections and full-SHA manifest pins (install drift, install --frozen, audit ref consistency), and lock-first replay vs re-resolve of marketplace declarations",
       "owner": "drift.py (marketplace_ref_mismatch, revision_pin_mismatch, locked_marketplace_row, locked_marketplace_replay, local_catalog_refusal; a local catalog row is locked by its content and re-read from disk, #4639); consumes deps/lockfile.py declaration association and marketplace/resolver.py selected-version evidence; deps/apm_resolver.py (_resolve_marketplace_dep) asks locked_marketplace_replay before any catalog I/O",

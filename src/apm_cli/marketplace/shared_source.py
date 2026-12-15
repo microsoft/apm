@@ -1,0 +1,25 @@
+"""One Git source per root marketplace declaration: the shared-source refusal owner (#6406).
+
+``apm.lock.yaml`` records one marketplace label per Git source, so two root
+declarations that resolve to the same source (``review@acme`` and
+``review@mirror`` listing one repository) could install and then never update.
+Install refuses that ``apm.yml`` before fetching any package; ``apm update``
+names the same cause for a project an earlier apm let into that state.
+"""
+
+from __future__ import annotations
+
+
+def declaration_label(marketplace: str | None, package: str | None) -> str:
+    """The ``package@marketplace`` label a user declares and a lock row records."""
+    return f"{package}@{marketplace}"
+
+
+def shared_source_message(first: str, second: str, source: str) -> str:
+    """Name both declarations and the source they share, and the one way out."""
+    one, other = sorted((first, second))
+    return (
+        f"{one} and {other} resolve to the same Git source {source}; apm.lock.yaml "
+        "records one marketplace per Git source, so the project could not be updated. "
+        "Keep one of them in apm.yml."
+    )

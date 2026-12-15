@@ -802,6 +802,7 @@ marketplace-integrations-projection-boundary
 marketplace-integrations-raw-diagnostics
 marketplace-integrations-ref-pin-commit
 marketplace-integrations-removed-plugin-lifecycle
+marketplace-integrations-shared-source
 marketplace-integrations-source-admission
 marketplace-integrations-source-parsing
 marketplace-integrations-tag-pattern
