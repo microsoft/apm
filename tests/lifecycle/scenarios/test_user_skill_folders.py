@@ -400,3 +400,36 @@ def test_removing_the_dependency_never_removes_through_a_linked_legacy_skill_fol
     assert is_link_stat(linked.lstat()), output
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
     assert not (world.home / _SHARED).exists(), output
+
+
+@pytest.mark.parametrize("link", ["folder", "parent"])
+def test_a_root_local_reinstall_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    """#6453: a ~/.apm/skills root-local skill, its legacy -g copy later a link the user
+    owns: a flagless reinstall (no external dependency) keeps the link target."""
+    world = lifecycle_world
+    _user(world, _ALL)
+    skill = world.home / ".apm" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo\ndescription: Demo\n---\nBody\n", encoding="utf-8")
+    earlier = _install(world, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    folder = world.home / ".config" / "opencode" / "skills" / "demo"
+    assert (folder / "SKILL.md").is_file(), (earlier.stdout, earlier.stderr)
+    linked = folder if link == "folder" else folder.parent
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    kept = elsewhere if link == "folder" else elsewhere / "demo"
+    before = {p.name: p.read_bytes() for p in kept.iterdir()}
+    tree = _home(world)
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in kept.iterdir()} == before, output

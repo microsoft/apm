@@ -442,7 +442,7 @@ def _keep_linked_user_legacy(
     folder is named once with its target (install/skill_path_migration.py owns the
     check and the line), and its paths keep their lock claim.
     """
-    kept = _linked_user_legacy_paths(ctx, stale)
+    kept = linked_user_legacy_paths(ctx, stale)
     if kept:
         new_deployed.extend(path for path in sorted(kept) if path not in new_deployed)
         ctx.package_cleanup_retained[dep_key] = ctx.package_cleanup_retained.get(dep_key, {}) | {
@@ -451,7 +451,7 @@ def _keep_linked_user_legacy(
     return kept
 
 
-def _linked_user_legacy_paths(ctx: InstallContext, paths: set[str]) -> set[str]:
+def linked_user_legacy_paths(ctx: InstallContext, paths: set[str]) -> set[str]:
     """The -g *paths* in a legacy skill folder a link reaches: the one verdict (#6453)."""
     from apm_cli.install.skill_path_migration import linked_user_legacy_folders
     from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
@@ -477,7 +477,7 @@ def _keep_linked_orphan_legacy(
 
     Returns the files orphan cleanup may still remove.
     """
-    kept = _linked_user_legacy_paths(ctx, set(files)) if user_scope and files else set()
+    kept = linked_user_legacy_paths(ctx, set(files)) if user_scope and files else set()
     if kept:
         retained.setdefault(key, {}).update(
             {path: dep.deployed_file_hashes.get(path) for path in kept}
