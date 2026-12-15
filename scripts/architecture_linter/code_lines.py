@@ -24,11 +24,13 @@ _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctio
 
 
 def _docstring_rows(tree: ast.AST, lines: tuple[str, ...]) -> dict[int, str]:
-    """Return ``{row: replacement}`` for each docstring that fills its rows alone.
+    """Return ``{row: replacement}`` blanking each module, class and def docstring.
 
-    The first row keeps an empty ``""`` at the docstring's indent, so a body
-    whose only statement is its docstring still parses when a check rebuilds
-    the source from these lines; the other rows go blank.
+    The docstring becomes an empty ``""`` where it stood, so a body whose only
+    statement is its docstring still parses when a check rebuilds the source
+    from these lines; code sharing its first row (``class X: "..."``) or, for a
+    one-row docstring, its last row is kept. A multi-row docstring followed by
+    code on its last row is left alone: no row-preserving rewrite parses.
     """
     rows: dict[int, str] = {}
     for node in ast.walk(tree):
@@ -47,10 +49,13 @@ def _docstring_rows(tree: ast.AST, lines: tuple[str, ...]) -> dict[int, str]:
             continue
         head = lines[start].encode("utf-8")[: first.col_offset]
         tail = lines[end].encode("utf-8")[first.end_col_offset or 0 :]
-        if head.strip() or (tail.strip() and not tail.strip().startswith(b"#")):
+        if start == end:
+            rows[start] = (head + b'""' + tail).decode("utf-8")
+            continue
+        if tail.strip():
             continue
         rows.update(dict.fromkeys(range(start + 1, end + 1), ""))
-        rows[start] = head.decode("utf-8") + '""'
+        rows[start] = (head + b'""').decode("utf-8")
     return rows
 
 
@@ -79,13 +84,12 @@ def code_only_lines(text: str, lines: tuple[str, ...], tree: ast.AST) -> tuple[s
     columns = _comment_columns(text)
     if columns is None:
         return lines
-    docstrings = _docstring_rows(tree, lines)
-    if not columns and not docstrings:
-        return lines
     out = list(lines)
-    for row, replacement in docstrings.items():
-        out[row] = replacement
     for row, column in columns.items():
-        if row < len(out) and row not in docstrings:
+        if row < len(out):
             out[row] = out[row][:column].rstrip()
+    # Docstrings are judged on comment-free rows, so a trailing comment never
+    # reads as code after a docstring.
+    for row, replacement in _docstring_rows(tree, tuple(out)).items():
+        out[row] = replacement
     return tuple(out)

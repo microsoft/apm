@@ -755,6 +755,12 @@ def test_a_guard_once_satisfied_by_prose_now_needs_the_code(
             '"""Canvas extension integration (no DeploymentMaterializationSession here).\n',
             id="docstring",
         ),
+        pytest.param(
+            _NEEDLE_CALL,
+            '            class _Notes: """DeploymentMaterializationSession is not used here."""\n'
+            + _NEEDLE_CALL,
+            id="same-row-docstring",
+        ),
     ],
 )
 def test_a_forbidden_name_only_in_prose_is_not_flagged(original: str, replacement: str) -> None:
