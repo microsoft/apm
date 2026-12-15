@@ -921,19 +921,33 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
     if relative in held:
         return True
     created = relative not in before.artifacts.snapshot("project").paths
-    return created and any(rel.startswith(relative + "/") for rel in held)
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    folder = after.deploy_root / relative
+    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
+    return created and real and any(rel.startswith(relative + "/") for rel in held)
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
-    # A link is never the user's bytes, even to equal content (#6668 review).
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
-        and not path.is_symlink()
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:

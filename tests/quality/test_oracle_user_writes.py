@@ -454,3 +454,36 @@ def test_a_declared_user_file_swapped_for_a_link_to_equal_bytes_fails_i7(tmp_pat
     op = oracles.operation_for(("install",))
     violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
     assert violations == [f"failed install changed durable files: ['project:{copy}']"]
+
+
+def test_a_new_folder_link_holding_equal_bytes_fails_i7(tmp_path: Path) -> None:
+    """Control (#6668 review): a parent swapped for a folder link is never exempt."""
+    root, copy = tmp_path / "p", ".claude/skills/my-other/SKILL.md"
+    root.mkdir()
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_bytes(b"My other.\n")
+    (root / copy).parent.parent.mkdir(parents=True)
+    try:
+        (root / copy).parent.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert len(violations) == 1
+    assert "project:.claude/skills/my-other" in violations[0]

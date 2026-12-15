@@ -1863,7 +1863,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J28:7",
+      "step": "J28:8",
       "outcome": "after the saved selection is deleted, the reset still removes its applied copy .claude/skills/my-notes"
     },
     {
@@ -5891,7 +5891,7 @@
       "catalog": [
         "profile-apply-again"
       ],
-      "step": "J28:15",
+      "step": "J28:16",
       "outcome": "after a destination changed between planning and writing (seam) and the user settled it, the rerun applies: .claude/skills/my-other/SKILL.md holds the profile copy"
     },
     {
@@ -5903,7 +5903,7 @@
       "catalog": [
         "profile-reset-first"
       ],
-      "step": "J28:10",
+      "step": "J28:11",
       "outcome": "the copy of the dropped skill .claude/skills/my-notes is removed, so the replaced selection applies"
     },
     {
@@ -5913,7 +5913,7 @@
       "catalog": [
         "profile-team-install"
       ],
-      "step": "J28:12",
+      "step": "J28:13",
       "outcome": "the declared team package is installed as locked: .claude/skills/team-two/SKILL.md is deployed and apm.lock.yaml records team-two"
     },
     {

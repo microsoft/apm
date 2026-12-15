@@ -108,3 +108,26 @@ def test_only_a_json_mode_failure_envelope_announces_it(line, code, stdout, anno
     from tests.lifecycle.journeys.test_journeys import _json_error
 
     assert _json_error(line, code, stdout) is announced
+
+
+def _hint_from(printed: str, advice: str, values: dict) -> tuple[str | None, str]:
+    command = SimpleNamespace(result=SimpleNamespace(stdout=printed, stderr=""))
+    stub = SimpleNamespace(outputs={1: [command]})
+    stub._printed = lambda n: JourneyRun._printed(stub, n)
+    return JourneyRun._hint(stub, {"from": 1, "advice": advice, "values": values})
+
+
+def test_a_broken_delete_reset_hint_fails_its_isolated_step() -> None:
+    """J28:7-8 (#6668 review): delete's own output is the only hint source.
+
+    A trailing argument the advice does not name is not the advice, so a broken
+    delete hint is missing; only apply's 'Undo with:' in the same step would
+    have matched it, which is why J28 runs delete alone.
+    """
+    advice, values = "apm profile reset <name>", {"<name>": "mine"}
+    broken = "[i] Applied copies stay until: apm profile reset mine --bogus\n"
+    line, missing = _hint_from(broken, advice, values)
+    assert line is None
+    assert "does not print the advice" in missing
+    with_apply = "[i] Undo with: apm profile reset mine\n" + broken
+    assert _hint_from(with_apply, advice, values)[0] == "apm profile reset mine"
