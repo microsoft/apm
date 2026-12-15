@@ -147,6 +147,8 @@ LIFECYCLE_SMOKE_MARKER = "lifecycle_smoke"
 LIFECYCLE_SMOKE_ROOTS = ("tests/integration", "tests/lifecycle")
 LIFECYCLE_SMOKE_E2E_ENV = "APM_E2E_TESTS"
 LIFECYCLE_SMOKE_E2E_VALUE = "1"
+# The count budgets measure the installed build there; an editable apm fails them (#6346).
+LIFECYCLE_SMOKE_BUDGETS_ENV = "APM_REQUIRE_COUNT_BUDGETS"
 LIFECYCLE_SMOKE_FULL_EXPRESSION = "lifecycle_smoke"
 LIFECYCLE_SMOKE_MERGE_GROUP_MARKER = "lifecycle_merge_group"
 LIFECYCLE_SMOKE_REQUIRED_EXPRESSION = (
@@ -1186,7 +1188,7 @@ def _assert_lifecycle_smoke_hermetic(job: WorkflowNode) -> None:
 
 
 def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
-    """Pin the non-network E2E opt-in to the pytest step only."""
+    """Pin the non-network E2E opt-in and the count-budget requirement to the pytest step."""
     job_env = job.get("env")
     assert not isinstance(job_env, dict) or LIFECYCLE_SMOKE_E2E_ENV not in job_env, (
         f"{LIFECYCLE_SMOKE_E2E_ENV} must not be job-level"
@@ -1195,9 +1197,11 @@ def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
     run_step = workflow_step(job, LIFECYCLE_SMOKE_RUN_STEP)
     assert run_step.get("env") == {
         LIFECYCLE_SMOKE_E2E_ENV: LIFECYCLE_SMOKE_E2E_VALUE,
+        LIFECYCLE_SMOKE_BUDGETS_ENV: "1",
     }, (
         f"{LIFECYCLE_SMOKE_RUN_STEP!r} must bind exactly "
-        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r}"
+        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r} and "
+        f"{LIFECYCLE_SMOKE_BUDGETS_ENV}='1'"
     )
     for step in _run_steps(job):
         if step is run_step:
