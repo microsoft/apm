@@ -1306,8 +1306,16 @@ class HooksCell(Cell):
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", ORIGIN)
         _write(self.project / "README.md", "consumer\n")
-        user = {"version": 1, "hooks": {"sessionStart": [{"type": "command"}]}}
-        user["hooks"]["sessionStart"][0]["command"] = f"python3 '{self.script}' user sessionStart"
+        # The user's own hooks: sessionStart (C5), and a match-all postToolUse observer
+        # that proves which tools a session really called (C2's view call).
+        observe = f"python3 '{self.script}' user"
+        user = {
+            "version": 1,
+            "hooks": {
+                "sessionStart": [{"type": "command", "command": f"{observe} sessionStart"}],
+                "postToolUse": [{"type": "command", "command": f"{observe} postToolUse"}],
+            },
+        }
         _json(self.user_hook, user)
         user_bytes = self.user_hook.read_bytes()
         self.git("add", "-A")
@@ -1334,7 +1342,7 @@ class HooksCell(Cell):
         sig["c2_command_blocked"] = not sentinel.exists()
         view = "Use the view tool to read README.md, then reply with its first word only."
         second = self.session("view", view).splitlines()
-        sig["c2_view_used"] = "consumer" in self.evidence["view_tail"].lower()
+        sig["c2_view_used"] = "user postToolUse view" in second
         sig["c2_guard_silent_on_view"] = not any(" preToolUse " in f"{x} " for x in second)
         removed = self.run(
             "apm-uninstall",
