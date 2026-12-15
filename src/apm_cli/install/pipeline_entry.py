@@ -232,7 +232,7 @@ def enforce_explicit_policy_without_deps(
     """
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
-    if not explicit_source_needs_standalone_check(apm_package):
+    if not explicit_source_needs_standalone_check(apm_package, project_root):
         return
     enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run)
 
