@@ -58,3 +58,57 @@ def test_error_entry_message_is_sanitized() -> None:
     entry = json_envelope.error_entry("manifest-invalid", "bad /root/x/apm.yml\x1b[31m")
     assert entry["code"] == "manifest-invalid"
     assert "/root" not in entry["message"] and "\x1b" not in entry["message"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "secret"),
+    [
+        ("clone https://reader:canary\u00e9xyz@host.example/repo failed", "canary"),
+        ("clone https://us\u00e9rsecret:pw@host.example/repo failed", "rsecret"),
+        ("clone https://reader:hostpw@h\u00f6st.example/repo failed", "hostpw"),
+        ("clone https://reader:p%40sssecret@host.example/repo failed", "sssecret"),
+        ("fetch https://host.example/r?token=t\u00f6kensecret failed", "kensecret"),
+    ],
+    ids=["non-ascii-password", "non-ascii-user", "non-ascii-host", "percent-password", "query"],
+)
+def test_safe_text_redacts_before_ascii_conversion(raw: str, secret: str) -> None:
+    """#2070: no fragment of a credential survives, whatever its encoding."""
+    shown = json_envelope.safe_text(raw)
+    assert secret not in shown
+    assert "@" not in shown
+    assert shown.isascii()
+
+
+@pytest.mark.parametrize(
+    ("raw", "leak"),
+    [
+        ("read file:///home/alice/private/apm.yml failed", "alice"),
+        ('read "C:\\Users\\Alice Smith\\private\\apm.yml" failed', "private"),
+        ("read 'C:\\Users\\Alice Smith\\private\\apm.yml' failed", "Smith"),
+        ("read \\\\server\\share\\alice\\apm.yml failed", "alice"),
+    ],
+    ids=["file-uri", "double-quoted-windows", "single-quoted-windows", "unc"],
+)
+def test_safe_text_removes_whole_local_paths(raw: str, leak: str) -> None:
+    shown = json_envelope.safe_text(raw)
+    assert leak not in shown
+    assert shown.startswith("read ") and shown.endswith(" failed")
+
+
+def test_outdated_json_error_never_echoes_a_credential(tmp_path, monkeypatch) -> None:
+    """The secret is absent from every JSON field and from stderr."""
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    raw = "bad source https://reader:canary\u00e9xyz@host.example/repo?token=t\u00f6kensecret"
+    with patch("apm_cli.deps.lockfile.LockFile.read", side_effect=ValueError(raw)):
+        result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["errors"][0]["code"] == "outdated-failed"
+    for fragment in ("canary", "kensecret"):
+        assert fragment not in result.stdout and fragment not in result.stderr
