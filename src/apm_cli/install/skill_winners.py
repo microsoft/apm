@@ -1,4 +1,4 @@
-"""One owner for same-name skills across packages: the shallowest declaration wins (#5832).
+"""One owner for same-name skills across packages: the shallowest, then first declared, wins.
 
 Install, audit replay and uninstall reintegration each gather the skill names
 every package would EFFECTIVELY deploy (after ``--skill`` subsets and target
@@ -6,11 +6,12 @@ pairing), then call :func:`select_skill_winners` once, before any skill folder
 is written. Every deploy folder consumes the result; none decides on its own.
 
 The key is the resolver's depth, so a package the user declared never loses
-to a transitive one. Packages tied at the shallowest depth keep the documented
-last-installed-wins behaviour: the selector decides nothing between them, it
-only drops every deeper claim. Claims a run does not integrate (a retained
-lock owner) take part with their recorded depth, so a targeted or cached run
-never hands a name to a deeper package.
+to a transitive one (#5832). Packages tied at the shallowest depth are ranked
+in manifest declaration order (direct first, transitive in lockfile order) and
+the first declared wins (OpenAPM req-pr-003, #6300); the others never write the
+name. Claims a run does not integrate (a retained lock owner) take part with
+their recorded depth, so a targeted or cached run never hands a name to a
+deeper package.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ class SkillClaim:
     depth: int
     node_id: str
     names: frozenset[str]
+    # Manifest declaration index (#6300); a transitive package ties by node id (lock order).
+    order: int = 1 << 30
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,7 @@ class SkillWinners:
     winners: Mapping[str, str] = field(default_factory=dict)
     # name -> the deeper packages that also claimed it, in rank order; they never write it.
     shadowed: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    # name -> the packages tied at the shallowest depth; the last installed writes it.
+    # name -> the packages tied at the shallowest depth, first declared first; it writes it.
     tied: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def loses(self, dep_key: str | None, name: str) -> bool:
@@ -51,9 +54,13 @@ class SkillWinners:
         return self.winners.get(name) if name in self.shadowed else None
 
     def shallower_of(self, name: str) -> tuple[str, ...]:
-        """The packages a shadowed claim of *name* loses to: the winner, or the tied ones."""
+        """The package a shadowed claim of *name* loses to: the one winner."""
         winner = self.winners.get(name)
-        return (winner,) if winner is not None else self.tied.get(name, ())
+        return (winner,) if winner is not None else ()
+
+    def tie_loser(self, dep_key: str | None, name: str) -> bool:
+        """Whether *dep_key* loses *name* to a package declared first at the same depth."""
+        return dep_key is not None and dep_key in self.tied.get(name, ())[1:]
 
 
 NO_COLLISIONS = SkillWinners()
@@ -63,8 +70,30 @@ NO_COLLISIONS = SkillWinners()
 UNRANKED_DEPTH = 1 << 30
 
 #: ``SkillIntegrator.SHARED_PATH_RULE``: a skill another package also ships is
-#: deployed from the shallowest declaration; at equal depth the last installed wins.
+#: deployed from the shallowest declaration; at equal depth the first declared wins.
 SHALLOWEST_WINS = "shallowest-declaration-wins"
+
+
+def declaration_order(manifest_dependencies) -> dict[str, int]:
+    """Each directly declared dependency key's manifest index (#6300; dev after prod)."""
+    order: dict[str, int] = {}
+    for index, dep_ref in enumerate(manifest_dependencies or ()):
+        order.setdefault(dep_ref.get_unique_key(), index)
+    return order
+
+
+def project_declaration_order(project_root) -> dict[str, int]:
+    """:func:`declaration_order` of the ``apm.yml`` at *project_root*; empty when unreadable."""
+    if project_root is None:
+        return {}
+    try:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        package = APMPackage.from_apm_yml(manifest_file(Path(project_root)))
+    except Exception:
+        return {}
+    return declaration_order(package.get_all_apm_dependencies())
 
 
 def node_id(dependency_ref) -> str:
@@ -76,13 +105,12 @@ def node_id(dependency_ref) -> str:
 def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
     """Pick, once, which packages may deploy each skill name more than one package claims.
 
-    Every claim deeper than a name's shallowest claim loses it. A single
-    shallowest claim wins it; several tied at that depth are left to the
-    documented last-installed-wins write (no decision between them). A package
-    that claims the same name twice (two routes to one folder) does not
-    collide with itself.
+    Every claim deeper than a name's shallowest claim loses it. Among claims
+    tied at that depth the first declared (lowest ``order``, then node id) wins
+    and the others lose it too (#6300). A package that claims the same name
+    twice (two routes to one folder) does not collide with itself.
     """
-    ordered = sorted(claims, key=lambda claim: (claim.depth, claim.node_id))
+    ordered = sorted(claims, key=lambda claim: (claim.depth, claim.order, claim.node_id))
     by_name: dict[str, list[tuple[int, str]]] = {}
     for claim in ordered:
         for name in claim.names:
@@ -98,11 +126,11 @@ def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
         deeper = tuple(key for depth, key in entries if depth != shallowest)
         if len(top) > 1:
             tied[name] = top
-        if not deeper:
+        losers = top[1:] + deeper
+        if not losers:
             continue
-        shadowed[name] = deeper
-        if len(top) == 1:
-            winners[name] = top[0]
+        shadowed[name] = losers
+        winners[name] = top[0]
     if not shadowed and not tied:
         return NO_COLLISIONS
     return SkillWinners(
@@ -176,7 +204,7 @@ def _graph_ranks(dependency_graph) -> dict[str, tuple[int, str]]:
     return ranks
 
 
-def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
+def _retained_claims(lockfile, integrated: set[str], ranks, declared=None) -> list[SkillClaim]:
     """Skill folders a lock row owns for a package the graph keeps but this run does not integrate.
 
     A row the resolved graph no longer holds is leaving (an orphan, a replaced
@@ -199,7 +227,8 @@ def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
                 names.add(name)
         if names:
             depth, nid = ranks[key]
-            claims.append(SkillClaim(key, depth, nid, frozenset(names)))
+            order = (declared or {}).get(key, SkillClaim.order)
+            claims.append(SkillClaim(key, depth, nid, frozenset(names), order))
     return claims
 
 
@@ -295,6 +324,8 @@ def install_skill_winners(
     """
     ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
     lockfile = getattr(ctx, "existing_lockfile", None)
+    package = getattr(ctx, "apm_package", None)
+    declared = declaration_order(package.get_all_apm_dependencies() if package else ())
     skill_pairings = skill_pairings or {}
     skill_subsets = skill_subsets or {}
     skill_integrator = ctx.integrators["skill"]
@@ -321,30 +352,47 @@ def install_skill_winners(
             target_names=target_names,
             source_selection=decided_skill_sources(skill_integrator, info, skill_subsets.get(key)),
         )
-        claims.append(SkillClaim(key, depth, nid, names))
-    claims += _retained_claims(lockfile, set(integrated), ranks)
+        claims.append(SkillClaim(key, depth, nid, names, declared.get(key, SkillClaim.order)))
+    claims += _retained_claims(lockfile, set(integrated), ranks, declared)
     winners = select_skill_winners(claims)
     skill_integrator.skill_winners = winners
-    _warn_equal_depth_ties(winners, list(integrated), getattr(ctx, "diagnostics", None))
+    announce_winner_changes(
+        winners,
+        lockfile,
+        getattr(ctx, "diagnostics", None),
+        dry_run=bool(getattr(ctx, "dry_run", False)),
+    )
     return winners
 
 
-def _warn_equal_depth_ties(winners: SkillWinners, write_order: list[str], diagnostics) -> None:
-    """Name each equal-depth collision, today's last-installed winner and the open rule (#6300).
+def _prior_owners(lockfile, name: str, candidates: tuple[str, ...]) -> list[str]:
+    """The *candidates* whose prior lock row deploys a ``.../skills/<name>`` folder."""
+    owners = []
+    for key in candidates:
+        row = lockfile.get_dependency(key) if lockfile is not None else None
+        values = (value.rstrip("/") for value in (getattr(row, "deployed_files", None) or ()))
+        if any(value.rpartition("/")[2] == name and "/skills/" in f"/{value}" for value in values):
+            owners.append(key)
+    return owners
 
-    Output only: the last package this run integrates writes the skill, as before.
+
+def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry_run=False):
+    """One line per equal-depth skill whose winner differs from the prior lock's (#6300).
+
+    "Once" comes from the lock transition: the prior lock records the replaced
+    owner, the new lock the winner, so a repeat install has nothing to say.
     """
-    if diagnostics is None:
+    if diagnostics is None or lockfile is None:
         return
     for name, tied in sorted(winners.tied.items()):
-        writing = [key for key in write_order if key in tied]
-        if not writing:
-            continue  # no tied package writes this run
-        packages = "', '".join(tied)
+        winner = winners.winners.get(name)
+        prior = [key for key in _prior_owners(lockfile, name, tied) if key != winner]
+        if winner is None or len(prior) != 1:
+            continue
+        verb = "would deploy" if dry_run else "now deploys"
         diagnostics.warn(
-            f"Skill '{name}' is shipped by '{packages}' at the same depth; '{writing[-1]}' "
-            "wins today because it is installed last. This rule may change in a future release; "
-            "see #6300."
+            f"Skill '{name}' {verb} from '{winner}' (declared first at the same depth), "
+            f"replacing '{prior[0]}'"
         )
 
 
@@ -376,6 +424,8 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
     if native_lost:
         lost.add(promoted_skill_name(package_info.install_path.name))
     for name in sorted(lost):
+        if winners.tie_loser(key, name):
+            continue  # a same-depth loss is announced once, when the winner changes
         if diagnostics is not None:
             shallower = "', '".join(winners.shallower_of(name))
             diagnostics.warn_once(

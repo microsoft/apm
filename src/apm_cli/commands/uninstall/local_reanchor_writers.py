@@ -2,8 +2,8 @@
 
 Re-anchoring moves a kept local package deeper in the graph, so it ranks
 later. A skill that another package also ships goes to the shallowest
-declaration, the last installed among equal depths (``install/skill_winners.py``,
-#5832), so a fresh install can
+declaration, the first declared among equal depths (``install/skill_winners.py``,
+#5832, #6300), so a fresh install can
 record a different final writer than the lock holds. Before any write, the
 post-rename lock is replayed offline through audit replay (the install
 integrators), every package's own output is attributed, and each re-ranked
@@ -52,6 +52,10 @@ def carried_writers(
             "files could not be rendered offline to prove their writers"
         )
     rank = _install_rank(post)
+    from ...core.scope import manifest_root
+    from ...install.skill_winners import project_declaration_order
+
+    declared = project_declaration_order(manifest_root(project_root, user_scope=False))
     records = _file_records(post)
     skill_roots = _skill_roots()
 
@@ -73,7 +77,7 @@ def carried_writers(
         if any(key not in rank for key in candidates):
             raise refuse(path, "has a writer APM cannot order")
         if skill is not None and skill not in eligible_by_skill:
-            eligible_by_skill[skill] = _shallowest(candidates, rank)
+            eligible_by_skill[skill] = _shallowest(candidates, rank, declared)
         eligible = candidates if skill is None else eligible_by_skill[skill]
         writer = _ranked_writer(rendered, eligible, rank)
         if writer is None:
@@ -120,17 +124,25 @@ def _skill_providers(providers: dict, skill_roots: dict) -> dict[str, frozenset[
     return {skill: frozenset(keys) for skill, keys in index.items()}
 
 
-def _shallowest(candidates: Any, rank: dict[str, tuple[int, int]]) -> frozenset[str]:
-    """The providers of one skill that may write it: none deeper than the shallowest.
+def _shallowest(
+    candidates: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int] | None = None
+) -> frozenset[str]:
+    """The providers of one skill that may write it: the one the owner picks.
 
-    The one owner decides (``select_skill_winners``, #5832); it decides nothing
-    between packages tied at the shallowest depth.
+    The one owner decides (``select_skill_winners``, #5832): none deeper than the
+    shallowest, and at equal depth the first declared (#6300).
     """
     from ...install.skill_winners import SkillClaim, select_skill_winners
 
     name = "skill"
     winners = select_skill_winners(
-        SkillClaim(dep_key=key, depth=rank[key][0], node_id=key, names=frozenset({name}))
+        SkillClaim(
+            dep_key=key,
+            depth=rank[key][0],
+            node_id=key,
+            names=frozenset({name}),
+            order=(declared or {}).get(key, SkillClaim.order),
+        )
         for key in candidates
     )
     deeper = set(winners.shadowed.get(name, ()))

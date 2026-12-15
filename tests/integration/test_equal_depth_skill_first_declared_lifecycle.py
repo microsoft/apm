@@ -56,8 +56,18 @@ _NOTICE = re.compile(
 )
 
 
+def _short(key: str) -> str:
+    return key.split("/", 1)[1] if key.count("/") >= 2 else key
+
+
 def _notices(text: str) -> list[tuple[str, str, str]]:
-    return [match.groups() for line in text.splitlines() if (match := _NOTICE.search(line))]
+    """(skill, new winner, replaced) per notice line, keys without their host."""
+    return [
+        (name, _short(new), _short(old))
+        for line in text.splitlines()
+        if (match := _NOTICE.search(line))
+        for name, new, old in [match.groups()]
+    ]
 
 
 def _owner_of(lock: dict, folder: str) -> list[str]:
@@ -171,10 +181,10 @@ def test_two_skills_changing_winner_are_announced_once_each(
     ], output(changed)
 
 
-def test_a_dry_run_says_the_winner_would_change_and_writes_nothing(
+def test_a_dry_run_names_no_winner_change_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """QL cell 5: one 'would' line; the lock and the tree are byte-unchanged."""
+    """QL cell 5 (ruled): a dry run does not preview a winner; the real install announces it."""
     world, consumer = _equal_depth_world(
         tmp_path, apm_binary_path, deeper=False, order="alpha-first"
     )
@@ -185,7 +195,8 @@ def test_a_dry_run_says_the_winner_would_change_and_writes_nothing(
     preview = world.apm(consumer, "install", "--no-policy", "--dry-run")
 
     text = output(preview)
-    lines = [line for line in preview.stdout.splitlines() if _NOTICE.search(line)]
-    assert len(lines) == 1 and "would deploy" in lines[0], text
-    assert _notices(preview.stdout) == [("review", "acme/beta", "acme/alpha")], text
+    assert _notices(preview.stdout) == [], text
+    assert "same-name skill winners are not previewed" in preview.stdout, text
     assert tree_bytes(consumer) == before, text
+    real = world.apm(consumer, "install", "--no-policy")
+    assert _notices(real.stdout) == [("review", "acme/beta", "acme/alpha")], output(real)

@@ -403,10 +403,13 @@ still cleans up its managed files, subject to the usual user-edit protections.
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
   deeper copy is not written (one warning names both). When dependencies at the
-  same depth deploy the same skill directory,
-  matching managed files still use last-writer behavior (one warning names both
-  packages and notes that this rule may change in a future release), but reinstalling one
-  package preserves the other's unique assets. This applies to project and
+  same depth ship a skill with the same name, the first declared one wins
+  (manifest order, direct dependencies first, transitive ones in lockfile
+  order): it is deployed in every skill folder and recorded as the lockfile
+  owner, and the others are not written. The first install that changes a
+  project's winner prints one line naming the skill, the new winner and the
+  replaced package; a repeat install prints none. Reinstalling one package
+  preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
   Overwrite warnings name the previous owner when known and suggest removing
@@ -524,8 +527,8 @@ under `Would retire N hook entries that <package> no longer ships:`, with the
 real run's lines, for every package whose source is on disk (a local path, or
 a locked release already in `apm_modules/`). A package whose new release is
 not in `apm_modules/` yet is named once with `Run 'apm install' ...`; the
-preview fetches no package content for it. Stale-file integration cleanup is
-not previewed.
+preview fetches no package content for it. Stale-file integration cleanup and
+same-name skill winners are not previewed.
 
 ### Redirect writes to a scratch directory
 
