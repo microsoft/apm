@@ -71,6 +71,13 @@ PR triage may recommend deferral in its advisory comment, but applying
 also stop and report missing active companion personas under
 `.github/agents/` rather than silently omitting a required lens.
 
+A maintainer applies the `regression` label only after a human confirms the
+issue worked in the previous release and broke in this one, with an evidence
+link in the issue; automated triage never applies it. The 1.0 scorecard
+(`scripts/release_scorecard.py`) counts only labelled issues as regressions.
+A filled "Last working release" line makes an issue a candidate, not a
+regression.
+
 The scheduled Triage Panel (also used by a blank manual dispatch) fetches
 labels and complete comments before selecting at most five issues. It
 excludes accepted/declined issues and any issue with an `apm-scope:v1`
@@ -507,6 +514,29 @@ configuration on the base branch belongs to a separate upload producer;
 rerunning this workflow cannot supply that producer's results. Coordinate
 matching PR and queue uploads with its owner rather than deleting findings,
 renaming categories, or weakening the code-scanning ruleset.
+
+### Release scorecard
+
+`scripts/release_scorecard.py` measures each release against the 1.0 criteria
+(#6272). It reads `CHANGELOG.md`, the `vX.Y.Z` tags and, unless `--offline`,
+GitHub through an authenticated `gh`:
+
+```bash
+python scripts/release_scorecard.py --from v0.38.0 --to v0.40.3   # per-release table
+python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
+```
+
+- B: bullets under a breaking-change or upgrade-note heading.
+- F: Added, Changed or Deprecated bullets in a patch release.
+- K: rollbacks in the next patch (revert PRs and "as in X.Y.Z" restores,
+  checked against tag ancestry).
+- R: issues labelled `regression`, each linked on the scorecard. Bug reports
+  whose "Last working release" line names a release are listed separately as
+  candidates and never counted. R confirmed 0 does not mean no regressions:
+  a regression without a labelled issue shows only as K.
+
+After each release, post the `--scorecard` table on #6272. It marks each
+criterion met, not met, pending or not yet measurable, with an evidence link.
 
 ## Documentation
 

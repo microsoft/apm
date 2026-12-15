@@ -26,7 +26,7 @@ agents, skills, and MCP server configurations across projects.
 
 ## Key rules
 
-- **Commit these files:** apm.yml, apm.lock.yaml and .gitignore (plus .apm/ if you author primitives). Deployed harness files (.github/, .claude/, .agents/, .mcp.json, AGENTS.md) are optional: any clone rebuilds them from the lockfile; commit them only when something reads the repo without running APM, such as a cloud coding agent
+- **Commit these files:** apm.yml, apm.lock.yaml, .gitignore (plus .apm/ if you author primitives) and every file APM deploys (.github/, .claude/, .agents/, .mcp.json, AGENTS.md, plugins and settings). Harnesses and cloud agents read them without running APM, like `go generate` output. Gitignoring deployed skills, agents, instructions or prompts loses drift coverage in review and needs `apm install --frozen` in CI and every cloud agent (for Copilot, in `.github/workflows/copilot-setup-steps.yml`)
 - **Never commit:** apm_modules/ (add to .gitignore)
 - **Team sync:** after `git clone`, run `apm install` to restore dependencies
 - **Update deps:** `apm update` refreshes to latest refs (`apm install --update` is deprecated)

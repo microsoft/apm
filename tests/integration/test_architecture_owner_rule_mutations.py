@@ -5253,8 +5253,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-http-session-construction",
         rule_id="transport-platform-http-session-construction",
         path="src/apm_cli/registry/client.py",
-        old="self.session = CredentialScopedSession(ambient_credentials=False)",
-        new="self.session = requests.Session()",
+        old="self._session = CredentialScopedSession(ambient_credentials=False)",
+        new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(
