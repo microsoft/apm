@@ -447,7 +447,9 @@ def _read_manifest(
         raise ValueError("journal manifest is nested too deeply") from None
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:  # torn write; NOT_PRIVATE refuses
         raise _modes.JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
-    if not lines or not isinstance(lines[0], dict):
+    if not lines:  # a kill before the header: a torn write too (#6649)
+        raise _modes.JournalUnparsable("its journal is empty")
+    if not isinstance(lines[0], dict):
         raise ValueError("journal manifest has no header")
     header = lines[0]
     if header.get("format") != _FORMAT or header.get("version") != _VERSION:

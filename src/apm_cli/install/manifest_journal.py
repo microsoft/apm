@@ -79,8 +79,8 @@ def workspaces_naming(manifest: Path) -> list[Path]:
             record = json.loads(path.read_text(encoding="utf-8"))
             named = os.path.realpath(record["manifest"])
             workspace = Path(record["workspace"])
-        except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
-            continue
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue  # another project's record this one cannot read: not this one's
         if named == target:
             found.append(workspace)
     return found
@@ -728,7 +728,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write, never a trust failure
         _set_aside(path, logger)
         return
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # nested too deeply: refused too
         if logger is not None:
             logger.error(_refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
@@ -820,7 +820,7 @@ def unfinished_manifest_advice(
         return f"An interrupted install left a record APM cannot read: {path}. " + (
             continue_remedy(user_scope).sentence()
         )
-    except (OSError, ValueError) as exc:  # replay refuses it too: the same words
+    except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
         return _refused_record(path, exc)
     lock, target = _lock_identity(workspace), Path(record["manifest"])
     if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
