@@ -597,10 +597,14 @@ def _project_manifest() -> tuple[Path | None, Path | None]:
     return discover_project_manifest()
 
 
-def _marking_project_root() -> Path:
-    """The discovered project, whose lock its .gitattributes block follows (#3207)."""
+def _marking_project_root() -> Path | None:
+    """The discovered project, whose lock its .gitattributes block follows (#3207).
+
+    None without a manifest: ``apm update`` then forwards to self-update, which
+    no .gitattributes state may block.
+    """
     manifest_path, _refused = _project_manifest()
-    return manifest_path.parent if manifest_path is not None else Path.cwd()
+    return manifest_path.parent if manifest_path is not None else None
 
 
 def _resolve_only_packages(packages: tuple[str, ...], declared: list) -> list[str] | None:

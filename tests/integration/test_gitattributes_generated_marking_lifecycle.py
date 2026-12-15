@@ -649,3 +649,58 @@ def test_a_refused_bundle_install_changes_nothing(
     assert _tree(project) == before
     assert not (project / "apm.lock.yaml").exists()
     assert (project / "apm.yml").stat().st_mtime_ns == mtime
+
+
+def _home_trees(env: dict[str, str]) -> dict[str, dict[str, bytes]]:
+    roots = {Path(env["HOME"]), Path(env.get("APM_HOME", env["HOME"]))}
+    return {str(root): _tree(root) if root.exists() else {} for root in sorted(roots)}
+
+
+def test_an_unusable_github_host_refuses_before_the_marking_preflight(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T-043 review: the host guard runs before the lifecycle lock the marking owner takes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    env = {**world.env, "GITHUB_HOST": "not a host"}
+    # A fresh update-check stamp: the once-a-day version check stays out of the diff.
+    stamp = Path(env["HOME"]) / ".cache" / "apm" / "last_version_check"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_bytes(b"")
+    homes, project = _home_trees(env), _tree(world.root)
+
+    refused = world.runner.run(("install",), cwd=world.root, env=env)
+
+    assert refused.returncode == 1, _evidence(refused)
+    assert "GITHUB_HOST" in refused.stdout + refused.stderr, _evidence(refused)
+    assert _home_trees(env) == homes  # no lifecycle lock or APM_HOME state written
+    assert _tree(world.root) == project
+
+
+def test_update_without_a_project_reaches_self_update_despite_a_damaged_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """T-043 review: with no apm.yml, `apm update` forwards to self-update unblocked."""
+    world = _World(tmp_path, apm_binary_path)
+    elsewhere = world.root.parent / "not-a-project"
+    elsewhere.mkdir()
+    subprocess.run(["git", "init", "-q", str(elsewhere)], check=True)
+    damaged = b"*.md text\n<<<<<<< HEAD\n/a linguist-generated\n=======\n>>>>>>> other\n"
+    (elsewhere / ".gitattributes").write_bytes(damaged)
+    # A dead local proxy: self-update can never reach the network or run an installer.
+    dead = "http://127.0.0.1:9"
+    env = {**world.env, "HTTPS_PROXY": dead, "HTTP_PROXY": dead, "NO_PROXY": ""}
+
+    forwarded = subprocess.run(
+        [str(apm_binary_path), "update"],
+        cwd=elsewhere,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    output = forwarded.stdout + forwarded.stderr
+    assert "Forwarding for back-compat" in output, output
+    assert "conflict markers" not in output, output
+    assert (elsewhere / ".gitattributes").read_bytes() == damaged

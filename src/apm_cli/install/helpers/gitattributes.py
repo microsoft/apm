@@ -447,7 +447,7 @@ def keeps_generated_marking(
     run: Callable[..., _T] | None = None,
     *,
     locked: bool = False,
-    project_root: Callable[[], Path] | None = None,
+    project_root: Callable[[], Path | None] | None = None,
     defer_to_frozen: bool = False,
 ) -> Any:
     """Wrap a project-scope lifecycle command so the block follows its lockfile.
@@ -474,10 +474,10 @@ def keeps_generated_marking(
         if any(arguments.get(name) for name in _SKIP_ARGUMENTS):
             return run(*args, **kwargs)
         root = arguments.get("root")
-        if root:
-            target = _Target(Path(root))
-        else:
-            target = _Target(project_root() if project_root else Path.cwd())
+        found = Path(root) if root else project_root() if project_root else Path.cwd()
+        if found is None:  # no project (``apm update`` forwards to self-update)
+            return run(*args, **kwargs)
+        target = _Target(found)
         if target.path is None:  # not in a git work tree: nothing to mark
             return run(*args, **kwargs)
         defer = defer_to_frozen and _may_be_frozen(arguments)
