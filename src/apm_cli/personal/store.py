@@ -118,7 +118,9 @@ def load_profile(name: str) -> SavedProfile:
 
     path = profile_path(name)
     if not path.is_file():
-        raise ProfileError(f"No saved profile '{name}'. Save one with: apm profile save {name}")
+        from ..core.remediation import PROFILE_SAVE_FIRST
+
+        raise ProfileError(f"No saved profile '{name}'. {PROFILE_SAVE_FIRST.sentence()}")
     try:
         data = load_yaml(path)
     except Exception as exc:

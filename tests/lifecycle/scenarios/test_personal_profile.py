@@ -1331,3 +1331,18 @@ def test_a_child_skills_list_naming_no_skill_refuses_like_a_team_install(
     (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
     team = _run(b, "install", ok=False)
     assert team.returncode != 0
+
+
+def test_the_printed_remedy_for_an_unknown_profile_runs(lifecycle_world: World) -> None:
+    """Applying a profile never saved prints one remedy, and that command runs as printed."""
+    import re
+    import shlex
+
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    refused = _run(a, "profile", "apply", "never-saved", ok=False)
+    assert refused.returncode != 0
+    output = refused.stdout + refused.stderr
+    printed = re.findall(r"'(apm [^']+)'", output)
+    assert len(printed) == 1, output
+    remedy = _run(a, *shlex.split(printed[0])[1:], ok=False)
+    assert remedy.returncode == 0, (printed[0], remedy.stdout, remedy.stderr)

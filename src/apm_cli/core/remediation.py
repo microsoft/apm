@@ -811,6 +811,10 @@ PROFILE_TEAM_INSTALL = _entry(
 PROFILE_RESET_FIRST = _entry(
     "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
 )
+# apm profile apply (#5757): no saved profile has that name; save needs its sources.
+PROFILE_SAVE_FIRST = _entry(
+    "profile-save-first", "apm profile save --help", "see how to save one with its sources"
+)
 # apm profile apply (#5757): a destination changed after planning checked it.
 PROFILE_APPLY_AGAIN = _entry(
     "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"

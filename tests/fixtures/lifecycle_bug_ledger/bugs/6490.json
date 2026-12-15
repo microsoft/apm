@@ -2,8 +2,8 @@
   "issue": 6490,
   "pr": 6666,
   "fixed_in": "Unreleased",
-  "summary": "apm profile apply deployed every skill of a personal package's dependencies to every skill target, ignoring the skills: and targets: selections those dependencies declare, so a personal selection could receive skills or targets its own manifest left out, unlike a team install of the same package. Personal planning now merges every declaring edge with the team selection owner (merge_edge_selections) and gives each skills root the skills the shared paired_name_filter names; a skills: entry matching no skill refuses, as install does. apm list also reported a recorded copy it could not examine (a parent without search permission) as missing; only ENOENT is absence now.",
-  "why_missed": "the personal selection oracles covered only top-level sources, never a child manifest's skills:/targets:, and list read any lexists False as missing",
+  "summary": "apm profile apply deployed every skill of a personal package's dependencies to every skill target, ignoring the skills: and targets: selections those dependencies declare, so a personal selection could receive skills or targets its own manifest left out, unlike a team install of the same package. Personal planning now merges every declaring edge with the team selection owner (merge_edge_selections) and gives each skills root the skills the shared paired_name_filter names; a skills: entry matching no skill refuses, as install does. apm list also reported a recorded copy it could not examine (a parent without search permission) as missing; only ENOENT is absence now. Applying an unknown profile printed 'apm profile save NAME' with no sources, a remedy that exits 2; it now prints a catalog remedy that runs as printed.",
+  "why_missed": "the personal selection oracles covered only top-level sources, never a child manifest's skills:/targets:, and list read any lexists False as missing; no cell executed the printed remedy for an unknown profile",
   "failure_modes": [
     "observation",
     "routing"
@@ -17,7 +17,8 @@
     "tests/lifecycle/scenarios/test_personal_profile.py::test_a_child_targets_list_narrows_a_personal_selection",
     "tests/lifecycle/scenarios/test_personal_profile.py::test_personal_and_team_selection_agree_on_one_manifest",
     "tests/lifecycle/scenarios/test_personal_profile.py::test_a_child_skills_list_naming_no_skill_refuses_like_a_team_install",
-    "tests/unit/lens/test_personal_layer_reads.py::test_a_skill_folder_it_cannot_reach_is_unverifiable_not_missing"
+    "tests/unit/lens/test_personal_layer_reads.py::test_a_skill_folder_it_cannot_reach_is_unverifiable_not_missing",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_the_printed_remedy_for_an_unknown_profile_runs"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_personal_profile.py::test_a_package_without_child_selections_is_unchanged"
 }
