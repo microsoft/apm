@@ -13,7 +13,6 @@ import sys
 
 import pytest
 
-from apm_cli.commands import prune
 from apm_cli.commands.prune import _depths_from_recorded_parents
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 
@@ -155,17 +154,33 @@ def test_a_wide_graph_keeps_exactly_the_recursive_depths(seed: int) -> None:
     ]
 
 
+class _CountedRow(LockedDependency):
+    """A lock row that counts reads of its recorded parent (the recompute's lookup key)."""
+
+    reads = 0
+
+    @property
+    def declaring_parent(self) -> str | None:
+        type(self).reads += 1
+        return self._declaring_parent
+
+    @declaring_parent.setter
+    def declaring_parent(self, value: str | None) -> None:
+        self._declaring_parent = value
+
+
 @pytest.mark.parametrize("length", [50, 1500])
-def test_the_recompute_looks_up_each_rows_parent_once(
-    monkeypatch: pytest.MonkeyPatch, length: int
-) -> None:
+def test_the_recompute_looks_up_each_rows_parent_once(length: int) -> None:
     """#6484 count budget: one parent lookup per row, whatever the depth (linear)."""
-    calls = []
-    real = prune._recorded_parent
-    monkeypatch.setattr(
-        prune, "_recorded_parent", lambda row, *maps: calls.append(row) or real(row, *maps)
-    )
+    rows = []
+    for row in _chain(length).dependencies.values():
+        counted = _CountedRow(repo_url=row.repo_url, source="local")
+        counted.__dict__.update({k: v for k, v in row.__dict__.items() if k != "declaring_parent"})
+        counted.declaring_parent = row.declaring_parent
+        rows.append(counted)
+    lock = _lock(*rows)
+    _CountedRow.reads = 0
 
-    _depths_from_recorded_parents(_chain(length))
+    _depths_from_recorded_parents(lock)
 
-    assert len(calls) == length
+    assert _CountedRow.reads == length

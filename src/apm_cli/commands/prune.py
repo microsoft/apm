@@ -1148,7 +1148,8 @@ def _reparent_survivors(lockfile, decision) -> None:
 
 def _recorded_parent(row, declaring: dict, resolving: dict):
     """The lock row *row* records as its parent, or None (direct, unknown or ambiguous)."""
-    parent = declaring.get(row.declaring_parent) if row.declaring_parent is not None else None
+    key = row.declaring_parent
+    parent = declaring.get(key) if key is not None else None
     if parent is None and row.resolved_by is not None:
         parent = resolving.get(row.resolved_by)
     return parent
