@@ -47,6 +47,7 @@ _ALPHA_LINES = (
 _BETA_LINES = ("/.claude/skills/beta-skill/SKILL.md linguist-generated",)
 _OPT_OUT = "# apm: generated-marking off"
 _CHECK = "generated-marking"
+_DECIDE_EXIT = 3  # install/fast_entry.py DECIDE_EXIT
 _AUDITS = {
     "text": ("audit",),
     "json": ("audit", "--ci", "-f", "json"),
@@ -704,3 +705,110 @@ def test_update_without_a_project_reaches_self_update_despite_a_damaged_file(
     assert "Forwarding for back-compat" in output, output
     assert "conflict markers" not in output, output
     assert (elsewhere / ".gitattributes").read_bytes() == damaged
+
+
+def test_decide_diagnostic_counts_block_freshness(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6415: APM_INSTALL_FAST_PATH=decide never reports a no-op over a stale block."""
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
+    with serve_offline(tree, tmp_path / "world") as served:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+        runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600)
+
+        def decide() -> subprocess.CompletedProcess[str]:
+            # The decide seam exits 3, outside the runner's exit contract: run it raw.
+            result = subprocess.run(
+                [str(apm_binary_path), "install"],
+                cwd=project,
+                env={**env, "APM_INSTALL_FAST_PATH": "decide"},
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            assert result.returncode == _DECIDE_EXIT, result.stdout + result.stderr
+            return result
+
+        first = runner.run(("install",), cwd=project, env=env)
+        assert first.returncode == 0, _evidence(first)
+        attributes = project / ".gitattributes"
+        block = attributes.read_bytes()
+        lock = (project / "apm.lock.yaml").read_bytes()
+
+        # A current block: the decision is a no-op, as before.
+        current = decide()
+        assert "install fast path: no-op" in current.stderr, current.stderr
+
+        # A stale block: the decision names a change, and deciding writes nothing.
+        attributes.write_bytes(b"*.md text\n")
+        stale = decide()
+        assert "install fast path: no-op" not in stale.stderr, stale.stderr
+        assert "install fast path: applied a verified diff" in stale.stderr, stale.stderr
+        assert attributes.read_bytes() == b"*.md text\n"
+        assert (project / "apm.lock.yaml").read_bytes() == lock
+
+        restored = runner.run(("install",), cwd=project, env=env)
+        assert restored.returncode == 0, _evidence(restored)
+        assert attributes.read_bytes() == block + b"*.md text\n"
+
+
+def test_shared_survivor_keeps_its_line_byte_for_byte(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415 / GA6: a path two packages deploy keeps its line when one is removed."""
+    world = _World(tmp_path, apm_binary_path)
+    shared = "---\nname: shared-skill\ndescription: d\n---\nBody\n"
+    world.packages.add_skill(world.alpha, "shared-skill", shared)
+    world.packages.add_skill(world.beta, "shared-skill", shared)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    line = "/.claude/skills/shared-skill/SKILL.md linguist-generated"
+    both = tuple(sorted({*_ALPHA_LINES, *_BETA_LINES, line}))
+    assert world.attributes.read_bytes() == _block("/", both).encode()
+
+    world.ok("uninstall", "../beta")
+
+    survivors = tuple(sorted({*_ALPHA_LINES, line}))
+    assert world.attributes.read_bytes() == _block("/", survivors).encode()
+    lock_text = (world.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert ".claude/skills/shared-skill/SKILL.md" in lock_text
+
+
+def test_failed_install_leaves_the_block_and_lock_bytes_alone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415 / GA11: a failed install that records nothing writes no block."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(b"*.md text\n")  # stale: the next good install restores it
+    lock = (world.root / "apm.lock.yaml").read_bytes()
+    manifest = world.project.manifest_path
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("../alpha", "../missing-package"),
+        encoding="utf-8",
+    )
+
+    failed = world.apm("install")
+
+    assert failed.returncode != 0, _evidence(failed)
+    assert world.attributes.read_bytes() == b"*.md text\n"
+    assert (world.root / "apm.lock.yaml").read_bytes() == lock
+
+
+def test_gitattributes_is_never_recorded_in_the_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6415 / GA17: the block file never enters apm.lock.yaml; block-only writes keep its bytes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    lock_path = world.root / "apm.lock.yaml"
+    lock = lock_path.read_bytes()
+    assert b".gitattributes" not in lock
+
+    world.attributes.write_bytes(b"*.md text\n")
+    world.ok("install")  # rewrites only the block
+    assert lock_path.read_bytes() == lock
+    world.ok("uninstall", "../beta")
+    world.ok("prune")
+    assert b".gitattributes" not in lock_path.read_bytes()
