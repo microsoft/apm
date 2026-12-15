@@ -686,7 +686,8 @@ def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | Non
     advice = unfinished_manifest_advice(workspace, stops=stops)
     if advice is None or record_owner_alive(manifest_record_path(workspace)):
         return None  # no record (no owner check), or its install still runs
-    return advice
+    # Its owner is dead: read the record once more, since its install may just have finished.
+    return unfinished_manifest_advice(workspace, stops=stops)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).
