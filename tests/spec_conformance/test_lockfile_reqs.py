@@ -1741,7 +1741,7 @@ def test_orphan_cleanup_preserves_paths_an_active_dependency_deploys() -> None:
 
 @pytest.mark.req("req-lk-020")
 def test_spec_states_a_claim_leaves_only_on_a_clean_disproof() -> None:
-    """Proposed amendment 0.1.86 (issue #5865): req-lk-020 admits dropping a
+    """Amendment 0.1.86 (issue #5865, adopted 2026-12-15): req-lk-020 admits dropping a
     preserved prior path only on clean evidence; inconclusive evidence keeps it,
     and only the current install target's render can disprove a path."""
     assert_spec_contains(
