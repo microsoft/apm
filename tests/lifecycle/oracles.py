@@ -92,7 +92,7 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written)",
-        ("transaction.failed_command_preserves_state",),
+        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)

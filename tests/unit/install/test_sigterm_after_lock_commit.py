@@ -22,8 +22,35 @@ from apm_cli.models.results import InstallResult
 
 pytestmark = [
     pytest.mark.component,
-    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.promise("P-LAW-transaction.committed_command_finishes"),
 ]
+
+_LOCK, _MANIFEST = "lockfile_version: '1'\n", "name: p\ndependencies: {}\n"
+
+
+def _agree(project: Path) -> bool:
+    """Lockfile, deployed file and manifest all show the install, or none of them does."""
+    lock, deployed, manifest = project / "apm.lock.yaml", project / "a.md", project / "apm.yml"
+    installed = (
+        lock.exists() and lock.read_text(encoding="utf-8") == _LOCK,
+        deployed.exists(),
+        manifest.read_text(encoding="utf-8") == _MANIFEST,
+    )
+    return all(installed) or not any(installed)
+
+
+def test_the_agreement_check_catches_a_manifest_rolled_back_under_a_committed_lockfile(
+    tmp_path: Path,
+) -> None:
+    """Negative control: the state #6457's post-commit rollback left fails the check."""
+    lock, deployed, manifest = tmp_path / "apm.lock.yaml", tmp_path / "a.md", tmp_path / "apm.yml"
+    lock.write_text(_LOCK, encoding="utf-8")
+    manifest.write_text("name: p\n", encoding="utf-8")
+    assert not deployed.exists() and not _agree(tmp_path)
+    deployed.write_text("a\n", encoding="utf-8")
+    assert manifest.read_text(encoding="utf-8") != _MANIFEST and not _agree(tmp_path)
+    manifest.write_text(_MANIFEST, encoding="utf-8")
+    assert lock.read_text(encoding="utf-8") == _LOCK and _agree(tmp_path)
 
 
 def _sigterm(*, dropped: bool) -> None:
@@ -74,6 +101,6 @@ def test_a_sigterm_after_the_lockfile_commit_finishes_the_install(
             raise
 
     assert transaction.committed
-    assert lock.read_text(encoding="utf-8") == "lockfile_version: '1'\n"
+    assert _agree(project)
+    assert lock.read_text(encoding="utf-8") == _LOCK
     assert deployed.read_text(encoding="utf-8") == "a\n"
-    assert manifest.read_text(encoding="utf-8") == "name: p\ndependencies: {}\n"

@@ -1,11 +1,21 @@
 {
   "issue": 6457,
-  "fixed_in": "0.42.0",
-  "summary": "One SIGTERM stops apm install with the Ctrl+C rollback even when Python drops its interrupt inside a finalizer during garbage collection.",
-  "failure_modes": ["transaction"],
-  "properties": ["transaction.failed_command_preserves_state"],
+  "pr": 6465,
+  "fixed_in": "Unreleased",
+  "summary": "One SIGTERM stops apm install with the Ctrl+C rollback even when Python drops its interrupt inside a finalizer during garbage collection. Once the lockfile commit is durable, a SIGTERM (delivered or dropped) no longer rolls back: the command finishes with apm.yml, the lockfile and the deployed files in agreement and exits as a delivered SIGTERM does.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes",
+    "transaction.failed_command_preserves_state"
+  ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_failure_phase.py::test_failed_install_preserves_state_and_recovers",
-    "tests/unit/deps/test_lockfile_write_authority.py::test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark"
-  ]
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark",
+    "tests/unit/install/test_sigterm_after_lock_commit.py::test_a_sigterm_after_the_lockfile_commit_finishes_the_install",
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one"
+  ],
+  "why_missed": "transaction.failed_command_preserves_state (I7) covers only a command that fails before its commit, and no lifecycle step interrupted a command after its lockfile reached disk, so a rollback leaving apm.yml older than the committed lockfile was never observed.",
+  "negative_control": "tests/unit/install/test_sigterm_after_lock_commit.py::test_the_agreement_check_catches_a_manifest_rolled_back_under_a_committed_lockfile"
 }
