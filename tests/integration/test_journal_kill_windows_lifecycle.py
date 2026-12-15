@@ -1308,10 +1308,16 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
 ) -> None:
     """``compile --root`` moves into its root before it waits for the lifecycle lock: the
     check it runs once it holds the lock still reads the workspaces as seen from where it
-    started, a relative root included."""
+    started (the source project S), a relative root included."""
     import time
 
-    world, deploy = _killed_root_bootstrap(tmp_path, apm_binary_path)
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    # Local content, so compile passes validation and reaches its lifecycle lock.
+    rules = world.project / ".apm" / "instructions" / "style.instructions.md"
+    rules.parent.mkdir(parents=True)
+    rules.write_text('---\napplyTo: "**"\n---\nKeep answers short.\n', encoding="utf-8")
     snapshots = world.isolated.config_root / "install-snapshots"
     aside = tmp_path / "snapshots-aside"
     snapshots.rename(aside)  # no journal anywhere when compile starts
@@ -1334,7 +1340,7 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
     )
     assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
     reader = subprocess.Popen(
-        (str(apm_binary_path), "compile", "--root", os.path.relpath(deploy, world.project)),
+        (str(apm_binary_path), "compile", "--root", os.path.relpath(clean, world.project)),
         cwd=world.project,
         env=world.env,
         stdout=subprocess.PIPE,
@@ -1349,5 +1355,47 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
     output, _ = reader.communicate(timeout=120)
 
     assert reader.returncode == 1, output
-    assert "An interrupted" in " ".join(output.split()), output
+    assert retry in " ".join(output.split()), output
     assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into its root"
+
+
+@pytest.mark.parametrize("reader", [("export-patch",), ("targets",), ("publish",)])
+def test_every_project_reader_is_gated(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """``export-patch``, ``targets`` and ``publish`` read project state without replaying:
+    an unfinished install stops them before they read or publish it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        ("compile", "--single-agents", "--output", "-g"),
+        ("run", "start", "--param", "--root=/clean"),
+    ],
+    ids=["output-value", "param-value"],
+)
+def test_an_option_value_never_selects_a_workspace(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """A value an option consumes is not a scope option: ``--output -g`` is a path and
+    ``--param --root=X`` a parameter, so these still read the project and stop."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
