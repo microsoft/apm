@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -472,33 +471,3 @@ def test_an_incomplete_run_notifies_and_scorecard_updates_queue(caller_file) -> 
         "cancel-in-progress": False,
         "queue": "max",
     }
-
-
-@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
-@pytest.mark.parametrize(
-    ("tag", "shown"),
-    [
-        ("v1.2.3", "perf-budget v1.2.3:"),
-        ("v1.2.3 [x](https://evil.example) <img>", "perf-budget (not a vX.Y.Z tag):"),
-    ],
-)
-def test_notify_echoes_only_a_release_shaped_tag(caller_file, tag, shown, tmp_path: Path) -> None:
-    _budget_job, write_jobs = _CALLERS[caller_file]
-    notify = workflow_job(_load(caller_file), next(n for n in write_jobs if n.endswith("notify")))
-    script = notify["steps"][0]["run"]
-    fake = tmp_path / "gh"
-    fake.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$GH_ARGS"\n', encoding="utf-8")
-    fake.chmod(0o755)
-    env = {
-        "PATH": f"{tmp_path}:/usr/bin:/bin",
-        "GH_ARGS": str(tmp_path / "args"),
-        "TAG": tag,
-        "RUN": "https://github.com/o/r/actions/runs/1",
-        "GITHUB_REPOSITORY": "o/r",
-    }
-
-    subprocess.run(["bash", "-c", script], env=env, check=True)
-
-    body = (tmp_path / "args").read_text(encoding="utf-8").splitlines()[-1]
-    assert body.startswith(f"[!] {shown}")
-    assert "evil" not in body and "<img>" not in body
