@@ -82,6 +82,7 @@ manifest:
   content_types:
     allow: null                         # instructions | skill | hybrid | prompts
   require_explicit_includes: false      # mandate explicit `includes:` list in apm.yml (rejects `auto` and undeclared)
+  require_explicit_targets: false       # audit --ci fails unless apm.yml declares targets (audit-time only)
 
 unmanaged_files:
   action: ignore                        # ignore | warn | deny
@@ -636,8 +637,8 @@ The merge follows "Inheritance rules" above (tighten-only; a child cannot remove
 resolve the full `extends:` chain up to `MAX_CHAIN_DEPTH = 5`. Cycles are
 detected and abort with an error. If a parent fetch fails midway, APM marks
 the chain incomplete and fails closed rather than enforcing a weaker subset.
-`manifest.require_explicit_includes` is OR-merged, so a descendant cannot
-relax an ancestor that requires an explicit `includes:` list.
+`manifest.require_explicit_includes` and `manifest.require_explicit_targets`
+are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 ### 4. What gets enforced
 
@@ -645,7 +646,7 @@ relax an ancestor that requires an explicit `includes:` list.
 - **Registry source:** require, allow_non_registry
 - **MCP:** allow, deny, transport.allow, self_defined (`trust_transitive` is parsed but not enforced)
 - **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
-- **Manifest:** require_explicit_includes, scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
+- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
 - **Integrity:** security.integrity.require_hashes
 

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+from apm_cli.policy.explicit_targets_check import check_explicit_targets
 from apm_cli.policy.inheritance import merge_policies
 from apm_cli.policy.parser import PolicyValidationError, load_policy
-from apm_cli.policy.policy_checks import _check_explicit_targets
 from apm_cli.policy.schema import ApmPolicy, ManifestPolicy
 
-pytestmark = pytest.mark.unit
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-manifest-target-declaration", "P-OWN-cached-policy-shape"),
+]
 
 
 def _required(value: bool) -> ApmPolicy:
@@ -69,7 +72,7 @@ _DECLARATIONS = {
 @pytest.mark.parametrize("shape", sorted(_DECLARATIONS))
 def test_only_a_valid_nonempty_declaration_satisfies_the_requirement(shape: str) -> None:
     fields, satisfied = _DECLARATIONS[shape]
-    check = _check_explicit_targets({"name": "consumer", **fields}, _required(True).manifest)
+    check = check_explicit_targets({"name": "consumer", **fields}, _required(True).manifest)
     assert check.name == "explicit-targets"
     assert check.passed is satisfied, check
     if not satisfied:
@@ -78,11 +81,11 @@ def test_only_a_valid_nonempty_declaration_satisfies_the_requirement(shape: str)
 
 
 def test_the_check_passes_any_manifest_when_not_required() -> None:
-    check = _check_explicit_targets({"name": "consumer"}, ManifestPolicy())
+    check = check_explicit_targets({"name": "consumer"}, ManifestPolicy())
     assert check.name == "explicit-targets"
     assert check.passed
 
 
 def test_a_missing_manifest_document_does_not_satisfy_the_requirement() -> None:
-    check = _check_explicit_targets(None, _required(True).manifest)
+    check = check_explicit_targets(None, _required(True).manifest)
     assert not check.passed

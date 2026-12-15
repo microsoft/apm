@@ -915,18 +915,19 @@ def test_require_explicit_includes_in_audit(lifecycle_world, includes, fails) ->
 
 # -- G9b: manifest.require_explicit_targets (#1882) --------------------------------
 
-# apm.yml target declarations: (fields, satisfies the requirement).
+# apm.yml target declarations -> outcome under the requirement. A malformed
+# declaration keeps audit's existing refusal (exit 2) before any policy runs.
 _TARGET_DECLARATIONS = {
-    "plural": ({"targets": ["copilot"]}, True),
-    "singular": ({"target": "copilot"}, True),
-    "singular-csv": ({"target": "copilot,claude"}, True),
-    "singular-list": ({"target": ["copilot"]}, True),
-    "absent": ({}, False),
-    "empty-plural": ({"targets": []}, False),
-    "empty-singular": ({"target": ""}, False),
-    "legacy-all": ({"targets": ["all"]}, False),
-    "invalid": ({"targets": ["not-a-harness"]}, False),
-    "conflicting": ({"targets": ["copilot"], "target": "claude"}, False),
+    "plural": ({"targets": ["copilot"]}, "satisfied"),
+    "singular": ({"target": "copilot"}, "satisfied"),
+    "singular-csv": ({"target": "copilot,claude"}, "satisfied"),
+    "singular-list": ({"target": ["copilot"]}, "satisfied"),
+    "absent": ({}, "violation"),
+    "legacy-all": ({"targets": ["all"]}, "violation"),
+    "empty-plural": ({"targets": []}, "malformed"),
+    "empty-singular": ({"target": ""}, "malformed"),
+    "invalid": ({"targets": ["not-a-harness"]}, "malformed"),
+    "conflicting": ({"targets": ["copilot"], "target": "claude"}, "malformed"),
 }
 
 
@@ -983,14 +984,25 @@ def test_require_explicit_targets_in_audit(lifecycle_world, shape) -> None:
     A harness marker and a saved default target never satisfy it, and audit
     changes no project byte.
     """
-    fields, satisfied = _TARGET_DECLARATIONS[shape]
+    fields, outcome = _TARGET_DECLARATIONS[shape]
     _explicit_targets_policy(lifecycle_world, f"policy-g9b-{shape}", require_explicit_targets=True)
-    _declare_targets(lifecycle_world, fields)
     _ambient_target_signals(lifecycle_world)
+    _declare_targets(lifecycle_world, fields)
     before = _project_bytes(lifecycle_world)
+    if outcome == "malformed":
+        # Audit's own refusal: a usage error (exit 2) or a failed manifest-parse check.
+        audit = driver.run(lifecycle_world, ["audit", "--ci", "-f", "json"])
+        assert audit.returncode in (1, 2), _text(audit)
+        assert "apm.yml" in _text(audit), _text(audit)
+        if audit.returncode == 1:
+            checks = {c["name"]: c for c in json.loads(audit.stdout)["checks"]}
+            assert not checks["manifest-parse"]["passed"], audit.stdout
+            assert "explicit-targets" not in checks, audit.stdout
+        assert _project_bytes(lifecycle_world) == before
+        return
     audit, check = _audit_check(lifecycle_world)
     assert _project_bytes(lifecycle_world) == before
-    if satisfied:
+    if outcome == "satisfied":
         assert check is not None and check["passed"], (shape, audit.stdout)
         return
     assert audit.returncode == 1, _text(audit)
@@ -1019,7 +1031,8 @@ def test_require_explicit_targets_is_off_by_default(lifecycle_world, rule) -> No
     manifest = {} if rule == "absent" else {"require_explicit_targets": False}
     _explicit_targets_policy(lifecycle_world, f"policy-g9b-off-{rule}", **manifest)
     _declare_targets(lifecycle_world, {})
-    _audit, check = _audit_check(lifecycle_world)
+    audit, check = _audit_check(lifecycle_world)
+    assert audit.returncode == 0, _text(audit)
     assert check is None or check["passed"], check
 
 

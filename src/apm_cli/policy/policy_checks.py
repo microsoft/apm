@@ -25,6 +25,7 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
+from .explicit_targets_check import check_explicit_targets
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -2036,8 +2037,10 @@ def run_policy_checks(
     ):
         return result
 
-    # Manifest checks (14-15)
-    if _run(_check_required_manifest_fields(raw_yml, policy.manifest)):
+    # Manifest checks (14-15); explicit targets is audit-only (#1882).
+    if _run(_check_required_manifest_fields(raw_yml, policy.manifest)) or _run(
+        check_explicit_targets(raw_yml, policy.manifest)
+    ):
         return result
     if lock is not None and policy.manifest.content_types is not None:
         from .content_types_check import audit_content_types
