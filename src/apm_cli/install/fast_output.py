@@ -105,6 +105,7 @@ def render(
     lock: Any,
     manifest: Any,
     *,
+    targets: Any = None,
     started: float,
     bodies: Mapping[str, PackageBody] | None = None,
     installed: int = 0,
@@ -131,7 +132,7 @@ def render(
             # The resolve phase's heartbeat for a package it materializes.
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
-    _announce_targets(project_root, manifest, logger)
+    _announce_targets(project_root, manifest, logger, targets)
     for dep in locked:
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
@@ -215,10 +216,13 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
     return resolve_targets(project_root, flag=None, yaml_targets=yaml_targets)
 
 
-def _announce_targets(project_root: Path, manifest: Any, logger: Any) -> None:
+def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
+    """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
     from apm_cli.core.target_detection import format_provenance
 
-    logger.announce_targets(format_provenance(install_targets(project_root, manifest)))
+    if resolved is None:
+        resolved = install_targets(project_root, manifest)
+    logger.announce_targets(format_provenance(resolved))
 
 
 def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:

@@ -751,7 +751,8 @@ def test_a_replay_serves_only_the_target_set_the_install_would_choose(
         with pytest.raises(Decline, match="target set"):
             diff_apply._refuse_target_switch(tmp_path, targets)
     else:
-        assert diff_apply._refuse_target_switch(tmp_path, targets) is None
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        assert resolved.targets == [chosen]  # resolved once, reused by the render
 
 
 @pytest.mark.parametrize("carrier", ["AGENTS.md", "CLAUDE.md", "record"])

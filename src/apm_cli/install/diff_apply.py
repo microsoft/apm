@@ -584,8 +584,12 @@ def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None
         raise Decline("plugin package")
 
 
-def _install_target_names(project_root: Path) -> set[str]:
-    """The targets the full install would choose now (fast_output.install_targets)."""
+def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
+    """A replay serves only the recorded targets: a saved ``apm config target`` or a
+    detected harness that the install would choose now retargets it (#6370).
+
+    Returns ``(manifest, resolved targets)``, parsed and resolved once for the render.
+    """
     from click import ClickException
 
     from apm_cli.core.scope import manifest_file
@@ -593,19 +597,13 @@ def _install_target_names(project_root: Path) -> set[str]:
     from apm_cli.models.apm_package import APMPackage
 
     try:
-        resolved = install_targets(
-            project_root, APMPackage.from_apm_yml(manifest_file(project_root))
-        )
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+        resolved = install_targets(project_root, manifest)
     except (ClickException, ValueError):
         raise Decline("target set") from None  # the full run reports it
-    return set(resolved.targets)
-
-
-def _refuse_target_switch(project_root: Path, targets: Any) -> None:
-    """A replay serves only the recorded targets: a saved ``apm config target`` or a
-    detected harness that the install would choose now retargets it (#6370)."""
-    if _install_target_names(project_root) != {t.name for t in targets}:
+    if set(resolved.targets) != {t.name for t in targets}:
         raise Decline("target set")
+    return manifest, resolved
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -834,7 +832,7 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
-        _refuse_target_switch(project_root, targets)
+        chosen = _refuse_target_switch(project_root, targets)
         _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
@@ -853,7 +851,7 @@ def try_apply(
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
-                    project_root, lock, fetch, targets, session, started, frozen_disposition
+                    project_root, lock, fetch, targets, session, started, frozen_disposition, chosen
                 )
             )
         packages = _plan_packages(project_root, lock)
@@ -890,7 +888,16 @@ def try_apply(
                 return True
 
             def render() -> None:
-                _render(project_root, lock, outcomes, packages, files, started, frozen_disposition)
+                _render(
+                    project_root,
+                    lock,
+                    outcomes,
+                    packages,
+                    files,
+                    started,
+                    frozen_disposition,
+                    chosen,
+                )
 
             # The decision is final: nothing above wrote to the project or HOME.
             held = _commit(project_root, fetch, staged, files, targets, session, recheck, render)
@@ -935,11 +942,12 @@ def _commit_attested(
     session: Any,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> Any:
     """Render the no-op through the proven no-op's own path: an empty diff, journaled."""
 
     def render() -> None:
-        _render(project_root, lock, [], [], [], started, frozen_disposition)
+        _render(project_root, lock, [], [], [], started, frozen_disposition, chosen)
 
     return _commit(project_root, fetch, [], [], targets, session, False, render)
 
@@ -952,11 +960,11 @@ def _render(
     files: list,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> None:
-    """Print the full run's lines through its own owners (install/fast_output.py)."""
-    from apm_cli.core.scope import manifest_file
+    """Print the full run's lines through its own owners (install/fast_output.py);
+    *chosen* is the manifest and targets ``_refuse_target_switch`` resolved."""
     from apm_cli.install import fast_output
-    from apm_cli.models.apm_package import APMPackage
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
@@ -965,7 +973,8 @@ def _render(
     fast_output.render(
         project_root,
         lock,
-        APMPackage.from_apm_yml(manifest_file(project_root)),
+        chosen[0],
+        targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
         installed=sum(1 for o in outcomes if o.files_written or o.key in fetched),
