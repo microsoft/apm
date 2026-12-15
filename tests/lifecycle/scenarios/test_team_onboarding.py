@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
@@ -57,7 +58,7 @@ def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     bob = world.dev("bob", harness="gemini")
     before, lock_before = bob.snapshot(), world.lock_bytes(bob)
 
-    result = bob.apm("install")
+    result = driver.run(bob, ("install",))
 
     args = ("bob", *result.command[-1:], result.returncode, result.stdout[-1500:])
     assert result.returncode == 0, args
