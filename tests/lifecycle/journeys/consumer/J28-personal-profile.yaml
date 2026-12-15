@@ -1,0 +1,90 @@
+# J28 Personal skill selection for one checkout (pilot), nightly (#6617, #6277 lane 3).
+# Schema: test_journeys.py. A team checkout (git, one local team package) whose
+# user keeps a private skill package in ~/my-pkg. Each printed profile remedy is
+# run as printed: the preview the save names, the reset the apply and the
+# delete name. The personal skill folder is Git-ignored, as apply requires.
+schema: 1
+id: J28
+persona: consumer
+title: Personal skill selection for one checkout
+docs: [reference/cli/profile.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+steps:
+  - n: 1
+    edit:
+      - {append: .gitignore, text: "apm_modules/\n.claude/skills/my-*/\n"}
+      - {append: team-pkg/apm.yml, text: "name: team-pkg\nversion: 1.0.0\n"}
+      - append: team-pkg/.apm/skills/team-review/SKILL.md
+        text: "---\nname: team-review\ndescription: Team review.\n---\nTeam review.\n"
+      - {append: $HOME/my-pkg/apm.yml, text: "name: my-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/my-pkg/.apm/skills/my-notes/SKILL.md
+        text: "---\nname: my-notes\ndescription: My notes.\n---\nMy notes.\n"
+    run: [apm install ./team-pkg]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitattributes, .claude/skills/team-review/SKILL.md]
+    forbidden_lines: ["[x]"]
+  # Step 2 saves the selection; it prints the preview to run next.
+  - n: 2
+    run: ["apm profile save mine ~/my-pkg"]
+    exit: 0
+    files: []
+    key_lines: ["[i] Preview it in a checkout with: apm profile apply mine --dry-run"]
+    forbidden_lines: ["[x]"]
+  # Step 3 runs step 2's preview as printed: it names the folder and writes nothing.
+  - n: 3
+    hint:
+      from: 2
+      advice: apm profile apply <name> --dry-run
+      values: {<name>: mine}
+      outcome: {absent: [.claude/skills/my-notes]}
+    run: [apm profile apply mine --dry-run]
+    exit: 0
+    files: []
+    key_lines: ["  .claude/skills/my-notes  (skill my-notes from", "[i] Nothing was written."]
+    forbidden_lines: ["[x]"]
+  - n: 4
+    run: [apm profile apply mine]
+    exit: 0
+    files: [.claude/skills/my-notes/SKILL.md]
+    key_lines:
+      - "[+] Applied profile 'mine': 1 skill(s) to this checkout only."
+      - "[i] Undo with: apm profile reset mine"
+    forbidden_lines: ["[x]"]
+  # Step 5 runs step 4's undo as printed: the personal copy is gone, the team skill stays.
+  - n: 5
+    hint:
+      from: 4
+      advice: apm profile reset <name>
+      values: {<name>: mine}
+      outcome:
+        absent: [.claude/skills/my-notes]
+        has: {.claude/skills/team-review/SKILL.md: [Team review.]}
+    run: [apm profile reset mine]
+    exit: 0
+    files: [.claude/skills/my-notes/SKILL.md]
+    key_lines: ["[+] Reset mine: removed 1 file(s), kept 0."]
+    forbidden_lines: ["[x]"]
+  - n: 6
+    run: [apm profile apply mine, apm profile delete mine]
+    exit: 0
+    files: [.claude/skills/my-notes/SKILL.md]
+    key_lines:
+      - "[+] Deleted saved profile 'mine'."
+      - "[i] Applied copies stay until: apm profile reset mine"
+    forbidden_lines: ["[x]"]
+  # Step 7 runs step 6's reset as printed: it works after the selection is deleted.
+  - n: 7
+    hint:
+      from: 6
+      advice: apm profile reset <name>
+      values: {<name>: mine}
+      outcome: {absent: [.claude/skills/my-notes]}
+    run: [apm profile reset mine]
+    exit: 0
+    files: [.claude/skills/my-notes/SKILL.md]
+    key_lines: ["[+] Reset mine: removed 1 file(s), kept 0."]
+    forbidden_lines: ["[x]"]

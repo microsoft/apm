@@ -3194,3 +3194,122 @@ journeys:
     - O5
     - O6
     - O9
+- id: J28
+  persona: consumer
+  title: Personal skill selection for one checkout
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/profile.md
+  fixtures:
+  - a git checkout with one local team package; a personal skill package in ~/my-pkg
+  steps:
+  - n: 1
+    cmd: 'apm install ./team-pkg (team checkout; personal package in ~/my-pkg)'
+    argv:
+    - - apm
+      - install
+      - ./team-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm profile save mine ~/my-pkg'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - '~/my-pkg'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 3
+    cmd: 'apm profile apply <name> --dry-run (step 2''s printed preview)'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+      - '--dry-run'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 4
+    cmd: 'apm profile apply mine'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 5
+    cmd: 'apm profile reset <name> (step 4''s printed undo)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 6
+    cmd: 'apm profile apply mine; apm profile delete mine'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    - - apm
+      - profile
+      - delete
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 7
+    cmd: 'apm profile reset <name> (step 6''s printed reset)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
