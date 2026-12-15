@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -84,6 +86,7 @@ class _Project:
         port = registry.url.rsplit(":", 1)[1]
         ports = [p for p in self.env.get("APM_TEST_LOOPBACK_PORTS", "").split(",") if p]
         self.env["APM_TEST_LOOPBACK_PORTS"] = ",".join([*ports, port])
+        self.binary = binary
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
         for argv in (
             ("git", "init", "--initial-branch=main"),
@@ -119,6 +122,40 @@ class _Project:
 
     def run(self, *args: str, scenario: str) -> CommandResult:
         return self.runner.run(args, cwd=self.root, env=self.env, scenario_id=scenario)
+
+    def run_in_terminal(self, *args: str, answer: str) -> tuple[int, str]:
+        """Run the installed CLI on a pseudo-terminal, typing *answer* at its prompt."""
+        import pty
+        import select
+
+        master, slave = pty.openpty()
+        env = {**self.env, "COLUMNS": "400"}
+        proc = subprocess.Popen(
+            [str(self.binary), *args],
+            cwd=self.root,
+            env=env,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            close_fds=True,
+        )
+        os.close(slave)
+        os.write(master, answer.encode())
+        chunks: list[bytes] = []
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.5)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            elif proc.poll() is not None:
+                break
+        os.close(master)
+        return proc.wait(timeout=30), b"".join(chunks).decode("utf-8", "replace")
 
     def audit(self, scenario: str) -> tuple[CommandResult, dict[str, object]]:
         """``apm audit --ci`` against the policy; it also seeds the policy cache install reads."""
@@ -245,6 +282,14 @@ def test_install_judges_every_root_declaration_of_a_server_as_audit_does(
     admitted = project.run("install", scenario="pinned-version-duplicate-control")
     assert admitted.returncode == 0, admitted.stdout + admitted.stderr
 
+    # With a lockfile, audit's MCP view keeps one entry per server; the pin check
+    # still judges every root declaration.
+    assert (project.root / "apm.lock.yaml").exists()
+    project.write_manifest([_entry(_SERVER, "1.2.3")], dev_mcp=[_entry(_SERVER, "latest")])
+    locked, check = project.audit("pinned-version-duplicate-locked-audit")
+    assert locked.returncode == 1, locked.stdout + locked.stderr
+    assert check["details"] == [f"{_SERVER}: 'latest' moves ({_FIX})"], locked.stdout
+
 
 def test_install_mcp_with_an_exact_mcp_version_passes_the_pin_rule(
     tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
@@ -328,6 +373,29 @@ def test_install_mcp_judges_the_server_as_apm_yml_will_declare_it(
         scenario="pinned-version-prospective-control",
     )
     assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pty.openpty is POSIX-only")
+def test_a_declined_mcp_replacement_judges_the_declaration_it_keeps(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """Answering no to the replace prompt of `apm install --mcp X --mcp-version 1.2.3`
+    keeps X@latest in apm.yml, so block refuses it before integration, as audit does
+    (#6590)."""
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    manifest = project.write_manifest([_entry(_SERVER, "latest")])
+    project.audit("pinned-version-declined-seed")
+
+    returncode, output = project.run_in_terminal(
+        "install", "--mcp", _SERVER, "--mcp-version", "1.2.3", answer="n\n"
+    )
+    output = " ".join(output.split())
+    assert f"Replace MCP server '{_SERVER}'?" in output
+    assert returncode != 0, output
+    assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
+    assert (project.root / "apm.yml").read_bytes() == manifest
+    assert _HOST not in project.mcp_config_text()
 
 
 def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(

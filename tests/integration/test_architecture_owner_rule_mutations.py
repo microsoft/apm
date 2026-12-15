@@ -3747,6 +3747,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A list-valued enum field reaches the membership test and crashes the parser.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-mcp-pin-roots",
+        rule_id="install-deployment-policy-mcp-pin-roots",
+        path="src/apm_cli/install/fast_output.py",
+        old="root_mcp_policy_inputs(manifest))",
+        new="list(manifest.get_mcp_dependencies()))",
+        intent="The MCP-only gate spells its own first-wins root set and drops dev declarations.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-mcp-transport-projection",
         rule_id="install-deployment-policy-mcp-transport-projection",
         path="src/apm_cli/policy/policy_checks.py",

@@ -506,6 +506,13 @@
       "guards": ["install-deployment-policy-remote-origin-owner", "install-deployment-remote-read-reuse"]
     },
     {
+      "id": "policy-mcp-pin-roots",
+      "decision": "Which root-manifest MCP declarations mcp.require_pinned_version judges for install, install --mcp, update and audit (every production and dev declaration, the prospective set for install --mcp, the retained set when a replacement is declined), carried with the merged servers as McpPolicySubjects",
+      "owner": "policy/mcp_version_pinning.py (root_mcp_policy_inputs, McpPolicySubjects, pin_roots), reached through install/phases/policy_gate.py (direct_mcp_policy_inputs); only policy/policy_checks.py (run_dependency_policy_checks) runs the pin check",
+      "selectors": ["src/apm_cli/policy/mcp_version_pinning.py"],
+      "guards": ["install-deployment-policy-mcp-pin-roots"]
+    },
+    {
       "id": "policy-mcp-transport-projection",
       "decision": "Org policy mcp.transport.allow evaluated on the effective canonical MCP transport (stdio, streamable-http, sse), with the allow list canonicalized once at parse",
       "owner": "integration/mcp_transport_resolution.py (resolve_effective_mcp_transports) projecting through the mcp-remote-transport-normalization owner mcp_transport.py (canonical_transport_names, server_write_transports)",

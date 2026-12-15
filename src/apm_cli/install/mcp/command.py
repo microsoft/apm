@@ -128,8 +128,12 @@ def run_mcp_policy_preflight(
     registry: tuple[str | None, str | None] = (None, None),
     mcp_version: str | None = None,
     dev: bool = False,
+    retained: bool = False,
 ) -> None:
     """Judge a direct MCP install through the commit gate before any persistent write.
+
+    The pin rule judges the server as apm.yml will declare it; with *retained*
+    (the user declined the replacement) that is the declarations already there.
 
     *registry* is the ``(url, source)`` pair from ``_resolve_registry_url``;
     the registry override is active so the transport check resolves a
@@ -177,7 +181,9 @@ def run_mcp_policy_preflight(
                 # The pin rule judges this server as apm.yml will declare it (#6590).
                 McpPolicySubjects(
                     [dependency],
-                    root_mcp_policy_inputs(manifest, adding=dependency, adding_dev=dev),
+                    root_mcp_policy_inputs(manifest, brought={mcp_name})
+                    if retained
+                    else root_mcp_policy_inputs(manifest, adding=dependency, adding_dev=dev),
                 ),
                 require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
                 brought_in_by=None,
@@ -420,6 +426,23 @@ def run_mcp_install(  # noqa: PLR0913
     )
     if status == "skipped":
         logger.progress(f"MCP server '{mcp_name}' already declared; checking integrations")
+        # A declined replacement keeps the declarations on disk; judge those (#6590).
+        from apm_cli.core.target_detection import EffectiveTargetDecision as _Decision
+
+        run_mcp_policy_preflight(
+            policy_root=apm_dir,
+            mcp_name=mcp_name,
+            transport=transport,
+            url=url,
+            command_argv=command_argv,
+            no_policy=no_policy,
+            logger=logger,
+            target_decision=target_decision or _Decision(None, "mcp entry"),
+            registry=(registry_url, registry_source),
+            mcp_version=mcp_version,
+            dev=dev,
+            retained=True,
+        )
 
     # Reconcile just this server through the install's MCP service stage, which
     # records it in the lockfile. ``registry_env_override`` exports

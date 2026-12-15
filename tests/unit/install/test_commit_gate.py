@@ -95,51 +95,6 @@ def test_without_active_runtimes_every_server_is_a_subject(runtimes: object) -> 
 # -- enforcing MCP policy ---------------------------------------------------------------
 
 
-def test_a_plain_mcp_list_is_refused_at_every_policy_entry(tmp_path: Path) -> None:
-    """A list without its root declarations would let the pin rule judge the merged,
-    runtime-filtered set, so a filtered-out root server escaped it (#6590)."""
-    from apm_cli.policy.install_preflight import run_policy_preflight
-    from apm_cli.policy.policy_checks import run_dependency_policy_checks
-    from apm_cli.policy.schema import ApmPolicy
-
-    with pytest.raises(TypeError, match="McpPolicySubjects"):
-        enforce_mcp_policy(
-            [_server("x")],
-            require_deps=lambda: [],
-            brought_in_by=None,
-            runtime="claude",
-            target_decision=None,
-            user_scope=False,
-            project_root=tmp_path,
-            no_policy=True,
-            logger=Mock(),
-        )
-    with pytest.raises(TypeError, match="McpPolicySubjects"):
-        run_policy_preflight(
-            project_root=tmp_path,
-            apm_deps=[],
-            mcp_deps=[_server("x")],
-            no_policy=True,
-            logger=Mock(),
-        )
-    with pytest.raises(TypeError, match="root_mcp_deps"):
-        run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[])
-
-
-def test_typed_mcp_subjects_pass_every_policy_entry(tmp_path: Path) -> None:
-    """The control: the same inputs as McpPolicySubjects reach a verdict."""
-    from apm_cli.policy.install_preflight import run_policy_preflight
-    from apm_cli.policy.policy_checks import run_dependency_policy_checks
-    from apm_cli.policy.schema import ApmPolicy
-
-    subjects = McpPolicySubjects([_server("x")], [_server("x")])
-    assert run_policy_preflight(
-        project_root=tmp_path, apm_deps=[], mcp_deps=subjects, no_policy=True, logger=Mock()
-    ) == (None, False)
-    result = run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[], root_mcp_deps=[])
-    assert "mcp-pinned-version" in {check.name for check in result.checks}
-
-
 @pytest.fixture
 def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     called = Mock()
@@ -147,9 +102,30 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return called
 
 
+def test_root_declarations_are_judged_when_no_server_is_written_here(
+    preflight: Mock, tmp_path: Path
+) -> None:
+    """Every server here loads natively, so APM writes none of them, yet an unpinned
+    root declaration still meets the pin rule rather than skipping policy (#6590)."""
+    native, root = _server("n", {"claude"}), SimpleNamespace(name="r", version="latest")
+    enforce_mcp_policy(
+        McpPolicySubjects([native], [root]),
+        require_deps=lambda: [],
+        brought_in_by=None,
+        runtime="claude",
+        target_decision=None,
+        user_scope=False,
+        project_root=tmp_path,
+        no_policy=False,
+        logger=None,
+    )
+    judged = preflight.call_args.kwargs["mcp_deps"]
+    assert (list(judged), judged.roots) == ([], [root])
+
+
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
-        McpPolicySubjects([_server("n", {"claude"})], [_server("n", {"claude"})]),
+        McpPolicySubjects([_server("n", {"claude"})], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",

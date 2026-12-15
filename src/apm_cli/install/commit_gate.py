@@ -171,7 +171,8 @@ def enforce_mcp_policy(
     subjects = policy_subject_mcp_deps(
         mcp_deps, runtime=runtime, target_decision=target_decision, user_scope=user_scope
     )
-    if not subjects and effective_target is None:
+    # Root declarations are judged even when no server is written here (#6590).
+    if not subjects and not roots and effective_target is None:
         return
     from apm_cli.core.scope import manifest_root
 

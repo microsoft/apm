@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
+from apm_cli.install.commit_gate import enforce_mcp_policy
 from apm_cli.models.dependency.mcp import MCPDependency
-from apm_cli.policy.mcp_version_pinning import check_mcp_pinned_version, unpinned_reason
+from apm_cli.policy.mcp_version_pinning import (
+    McpPolicySubjects,
+    check_mcp_pinned_version,
+    unpinned_reason,
+)
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import McpPolicy
 
@@ -72,3 +81,51 @@ def test_a_misspelled_key_under_mcp_warns() -> None:
         "Unknown policy key: 'mcp.require_pined_version' "
         "(did you mean 'mcp.require_pinned_version'?); it is ignored"
     ]
+
+
+def test_a_plain_mcp_list_is_refused_at_every_policy_entry(tmp_path: Path) -> None:
+    """A list without its root declarations would let the pin rule judge the merged,
+    runtime-filtered set, so a filtered-out root server escaped it (#6590)."""
+    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy
+
+    with pytest.raises(TypeError, match="McpPolicySubjects"):
+        enforce_mcp_policy(
+            [SimpleNamespace(name="x", native_runtimes=None)],
+            require_deps=lambda: [],
+            brought_in_by=None,
+            runtime="claude",
+            target_decision=None,
+            user_scope=False,
+            project_root=tmp_path,
+            no_policy=True,
+            logger=Mock(),
+        )
+    with pytest.raises(TypeError, match="McpPolicySubjects"):
+        run_policy_preflight(
+            project_root=tmp_path,
+            apm_deps=[],
+            mcp_deps=[SimpleNamespace(name="x", native_runtimes=None)],
+            no_policy=True,
+            logger=Mock(),
+        )
+    with pytest.raises(TypeError, match="root_mcp_deps"):
+        run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[])
+
+
+def test_typed_mcp_subjects_pass_every_policy_entry(tmp_path: Path) -> None:
+    """The control: the same inputs as McpPolicySubjects reach a verdict."""
+    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy
+
+    subjects = McpPolicySubjects(
+        [SimpleNamespace(name="x", native_runtimes=None)],
+        [SimpleNamespace(name="x", native_runtimes=None)],
+    )
+    assert run_policy_preflight(
+        project_root=tmp_path, apm_deps=[], mcp_deps=subjects, no_policy=True, logger=Mock()
+    ) == (None, False)
+    result = run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[], root_mcp_deps=[])
+    assert "mcp-pinned-version" in {check.name for check in result.checks}
