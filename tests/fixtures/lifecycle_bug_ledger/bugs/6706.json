@@ -1,0 +1,20 @@
+{
+  "issue": 6706,
+  "pr": 6706,
+  "fixed_in": "Unreleased",
+  "summary": "A repeat apm install of a native plugin in a project Claude Code has not trusted rewrote .agents/plugins/.claude-plugin/marketplace.json and apm.lock.yaml with the same bytes and reported 'Installed 1 APM dependency' instead of 'No changes'.",
+  "failure_modes": [
+    "idempotency",
+    "outcome"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_repeat_install_of_a_native_plugin_rewrites_nothing_and_reports_no_changes",
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_real_plugin_change_still_writes_and_reports_it"
+  ],
+  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed",
+  "negative_control": "test_a_real_plugin_change_still_writes_and_reports_it: a content edit still reports 'Installed 1 APM dependency' and deploys the new bytes, and adding a second plugin rewrites the catalog to list both; on main a0aff642 the no-op cell fails on the 'Installed 1' summary and the control fails on the catalog inode changing for a content-only edit"
+}
