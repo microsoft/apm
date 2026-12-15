@@ -638,6 +638,36 @@ def _warn_unhashed_dependencies(project_root: Path, fetch_result) -> None:
         _rich_warning(advisory, symbol="warning", err=True)
 
 
+def _warn_claude_marketplace_policy(project_root: Path) -> None:
+    """Name locked Claude plugins Claude Code's managed policy will not load (#6411).
+
+    Advisory on stderr: it never changes the audit verdict or exit code, and
+    says nothing when no managed settings file exists.
+    """
+    from ..claude_plugins.registrar import native_ownership
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from ..native_plugins.layout import plugins_root
+    from ..native_plugins.scopes import CLAUDE
+
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+        owned = native_ownership(lockfile) if lockfile is not None else {}
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    plugins = [
+        own.record.name
+        for own in owned.values()
+        if CLAUDE in (own.harnesses if own.declared is None else own.declared)
+    ]
+    marketplace_dir = plugins_root(get_workspace_deploy_root(project_root))
+    for line in marketplace_policy_warnings(
+        marketplace_dir, plugins, user_scope=is_user_workspace(project_root)
+    ):
+        _rich_warning(line, symbol="warning", err=True)
+
+
 def _render_ci_results(ci_result: "CIAuditResult") -> None:
     """Render CI check results as a Rich table (text format)."""
 
@@ -1896,6 +1926,7 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
+        _warn_claude_marketplace_policy(project_root)
         with _json_error_envelope(output_format):
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
@@ -1928,6 +1959,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         if not strip and not is_user_workspace(project_root):
             _warn_generated_marking_drift(project_root)
 
+    if not file_path:
+        _warn_claude_marketplace_policy(project_root)
     with _json_error_envelope(output_format):
         _audit_content_scan(
             cfg,
