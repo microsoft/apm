@@ -58,8 +58,9 @@ _PERMISSIVE = {
 }
 _STATE_FILES = ("apm.yml", "apm.lock.yaml")
 _NOTICE = (
-    "policy uses schema 0.9, newer than this apm supports (0.1); "
-    "unknown fields are ignored -- upgrade apm"
+    "policy uses schema 0.9, newer than this APM supports (0.1); "
+    "unknown fields are ignored. "
+    "Upgrade APM to a release that reads OpenAPM policy schema 0.9."
 )
 
 
@@ -191,7 +192,7 @@ def test_a_known_pin_refuses_exactly_as_the_unpinned_policy(lifecycle_world) -> 
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     assert _lines(pinned, "policy-pin-known") == _lines(unpinned, "policy-pin-none")
     assert "$schema" not in _text(pinned), _text(pinned)
-    assert "newer than this apm" not in _text(pinned), _text(pinned)
+    assert "newer than this APM" not in _text(pinned), _text(pinned)
 
 
 def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> None:
@@ -203,7 +204,7 @@ def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> 
     deployed = _deployed(world)
     assert any(path.endswith(".instructions.md") for path in deployed), deployed
     assert "$schema" not in _text(pinned), _text(pinned)
-    assert "newer than this apm" not in _text(pinned), _text(pinned)
+    assert "newer than this APM" not in _text(pinned), _text(pinned)
 
 
 # -- a later minor of the supported major: enforced, one notice --------------------
@@ -341,8 +342,8 @@ def test_a_required_newer_minor_refuses_offline(lifecycle_world) -> None:
     assert _deployed(world) == [], _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     text = _text(result)
-    assert "policy 'pin' requires OpenAPM policy schema 0.9; this apm reads 0.1." in text, text
-    assert "Upgrade apm to a release that reads schema 0.9." in text, text
+    assert "policy 'pin' requires OpenAPM policy schema 0.9; this APM reads 0.1." in text, text
+    assert "Upgrade APM to a release that reads OpenAPM policy schema 0.9." in text, text
     assert world.services.egress_log() == [], world.services.egress_log()
     # A failed APM_POLICY_SOURCE is reported as the selected-source failure it is.
     report = _status_json(world)

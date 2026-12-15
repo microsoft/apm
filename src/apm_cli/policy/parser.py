@@ -125,17 +125,17 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> tuple[int, int] | None
             f"apm-policy.yml $schema {pin} targets OpenAPM policy major {major}; "
             f"this APM supports policy major {supported}. {remedy}"
         )
-    if (major, minor) > _READER_SCHEMA_VERSION and data.get("schema_required") is True:
-        reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
-        raise UnsupportedPolicySchemaError(
-            f"policy '{_policy_label(data)}' requires OpenAPM policy schema {major}.{minor}; "
-            f"this apm reads {reader}. Upgrade apm to a release that reads schema {major}.{minor}."
-        )
     if (major, minor) > _READER_SCHEMA_VERSION:
         reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
+        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {major}.{minor}."
+        if data.get("schema_required") is True:
+            raise UnsupportedPolicySchemaError(
+                f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
+                f"{major}.{minor}; this APM reads {reader}. {upgrade}"
+            )
         warnings.append(
-            f"policy uses schema {major}.{minor}, newer than this apm supports "
-            f"({reader}); unknown fields are ignored -- upgrade apm"
+            f"policy uses schema {major}.{minor}, newer than this APM supports "
+            f"({reader}); unknown fields are ignored. {upgrade}"
         )
     return major, minor
 
@@ -162,11 +162,11 @@ def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
         raise UnsupportedPolicySchemaError(
             f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
             f"{pinned[0]}.{pinned[1]} and sets keys this apm does not read: {keys}. "
-            "Fix or remove those keys, or upgrade apm to a release that reads them."
+            "Fix or remove those keys, or upgrade APM to a release that reads them."
         )
 
 
-_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this apm supports")
+_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this APM supports")
 
 
 def normalize_schema_notices(warnings: list[str]) -> list[str]:

@@ -228,10 +228,11 @@ def test_a_newer_minor_is_announced_once_across_extends_and_phases(
         policy = route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
         assert policy is not None
     out = capsys.readouterr()
-    lines = [line for line in (out.out + out.err).splitlines() if "newer than this apm" in line]
+    lines = [line for line in (out.out + out.err).splitlines() if "newer than this APM" in line]
     assert lines == [
-        "[!] policy uses schema 0.3, newer than this apm supports (0.1); "
-        "unknown fields are ignored -- upgrade apm"
+        "[!] policy uses schema 0.3, newer than this APM supports (0.1); "
+        "unknown fields are ignored. Upgrade APM to a release that reads "
+        "OpenAPM policy schema 0.3."
     ], out
 
 
@@ -244,7 +245,7 @@ def test_a_known_pin_announces_nothing(
     result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
     route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
     out = capsys.readouterr()
-    assert "newer than this apm" not in out.out + out.err
+    assert "newer than this APM" not in out.out + out.err
 
 
 # -- #6638 slice (record 7748858145): required minor and nested unknown keys ------
@@ -335,8 +336,8 @@ def test_a_required_newer_minor_refuses_naming_the_minor_and_the_upgrade() -> No
         load_policy(_required(f"{_SCHEMAS}policy-v0.9.schema.json"))
     message = str(caught.value)
     assert "policy 'strict' requires OpenAPM policy schema 0.9" in message, message
-    assert "this apm reads 0.1" in message, message
-    assert "Upgrade apm to a release that reads schema 0.9." in message, message
+    assert "this APM reads 0.1" in message, message
+    assert "Upgrade APM to a release that reads OpenAPM policy schema 0.9." in message, message
     assert " -- " not in message, message
 
 
@@ -495,10 +496,11 @@ def test_status_shows_one_newest_notice_across_extends(tmp_path: Path, cache_roo
         encoding="utf-8",
     )
     result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
-    notices = [w for w in result.warnings if "newer than this apm" in w]
+    notices = [w for w in result.warnings if "newer than this APM" in w]
     assert notices == [
-        "policy uses schema 0.3, newer than this apm supports (0.1); "
-        "unknown fields are ignored -- upgrade apm"
+        "policy uses schema 0.3, newer than this APM supports (0.1); "
+        "unknown fields are ignored. Upgrade APM to a release that reads "
+        "OpenAPM policy schema 0.3."
     ], result.warnings
 
 
@@ -518,8 +520,9 @@ def test_a_trust_reader_announces_the_newer_minor_once(
     for _reader in ("approve", "compile"):
         resolve_trust_policy(tmp_path, logger=logger, fetch_result=fetch)
     out = capsys.readouterr()
-    lines = [line for line in (out.out + out.err).splitlines() if "newer than this apm" in line]
+    lines = [line for line in (out.out + out.err).splitlines() if "newer than this APM" in line]
     assert lines == [
-        "[!] policy uses schema 0.9, newer than this apm supports (0.1); "
-        "unknown fields are ignored -- upgrade apm"
+        "[!] policy uses schema 0.9, newer than this APM supports (0.1); "
+        "unknown fields are ignored. Upgrade APM to a release that reads "
+        "OpenAPM policy schema 0.9."
     ], out
