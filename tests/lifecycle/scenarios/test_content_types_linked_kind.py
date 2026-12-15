@@ -45,6 +45,9 @@ def _linked_package(world, *, inside: bool) -> str:
     factory.add_agent(package, "reviewer", "---\nname: reviewer\ndescription: r.\n---\n\nReview.\n")
     root = Path(package.root)
     agents = root / ".apm" / "agents"
+    # A plain .md name: only the (linked) .apm/agents directory makes it an agent,
+    # so a refusal cannot come from the .agent.md suffix alone.
+    (agents / "reviewer.agent.md").rename(agents / "reviewer.md")
     if inside:
         shutil.move(str(agents), str(root / "shared-agents"))
         os.symlink(Path("..") / "shared-agents", agents, target_is_directory=True)
