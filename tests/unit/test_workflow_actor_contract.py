@@ -274,7 +274,7 @@ def test_pr_triage_never_writes_human_deferred_label() -> None:
 
 def test_delivery_worker_refuses_parked_issue_unless_caller_named() -> None:
     """A blocked or deferred issue is refused unless CALLER_NAMED is true (#6337)."""
-    worker = _ascii(WORKER_CODE)
+    worker = " ".join(WORKER_CODE.read_text(encoding="ascii").split())
     assert (
         "Refuse an issue carrying `status/blocked` or `status/deferred` "
         "unless `CALLER_NAMED` is `true`."
@@ -287,13 +287,13 @@ def test_delivery_worker_refuses_parked_issue_unless_caller_named() -> None:
 
 def test_delivery_worker_rereads_labels_at_claim() -> None:
     """Labels added after selection are caught when the worker claims the issue."""
-    worker = _ascii(WORKER_CODE)
+    worker = " ".join(WORKER_CODE.read_text(encoding="ascii").split())
     assert "Re-read the issue labels when you claim it." in worker
 
 
 def test_delivery_scheduler_passes_caller_named_false_for_selectors() -> None:
     """Selector dispatch never claims a caller override; status/blocked is skipped."""
-    scheduler = _ascii(SCHEDULER_CODE)
+    scheduler = " ".join(SCHEDULER_CODE.read_text(encoding="ascii").split())
     assert (
         "Pass `CALLER_NAMED=true` only for an issue the caller named; "
         "selector dispatch passes `false`."
