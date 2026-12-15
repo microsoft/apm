@@ -29,6 +29,7 @@ pytestmark = [
 ]
 
 _OWNER = "apm-fixture-org"
+_BY_NAME = "local copy differs from apm.lock.yaml; listing by name"
 _TARGET = ("--target", "claude", "--parallel-downloads", "0")
 
 
@@ -187,7 +188,7 @@ def test_update_without_a_local_old_copy_lists_names_and_never_claims_no_change(
     lines = _plan_lines(preview.stdout)
     assert "skills: +new-skill" in lines, preview.stdout
     assert "agents: -old-agent" in lines, preview.stdout
-    assert "content not compared: no local copy of the old version" in lines, preview.stdout
+    assert lines.count(_BY_NAME) == 1, preview.stdout
     assert "no primitive changes" not in lines, preview.stdout
 
 
@@ -210,3 +211,23 @@ def test_update_plan_primitive_changes_add_no_git_traffic(
     assert preview.returncode == 0, preview.stdout + preview.stderr
     assert "skills: +new-skill" in _plan_lines(preview.stdout), preview.stdout
     assert trace.read_text(encoding="utf-8").count("upload-pack") == 12
+
+
+def test_update_with_an_edited_local_copy_lists_by_name_without_phantom_changes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The old copy counts only when it matches the lock; an edit is not a change."""
+    world = _installed(tmp_path, apm_binary_path)
+    (world.repository.worktree / "README.md").write_text("Docs only.\n", encoding="utf-8")
+    world.repositories.commit(world.repository, message="docs")
+    copies = list((world.consumer.root / "apm_modules").rglob("rules.instructions.md"))
+    assert copies, "the installed copy holds the instruction"
+    copies[0].write_text("edited by hand\n", encoding="utf-8")
+
+    preview = _apm(world, "update", "--dry-run", *_TARGET)
+
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    lines = _plan_lines(preview.stdout)
+    assert lines.count(_BY_NAME) == 1, preview.stdout
+    assert not any(line.startswith(("skills:", "agents:", "instructions:")) for line in lines)
+    assert "no primitive changes" not in lines, preview.stdout

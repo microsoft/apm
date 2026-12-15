@@ -132,8 +132,8 @@ def _short_sha(commit: str | None, length: int = 7) -> str:
 class PrimitiveChanges:
     """Primitives one moved dependency adds, removes and changes, as ``(kind, name)``.
 
-    ``compared`` is False when no copy of the old version was on disk: the old
-    names then come from the lockfile rows and content is not compared.
+    ``compared`` is False when the old copy is missing or differs from the
+    hash the lock records: the old names then come from the lockfile rows.
     """
 
     added: tuple[tuple[str, str], ...] = ()
@@ -593,7 +593,7 @@ def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
         if kind in marks
     ]
     if not changes.compared:
-        lines.append("      content not compared: no local copy of the old version")
+        lines.append("      local copy differs from apm.lock.yaml; listing by name")
     elif not lines:
         lines.append("      no primitive changes")
     return lines

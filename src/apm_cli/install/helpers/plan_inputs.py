@@ -113,8 +113,9 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
 
     Resolve already fetched the new copy into ``apm_modules`` and kept the
     copy it replaced until commit or rollback, so nothing is fetched here:
-    one tree walk per moved package per side. With no old copy on disk the
-    old names come from the lockfile rows.
+    one tree walk per moved package per side. The old copy counts only when
+    it matches the hash the lock records (the install's own check); a missing
+    or differing copy falls back to the lockfile rows, by name.
     """
     from apm_cli.install.plan import diff_primitives
     from apm_cli.install.primitive_index import package_primitive_index
@@ -135,6 +136,8 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
             continue
         path = dependency.get_install_path(ctx.apm_modules_dir)
         prior = staging.prior_copy(path) if staging is not None else None
+        if prior is not None and not _matches_lock(prior, locked):
+            prior = None
         subset = frozenset(locked.skill_subset or ())
 
         def index(root, name=path.name, subset=subset):
@@ -152,3 +155,21 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
             index(prior) if prior is not None else None, index(path), old_names
         )
     return changes
+
+
+def _matches_lock(package_root, locked) -> bool:
+    """Whether the replaced copy is the one the lock records: the install's hash check."""
+    from apm_cli.deps.carried_license import verify_locked_package
+
+    expected = getattr(locked, "content_hash", None)
+    if not expected:
+        return False
+    try:
+        return verify_locked_package(
+            package_root,
+            expected,
+            getattr(locked, "carried_licenses", ()) or (),
+            framed=getattr(locked, "content_hash_framed", True),
+        )
+    except OSError:
+        return False
