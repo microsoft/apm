@@ -133,6 +133,33 @@ def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> 
         oracles.harness_receives(chen, harness, ["review"], args=(output[-1500:],))
 
 
+_UNTRACKED_IS_PERSONAL = KnownFailure(
+    "#5955",
+    "team inference (seat M): with a committed lock only git-tracked root folders are team",
+    r"T3: an untracked root harness entered the team lock",
+    kind="deferred-design",
+)
+
+
+@_UNTRACKED_IS_PERSONAL.mark()
+def test_t3_an_untracked_root_harness_stays_out_of_the_team_lock(tmp_path: Path) -> None:
+    """T3 under the team record: the union deploys to an untracked .cursor/, but with a
+    committed lock that folder is personal and never recorded in apm.lock.yaml."""
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    team = _recorded_targets(world.lock_bytes(ana))
+    ben = world.dev("ben", harness="cursor")
+    (ben.project / ".cursor").mkdir()
+
+    _installed(ben, "install")
+
+    assert ".cursor" not in ben.git("ls-files").stdout
+    mine = _recorded_targets(world.lock_bytes(ben))
+    assert "cursor" not in mine, (
+        f"T3: an untracked root harness entered the team lock {sorted(team)} -> {sorted(mine)}"
+    )
+
+
 @_breaks("T4", r"T4: recorded team targets moved")
 def test_t4_a_personal_harness_never_enters_the_team_harness_set(tmp_path: Path) -> None:
     """T4: with targets: absent the team set is the committed lock's harnesses plus
