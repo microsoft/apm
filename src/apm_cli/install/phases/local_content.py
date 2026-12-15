@@ -433,7 +433,7 @@ def _copy_tree_dereferencing_validated(
         if is_link_stat(entry.lstat()):
             try:
                 resolved = entry.resolve(strict=True)
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:  # a loop: RuntimeError before 3.13
                 raise PathTraversalError(
                     f"Symlink '{entry}' has a broken or unresolvable target: {exc}. "
                     f"Remove the dangling symlink or restore its target. "

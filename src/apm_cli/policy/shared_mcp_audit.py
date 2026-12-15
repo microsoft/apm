@@ -32,11 +32,14 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
 
     Resolved read-only: audit never creates a runtime's config directory.
     """
+    from ..utils.paths import resolved_or_none
+
     config = Path(client.peek_config_path())
-    try:
-        inside = config.resolve().is_relative_to(Path(project_root).resolve())
-    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
-        inside = False
+    resolved = resolved_or_none(config)
+    root = resolved_or_none(Path(project_root))
+    # A path that cannot be resolved (a symlink loop, on every Python) is judged, and
+    # read as unusable, never skipped as a workspace file (#6472).
+    inside = resolved is not None and root is not None and resolved.is_relative_to(root)
     return None if inside else config
 
 

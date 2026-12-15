@@ -145,3 +145,45 @@ def test_the_survivor_read_drives_the_offline_reach_check(tmp_path: Path) -> Non
     assert exc.value.code == 1
     message = " ".join(str(call.args[0]) for call in logger.error.call_args_list)
     assert "apm_modules/ is missing" in message, message
+
+
+def test_a_survivor_whose_local_path_loops_is_kept_as_unverifiable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A removed local row whose local_path is a symlink loop cannot be checked, so it
+    is kept on every Python (#6472): 3.13+ pathlib returns the looping path silently,
+    which once let the offline reach check drop it."""
+    from apm_cli.commands.uninstall.cli import _refuse_unverifiable_local_survivors
+    from apm_cli.core.command_logger import CommandLogger
+
+    (tmp_path / "vendor").mkdir()
+    looping = tmp_path / "vendor" / "e"
+    try:
+        looping.symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    survivor = tmp_path / "vendor" / "d"
+    survivor.mkdir()
+    (survivor / "apm.yml").write_text("name: d\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(
+        "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n    - ./vendor/e\n    - ./vendor/d\n",
+        encoding="utf-8",
+    )
+    lockfile = MagicMock()
+    lockfile.get_dependency.return_value = SimpleNamespace(source="local", local_path="./vendor/e")
+    lockfile.replacements = None
+
+    kept = _refuse_unverifiable_local_survivors(
+        lockfile,
+        ["./vendor/e"],
+        manifest,
+        CommandLogger("uninstall", dry_run=True),
+        dry_run=True,
+    )
+
+    captured = capsys.readouterr()
+    output = " ".join((captured.out + captured.err).split())
+    assert kept == ["./vendor/e"]
+    assert "Would keep ./vendor/e:" in output, output
+    assert looping.is_symlink()

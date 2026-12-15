@@ -310,3 +310,24 @@ def test_native_plugin_roots_with_a_looping_scratch_modules_root_never_raise(
 
     assert dict(roots) == {}
     assert modules.is_symlink() and os.readlink(modules).removeprefix("\\\\?\\") == str(modules)
+
+
+def test_a_looping_workspace_config_is_unusable_not_skipped(home: Path, tmp_path: Path) -> None:
+    """A recorded config whose path loops cannot be placed inside or outside the project
+    (#6472): 3.13+ pathlib read it as a workspace file and skipped it, 3.12 judged it.
+    It is judged, and reported unusable, on every Python."""
+    project = tmp_path / "project"
+    config = _wrote(project, "claude")
+    try:
+        config.symlink_to(config)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    (result,) = _check(project, _lock(), "claude")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == [
+        f"claude MCP config {config.as_posix()} cannot be read, so the 1 MCP server(s) "
+        "this project declares there cannot be verified"
+    ]
+    assert config.is_symlink()
