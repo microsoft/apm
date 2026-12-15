@@ -83,6 +83,7 @@
     "P-LAW-routing.authorized_targets_only": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Only explicitly effective targets receive package primitives and service configuration.",
     "P-LAW-source.ref_cache_coherent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Materialized content, resolved references, and cache identity describe the same source revision.",
     "P-LAW-transaction.failed_command_preserves_state": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A command that fails before commit preserves all durable project and user state.",
+    "P-LAW-upgrade.previous_release_state_accepted": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A previous release's project and user state is accepted by the candidate: install changes nothing outside the reviewed deltas, the result equals a fresh install, commands exit as before, and the previous release can still install --frozen and audit --ci the candidate's state.",
     "P-OWN-accepted-target-vocabulary": "architecture owner (core-runtime.json): Accepted target vocabulary",
     "P-OWN-agent-plugin-package-projection": "architecture owner (marketplace-plugins.json): Agent Plugin compatibility package projection",
     "P-OWN-agent-plugin-producer-admission": "architecture owner (marketplace-plugins.json): Agent Plugin producer portable-surface admission",
