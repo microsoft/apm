@@ -1688,6 +1688,62 @@
         "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
         "pr": "#6383"
       }
+    },
+    "list-50-skills-retained-journal": {
+      "fs.files_written": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hash_objects": {
+        "budget": 212,
+        "measured": 201,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hashed_bytes": {
+        "budget": 10206,
+        "measured": 9720,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lstat_calls": {
+        "budget": 1752,
+        "measured": 1668,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.open_reads": {
+        "budget": 532,
+        "measured": 506,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.realpath_calls": {
+        "budget": 109,
+        "measured": 103,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.scandir_calls": {
+        "budget": 213,
+        "measured": 202,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux); #6383 head lists the journal directory once (203): retained-* copies are not a journal, so the reader reads nothing else",
+        "pr": "#6398"
+      },
+      "fs.stat_calls": {
+        "budget": 1434,
+        "measured": 1365,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      }
     }
   },
   "imports": {

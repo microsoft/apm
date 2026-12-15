@@ -3900,6 +3900,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-unfinished-gate-liveness",
+        rule_id="install-deployment-unfinished-gate-liveness",
+        path="src/apm_cli/install/unfinished_install.py",
+        old="                held = try_lifecycle_lock()\n",
+        new="                held = None\n",
+        intent="The reader gate stops on a crash record without asking whether its install runs.",
+    ),
+    MutationCase(
         guard_id="install-deployment-uninstall-absence-proof",
         rule_id="install-deployment-uninstall-absence-proof",
         path="src/apm_cli/commands/uninstall/cli.py",

@@ -598,10 +598,24 @@ _PROJECT_STATE_READERS = frozenset(
 )
 
 
+def _journal_present(snapshots) -> bool:
+    """Whether a live install record or deploy journal exists: one scandir (#6383).
+
+    Retained copies (``retained-*``) a failed restore kept are not a journal.
+    """
+    try:
+        with os.scandir(snapshots) as entries:
+            return any(e.name.startswith(("manifest-", "deploy-")) for e in entries)
+    except OSError:
+        return False
+
+
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
     """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
 
     Install and update entries replay the record themselves; a dry run never does.
+    Only a record whose install is no longer running counts, and ``audit`` keeps
+    reporting what it finds, with the advice as one more line.
     """
     verb = ctx.invoked_subcommand
     if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
@@ -613,7 +627,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     from apm_cli.core.scope import get_apm_home
 
-    if not (get_apm_home() / "install-snapshots").is_dir():
+    if not _journal_present(get_apm_home() / "install-snapshots"):
         return  # no journal anywhere: import and read nothing (imports.list budget)
     from pathlib import Path
 
@@ -622,19 +636,40 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         unfinished_install_advice,
     )
 
+    stops = verb != "audit"  # audit reports what it finds, so it is not told it stopped
     advice = next(
         (
             found
             for scope, workspace in candidate_workspaces(raw_args, Path.cwd())
-            if (found := unfinished_install_advice(scope, workspace)) is not None
+            if (found := unfinished_install_advice(scope, workspace, stops=stops)) is not None
         ),
         None,
     )
-    if advice is not None:
-        from apm_cli.utils.console import _rich_error
+    if advice is None:
+        return
+    from apm_cli.utils.console import _rich_error, _rich_info
 
-        _rich_error(advice)
-        ctx.exit(1)
+    if verb == "audit":  # audit reports what it finds; the advice is one more line
+        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
+        return
+    _rich_error(advice)
+    ctx.exit(1)
+
+
+def _audit_reports_unfinished(advice: str, info) -> None:
+    """Print the advice after audit's own report; a clean audit then exits 1 (#6383).
+
+    Runs as audit's context closes, while its exit propagates: findings keep
+    their exit code, but a half-applied project never passes.
+    """
+    info(advice, symbol="info")
+    ended = sys.exc_info()[1]
+    if isinstance(ended, SystemExit):
+        code = ended.code
+    else:
+        code = getattr(ended, "exit_code", None if ended is None else 1)
+    if code in (0, None):
+        raise SystemExit(1)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).

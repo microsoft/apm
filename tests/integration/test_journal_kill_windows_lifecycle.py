@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ import yaml
 
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
+from tests.integration.test_lockfile_commit_point_lifecycle import _held_at_commit
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.skill_selection_world import SkillSelectionWorld
@@ -182,7 +184,7 @@ def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
 
 
 # Commands that read the project without replaying an interrupted install.
-_READERS = (("audit", "--ci", "--no-policy"), ("compile",), ("install", "--dry-run", "--no-policy"))
+_READERS = (("compile",), ("install", "--dry-run", "--no-policy"))
 
 
 def _bootstrap_world(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
@@ -362,6 +364,37 @@ def test_a_journal_whose_lockfile_reached_disk_is_not_an_unfinished_install(
     world.assert_converges()
 
 
+def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A half-applied project never passes CI (INT ruling on #6398).
+
+    A guard, not a red cell: whenever a dead record is left to act on, apm.yml
+    declares what the lock lacks, so audit's own ref check already fails. The
+    gate forces exit 1 should every other check pass (unit-tested at the gate);
+    here audit exits 1, names the retry once and writes neither the project nor
+    the record.
+    """
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    delta = world.write_package("delta")
+    clean = world.apm("audit", "--ci", "--no-policy")
+    assert clean.returncode == 0, evidence(clean)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    half = _state(world)
+    journal = _records(world)
+    assert journal, "the kill left no install record"
+
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, evidence(audit)
+    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
+    kept = _records(world)
+    assert kept == journal, "audit wrote to the install record"
+
+
 def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -429,6 +462,11 @@ def _stores(world: FaultWorld, prefix: str = "deploy-") -> list[Path]:
     """The deploy journal stores APM home holds for this world."""
     snapshots = world.isolated.config_root / "install-snapshots"
     return sorted(snapshots.glob(f"{prefix}*")) if snapshots.is_dir() else []
+
+
+def _records(world: FaultWorld) -> dict[str, bytes]:
+    """The install-record files APM home holds for this world, by name."""
+    return {path.name: path.read_bytes() for path in _stores(world, "manifest-")}
 
 
 def _drop_dependencies(world: FaultWorld) -> None:
@@ -634,3 +672,24 @@ def test_a_rollback_that_cannot_restore_names_each_path_and_the_kept_copies(
     named = re.findall(r"Deploy restore path (\S+?):", failed.stdout + failed.stderr)
     assert named and all(Path(path).is_absolute() for path in named), named
     assert "alpha-skill-0 body" not in output and "alpha-skill-0 reference" not in output, output
+
+
+def test_a_reader_during_a_running_install_reads_as_it_always_did(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The record of an install still running (held at its commit point) stops no reader."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    delta = world.write_package("delta")
+    held = _held_at_commit(
+        world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
+    )
+    try:
+        assert _stores(world, "manifest-"), "the running install keeps a manifest record"
+        listed = world.apm("deps", "list")
+    finally:
+        os.killpg(held.pid, signal.SIGTERM)
+        held.communicate(timeout=120)
+    output = " ".join(f"{listed.stdout} {listed.stderr}".split())
+    assert listed.returncode == 0, evidence(listed)
+    assert "interrupted" not in output.lower(), evidence(listed)
+    assert "delta" in output, evidence(listed)

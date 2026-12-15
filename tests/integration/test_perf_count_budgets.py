@@ -496,9 +496,25 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
         )
         copies = 2 * _SKILLS
         listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
-        return {
+        runs = {
             "list-50-skills-2-targets": (result, listed, flatten(counts, world.traffic().as_dict()))
         }
+        # A reader with the journal directory present but only retained copies in it
+        # (#6383): the interrupted-install gate pays one scandir and reads nothing else.
+        retained = world.apm_home / "install-snapshots" / "retained-perf"
+        retained.mkdir(parents=True)
+        (retained / "RETAINED").write_text("kept\n", encoding="ascii")
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "list"], cwd=project, env=env, log=work / "list-retained-journal.jsonl"
+        )
+        listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
+        runs["list-50-skills-retained-journal"] = (
+            result,
+            listed,
+            flatten(counts, world.traffic().as_dict()),
+        )
+        return runs
 
 
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)
