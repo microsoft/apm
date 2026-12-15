@@ -29,6 +29,7 @@ from ..utils.github_host import (
 from ..utils.path_security import ensure_path_within
 from . import _gitlab
 from . import attribution as _attribution
+from . import opened_files as _opened_files
 from ._cache_verify import (
     _cache_only_policy_result,
     _cached_policy_verified,
@@ -606,37 +607,6 @@ def _chain_parent_file(parent_ref: str) -> bool:
     return not parent_ref.startswith(("http://", "https://")) and Path(parent_ref).is_file()
 
 
-def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
-    """Raw-byte identity of a local policy's local ``extends:`` ancestors, in chain
-    order, for the install replay record (#5547). Follows the chain the loader
-    walks: the same parser, path expansion, cycle check and depth limit. A URL
-    ancestor is not keyed (as for a discovered remote policy); a missing or
-    unreadable one is its own state."""
-    from . import inheritance as _inheritance_mod
-
-    parts: list[bytes] = []
-    visited, data = [leaf_ref], leaf_bytes
-    while True:
-        try:  # decoded and parsed as _load_from_file does
-            parent = load_policy(data.decode("utf-8"))[0].extends
-        except Exception:  # the loader refuses it; its bytes are already keyed
-            return parts
-        if not parent or parent == "org" or parent.startswith(("http://", "https://")):
-            return parts
-        if _inheritance_mod.detect_cycle(visited, parent):
-            return [*parts, b"\x00cycle"]
-        if len(visited) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
-            return [*parts, b"\x00depth"]
-        visited.append(parent)
-        try:  # the path the loader reads, ``~`` expanded; over-keying only misses
-            data = _expand_policy_path(parent).read_bytes()
-        except OSError:
-            data = None
-        if data is None:
-            return [*parts, b"\x00absent"]
-        parts.append(b"\x01" + hashlib.sha256(data).hexdigest().encode())
-
-
 def _fetch_chain_parent(
     parent_ref: str,
     *,
@@ -881,6 +851,7 @@ def _resolve_and_persist_chain(
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
             rule_origins=fetch_result.rule_origins,
+            local_files=_opened_files.chain_file_identities(chain_sources),
         )
 
     fetch_result.policy = merged
@@ -996,6 +967,7 @@ def _is_unambiguous_local_policy_path(ref: str) -> bool:
 
 def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFetchResult:
     """Load policy from a local file."""
+    _opened_files.note_opened(path)  # the replay record keys it (#6475)
     try:
         # Read raw bytes ourselves so we can verify the pin against the
         # exact bytes that get parsed (matches the on-the-wire semantics
@@ -1903,14 +1875,14 @@ def _read_cache_entry(
             if cache_writes_allowed():
                 meta_file.unlink(missing_ok=True)
             return None
+        if not _opened_files.chain_files_unchanged(meta.get("local_files")):
+            return None  # a local chain file changed: re-resolve the chain (#6475)
 
         cached_at = meta.get("cached_at", 0)
         age = int(time.time() - cached_at)
 
-        if age < 0:
-            return None
-        if age > MAX_STALE_TTL:
-            return None  # Past MAX_STALE_TTL, unusable
+        if age < 0 or age > MAX_STALE_TTL:
+            return None  # From the future, or past MAX_STALE_TTL: unusable
 
         raw_bytes_hash = meta.get("raw_bytes_hash", "") or ""
         serialized = cached_document(policy_file, meta, expected_hash, repo_ref)
@@ -1993,6 +1965,7 @@ def _write_cache(
     warnings: list[str] | None = None,
     raw_content: str | bytes | None = None,
     rule_origins=None,
+    local_files: dict[str, str] | None = None,
 ) -> None:
     """Write merged effective policy and metadata to cache atomically.
 
@@ -2003,7 +1976,8 @@ def _write_cache(
     ``raw_content`` is the fetched leaf document (only for unextended
     leaves); a pinned read verifies and parses it instead (#827).
     ``rule_origins`` is the composition's attribution evidence (#6000); a
-    single freshly parsed policy supplies its own.
+    single freshly parsed policy supplies its own. ``local_files`` names the
+    local chain files the merged policy was built from, by content (#6475).
     """
     if not cache_writes_allowed():
         return
@@ -2055,6 +2029,8 @@ def _write_cache(
         )
         if evidence is not None:
             meta["rule_origins"] = evidence
+        if local_files:
+            meta["local_files"] = local_files
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")

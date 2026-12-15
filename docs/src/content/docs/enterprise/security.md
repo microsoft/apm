@@ -86,6 +86,7 @@ risk that remains.
 | Substitute a same-named package from another host (dependency confusion) | Host-qualified policy patterns such as `github.com/contoso/**`; `*.ghe.com` marketplaces refuse bare cross-repository sources | You: host-qualify allow patterns |
 | Skip the policy on a laptop | `--no-policy` and `APM_POLICY_DISABLE=1` are local; the required CI check runs anyway | You: branch protection makes the check required |
 | Weaken or spoof the org policy | Inheritance never loosens; cross-host `extends:` rejected; an incomplete chain fails closed; `policy.hash` pin | Owners of the policy repository |
+| Keep a machine on an old policy verdict after a policy file changed | A repeat install replays only while every policy file read for the effective policy, local or remote, at any `extends:` depth, is unchanged; an edited or removed file re-checks. Cost: one hash per local policy file, none without a policy | You: remote policy changes apply when the cache refreshes (`cache.ttl`) |
 | Edit deployed agent files outside APM | Drift replay and `content-integrity` in `apm audit --ci`; `--frozen` | You, for files APM did not deploy (see `unmanaged_files` in the [policy schema](../../reference/policy-schema/#unmanaged_files)) |
 | Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file; a claim the locked render disproves also leaves the lockfile | You: delete kept files by hand once reviewed |
 
