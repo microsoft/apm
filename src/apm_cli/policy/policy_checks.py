@@ -1863,6 +1863,11 @@ def _audit_source_dependencies(
     deps = list(project_manifest_dependencies(manifest))
     if lock is None:
         return deps
+    from ..deps.lockfile_support import locked_marketplace_sources, policy_source
+
+    # A marketplace declaration is judged as its locked verified source, as install judges it.
+    verified = locked_marketplace_sources(lock)
+    deps = [policy_source(dep, verified) for dep in deps]
     seen = {dep.get_unique_key() for dep in deps}
     for locked in lock.get_package_dependencies():
         if locked.depth <= 1 or locked.get_unique_key() in seen:
