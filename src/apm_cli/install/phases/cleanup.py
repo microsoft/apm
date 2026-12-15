@@ -93,12 +93,13 @@ def run(ctx: InstallContext) -> None:
 
     frozen_disposition = InstallService.frozen_disposition(ctx)
     receipt_retirements: list[Path] = []
-    from apm_cli.integration.protected_sources import note_resolved_sources
+    from apm_cli.integration.protected_sources import forget_resolved_sources, note_resolved_sources
 
-    note_resolved_sources(ctx)  # a new transitive local source counts before the lock (#6553)
+    resolved = note_resolved_sources(ctx)  # a new transitive local source counts (#6553)
     try:
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
+        forget_resolved_sources(resolved)
         from apm_cli.utils.path_security import close_preflight_link_pins
 
         close_preflight_link_pins()  # the -g link pins stale cleanup took (R-5720)

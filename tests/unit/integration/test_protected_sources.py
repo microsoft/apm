@@ -690,3 +690,28 @@ def test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it(
         assert stale not in result.released, (command, result)
         # Retained, so the caller keeps the orphan's lock row for the next command.
         assert kept.read_text(encoding="utf-8") == "orphan\n", (command, result)
+
+
+def test_a_direct_service_install_keeps_its_resolved_sources(tmp_path: Path) -> None:
+    """A direct InstallService.run() opens no invocation scope: the resolved graph's local
+    sources still count for the cleanup, and only for it."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
+    )
+
+    root = _project(tmp_path)
+    (root / "vendor").symlink_to(root / ".claude" / "skills", target_is_directory=True)
+    edge = SimpleNamespace(
+        is_local=True, local_path="../review", anchored_local_path="vendor/review"
+    )
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[edge])
+
+    token = note_resolved_sources(ctx)
+    try:
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+    finally:
+        forget_resolved_sources(token)
+    assert not protected_source(root, ".claude/skills/review/SKILL.md")

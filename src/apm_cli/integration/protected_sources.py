@@ -19,12 +19,17 @@ from __future__ import annotations
 
 import os
 import posixpath
+from contextvars import ContextVar, Token
 from pathlib import Path
 
 from apm_cli.core.invocation_memo import invocation_memo
 
 _COWORK_ROOT = ("cowork-root",)
-_RESOLVED = ("resolved-sources",)
+# The resolved graph's local sources for the running cleanup, keyed by (root, scope);
+# held apart from the optional memo, so a direct InstallService.run() keeps them (#6553).
+_RESOLVED: ContextVar[tuple[str, bool, frozenset[str]] | None] = ContextVar(
+    "apm_resolved_local_sources", default=None
+)
 _UNSEEN = object()
 
 
@@ -168,7 +173,9 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
         # install --root DIR: the lock is under DIR, apm.yml stays at the source root.
         override = None if user_scope else get_source_root_override()
         keys, unresolved = _declared_source_keys(anchor, override)
-        keys |= memo.get(_RESOLVED, frozenset()) if memo is not None else frozenset()
+        resolved = _RESOLVED.get()
+        if resolved is not None and resolved[:2] == (str(project_root), user_scope):
+            keys |= resolved[2]
         real_root = _key(os.path.realpath(project_root)) if keys else ""
         cached = (frozenset(keys), real_root, tuple(sorted(unresolved)))
         if memo is not None:
@@ -176,16 +183,14 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
     return cached
 
 
-def note_resolved_sources(ctx) -> None:
-    """Count the resolved graph's local sources as declared for this command (#6553).
+def note_resolved_sources(ctx) -> Token:
+    """Count the resolved graph's local sources as declared for this cleanup (#6553).
 
     A new transitive local dependency may adopt an earlier deployment as its source,
     and cleanup runs before the new lock is staged: neither the manifest nor a lock
-    names it yet. One canonical resolution per local package in the graph.
+    names it yet. One canonical resolution per local package in the graph. Pass the
+    returned token to :func:`forget_resolved_sources` when the cleanup ends.
     """
-    memo = invocation_memo("protected_sources")
-    if memo is None:
-        return
     from apm_cli.core.scope import (
         InstallScope,
         get_apm_dir,
@@ -204,8 +209,20 @@ def note_resolved_sources(ctx) -> None:
         if getattr(reference, "is_local", False) and spelling:
             keys.update((_lexical(anchor, spelling), _canonical(reference, anchor)))
     keys.discard("")
-    memo[_RESOLVED] = frozenset(keys)
-    memo.pop((str(ctx.project_root), user_scope), None)  # rebuilt with them on first use
+    token = _RESOLVED.set((str(ctx.project_root), user_scope, frozenset(keys)))
+    memo = invocation_memo("protected_sources")
+    if memo is not None:
+        memo.pop((str(ctx.project_root), user_scope), None)  # rebuilt with them on first use
+    return token
+
+
+def forget_resolved_sources(token: Token) -> None:
+    """End the cleanup's view of the resolved graph (see :func:`note_resolved_sources`)."""
+    noted = _RESOLVED.get()
+    _RESOLVED.reset(token)
+    memo = invocation_memo("protected_sources")
+    if memo is not None and noted is not None:
+        memo.pop(noted[:2], None)  # the next cleanup rebuilds its sources without this graph
 
 
 def _at_or_below(candidate: str, sources: frozenset[str]) -> bool:

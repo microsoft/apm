@@ -1,6 +1,9 @@
 {
   "issue": 6553,
-  "pr": 6553,
+  "pr": [
+    6553,
+    6571
+  ],
   "fixed_in": "Unreleased",
   "summary": "A local dependency whose folder already sat where a harness reads it (for example path: ./.claude/skills/review) deploys onto itself. After an install with targets [claude], switching apm.yml to targets [copilot] and installing retired the in-place claim as stale and deleted the folder, the user's only copy of the package. The deletion owner now releases, never retires, any path at or below a local source the project declares (lockfile local and replacement sources through the canonical resolver, including the run-start lock so an uninstalled dependency counts, plus the manifest's effective local sources, replacements included), whatever dependency key the caller passes, and a stale parent skill directory keeps a declared source nested inside it, a released source's deployment receipts are retired so a later prune cannot delete it, and cowork:// claims decode to their physical path; a deployed copy elsewhere is still cleaned.",
   "failure_modes": [
@@ -50,7 +53,8 @@
     "tests/unit/integration/test_protected_sources.py::test_a_user_scope_source_behind_a_junction_names_its_source",
     "tests/unit/integration/test_protected_sources.py::test_a_source_declared_in_another_unicode_normalization",
     "tests/unit/integration/test_protected_sources.py::test_an_absolute_alias_with_a_missing_parent_fails_closed",
-    "tests/unit/integration/test_protected_sources.py::test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it"
+    "tests/unit/integration/test_protected_sources.py::test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it",
+    "tests/unit/integration/test_protected_sources.py::test_a_direct_service_install_keeps_its_resolved_sources"
   ],
   "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source; and the first guard keyed on the lock's dependency key, not on what the manifest declares as a source, so replaced remotes, receipt orphans (dep_key \"\"), ../ re-entry and link aliases still deleted it, and the skill-directory pass and a replacement introduced in the same edit bypassed the manifest view.",
   "negative_control": "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_back_still_cleans_a_deployed_copy"
