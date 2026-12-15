@@ -3787,6 +3787,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="LSP server names stop using the shared server-name rule.",
     ),
     MutationCase(
+        guard_id="install-deployment-shell-bookkeeping-env",
+        rule_id="install-deployment-shell-bookkeeping-env",
+        path="src/apm_cli/install/local_repass_record.py",
+        old='_VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})',
+        new='_VOLATILE_ENV = frozenset({"_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID", "PWD"})',
+        intent="The re-pass record keeps a local copy of the shell bookkeeping list.",
+    ),
+    MutationCase(
         guard_id="install-deployment-single-file-materialization",
         rule_id="install-deployment-single-file-materialization",
         path="src/apm_cli/install/phases/local_content.py",

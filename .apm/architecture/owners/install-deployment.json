@@ -184,6 +184,7 @@
       "guards": [
         "install-deployment-install-entry-routing",
         "install-deployment-replay-allowlists",
+        "install-deployment-shell-bookkeeping-env",
         "install-deployment-verdict-core-owner",
         "install-deployment-verdict-core-owner-annotated-rebinding",
         "install-deployment-verdict-core-owner-module-control-flow",

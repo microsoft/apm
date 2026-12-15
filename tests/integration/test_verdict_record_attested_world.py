@@ -56,13 +56,20 @@ def world_install(request):
             env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(
-                *args: str, pythonpath: str = "", fast: str = "verdict"
+                *args: str,
+                pythonpath: str = "",
+                fast: str = "verdict",
+                shell_env: dict[str, str] | None = None,
+                nested: bool = False,
             ) -> tuple[int, str, str]:
-                run_env = dict(env, APM_INSTALL_FAST_PATH=fast)
+                run_env = dict(env, APM_INSTALL_FAST_PATH=fast, **(shell_env or {}))
                 if pythonpath:
                     run_env["PYTHONPATH"] = os.pathsep.join((pythonpath, env["PYTHONPATH"]))
+                # nested: apm run from a bash script, which moves SHLVL and _ (#6339).
+                # `; exit` keeps bash from exec-ing apm and undoing its SHLVL bump.
+                shell = ("bash", "-c", '"$@"; exit', "bash") if nested else ()
                 done = subprocess.run(
-                    [*_ENTRY, "install", *args],
+                    [*shell, *_ENTRY, "install", *args],
                     cwd=project,
                     env=run_env,
                     capture_output=True,
@@ -172,6 +179,25 @@ def test_every_fast_answer_prints_what_the_full_pipeline_prints(world_install) -
     assert "hit" in _traces(replayed[2]), replayed[2]
     assert full[0] == 0 and not _traces(full[2]), full[1] + full[2]
     assert _normalized(attested[1]) == _normalized(replayed[1]) == _normalized(full[1])
+    assert _tree_bytes(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash")
+def test_a_repeat_install_from_a_nested_shell_replays(world_install) -> None:
+    """#6339: the same install through `bash -c` only moves shell bookkeeping
+    (SHLVL, _), so it replays the record the direct run wrote."""
+    install, project, _world = world_install
+    # What a login shell exports; bash sets PWD to the same cwd, so only SHLVL and _ move.
+    login = {"SHLVL": "1", "_": "/usr/local/bin/apm", "PWD": str(project)}
+    _assert_attested(install(shell_env=login))
+    _assert_attested_hit(install(shell_env=login))
+    before = _tree_bytes(project)
+
+    nested = install(shell_env=login, nested=True)
+
+    assert nested[0] == 0, nested[1] + nested[2]
+    assert "hit" in _traces(nested[2]), nested[2]
+    assert "up to date" in nested[1], nested[1]
     assert _tree_bytes(project) == before
 
 
