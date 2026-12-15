@@ -2327,14 +2327,16 @@ def test_saved_copilot_target_projects_to_copilot_for_direct_mcp(
     assert not (isolated.home / ".copilot" / "mcp-config.json").exists()
 
 
+@pytest.mark.parametrize("several_harnesses", [False, True])
 def test_direct_mcp_requires_resolved_target_before_manifest_write(
     tmp_path: Path,
     apm_binary_path: Path,
+    several_harnesses: bool,
 ) -> None:
-    """A no-harness failure must be nonzero and atomic (several harnesses now select
-    their union, #5955 T3)."""
+    """No harness fails nonzero and atomic; several root harnesses (#5955 T3) resolve
+    to their union, so one install writes every runtime's MCP config and apm.yml."""
     isolated = IsolatedApmEnvironment.create(
-        tmp_path / "required-target",
+        tmp_path / f"required-target-{several_harnesses}",
         base_env=dict(os.environ),
     )
     project = isolated.work_root / "consumer"
@@ -2342,16 +2344,28 @@ def test_direct_mcp_requires_resolved_target_before_manifest_write(
     manifest = project / "apm.yml"
     original = b"name: required-target\nversion: 0.1.0\n"
     manifest.write_bytes(original)
+    if several_harnesses:
+        (project / ".claude").mkdir()
+        (project / ".cursor").mkdir()
 
     result = _runner(apm_binary_path).run(
         ("install", "--mcp", "required-target-server", "--", "echo", "ready"),
-        scenario_id="required-target",
+        scenario_id=f"required-target-{several_harnesses}",
         cwd=project,
         env=isolated.subprocess_env(),
     )
 
-    assert result.returncode == 2
     output = result.stdout + result.stderr
+    assert "Multiple harnesses detected" not in output
+    if several_harnesses:
+        assert result.returncode == 0, output
+        assert "required-target-server" in manifest.read_text(encoding="utf-8")
+        for config in (project / ".mcp.json", project / ".cursor" / "mcp.json"):
+            servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+            assert "required-target-server" in servers, config
+        assert "Skipping all MCP config writes" not in output
+        return
+    assert result.returncode == 2
     assert "No harness detected" in output
     assert "Added MCP server" not in output
     assert manifest.read_bytes() == original
