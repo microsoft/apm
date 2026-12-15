@@ -24,6 +24,7 @@ from pathlib import Path
 from apm_cli.core.invocation_memo import invocation_memo
 
 _COWORK_ROOT = ("cowork-root",)
+_RESOLVED = ("resolved-sources",)
 _UNSEEN = object()
 
 
@@ -125,11 +126,44 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
         anchor = get_apm_dir(InstallScope.USER) if user_scope else project_root
         # install --root DIR: the lock is under DIR, apm.yml stays at the source root.
         keys = _declared_source_keys(anchor, None if user_scope else get_source_root_override())
+        keys |= memo.get(_RESOLVED, frozenset()) if memo is not None else frozenset()
         real_root = _key(os.path.realpath(project_root)) if keys else ""
         cached = (frozenset(keys), real_root)
         if memo is not None:
             memo[cache_key] = cached
     return cached
+
+
+def note_resolved_sources(ctx) -> None:
+    """Count the resolved graph's local sources as declared for this command (#6553).
+
+    A new transitive local dependency may adopt an earlier deployment as its source,
+    and cleanup runs before the new lock is staged: neither the manifest nor a lock
+    names it yet. One canonical resolution per local package in the graph.
+    """
+    memo = invocation_memo("protected_sources")
+    if memo is None:
+        return
+    from apm_cli.core.scope import (
+        InstallScope,
+        get_apm_dir,
+        get_source_root_override,
+        is_user_scope,
+    )
+
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    anchor = get_apm_dir(InstallScope.USER) if user_scope else ctx.project_root
+    anchor = anchor if user_scope else (get_source_root_override() or anchor)
+    keys: set[str] = set()
+    for reference in getattr(ctx, "deps_to_install", None) or ():
+        spelling = getattr(reference, "anchored_local_path", None) or getattr(
+            reference, "local_path", None
+        )
+        if getattr(reference, "is_local", False) and spelling:
+            keys.update((_lexical(anchor, spelling), _canonical(reference, anchor)))
+    keys.discard("")
+    memo[_RESOLVED] = frozenset(keys)
+    memo.pop((str(ctx.project_root), user_scope), None)  # rebuilt with them on first use
 
 
 def _at_or_below(candidate: str, sources: frozenset[str]) -> bool:

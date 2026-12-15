@@ -93,6 +93,9 @@ def run(ctx: InstallContext) -> None:
 
     frozen_disposition = InstallService.frozen_disposition(ctx)
     receipt_retirements: list[Path] = []
+    from apm_cli.integration.protected_sources import note_resolved_sources
+
+    note_resolved_sources(ctx)  # a new transitive local source counts before the lock (#6553)
     try:
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
