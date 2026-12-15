@@ -207,22 +207,28 @@ def _cowork_target(rel_path: str) -> Path | None:
         return None
 
 
-def _physical(path_text: str) -> str:
-    """*path_text* spelled through its directory's physical location, once per directory.
+def _physical(root: Path, rel: str) -> str | None:
+    """*rel* (under the user deploy root) spelled through a user-owned harness link (#5578).
 
-    At user scope a harness folder may be a link the user owns (``~/.agents/skills``
-    to ``~/.claude/skills``, #5578), so a claim names a source through that alias.
-    One realpath per distinct directory per command; a false match only releases.
+    A harness folder such as ``~/.agents/skills`` may link to ``~/.claude/skills``, so a
+    claim names a source through that alias. Only a claim's first three ancestors (the
+    harness roots) are checked: one memoized lstat each, a realpath only for a link, so
+    the cost is per harness root, not per claim. A false match only releases a claim.
     """
-    parent, name = os.path.split(path_text)
+    parts = [part for part in rel.split("/") if part]
     memo = invocation_memo("protected_sources")
-    key = ("physical", parent)
-    real = None if memo is None else memo.get(key)
-    if real is None:
-        real = os.path.realpath(parent)
-        if memo is not None:
-            memo[key] = real
-    return _key(os.path.join(real, name))
+    prefix = str(root)
+    for depth, part in enumerate(parts[:-1][:3]):
+        prefix = os.path.join(prefix, part)
+        key = ("harness-link", prefix)
+        target = _UNSEEN if memo is None else memo.get(key, _UNSEEN)
+        if target is _UNSEEN:
+            target = os.path.realpath(prefix) if os.path.islink(prefix) else None
+            if memo is not None:
+                memo[key] = target
+        if target:
+            return _key(os.path.join(target, *parts[depth + 1 :]))
+    return None
 
 
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
@@ -240,8 +246,8 @@ def protected_source(project_root: Path, rel_path: str, user_scope: bool = False
         candidates = {_key(rel)}
     else:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
-        if user_scope:  # a user-owned harness link may alias the source (#5578)
-            candidates.add(_physical(str(project_root / rel)))
+        if user_scope and (physical := _physical(project_root, rel)):
+            candidates.add(physical)  # a user-owned harness link may alias the source
     return any(_at_or_below(candidate, sources) for candidate in candidates)
 
 
