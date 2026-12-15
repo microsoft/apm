@@ -545,20 +545,28 @@ def flush_lockfile_writes() -> None:
         _commit(scope)
 
 
-def _unpublish(published: list[tuple[Path, bytes | None]]) -> None:
-    """A commit stopped between keys: put each written key back, so none of them commits."""
+def _unpublish(published: list[tuple[Path, bytes | None]], error: BaseException) -> None:
+    """A commit stopped: put every written key back, so none of them commits.
+
+    Each restoration is attempted; one that fails is noted on *error*, which stays the
+    error the command reports.
+    """
     for key, before in reversed(published):
-        if before is None:
-            key.unlink(missing_ok=True)
-            forget_lockfile_read(key)
-        else:
-            restore_lockfile_bytes(key, before)
+        try:
+            if before is None:
+                key.unlink(missing_ok=True)
+                forget_lockfile_read(key)
+            else:
+                restore_lockfile_bytes(key, before)
+        except OSError as exc:
+            error.add_note(f"Could not restore {key.name}: {exc.strerror or type(exc).__name__}")
 
 
 def _commit(scope: _WriteScope) -> None:
     from ..utils.atomic_io import atomic_write_text, umask_file_mode
     from .lockfile import ensure_lockfile_writable
     from .lockfile_document import holds_document, same_document
+    from .lockfile_regular import read_lockfile_bytes
 
     # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).
     raise_if_terminated()
@@ -582,15 +590,18 @@ def _commit(scope: _WriteScope) -> None:
         for key, document, on_disk in rendered:
             if not isinstance(document, _Removed) and not on_disk:
                 ensure_lockfile_writable(key)
-                published.append((key, key.read_bytes() if key.exists() else None))
+                before = read_lockfile_bytes(key) if key.exists() else None
                 try:
                     atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
                 except OSError as exc:
                     raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+                published.append((key, before))
             del scope.pending[key]
             forget_lockfile_read(key)
-    except BaseException:
-        _unpublish(published)
+        # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.
+        raise_if_terminated()
+    except BaseException as error:
+        _unpublish(published, error)
         raise
     # The lockfile is on disk: a later failing action must not undo the deploys it records,
     # and a later SIGTERM lets the command finish instead of rolling it back (#6457).
