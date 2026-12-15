@@ -28,7 +28,7 @@ external callers keep working.
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
@@ -68,17 +68,27 @@ def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> Non
     order, production first; like the resolver's root queue, only the first
     declaration of a resolution key is selected and claims a slot.
     """
+    from collections import Counter
+
     from apm_cli.models.dependency.materialization import MaterializationSlots
 
-    slots = MaterializationSlots(Path("apm_modules"), source_root)
-    selected: set[str] = set()
+    selected: dict[str, Any] = {}
     for ref in refs:
-        key = ref.get_resolution_key()
-        if key in selected:
-            continue
-        selected.add(key)
-        if ref.is_local and (collision := slots.claim(ref)) is not None:
+        selected.setdefault(ref.get_resolution_key(), ref)
+    local = [ref for ref in selected.values() if ref.is_local]
+    # Only locals whose slot names match can collide; the claim resolves paths,
+    # so it runs for those alone (count budgets, #5838).
+    names = Counter(_local_slot_name(ref) for ref in local)
+    slots = MaterializationSlots(Path("apm_modules"), source_root)
+    for ref in local:
+        if names[_local_slot_name(ref)] > 1 and (collision := slots.claim(ref)) is not None:
             raise DirectDependencyError(collision)
+
+
+def _local_slot_name(ref: Any) -> str:
+    """The ``_local`` directory name a root local lands in, before any path checks."""
+    alias = ref.alias.strip() if isinstance(ref.alias, str) else ""
+    return (alias or PurePath(ref.local_path or "").name).casefold()
 
 
 def _reject_duplicate_local_refs(refs: list[Any], source_root: Path | None) -> None:
