@@ -298,6 +298,14 @@ def check_collisions(
 
 def _canonical_verified(project_root: Path, plan: MigrationPlan) -> bool:
     """The new copy exists, is no link, and every legacy file hash-equals its twin."""
+
+    try:
+        return _canonical_matches(project_root, plan)
+    except OSError:
+        return False
+
+
+def _canonical_matches(project_root: Path, plan: MigrationPlan) -> bool:
     from apm_cli.utils.content_hash import compute_file_hash
 
     src, dst = project_root / plan.src_path, project_root / plan.dst_path
@@ -563,31 +571,52 @@ def run_skill_path_migration(ctx: Any) -> None:
         )
 
 
-def _link_in(home: Path, folder: Path) -> tuple[Path, str] | None:
-    """The first link on the way to or inside *folder*, and its target (lstat only).
+def _link_target(path: Path) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return "a target APM cannot read"
 
-    Detection is #5830's ``linked_below``; unlike that path, the user-scope
-    reach never deletes through what it finds (#6254).
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _link_in(home: Path, folder: Path) -> tuple[Path, str] | None:
+    """The first link on the way to or inside *folder*, and its target.
+
+    Each component, above and below *folder*, is judged by the path-security
+    owner's ``is_link_stat`` (a symlink or a name-surrogate reparse point such
+    as a Windows junction), one ``lstat`` each; the walk never follows one.
+    Unlike #5830's path, the user-scope reach never deletes through it (#6254).
     """
-    if linked_below(home, folder):
-        current = home
-        for part in folder.relative_to(home).parts:
-            current = current / part
-            if os.path.islink(current):
-                return current, os.readlink(current)
-        return folder, "a junction or an unreadable folder"
-    for current, dirs, files in os.walk(folder, followlinks=False):
-        for name in (*dirs, *files):
-            path = Path(current, name)
-            if os.path.islink(path):
-                return path, os.readlink(path)
+    from itertools import chain
+
+    from apm_cli.utils.path_security import is_link_stat
+
+    ancestors = [
+        home.joinpath(*folder.relative_to(home).parts[: n + 1])
+        for n in range(len(folder.relative_to(home).parts))
+    ]
+    below = (
+        Path(here, name)
+        for here, dirs, files in os.walk(folder, followlinks=False, onerror=_raise)
+        for name in (*dirs, *files)
+    )
+    for path in chain(ancestors, below):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if is_link_stat(info):
+            return path, _link_target(path)
     return None
 
 
 def _files_below(folder: Path, home: Path) -> set[str]:
     return {
         Path(current, name).relative_to(home).as_posix()
-        for current, _dirs, files in os.walk(folder, followlinks=False)
+        for current, _dirs, files in os.walk(folder, followlinks=False, onerror=_raise)
         for name in files
     }
 
@@ -672,7 +701,10 @@ def gate_user_legacy_plans(
     allowed: list[MigrationPlan] = []
     kept: dict[str, str] = {}
     for folder, members in by_folder.items():
-        reason = _folder_kept_reason(folder, members, home, roots, rendered, written=written)
+        try:
+            reason = _folder_kept_reason(folder, members, home, roots, rendered, written=written)
+        except OSError as exc:  # unreadable: keep and name it, never fail the install
+            reason = f"APM could not read it ({exc.strerror or type(exc).__name__})"
         if reason is None:
             allowed.extend(members)
         else:

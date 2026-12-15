@@ -7,6 +7,7 @@ stops between the two steps leaves both copies.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,103 @@ def test_the_migration_removes_nothing_when_the_new_copy_is_missing(tmp_path: Pa
     assert result.deleted == [] and result.kept == [_LEGACY]
     said = " ".join(capsys.readouterr().out.split())
     assert f"Kept {legacy}: it is not byte-identical" in said, said
+
+
+def _verified_legacy(home: Path, *members: str) -> tuple[list[MigrationPlan], dict[str, str]]:
+    """Legacy files under the demo folder, each with a verified canonical twin."""
+    plans, rendered = [], {}
+    for member in members:
+        legacy = home / ".config/opencode/skills/demo" / member
+        canonical = home / ".agents/skills/demo" / member
+        for path in (legacy, canonical):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# demo\n", encoding="utf-8")
+        src = legacy.relative_to(home).as_posix()
+        dst = canonical.relative_to(home).as_posix()
+        plans.append(MigrationPlan(src_path=src, dst_path=dst, dep_name="demo"))
+        rendered[dst] = compute_file_hash(canonical)
+    return plans, rendered
+
+
+# Name-surrogate reparse points: they name another path (utils/path_security).
+_REPARSE_POINTS = {
+    "junction": (0xA0000003, 0x400),  # IO_REPARSE_TAG_MOUNT_POINT
+    "windows-symlink": (0xA000000C, 0x400),  # IO_REPARSE_TAG_SYMLINK
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_REPARSE_POINTS))
+def test_a_reparse_point_inside_a_legacy_folder_keeps_the_whole_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """os.path.islink misses a junction; is_link_stat names it (QL PX24b), on any host."""
+    plans, rendered = _verified_legacy(tmp_path, "SKILL.md", "refs/guide.md")
+    junction = tmp_path / ".config/opencode/skills/demo/refs"
+    real_lstat = os.lstat
+    tag, attributes = _REPARSE_POINTS[kind]
+
+    class _Junction:
+        def __init__(self, info: os.stat_result) -> None:
+            self.st_mode = info.st_mode
+            self.st_reparse_tag = tag
+            self.st_file_attributes = attributes
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return _Junction(info) if os.fspath(path) == os.fspath(junction) else info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    allowed, kept = gate_user_legacy_plans(plans, tmp_path, rendered, written=True)
+
+    assert allowed == []
+    assert kept[".config/opencode/skills/demo"].startswith(f"{junction} is a link to ")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+def test_a_real_junction_inside_a_legacy_folder_keeps_the_whole_folder(tmp_path: Path) -> None:
+    import _winapi  # type: ignore[import-not-found]
+
+    plans, rendered = _verified_legacy(tmp_path, "SKILL.md")
+    target = tmp_path / "elsewhere" / "refs"
+    target.mkdir(parents=True)
+    (target / "guide.md").write_text("# demo\n", encoding="utf-8")
+    junction = tmp_path / ".config/opencode/skills/demo/refs"
+    _winapi.CreateJunction(str(target), str(junction))
+
+    allowed, kept = gate_user_legacy_plans(plans, tmp_path, rendered, written=True)
+
+    assert allowed == []
+    assert " is a link to " in kept[".config/opencode/skills/demo"]
+    assert (target / "guide.md").is_file()
+
+
+def _reads_mode_000(probe: Path) -> bool:
+    probe.write_text("x", encoding="utf-8")
+    probe.chmod(0)
+    try:
+        probe.read_bytes()
+        return True
+    except PermissionError:
+        return False
+    finally:
+        probe.chmod(0o600)
+        probe.unlink()
+
+
+def test_an_unreadable_legacy_file_keeps_and_names_its_folder(tmp_path: Path) -> None:
+    """chmod 000: the folder stays, with its reason, and nothing raises into the
+    install (QL PX24b: one [!] line per kept folder, the install continues)."""
+    if os.name == "nt" or _reads_mode_000(tmp_path / "probe"):
+        pytest.skip("this process reads mode-000 files (root or Windows): nothing is unreadable")
+    plans, rendered = _verified_legacy(tmp_path, "SKILL.md")
+    unreadable = tmp_path / ".config/opencode/skills/demo/SKILL.md"
+    unreadable.chmod(0)
+    try:
+        allowed, kept = gate_user_legacy_plans(plans, tmp_path, rendered, written=True)
+    finally:
+        unreadable.chmod(0o644)
+
+    assert allowed == []
+    assert kept == {".config/opencode/skills/demo": "APM could not read it (Permission denied)"}
+    assert unreadable.read_text(encoding="utf-8") == "# demo\n"
