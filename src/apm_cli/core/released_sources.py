@@ -28,7 +28,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 _VERSION = 1
-_RECOVERY = "the next install rebuilds it conservatively (nothing is deleted)."
+_writes = 0  # records written by this process: a cached snapshot older than this reloads
+
+
+def record_writes() -> int:
+    """How many records this process has written (a snapshot's staleness check)."""
+    return _writes
+
+
 
 
 def _record_path(project_root: Path, user_scope: bool) -> Path:
@@ -50,15 +57,13 @@ def _record_path(project_root: Path, user_scope: bool) -> Path:
     return state.parent / "released" / state.name
 
 
-def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
-    """The released source paths (resolved absolute), or ``None`` when the record cannot be read."""
-    from apm_cli.core.git_checkout import CheckoutError
-
+def _read_paths(path: Path, key: str, project_root: Path) -> frozenset[str] | None:
+    """The resolved paths a record file lists under *key*; ``None`` when unreadable."""
     try:
-        text = _record_path(project_root, user_scope).read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return frozenset()
-    except (OSError, ValueError, CheckoutError):  # unreadable, not UTF-8, or not followed
+    except (OSError, ValueError):  # unreadable, or not UTF-8 (UnicodeDecodeError)
         return None
     try:
         data = json.loads(text)
@@ -66,31 +71,70 @@ def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | N
         return None
     if not isinstance(data, dict) or data.get("version") != _VERSION:
         return None
-    released = data.get("released")
-    if not isinstance(released, list):
-        return None
-    if not all(isinstance(path, str) and path for path in released):
+    listed = data.get(key)
+    if not isinstance(listed, list) or not all(isinstance(p, str) and p for p in listed):
         return None
     base = Path(project_root).resolve()
-    return frozenset((base / path).as_posix() for path in released)  # an absolute one stays
+    return frozenset((base / entry).as_posix() for entry in listed)  # an absolute one stays
+
+
+def _roots_path(record: Path) -> Path:
+    return record.with_name(f"{record.stem}.roots.json")
+
+
+def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
+    """The released source paths (resolved absolute), or ``None`` when the record cannot be read."""
+    from apm_cli.core.git_checkout import CheckoutError
+
+    try:
+        record = _record_path(project_root, user_scope)
+    except CheckoutError:  # a checkout marker not followed
+        return None
+    return _read_paths(record, "released", project_root)
+
+
+def recorded_roots(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
+    """Every deployment root the record was written under (kept beside it, so an unreadable
+    record still names them), or ``None`` when that list cannot be read."""
+    from apm_cli.core.git_checkout import CheckoutError
+
+    try:
+        record = _record_path(project_root, user_scope)
+    except CheckoutError:
+        return None
+    return _read_paths(_roots_path(record), "roots", project_root)
+
+
+def _write_list(target: Path, key: str, paths: Iterable[str], project_root: Path) -> None:
+    from apm_cli.utils.atomic_io import atomic_write_text
+    from apm_cli.utils.paths import portable_relpaths
+
+    entries = sorted(set(portable_relpaths([Path(path) for path in paths], Path(project_root))))
+    data = {"version": _VERSION, key: entries}
+    atomic_write_text(
+        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
+    )
 
 
 def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> bool:
-    """Write the record holding exactly *paths*; ``False`` when its location is not followed."""
+    """Write the record holding exactly *paths*, and add this scope's deployment roots to
+    the roots kept beside it; ``False`` when its location is not followed."""
     from apm_cli.core.git_checkout import CheckoutError
-    from apm_cli.utils.atomic_io import atomic_write_text
-    from apm_cli.utils.paths import portable_relpaths
+    from apm_cli.integration.cleanup import deployment_roots
 
     try:
         target = _record_path(project_root, user_scope)
     except CheckoutError:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    entries = sorted(set(portable_relpaths([Path(path) for path in paths], Path(project_root))))
-    data = {"version": _VERSION, "released": entries}
-    atomic_write_text(
-        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
-    )
+    earlier = _read_paths(_roots_path(target), "roots", project_root)
+    if earlier is not None:  # an unreadable list stays as it is: a rebuild then fails closed
+        current = deployment_roots(project_root, user_scope=user_scope) or []
+        roots = earlier | {Path(root).as_posix() for root in current}
+        _write_list(_roots_path(target), "roots", roots, project_root)
+    _write_list(target, "released", paths, project_root)
+    global _writes
+    _writes += 1
     return True
 
 
@@ -161,7 +205,11 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
         if memo.get(("warned", str(path))):
             return
         memo[("warned", str(path))] = True
-    message = f"{path} could not be read; {_RECOVERY}"
+    command = "apm install -g" if user_scope else "apm install"  # the scope's own rebuild
+    message = (
+        f"{path} could not be read; running '{command}' rebuilds it conservatively "
+        "(nothing is deleted)."
+    )
     if diagnostics is not None:
         diagnostics.warn(message)
     else:

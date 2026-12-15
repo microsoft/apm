@@ -482,3 +482,67 @@ def test_a_checkout_marker_that_is_a_link_fails_closed(tmp_path: Path) -> None:
     assert rewrite_released(root, [root / rel], user_scope=False) is False
     assert not (tmp_path / "elsewhere" / ".git" / "apm").exists()
     assert authorized is False
+
+
+def test_a_release_recorded_mid_command_is_seen_by_the_same_evidence(tmp_path: Path) -> None:
+    """One install shares one evidence across phases: a render verdict reads the record,
+    a later phase releases a source, and the next verdict on that same evidence sees the
+    new release, so the source is never render-proven in the same command (#6571)."""
+    from apm_cli.core.released_sources import record_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    other = _checkout_with_source(root, root, render_root, ".claude/skills/other")
+    source = root / rel
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(_INNER)
+    (render_root / rel).mkdir(parents=True)
+    (render_root / rel / "SKILL.md").write_bytes(_INNER)
+    evidence = _render_evidence(root, render_root)
+
+    with invocation_scope():
+        before = evidence.authorizes(".claude/skills/other", other)  # reads the record
+        record_released(root, [source], user_scope=False)
+        after = evidence.authorizes(rel, source)
+
+    assert before is True  # nothing released yet: the render proves the other folder
+    assert after is False, "the same evidence kept its snapshot from before the release"
+    assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_rebuild_after_a_config_dir_switch_keeps_a_release_under_the_old_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source released under one CLAUDE_CONFIG_DIR, then the variable points elsewhere and
+    the record turns unreadable: the rebuild walks the roots the record was written under
+    too, so the old root's former source stays recorded and is never render-proven, and
+    its bytes are untouched (#6571)."""
+    from apm_cli.core.released_sources import _record_path, is_released, load_released
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("COPILOT_HOME", "CODEX_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    _resolve_dynamic_roots(monkeypatch, home, app=True)
+    old, new = tmp_path / "claude-old", tmp_path / "claude-new"
+    source = old / "skills" / "review"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(_INNER)
+    new.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(old))
+    from apm_cli.core.released_sources import record_released
+
+    record_released(home, [source], user_scope=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(new))
+    record = _record_path(home, True)
+    record.write_text("{not json", encoding="utf-8")
+
+    with invocation_scope():
+        rebuilt = rebuild_released_record_from_receipts(home, user_scope=True)
+    released = load_released(home, user_scope=True)
+
+    assert rebuilt is True
+    assert is_released(released, source / "SKILL.md"), released
+    assert (source / "SKILL.md").read_bytes() == _INNER

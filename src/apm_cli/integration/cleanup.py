@@ -186,6 +186,7 @@ class DeploymentEvidence(DisprovedClaims):
         self._consent_refused: dict[str, None] = {}
         self._reported: set[str] = set()
         self._released: frozenset[str] | None | bool = False  # loaded on first render use
+        self._released_writes = -1  # the record's write count it was loaded at
 
     @classmethod
     def none(cls, deploy_root: Path) -> DeploymentEvidence:
@@ -715,9 +716,16 @@ class DeploymentEvidence(DisprovedClaims):
 
     def _released_source(self, physical: Path) -> bool:
         """Whether *physical* lies in a local source a kept folder released (#6553)."""
-        from apm_cli.core.released_sources import is_released, load_released, warn_unreadable
+        from apm_cli.core.released_sources import (
+            is_released,
+            load_released,
+            record_writes,
+            warn_unreadable,
+        )
 
-        if self._released is False:
+        # A release recorded later in the same command (one evidence across phases) is read.
+        if self._released is False or self._released_writes != record_writes():
+            self._released_writes = record_writes()
             self._released = load_released(self._deploy_root, user_scope=self.user_scope)
             if self._released is None:
                 warn_unreadable(self._deploy_root, self.user_scope, self._diagnostics)
@@ -1733,7 +1741,7 @@ def _retire_cleanup_receipts(
         record_released(project_root, released_sources, user_scope=user_scope)
 
 
-def _deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | None:
+def deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | None:
     """Every deployment root at this scope, from the target table (``KNOWN_TARGETS``):
     each target's root (its resolved user root under ``-g``), every primitive's shared
     deploy root and the legacy skill roots; ``None`` when a root cannot be resolved,
@@ -1778,11 +1786,15 @@ def rebuild_released_record(
     """
     import os
 
-    from apm_cli.core.released_sources import rewrite_released
+    from apm_cli.core.released_sources import recorded_roots, rewrite_released
 
-    roots = _deployment_roots(project_root, user_scope=user_scope)
-    if roots is None:
+    roots = deployment_roots(project_root, user_scope=user_scope)
+    earlier = recorded_roots(project_root, user_scope=user_scope)
+    if roots is None or earlier is None:  # a root it cannot name: the record stays unreadable
         return False
+    # The roots it was written under too: a source released under an earlier root (another
+    # CLAUDE_CONFIG_DIR) stays recorded.
+    roots = sorted({*roots, *(Path(root) for root in earlier)})
     held: list[Path] = []
     failed: list[OSError] = []
     for root in roots:
