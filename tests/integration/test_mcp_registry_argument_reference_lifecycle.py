@@ -16,6 +16,8 @@ rendering. Values are fake sentinels.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -208,6 +210,30 @@ def test_a_project_file_without_argument_references_skips_the_server_once(
     assert _entries(scene, config) == {}
     assert _files_holding(scene.project, _MARK) == []
     assert _files_holding(scene.home, _MARK) == []
+
+
+@pytest.mark.parametrize("target", ["codex", "pi"])
+def test_the_printed_user_scope_remedy_installs_the_skipped_server(
+    scene: HarnessScene, target: str
+) -> None:
+    """The skip notice's user-scope command, run exactly as printed, installs the server
+    the project file could not hold (Refs #6617)."""
+    skipped = _install(scene, _REQUIRED, target, user=False)
+    output = " ".join(f"{skipped.stdout}\n{skipped.stderr}".split())
+    assert skipped.returncode == 0, describe(skipped)
+    [printed] = re.findall(r"install it at user scope with '([^']+)'", output)
+
+    remedy = scene.run(*shlex.split(printed)[1:])
+
+    assert printed.split()[0] == "apm", printed
+    assert remedy.returncode == 0, describe(remedy)
+    assert [name for name in scene.servers(target, user=True) if name.endswith("argsrv")], describe(
+        remedy
+    )
+    assert (
+        _entries(scene, scene.config_path(target, user=False).relative_to(scene.project).as_posix())
+        == {}
+    )
 
 
 # Preloaded into the shipped apm command: the previous release's rendering, which
