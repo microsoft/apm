@@ -270,13 +270,11 @@ def _carry_system_tls(env: dict[str, str]) -> dict[str, str]:
 
     Git for Windows keeps its TLS backend and CA bundle in the SYSTEM config,
     which the isolated world hides (``GIT_CONFIG_NOSYSTEM``). Copying them back
-    restores the runner's configured TLS behaviour, so a real-network cell
-    measures what a Windows user with that configuration gets. With the default
-    ``schannel`` backend APM hands fetches to git by design
-    (``cache/inprocess_fetch.py``), so git is the measured path there too; with
-    ``openssl`` the copied ``http.sslCAInfo`` is what lets the in-process fetch
-    verify TLS. Returns the copied values, so the record shows which backend was
-    modeled.
+    preserves the runner's configured trust source (the backend and any CA
+    bundle), so a real-network cell measures what a Windows user with that
+    configuration gets, whichever fetch path ``cache/inprocess_fetch.py`` then
+    picks for it. Returns the copied values, so the record shows which backend
+    was modeled.
     """
     if sys.platform != "win32" or not env.get("GIT_CONFIG_GLOBAL"):
         return {}
