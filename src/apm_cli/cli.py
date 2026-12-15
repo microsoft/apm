@@ -836,8 +836,10 @@ def main():
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
         from apm_cli.commands._helpers import ERROR, RESET
+        from apm_cli.utils.credential_rendering import redact_embedded_urls
 
-        click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
+        # Failure path only: the message renders through the shared redactor.
+        click.echo(f"{ERROR}Error: {redact_embedded_urls(str(e))}{RESET}", err=True)
         sys.exit(1)
 
 
