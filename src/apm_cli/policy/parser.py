@@ -482,7 +482,9 @@ def _authored_paths(data: dict, prefix: str = "") -> frozenset[str]:
     """Dotted paths of every non-null field *data* sets (policy attribution, #6000)."""
     paths: set[str] = set()
     for key, value in data.items():
-        if value is None or not isinstance(key, str):
+        # A literal dotted key (``mcp.self_defined: deny`` at top level) is an
+        # ignored field; it must never impersonate the nested schema path.
+        if value is None or not isinstance(key, str) or "." in key:
             continue
         path = f"{prefix}{key}"
         paths.add(path)

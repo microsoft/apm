@@ -102,8 +102,8 @@ def test_trust_transitive_turned_false_by_a_silent_policy_is_default() -> None:
     merged, origins = _compose("name: a\n", "name: b\nmcp:\n  trust_transitive: true\n")
     _authored, authored = _compose("name: a\nmcp:\n  trust_transitive: false\n", "name: b\n")
 
-    silent = _trust_transitive_result(["srv"], merged.mcp.trust_transitive)
-    explicit = _trust_transitive_result(["srv"], False)
+    silent = _trust_transitive_result(["srv"], merged.mcp)
+    explicit = _trust_transitive_result(["srv"], _authored.mcp)
 
     assert merged.mcp.trust_transitive is False
     assert silent.passed is False
@@ -176,3 +176,30 @@ def test_attribution_only_adds_its_field_to_checks_with_hits() -> None:
         {"detail_index": 0, "rule": "dependencies.max_depth", "basis": "direct", "sources": [0]}
     ]
     assert payload == result.to_json()
+
+
+def test_ignored_literal_dotted_key_never_claims_a_schema_rule() -> None:
+    server = [SimpleNamespace(name="local", registry=False)]
+    merged, origins = _compose("name: a\nmcp.self_defined: deny\n")
+
+    check = _check_mcp_self_defined(server, merged.mcp)
+
+    assert merged.mcp.self_defined == "warn"
+    assert _rows(check, origins) == [(0, "mcp.self_defined", "default", [])]
+
+
+def test_transitive_server_rejection_names_the_restricting_allow_list() -> None:
+    from apm_cli.policy.policy_checks import _check_mcp_trust_transitive
+
+    merged, origins = _compose(
+        "name: a\nmcp:\n  allow: [srv, other]\n", "name: b\nmcp:\n  allow: [other]\n"
+    )
+    servers = [SimpleNamespace(name="srv", resolved_by="acme/pkg", declared_depth=2)]
+
+    check = _check_mcp_trust_transitive(servers, merged.mcp)
+
+    assert check.passed is False
+    assert _rows(check, origins) == [
+        (0, "mcp.trust_transitive", "default", []),
+        (0, "mcp.allow", "direct", [1]),
+    ]

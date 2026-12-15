@@ -33,6 +33,8 @@ from .models import (
     PolicySubject,
 )
 from .registry_source_check import check_registry_source as _check_registry_source
+from .trust_transitive_check import parked_trust_transitive as _parked_trust_transitive
+from .trust_transitive_check import trust_transitive_result as _trust_transitive_result
 from .unmanaged_projection import (
     _format_unmanaged_detail,
     _unclaimed_projected_writes,
@@ -40,7 +42,7 @@ from .unmanaged_projection import (
 )
 
 if TYPE_CHECKING:
-    from ..integration.mcp_config_view import CurrentMcpConfigView
+    pass
 
 _logger = logging.getLogger(__name__)
 FAIL_CLOSED_POLICY_CHECKS = frozenset({"dependency-content-hashes"})
@@ -863,23 +865,6 @@ def _check_mcp_self_defined(
     )
 
 
-_TRUST_TRANSITIVE = "mcp-trust-transitive"
-_TRUST_TRANSITIVE_REASON = "transitive server not in mcp.allow (mcp.trust_transitive: false)"
-
-
-def _trust_transitive_result(names: Sequence[str], trust: bool | None = None) -> CheckResult:
-    if not names:
-        return CheckResult(_TRUST_TRANSITIVE, True, "No transitive MCP server outside mcp.allow")
-    from ..security.trust import trust_transitive_summary
-
-    return _subjects_result(
-        _TRUST_TRANSITIVE,
-        trust_transitive_summary(len(names)),
-        [PolicySubject(name, _TRUST_TRANSITIVE_REASON) for name in names],
-        hits=value_hits(len(names), "mcp.trust_transitive", trust),
-    )
-
-
 def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResult:
     """Check 10b: with ``mcp.trust_transitive`` false, transitive servers need mcp.allow.
 
@@ -894,30 +879,8 @@ def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResul
     root = {m.name for m in mcp_deps if not getattr(m, "resolved_by", None)}
     transitive = sorted({m.name for m in mcp_deps if getattr(m, "declared_depth", 0) > 1} - root)
     return _trust_transitive_result(
-        [name for name in transitive if not transitive_server_listed(name, policy)],
-        policy.trust_transitive,
+        [name for name in transitive if not transitive_server_listed(name, policy)], policy
     )
-
-
-def _parked_trust_transitive(
-    view: CurrentMcpConfigView, native: Sequence[str] = (), trust: bool | None = None
-) -> CheckResult | None:
-    """Audit: transitive servers withheld under ``mcp.trust_transitive``.
-
-    *view* carries the servers the trust owner parked; *native* names those
-    of locked transitive native plugins, which Claude loads itself.
-    """
-    from ..security.trust import REASON_POLICY_TRANSITIVE
-
-    parked = sorted(
-        {
-            name
-            for name, evidence in view.omissions.items()
-            if isinstance(evidence, Mapping) and evidence.get("reason") == REASON_POLICY_TRANSITIVE
-        }
-        | set(native)
-    )
-    return _trust_transitive_result(parked, trust) if parked else None
 
 
 def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
@@ -1979,7 +1942,7 @@ def run_policy_checks(
             *locked_transitive_native_refusals(lock, modules, policy),
             *locked_transitive_codex_refusals(lock, modules, policy),
         ]
-        trust_check = _parked_trust_transitive(view, native, policy.mcp.trust_transitive)
+        trust_check = _parked_trust_transitive(view, native, policy.mcp)
 
     try:
         source_deps = _audit_source_dependencies(manifest, lock)

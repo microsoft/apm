@@ -511,10 +511,11 @@
     {
       "id": "policy-violation-attribution",
       "decision": "Which composed policy authored the rule behind each failed or warned apm audit --ci policy violation (checks[].policy_attribution), from rule hits the checks record and evidence the policy merge composes and the cache binds to its exact composition",
-      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py records its hits like policy/policy_checks.py",
+      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py and policy/trust_transitive_check.py record their hits like policy/policy_checks.py",
       "selectors": [
         "src/apm_cli/policy/attribution.py",
-        "src/apm_cli/policy/registry_source_check.py"
+        "src/apm_cli/policy/registry_source_check.py",
+        "src/apm_cli/policy/trust_transitive_check.py"
       ],
       "guards": ["install-deployment-policy-violation-attribution"]
     },
