@@ -1341,6 +1341,9 @@ def _run_dep_update_locked(
         proceed = click.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
+            from apm_cli.install.helpers.gitattributes import note_cancelled
+
+            note_cancelled()  # declined: the .gitattributes block is not touched either
             _rich_info("No changes applied.", symbol="info")
             return False
         _apply_revision_pin_manifest_updates()

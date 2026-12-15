@@ -704,3 +704,57 @@ def test_update_without_a_project_reaches_self_update_despite_a_damaged_file(
     assert "Forwarding for back-compat" in output, output
     assert "conflict markers" not in output, output
     assert (elsewhere / ".gitattributes").read_bytes() == damaged
+
+
+def _interactive_update(world: _World, answer: bytes) -> subprocess.CompletedProcess[str]:
+    """`apm update` on a terminal stdin, answering its prompt with *answer*."""
+    import pty  # noqa: F401  (POSIX only: a pseudo-terminal makes stdin a TTY)
+
+    controller, terminal = os.openpty()
+    try:
+        os.write(controller, answer + b"\n")
+        return subprocess.run(
+            [str(world.runner_binary), "update"],
+            cwd=world.root,
+            env=world.env,
+            stdin=terminal,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    finally:
+        os.close(controller)
+        os.close(terminal)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pseudo-terminal")
+@pytest.mark.parametrize("before", [b"*.md text\n", None], ids=["stale-block", "no-file"])
+def test_a_declined_update_leaves_gitattributes_untouched(
+    tmp_path: Path, apm_binary_path: Path, before: bytes | None
+) -> None:
+    """#6485: declining an interactive `apm update` marks nothing; accepting still marks."""
+    world = _World(tmp_path, apm_binary_path)
+    world.runner_binary = apm_binary_path
+    skill = next(world.alpha.root.rglob("alpha-skill/SKILL.md"))
+    world.depend(world.alpha)
+    world.ok("install")
+    skill.write_text("---\nname: alpha-skill\ndescription: d\n---\nBody v2\n", encoding="utf-8")
+    if before is None:
+        world.attributes.unlink()
+    else:
+        world.attributes.write_bytes(before)
+    tree = _tree(world.root)
+
+    declined = _interactive_update(world, b"n")
+
+    assert declined.returncode == 0, declined.stdout + declined.stderr
+    assert "No changes applied." in declined.stdout, declined.stdout
+    assert "generated" not in declined.stdout, declined.stdout
+    assert _tree(world.root) == tree
+    if before is None:
+        assert not world.attributes.exists()
+
+    # Control: accepting the same update still marks the deployed files.
+    accepted = _interactive_update(world, b"y")
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + (before or b"")
