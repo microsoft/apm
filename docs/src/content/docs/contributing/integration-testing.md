@@ -92,7 +92,7 @@ APM uses a tiered approach to integration testing:
 
 The planned release-proof lanes (target acceptance, upgrade from last tag, remedy execution, evidence validity) are designed in [Release proof design](../release-proof-design/).
 ### 6. **Upgrade Lane** (PRs touching `src/`, nightly, manual; not required)
-- **Location**: `tests/lifecycle/upgrade/`, `.github/workflows/upgrade-lane.yml` (lane 2 of the release proof design, #6352)
+- **Location**: `tests/lifecycle/upgrade/`, `.github/workflows/upgrade-lane.yml` (lane 2 of the [release proof design](../release-proof-design/#lane-2-upgrade-from-last-tag))
 - **Purpose**: State the previous release wrote must be accepted by the candidate (law `upgrade.previous_release_state_accepted`)
 - **Producers**: previous-release wheels pinned by sha256 in `producers.json`, installed into clean venvs; dependencies resolve as of each wheel's upload time
 - **Cells**: each world (`home` run from `HOME` with no git on `PATH`, `home-user`, `manifest`, `primitives`, `skills-repo`, `targets`) runs `install`, `install --frozen`, `update`, `audit --ci` and `list --format json` under the producer and the candidate; a fresh install by the candidate is the control; the producer then runs `install --frozen` and `audit --ci` on the candidate's state
