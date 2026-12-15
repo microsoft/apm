@@ -266,7 +266,14 @@ def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Pat
 
 
 def _git(cwd: Path, *args: str) -> str:
-    identity = ("-c", "user.name=apm", "-c", "user.email=apm@example.invalid")
+    identity = (
+        "-c",
+        "user.name=apm",
+        "-c",
+        "user.email=apm@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    )
     return subprocess.run(
         ["git", *identity, *args], cwd=cwd, capture_output=True, text=True, check=True
     ).stdout
@@ -400,24 +407,24 @@ def test_subdirectory_project_anchors_entries_from_the_repository_root(
     assert _check_attr(world.repo, f"{rel}/.claude/skills/alpha-skill/SKILL.md") == "set"
 
 
-@pytest.mark.parametrize(
-    ("damaged", "named"),
-    [
-        pytest.param(
-            b"# BEGIN apm generated files: /\n/x linguist-generated\n*.md text\n",
-            "marker",
-            id="begin-without-end",
-        ),
-        pytest.param(
-            b"*.md text\n<<<<<<< HEAD\n/a linguist-generated\n=======\n>>>>>>> other\n",
-            "conflict",
-            id="merge-conflict-markers",
-        ),
-        pytest.param(
-            b"# apm: generated-marking of\n*.md text\n", "generated-marking", id="bad-opt-out"
-        ),
-    ],
-)
+_DAMAGED = [
+    pytest.param(
+        b"# BEGIN apm generated files: /\n/x linguist-generated\n*.md text\n",
+        "marker",
+        id="begin-without-end",
+    ),
+    pytest.param(
+        b"*.md text\n<<<<<<< HEAD\n/a linguist-generated\n=======\n>>>>>>> other\n",
+        "conflict",
+        id="merge-conflict-markers",
+    ),
+    pytest.param(
+        b"# apm: generated-marking of\n*.md text\n", "generated-marking", id="bad-opt-out"
+    ),
+]
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
 def test_damaged_markers_refuse_and_change_nothing(
     tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
 ) -> None:
@@ -434,6 +441,41 @@ def test_damaged_markers_refuse_and_change_nothing(
     assert ".gitattributes" in result.stdout + result.stderr, _evidence(result)
     assert world.attributes.read_bytes() == damaged
     assert _tree(world.root) == before
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_damaged_file_warns_under_frozen_and_refuses_otherwise(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(damaged)
+    stat_before = world.attributes.stat().st_mtime_ns
+    tree_before = _tree(world.root)
+
+    # #3207 amendment 3: explicit --frozen and CI-implied --frozen (CI set, lock
+    # present, no flag) leave the file untouched, warn naming the problem, exit 0.
+    explicit = world.runner.run(("install", "--frozen"), cwd=world.root, env=world.env)
+    assert explicit.returncode == 0, _evidence(explicit)
+    warned = [line for line in explicit.stdout.splitlines() if ".gitattributes" in line]
+    assert warned and warned[0].startswith("[!] ") and named in warned[0].lower(), warned
+    assert world.attributes.read_bytes() == damaged
+    assert world.attributes.stat().st_mtime_ns == stat_before
+
+    implied = world.runner.run(("install",), cwd=world.root, env={**world.env, "CI": "true"})
+    assert implied.returncode == 0, _evidence(implied)
+    warned = [line for line in implied.stdout.splitlines() if ".gitattributes" in line]
+    assert warned and warned[0].startswith("[!] ") and named in warned[0].lower(), warned
+    assert world.attributes.read_bytes() == damaged
+    assert world.attributes.stat().st_mtime_ns == stat_before
+
+    # A normal install refuses with exit 1 and writes nothing.
+    normal = world.runner.run(("install",), cwd=world.root, env=world.env)
+    assert normal.returncode == 1, _evidence(normal)
+    assert named in (normal.stdout + normal.stderr).lower(), _evidence(normal)
+    assert world.attributes.read_bytes() == damaged
+    assert _tree(world.root) == tree_before
 
 
 def test_opt_out_marker_leaves_the_file_untouched(tmp_path: Path, apm_binary_path: Path) -> None:

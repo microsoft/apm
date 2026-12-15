@@ -186,14 +186,20 @@ replace `apm install`.
 - The block sits at the top, so your own lines win. For example,
   `/.claude/rules/style.md -linguist-generated` below the block keeps that
   file in review.
+- A path with a space or a non-ASCII character can't be written as an exact
+  pattern, so APM skips it with a warning rather than widen the pattern.
 - A project in a subdirectory writes to the repository-root file, with paths
-  from the root (`/packages/app/.claude/...`). `apm install -g` and
-  `apm install --frozen` (the default in CI) never write it, so a CI checkout
-  stays clean; commit the block from a normal install.
+  from the root (`/packages/app/.claude/...`). Each project in a monorepo
+  keeps its own block, named after its path. `apm install -g` and
+  `apm install --frozen` (the default in CI) never write it and never fail on
+  it, so a CI checkout stays clean; commit the block from a normal install.
+- When the last deployed file goes, the block goes too. A file that held only
+  the block is deleted.
+- The first install that creates a block prints how to opt out.
 - `apm audit` reports a missing or stale block as one `generated-marking`
   warning; it never changes the exit code.
-- If a block marker is damaged or the file has merge conflict markers, APM
-  stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
+- If a block marker is damaged or the file has merge conflict markers, a
+  normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
   run `apm install` to regenerate it.
 
 To opt out, commit this line anywhere outside the block:

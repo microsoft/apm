@@ -261,7 +261,7 @@ def _warn(logger: Any, message: str) -> None:
     if logger is not None:
         logger.warning(message)
     else:
-        _rich_warning(message)
+        _rich_warning(message, symbol="warning")
 
 
 def _info(logger: Any, message: str) -> None:
@@ -374,6 +374,9 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
     if outcome is None:
         return
     for value in outcome.skipped:
+        if value in _WARNED_SKIPS:
+            continue
+        _WARNED_SKIPS.add(value)
         printable = value.encode("ascii", "backslashreplace").decode("ascii")
         _warn(logger, f"Not marked generated in {GITATTRIBUTES_FILENAME}: '{printable}'")
     if outcome.text == text:
@@ -416,16 +419,28 @@ def _exit_refused(error: GeneratedMarkingRefused) -> None:
 # Set by verdict_record.note_frozen, which the frozen disposition's single reader
 # (InstallService.frozen_disposition) calls.
 _FROZEN_RUN: list[bool] = []
+# A damaged-file refusal held until the frozen disposition is known (CI may imply it).
+_PENDING_REFUSAL: list[GeneratedMarkingRefused] = []
+# Unmarked paths already reported in this process (nested wrappers sync twice).
+_WARNED_SKIPS: set[str] = set()
+# Damaged-file warnings already printed for a frozen run (nested wrappers).
+_WARNED_REFUSALS: set[str] = set()
 
 
 def note_frozen_run(replay: bool) -> None:
     """A frozen replay (explicit or CI-implied --frozen) reproduces the lock: it
-    never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean."""
+    never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean,
+    and a damaged file never fails it (GA14). A normal run refuses one here,
+    at the frozen decision, before it deploys anything (GA10)."""
     if replay:
         _FROZEN_RUN.append(True)
+        if _PENDING_REFUSAL:
+            _warn_refusal(_PENDING_REFUSAL.pop())
+    elif _PENDING_REFUSAL:
+        _exit_refused(_PENDING_REFUSAL.pop())
 
 
-_SKIP_ARGUMENTS = ("dry_run", "global_", "check_only", "frozen")
+_SKIP_ARGUMENTS = ("dry_run", "global_", "check_only")
 
 
 def keeps_generated_marking(
@@ -462,7 +477,8 @@ def keeps_generated_marking(
             target = _Target(project_root() if project_root else Path.cwd())
         if target.path is None:  # not in a git work tree: nothing to mark
             return run(*args, **kwargs)
-        return _run_marked(run, args, kwargs, target, locked=locked)
+        explicit_frozen = arguments.get("frozen") is True
+        return _run_marked(run, args, kwargs, target, locked=locked, frozen=explicit_frozen)
 
     return wrapped
 
@@ -476,15 +492,21 @@ def _serialized(locked: bool) -> Any:
 
 
 def _run_marked(
-    run: Callable[..., _T], args: Any, kwargs: Any, target: _Target, *, locked: bool
+    run: Callable[..., _T],
+    args: Any,
+    kwargs: Any,
+    target: _Target,
+    *,
+    locked: bool,
+    frozen: bool,
 ) -> _T:
-    with _serialized(locked):
-        try:
-            target.preflight()
-        except GeneratedMarkingRefused as error:
-            _exit_refused(error)
-    lock_before = _lock_stamp(target.project_root)
     _FROZEN_RUN.clear()
+    _PENDING_REFUSAL.clear()
+    if frozen:
+        _FROZEN_RUN.append(True)
+    with _serialized(locked):
+        _preflight(target, frozen=frozen)
+    lock_before = _lock_stamp(target.project_root)
     succeeded = False
     try:
         result = run(*args, **kwargs)
@@ -497,9 +519,46 @@ def _run_marked(
         succeeded = exit_.exit_code == 0
         raise
     finally:
-        if not _FROZEN_RUN and (succeeded or _lock_stamp(target.project_root) != lock_before):
-            with _serialized(locked):
-                _sync_after(target, strict=succeeded)
+        _finish(target, lock_before, succeeded=succeeded, locked=locked)
+
+
+def _preflight(target: _Target, *, frozen: bool) -> None:
+    """Refuse a damaged file before the command changes anything.
+
+    A frozen install never touches the file, so it only warns (#3207 amendment 3):
+    an explicit --frozen at once; under CI the run may be an implied --frozen, so
+    the decision waits for the frozen disposition (``note_frozen_run``).
+    """
+    from ..service import ci_selects_frozen
+
+    try:
+        target.preflight()
+    except GeneratedMarkingRefused as error:
+        if frozen:
+            _warn_refusal(error)
+        elif ci_selects_frozen():
+            _PENDING_REFUSAL[:] = [error]
+        else:
+            _exit_refused(error)
+
+
+def _warn_refusal(error: GeneratedMarkingRefused) -> None:
+    message = str(error)
+    if message not in _WARNED_REFUSALS:
+        _WARNED_REFUSALS.add(message)
+        _warn(None, message)
+
+
+def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool) -> None:
+    if _FROZEN_RUN:
+        return
+    if _PENDING_REFUSAL:  # no frozen decision was taken: refuse now, write nothing
+        if succeeded:
+            _exit_refused(_PENDING_REFUSAL.pop())
+        return
+    if succeeded or _lock_stamp(target.project_root) != lock_before:
+        with _serialized(locked):
+            _sync_after(target, strict=succeeded)
 
 
 def _sync_after(target: _Target, *, strict: bool) -> None:
