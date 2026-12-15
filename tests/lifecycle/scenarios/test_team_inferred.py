@@ -114,3 +114,22 @@ def test_a_config_target_all_never_overrides_or_enters_the_inferred_team(tmp_pat
     oracles.no_foreign_harness_writes(
         before, bob.snapshot(), own=["cursor"], team=["claude"], args=args
     )
+
+
+def test_an_inferred_run_says_which_harness_is_the_teams_and_which_is_yours(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1, (selection, args)
+    assert "claude from apm.lock.yaml (team)" in selection[0], (selection, args)
+    assert "cursor yours" in selection[0] and "not in apm.lock.yaml" in selection[0], args

@@ -1,5 +1,5 @@
 {
-  "issue": 6609,
+  "issue": 6616,
   "pr": 6616,
   "fixed_in": "Unreleased",
   "summary": "Under the team model a shared project without apm.yml targets: had no team set, so an upgrade would have treated a teammate's lock-recorded or git-tracked harness as one developer's personal overlay and dropped it from the lock. The team set is now inferred from the committed lock plus git-tracked harness markers; untracked and home folders stay personal.",
@@ -7,7 +7,8 @@
     "ownership"
   ],
   "properties": [
-    "team.upgrade_is_silent"
+    "team.upgrade_is_silent",
+    "team.harness_receives"
   ],
   "regression_tests": [
     "tests/unit/core/test_team_inference.py::test_a_lock_recorded_harness_is_team_even_when_its_folder_is_untracked",
@@ -15,7 +16,8 @@
     "tests/unit/core/test_team_inference.py::test_team_is_the_union_of_lock_records_and_tracked_markers",
     "tests/unit/core/test_team_inference.py::test_empty_lock_and_no_tracked_markers_is_an_empty_team_not_none",
     "tests/unit/core/test_team_inference.py::test_no_lock_keeps_todays_behaviour",
-    "tests/unit/core/test_team_inference.py::test_outside_git_keeps_todays_behaviour"
+    "tests/unit/core/test_team_inference.py::test_outside_git_keeps_todays_behaviour",
+    "tests/lifecycle/scenarios/test_team_onboarding.py::test_a_teammate_on_another_harness_onboards"
   ],
   "why_missed": "every target test resolved from apm.yml, --target or the working-tree folders of one developer, and none asked what the team already shares in git, so committed lock rows and tracked markers were never an input to the team set.",
   "negative_control": "tests/unit/core/test_team_inference.py::test_untracked_cursor_on_disk_and_in_home_is_never_team"
