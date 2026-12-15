@@ -317,6 +317,14 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         False,
     ),
     (
+        "profile",
+        "apm_cli.commands.profile",
+        "profile",
+        None,
+        "Personal skill selections for one checkout (pilot)",
+        False,
+    ),
+    (
         "prune",
         "apm_cli.commands.prune",
         "prune",
@@ -598,6 +606,105 @@ def cli(ctx, verbose: bool) -> None:
         and ctx.command.get_command(ctx, ctx.invoked_subcommand) is not None
     ):
         _check_and_notify_updates()
+    _stop_on_unfinished_install(ctx, raw_args)
+
+
+# Verbs that read project state without replaying an interrupted install (#6383).
+_PROJECT_STATE_READERS = frozenset(
+    {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
+    | {"uninstall", "view", "info"}
+)
+
+
+def _journal_present(snapshots) -> bool:
+    """Whether an install record or deploy journal exists: one scandir (#6383).
+
+    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
+    owner lock file (``*.owner``) nor the copies a failed restore retained.
+    """
+    try:
+        with os.scandir(snapshots) as entries:
+            return any(_is_journal(e.name) for e in entries)
+    except OSError:
+        return False
+
+
+def _is_journal(name: str) -> bool:
+    if name.startswith("manifest-"):
+        return name.endswith(".json")
+    return name.startswith("deploy-") and not name.endswith(".owner")
+
+
+def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
+    """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
+
+    Install and update entries replay the record themselves; a dry run never does.
+    Only a record whose install is no longer running counts, and ``audit`` keeps
+    reporting what it finds, with the advice as one more line.
+    """
+    verb = ctx.invoked_subcommand
+    if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
+        return
+    replays = verb in ("install", "update") and "--dry-run" not in raw_args
+    if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
+        return
+    if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
+        return
+    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
+
+    if not _journal_present(get_apm_home() / "install-snapshots"):
+        return  # no journal anywhere: import and read nothing (imports.list budget)
+    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
+    advice = _unfinished_advice(
+        get_modules_dir(scope).parent, stops=verb != "audit" or _audit_writes(raw_args)
+    )
+    if advice is None:
+        return
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
+        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
+        return
+    _rich_error(advice)
+    ctx.exit(1)
+
+
+def _audit_writes(raw_args: list[str]) -> bool:
+    """``apm audit --strip`` rewrites files: on a half-applied project it stops instead."""
+    return "--strip" in raw_args and "--dry-run" not in raw_args
+
+
+def _audit_reports_unfinished(advice: str, info) -> None:
+    """Print the advice after audit's own report; a clean audit then exits 1 (#6383).
+
+    Runs as audit's context closes, while its exit propagates: findings keep
+    their exit code, but a half-applied project never passes.
+    """
+    info(advice, symbol="info")
+    ended = sys.exc_info()[1]
+    if isinstance(ended, SystemExit):
+        code = ended.code
+    else:
+        code = getattr(ended, "exit_code", None if ended is None else 1)
+    if code in (0, None):
+        raise SystemExit(1)
+
+
+def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:
+    """The advice of a record an interrupted install left, once its owner is dead (#6383).
+
+    ``None`` with no record, or while the process that wrote it still runs (it
+    holds the record's own owner lock): readers then wait or read as they
+    always did. Another project's operation never makes this record look live.
+    """
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
+
+    advice = unfinished_manifest_advice(workspace, stops=stops)
+    if advice is None or record_owner_alive(manifest_record_path(workspace)):
+        return None  # no record (no owner check), or its install still runs
+    # Its owner is dead: read the record once more, since its install may just have finished.
+    return unfinished_manifest_advice(workspace, stops=stops)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).

@@ -343,6 +343,7 @@ def _install_registry_group(  # noqa: PLR0913
                         managed_target_servers=managed_target_servers,
                         native_hashes=native_hashes,
                         registry_info=True,
+                        runtime_vars=shared_runtime_vars,
                     ):
                         continue
                     installed_servers: set[str] = set()

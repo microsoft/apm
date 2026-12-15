@@ -10,6 +10,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.utils.apm_launcher import guarded_env, is_engine_command
+
 
 @dataclass(frozen=True)
 class CommandResult:
@@ -158,7 +160,7 @@ class ApmLifecycleRunner:
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
-                env=dict(env),
+                env=guarded_env(env) if is_engine_command(self._command) else dict(env),
                 stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
