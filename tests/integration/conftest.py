@@ -403,8 +403,9 @@ def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = Path(os.path.realpath(user_root)) / f"apm-wheel-{_wheel_source_hash()}"
     venv = root / "venv"
     script = venv / "bin" / "apm"
+    complete = root / "complete"  # written last: only a finished build is ever reused
     with FileLock(f"{root}.lock"):
-        if script.is_file():
+        if complete.is_file() and script.is_file():
             return script
         shutil.rmtree(root, ignore_errors=True)  # a build an earlier run left unfinished
         dist = root / "dist"
@@ -419,4 +420,5 @@ def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
         if subprocess.run([*install, "--offline"], check=False).returncode != 0:
             subprocess.run(install, check=True)  # a cold cache fetches the same pins
         assert script.is_file(), f"the wheel installed no apm script in {venv}"
+        complete.write_text(f"{wheel.name}\n", encoding="utf-8")
     return script
