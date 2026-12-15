@@ -1,0 +1,16 @@
+{
+  "issue": 6518,
+  "fixed_in": "Unreleased",
+  "summary": "In CI, the text output of apm outdated (replacement column and --verbose line), apm install and apm update printed the absolute path of a local replacement folder, exposing user names and home layout in shared logs. These lines now show [local-path] through the JSON output's local-path owner; outside CI the text is unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "output.ci_local_path_nondisclosure"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_ci_text_output_shows_a_local_replacement_as_a_local_path_label",
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_outside_ci_the_replacement_notice_keeps_today_s_path",
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_a_remote_replacement_reads_the_same_in_ci"
+  ]
+}
