@@ -1937,7 +1937,7 @@ USER_ROOT_CONTEXT_DECLARE = _entry(
     "user-root-context-declare",
     "apm compile -g",
     "update root context files for {targets}",
-    before="add {targets} to targets: in {manifest}",
+    before="{change} in {manifest}",  # add to targets:, or respell a singular target:
 )
 EXECUTABLES_PARKED = _entry(
     "executables-parked",

@@ -394,7 +394,7 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     if not target_names:
         return
 
-    covered, undeclared = _split_by_declaration(target_names, source_root)
+    covered, undeclared, declared, key = _split_by_declaration(target_names, source_root)
     advice = []
     if covered:
         advice.append(USER_ROOT_CONTEXT_COMPILE.bind(targets=", ".join(covered)))
@@ -404,35 +404,43 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
 
         manifest = _user_display(manifest_file(source_root))
         targets = ", ".join(undeclared)
-        advice.append(USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, manifest=manifest))
+        change = f"add {targets} to targets:"
+        if key == "target":  # target: and targets: cannot both be declared
+            change = f"replace target: with targets: [{', '.join([*declared, *undeclared])}]"
+        advice.append(
+            USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, change=change, manifest=manifest)
+        )
     for remedy in advice:
         message = f"Applicable instructions are available. {remedy.sentence()}"
         ctx.logger.info(message, symbol="info")
 
 
-def _split_by_declaration(names: list[str], source_root: Path) -> tuple[list[str], list[str]]:
+def _split_by_declaration(
+    names: list[str], source_root: Path
+) -> tuple[list[str], list[str], list[str], str | None]:
     """Split hinted targets into those 'apm compile -g' writes and those it skips (#6572).
 
     ``apm compile -g`` writes only the targets the user manifest declares, or
     every target when it declares none. A manifest it cannot read leaves the
     hint unchanged: ``apm compile -g`` then reports the manifest problem itself.
+    Also returns the declared names and the key that declares them.
     """
     import yaml
 
-    from apm_cli.compilation.user_root_context import declared_compile_targets
+    from apm_cli.compilation.user_root_context import compile_target_declaration
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.target_catalog import normalize_target_name
     from apm_cli.models.manifest_io import InvalidManifestError
 
     try:
-        declared = declared_compile_targets(source_root)
+        declared, key = compile_target_declaration(source_root)
     except (OSError, yaml.YAMLError, InvalidManifestError, TargetResolutionError):
-        return names, []
+        return names, [], [], None
     if declared is None:
-        return names, []
+        return names, [], [], key
     written = {normalize_target_name(name) for name in declared}
     covered = [name for name in names if normalize_target_name(name) in written]
-    return covered, [name for name in names if name not in covered]
+    return covered, [name for name in names if name not in covered], declared, key
 
 
 def _hint_project_trust(ctx: InstallContext) -> None:
