@@ -63,6 +63,7 @@ DRIVER_NAMES = frozenset(
     {
         "apm_binary",
         "apm_binary_path",
+        "apm_command",
         "apm_engine_command",
         "ApmLifecycleRunner",
         "driver",
