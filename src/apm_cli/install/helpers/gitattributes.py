@@ -315,9 +315,15 @@ def marking_drift(project_root: Path) -> str | None:
     if target.path is None or text is None:
         return None
     try:
+        if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
+            return None
+    except GeneratedMarkingRefused as error:
+        return str(error)
+    try:
         lockfile = LockFile.read(get_lockfile_path(target.project_root))
-    except Exception:
-        return None  # the audit's own lockfile checks report an unreadable lock
+    except Exception as error:
+        # Fail safe: the lockfile checks own this diagnosis; the report still renders.
+        return f"not evaluated: apm.lock.yaml could not be read ({type(error).__name__})"
     try:
         outcome = plan(
             text,

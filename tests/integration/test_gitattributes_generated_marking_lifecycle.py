@@ -328,8 +328,8 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
     )
     for fmt in ("json", "sarif"):
         unreadable = world.apm(*_AUDITS[fmt])
-        assert unreadable.returncode == 1, _evidence(unreadable)
-        assert json.loads(unreadable.stdout), _evidence(unreadable)
+        assert unreadable.returncode == 1, _evidence(unreadable)  # lockfile-exists fails
+        assert "not evaluated" in json.dumps(json.loads(unreadable.stdout)), _evidence(unreadable)
     lock.write_bytes(readable)
 
     # GA15: a repository opted out with the marker line gets no finding, in text,
