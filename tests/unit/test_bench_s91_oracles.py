@@ -46,21 +46,22 @@ def _report(root: Path, capsys, *extra: str) -> tuple[int, str]:
     return rc, capsys.readouterr().out
 
 
-def _pairs(root: Path, journey: str, new_over_base: float) -> None:
-    for shard in (1, 2, 3):
+def _pairs(root: Path, journey: str, new_over_base: float, shards: int = 3) -> None:
+    for shard in range(1, shards + 1):
         _cell(root, "base-00", shard, journey, 1.0)
         _cell(root, "new-00", shard, journey, new_over_base)
 
 
 def test_a_control_inside_its_window_shows_the_instruments_resolution(tmp_path, capsys) -> None:
-    _pairs(tmp_path, "copy-14-plugins", 1.01)
-    _pairs(tmp_path, "install-g-23-plugins-repass", 0.5)
+    # Six pairs: the fewest with an exact 95% band.
+    _pairs(tmp_path, "copy-14-plugins", 1.01, shards=6)
+    _pairs(tmp_path, "install-g-23-plugins-repass", 0.5, shards=6)
 
-    rc, out = _report(tmp_path, capsys, "--control", "copy-14-plugins")
+    rc, out = _report(tmp_path, capsys, "--control", "copy-14-plugins", "--shards", "6")
 
     assert rc == 0
-    assert "| copy-14-plugins | 1.010 | [1.010, 1.010] | 3 | [0.980, 1.020] |" in out
-    assert "**Verdict: instrument VALID**: resolution [1.010, 1.010] on 3 pairs" in out
+    assert "| copy-14-plugins | 1.010 | [1.010, 1.010] | 6 | [0.980, 1.020] |" in out
+    assert "**Verdict: instrument VALID**: resolution [1.010, 1.010] on 6 pairs" in out
 
 
 @pytest.mark.parametrize(
@@ -91,8 +92,11 @@ def test_a_run_without_a_control_says_it_cannot_carry_a_bar(tmp_path, capsys) ->
 
 
 def test_the_band_takes_the_readme_order_statistic_ranks() -> None:
+    # Exact binomial ranks: the old normal approximation gave (2, 7) at n=8 (93% coverage).
     assert ci_bench.band([9, 1, 8, 2, 7, 3, 6, 4, 5]) == (2, 8)
-    assert ci_bench.band([1.0]) == (1.0, 1.0)
+    assert ci_bench.band([1, 2, 3, 4, 5, 6, 7, 8]) == (1, 8)
+    assert ci_bench.band([1, 2, 3, 4, 5, 6]) == (1, 6)
+    assert ci_bench.band([1, 2, 3, 4, 5]) is None
     assert ci_bench.band([]) is None
 
 
@@ -180,7 +184,7 @@ def test_a_serial_resolve_context_runs_the_resolver_sequentially(tmp_path) -> No
     ctx.serial_resolve = True
     probe = journeys.Exec([sys.executable, "-c", _PRINT_RESOLVE])
 
-    code, out, _cpu = ctx.timed_run(probe, tmp_path)
+    code, out, _cpu, _wall_ns = ctx.timed_run(probe, tmp_path)
 
     assert code == 0
     assert out.split()[0] == "1"
@@ -232,7 +236,7 @@ def test_setup_and_counted_runs_share_one_env_under_serial_resolve(tmp_path) -> 
     ctx.serial_resolve = True
 
     setup = ctx.run([], tmp_path)  # what the replay setup's recording runs get
-    _code, timed, _cpu = ctx.timed_run([], tmp_path)  # what the counted run gets
+    _code, timed, _cpu, _wall_ns = ctx.timed_run([], tmp_path)  # what the counted run gets
 
     assert setup.returncode == 0
     assert setup.stdout.split()[0] == timed.split()[0] == "1"
