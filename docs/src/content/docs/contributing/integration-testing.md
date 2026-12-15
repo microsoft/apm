@@ -645,6 +645,11 @@ pytest collection; they are not lists of tests to run.
   runners by `scripts/ci_sharding.py`. Shards are balanced by measured
   durations and keep xdist groups and heavy modules whole. The nightly run
   publishes durations; `.github/ci-durations/` holds the fallback seeds.
+  The merge-time integration shards (`ci-integration.yml`) run with coverage,
+  so `linux-x86_64-merge-queue.json`, measured on real merge-time shards,
+  replaces the nightly seconds for every module it covers. A topology guard
+  requires each planned shard to fit 80% of its 25-minute step cap; re-record
+  that file from a real run when a shard drifts.
   Architecture-linter contracts (`architecture_contract`) run on x86_64 only.
 - **Network lane** (Linux x86_64): `requires_github_token or
   requires_network_integration`, re-running only failed tests up to twice.

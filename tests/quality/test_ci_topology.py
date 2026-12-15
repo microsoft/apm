@@ -2295,10 +2295,9 @@ def _job_shards(
         args.shard_count = shard_count
     durations = ci_sharding.load_durations(REPO_ROOT / args.shard_durations)
     if job_id == "integration-tests-shard":
-        durations = {
-            node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
-            for node, seconds in durations.items()
-        }
+        durations = ci_sharding.merge_time_durations(
+            durations, ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
+        )
     plan = ci_sharding.shard_test_files(
         args.targets,
         args.marker_expression,

@@ -167,6 +167,23 @@ def test_load_durations_ignores_missing_and_malformed_files(tmp_path: Path) -> N
     assert ci_sharding.load_durations(None) == {}
 
 
+def test_merge_time_durations_replace_whole_measured_modules() -> None:
+    nightly = {
+        "tests/integration/test_a.py::t1": 1.0,
+        "tests/integration/test_a.py::t2": 2.0,
+        "tests/integration/test_architecture_x.py::t": 4.0,
+        "tests/integration/test_b.py": 5.0,
+    }
+    measured = {"tests/integration/test_a.py::t1": 9.0, "tests/integration/test_c.py::t": 3.0}
+
+    assert ci_sharding.merge_time_durations(nightly, measured) == {
+        "tests/integration/test_a.py::t1": 9.0,
+        "tests/integration/test_architecture_x.py::t": 12.0,
+        "tests/integration/test_b.py": 5.0,
+        "tests/integration/test_c.py::t": 3.0,
+    }
+
+
 def _config(**options: object) -> MagicMock:
     config = MagicMock(
         spec=pytest.Config,

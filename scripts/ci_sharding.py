@@ -89,6 +89,26 @@ def load_durations(path: str | Path | None) -> dict[str, float]:
     }
 
 
+def merge_time_durations(
+    nightly: Mapping[str, float], measured: Mapping[str, float]
+) -> dict[str, float]:
+    """The weights the merge-time integration plan balances (#6505).
+
+    *nightly* is measured without coverage; *measured* comes from real
+    merge-time shards (--cov, -n 4). A module the measured file covers takes
+    its measured seconds only. Any other module keeps its nightly seconds,
+    tripled for the in-process architecture suites that coverage slows about 3x.
+    """
+    covered = {node.partition("::")[0] for node in measured}
+    weights = {
+        node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
+        for node, seconds in nightly.items()
+        if node.partition("::")[0] not in covered
+    }
+    weights.update(measured)
+    return weights
+
+
 def _group_key(item: pytest.Item) -> str | None:
     names = {
         str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
