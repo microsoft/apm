@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from apm_cli.core.target_detection import EffectiveTargetDecision, TargetSplit
 
+# resolve_effective_target_decision's provenance for a saved ``apm config target``.
+_CONFIG_SOURCE = "apm config target"
+
 
 def team_split(ctx) -> TargetSplit | None:
     """Split this run's ``--target`` against the team set, once per run.
@@ -17,8 +20,9 @@ def team_split(ctx) -> TargetSplit | None:
     Only a real ``--target`` flag is split. A saved ``apm config target`` is
     this developer's personal default, never a team selection (#6612).
     """
-    if ctx.target_split is not None:
-        return ctx.target_split
+    cached = getattr(ctx, "target_split", None)
+    if isinstance(cached, TargetSplit):
+        return cached
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return None
@@ -27,13 +31,15 @@ def team_split(ctx) -> TargetSplit | None:
 
     manifest_target = package_target_selection(package)
     decision = getattr(ctx, "target_decision", None)
-    explicit = ctx.target_override if decision is None or decision.from_flag else None
+    from_flag = not isinstance(decision, EffectiveTargetDecision) or decision.from_flag
+    explicit = getattr(ctx, "target_override", None) if from_flag else None
+    project_root = getattr(ctx, "project_root", None)
     inferred = None
-    if manifest_target is None and not _user_scope(ctx):
+    if manifest_target is None and project_root is not None and not _user_scope(ctx):
         from apm_cli.core.team_inference import infer_team_set
         from apm_cli.core.team_inputs import gather_team_inputs
 
-        inferred = infer_team_set(*gather_team_inputs(ctx.project_root))
+        inferred = infer_team_set(*gather_team_inputs(project_root))
     ctx.inferred_team = inferred
     ctx.target_split = split_declared_targets(manifest_target, explicit, inferred=inferred)
     return ctx.target_split
@@ -42,13 +48,16 @@ def team_split(ctx) -> TargetSplit | None:
 def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDecision:
     """Deploy the inferred team when only a saved default chose the targets (#6612).
 
-    ``--target`` and apm.yml ``targets:`` keep their decision; so does a run
-    with no inferred team, or an empty one (today's selection).
+    ``--target``, apm.yml ``targets:`` and auto-detection keep their decision;
+    so does a run with no inferred team, an empty one, or a default that already
+    names exactly the team (today's selection and output).
     """
-    if decision.value is None or decision.from_flag or decision.from_manifest:
+    if decision.source != _CONFIG_SOURCE or decision.value is None:
         return decision
     split = team_split(ctx)
     if split is None or split.mode != "inferred" or not split.team:
+        return decision
+    if set(decision.canonical_targets or ()) == set(split.team):
         return decision
     return EffectiveTargetDecision(list(split.team), split.source)
 
@@ -58,16 +67,19 @@ def announce_inferred_team(ctx) -> None:
 
     Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line.
     """
-    if ctx.inferred_team is None or ctx.dry_run or ctx.lockfile_only or ctx.logger is None:
+    inferred = getattr(ctx, "inferred_team", None)
+    logger = getattr(ctx, "logger", None)
+    quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
+    if inferred is None or quiet or logger is None:
         return
     from apm_cli.core.team_inputs import inferred_team_notice
 
-    line = inferred_team_notice(ctx.project_root, ctx.inferred_team)
+    line = inferred_team_notice(ctx.project_root, inferred)
     if line:
-        ctx.logger.info(line)
+        logger.info(line)
 
 
 def _user_scope(ctx) -> bool:
     from apm_cli.core.scope import InstallScope
 
-    return ctx.scope is InstallScope.USER
+    return getattr(ctx, "scope", None) is InstallScope.USER
