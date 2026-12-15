@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.drift import DriftFinding
+    from apm_cli.integration.targets import TargetProfile
 
 STALE_KIND = "stale"
 STALE_CHECK = "stale-render"
@@ -135,19 +136,37 @@ def render_retired(entry: RetiredRender, inputs: RenderInputs) -> str:
     return entry.render(inputs.values)
 
 
-def _locked_hashes(lock: LockFile) -> dict[str, list[str]]:
-    """Project-relative path -> every active ledger hash recorded for it."""
+def _locked_hashes(
+    lock: LockFile, deployment_root: Path | None = None, external: Iterable[TargetProfile] = ()
+) -> dict[str, list[str]]:
+    """Locked path -> every active ledger hash recorded for it.
+
+    A project-relative record is keyed by its project-relative path. A record
+    of an *external* target (a root outside *deployment_root*, #6449) is keyed
+    by the resolved live path its owning target's locator resolves to.
+    """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import LocatorKind
 
+    owners = {target.name: target for target in external}
     hashes: dict[str, list[str]] = {}
     for record in DeploymentLedgerCodec.from_lockfile(lock).records.values():
-        if (
-            record.active_owner
-            and record.locator.kind == LocatorKind.PROJECT_RELATIVE
-            and record.content_hash
-        ):
-            hashes.setdefault(record.locator.value, []).append(record.content_hash)
+        locator = record.locator
+        if not (record.active_owner and record.content_hash):
+            continue
+        if locator.kind == LocatorKind.PROJECT_RELATIVE:
+            hashes.setdefault(locator.value, []).append(record.content_hash)
+            continue
+        target = owners.get(locator.target)
+        if target is None or deployment_root is None or locator.kind != LocatorKind.TARGET_RELATIVE:
+            continue
+        try:
+            live = DeploymentLedgerCodec.resolve_locator(
+                locator, project_root=deployment_root, target=target
+            )
+        except (OSError, RuntimeError, ValueError):
+            continue  # an unresolvable or escaping locator proves nothing
+        hashes.setdefault(str(live), []).append(record.content_hash)
     return hashes
 
 
@@ -306,27 +325,67 @@ def _proves_stale(inputs: RenderInputs, expected: list[str], file_path: Path) ->
         return False
 
 
+def _claim(
+    path: str, scratch_root: Path, deployment_root: Path, external: Mapping[Path, TargetProfile]
+) -> tuple[Path, str, Path] | None:
+    """``(replayed file, locked-hash key, live file)`` for a finding's *path*.
+
+    A relative path sits under *deployment_root*. An absolute path names a file
+    under an external target's live root (#6449); its render was replayed under
+    that target's projection root, the key of *external* mapping to the target.
+    """
+    live = Path(path)
+    if not live.is_absolute():
+        return scratch_root / path, path, deployment_root / path
+    from apm_cli.utils.path_security import resolve_for_containment
+
+    for replay_root, target in external.items():
+        live_root = target.managed_deploy_root
+        if live_root is None or not live.is_relative_to(live_root):
+            continue
+        try:
+            key = str(resolve_for_containment(live))  # as the target's locator resolves
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return replay_root / live.relative_to(live_root), key, live
+    return None
+
+
 def mark_stale(
     findings: Iterable[DriftFinding],
     scratch_root: Path,
     deployment_root: Path,
     lock: LockFile,
+    targets: Iterable[TargetProfile] = (),
 ) -> list[DriftFinding]:
-    """Re-kind each ``modified`` finding a retired renderer proves stale."""
-    captured = _CAPTURES.get(str(scratch_root.resolve()), {})
+    """Re-kind each ``modified`` finding a retired renderer proves stale.
+
+    A finding for a target whose root lies outside *deployment_root* (a
+    *targets* profile with a managed deploy root) names the absolute live path;
+    its render was replayed under the target's scratch projection (#6449).
+    """
+    from apm_cli.install.audit_target_roots import external_replay_root
+
+    scratch = scratch_root.resolve()
+    captured = _CAPTURES.get(str(scratch), {})
+    external = {
+        external_replay_root(scratch, target): target
+        for target in targets
+        if target.managed_deploy_root is not None
+    }
     locked: dict[str, list[str]] | None = None
     marked: list[DriftFinding] = []
     for finding in findings:
-        inputs = (
-            captured.get(str(scratch_root.resolve() / finding.path))
+        claim = (
+            _claim(finding.path, scratch, deployment_root, external)
             if finding.kind == "modified"
             else None
         )
+        inputs = captured.get(str(claim[0])) if claim is not None else None
         if inputs is not None and locked is None:
-            locked = _locked_hashes(lock)  # once per audit, only when a capture applies
-        if inputs is not None and _proves_stale(
-            inputs, locked.get(finding.path, []), deployment_root / finding.path
-        ):
+            # Once per audit, only when a capture applies.
+            locked = _locked_hashes(lock, deployment_root, external.values())
+        if inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2]):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)
     return marked
