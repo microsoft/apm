@@ -19,6 +19,7 @@ later wave moves the oracle to ``DERIVED`` and the runner starts checking it.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 
 Step = Mapping[str, object]
@@ -26,10 +27,25 @@ Journey = Mapping[str, object]
 Predicate = Callable[[Journey, Step], bool]
 
 _READ_ONLY_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+# Steps that run commands. Their ``argv`` is optional in the catalogue: a step
+# without one states its command line only in ``cmd`` (pipelines, env prefixes,
+# placeholders), so ``apm`` invocations are read from that text instead.
+_COMMAND_KINDS = frozenset({"apm", "shell"})
+_SEGMENT = re.compile(r"&&|\|\||[;|]")
+_APM_CALL = re.compile(r"(?:^|\s)apm\s+(\S+)(.*)$")
 
 
 def _argvs(step: Step) -> list[list[str]]:
-    return [list(argv) for argv in step.get("argv") or () if argv]
+    """Each command line of *step*: its ``argv``, else the ``apm`` calls in ``cmd``."""
+    argvs = [list(argv) for argv in step.get("argv") or () if argv]
+    if argvs:
+        return argvs
+    calls = []
+    for segment in _SEGMENT.split(str(step.get("cmd") or "")):
+        match = _APM_CALL.search(segment)
+        if match:
+            calls.append(["apm", match.group(1), *match.group(2).split()])
+    return calls
 
 
 def apm_step(journey: Journey, step: Step) -> bool:
@@ -41,7 +57,7 @@ def apm_step(journey: Journey, step: Step) -> bool:
 def command_step(journey: Journey, step: Step) -> bool:
     """The step runs at least one command (``apm`` or a plain process)."""
     del journey
-    return bool(_argvs(step))
+    return step.get("kind") in _COMMAND_KINDS or bool(_argvs(step))
 
 
 def mutating_step(journey: Journey, step: Step) -> bool:

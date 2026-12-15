@@ -258,6 +258,14 @@ def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones()
     listed = {**install, "oracles": ["O6"]}
     assert "O6" in effective.effective_oracles(journey, listed)
     assert "O6" not in effective.pending_oracles(journey, listed)
+    # A step without argv states its command line only in cmd.
+    consumer = {"n": 5, "kind": "apm", "cmd": "consumer: apm install you/skills#v1.0.0"}
+    git_only = {"n": 6, "kind": "shell", "cmd": "git add . && git commit -m 'deps'"}
+    wrapped = {"n": 7, "kind": "shell", "cmd": "GITHUB_HOST=h apm install o/p && apm audit --ci"}
+    assert effective.effective_oracles(journey, consumer) == {"O3", "O4", "O5"}
+    assert effective.pending_oracles(journey, consumer) == {"O1", "O6", "O9"}
+    assert effective.effective_oracles(journey, git_only) == {"O5"}
+    assert effective.effective_oracles(journey, wrapped) == {"O3", "O4", "O5"}
 
 
 def test_every_derived_oracle_is_a_catalog_oracle() -> None:
