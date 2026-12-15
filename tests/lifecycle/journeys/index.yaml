@@ -2195,7 +2195,7 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
+    - O5
   - n: 8
     cmd: apm lifecycle untrust
     argv:
@@ -2208,7 +2208,7 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
+    - O5
 - id: E01
   persona: enterprise
   title: Org policy rollout and CI policy gate
