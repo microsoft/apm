@@ -529,6 +529,10 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         ("tool $(printf %s --token) lowersecret123", "lowersecret123"),
         ("tool {--token,} lowersecret123", "lowersecret123"),
         ("tool A=$X lowersecret123", "lowersecret123"),
+        ("curl --data-binary @- <<EOF\nhunter2pass\nEOF", "hunter2pass"),
+        ("tool <<<hunter2pass", "hunter2pass"),
+        ("tool ${EMPTY}--token hunter2pass", "hunter2pass"),
+        ("tool $(:)--token hunter2pass", "hunter2pass"),
     ],
     ids=[
         "fd-devnull",
@@ -578,6 +582,10 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         "dynamic-option-substitution",
         "dynamic-option-brace",
         "split-assignment-argument",
+        "here-doc-multiline",
+        "here-string-glued",
+        "expansion-prefix-option",
+        "substitution-prefix-option",
     ],
 )
 def test_a_redirection_never_separates_an_option_from_its_value(command: str, value: str) -> None:
