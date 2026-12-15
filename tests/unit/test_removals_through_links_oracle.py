@@ -70,17 +70,20 @@ def _user_root_world(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.parametrize(
-    ("user_scope", "remove", "flagged"),
+    ("command", "user_scope", "remove", "flagged"),
     [
-        pytest.param(True, "skills/x/SKILL.md", False, id="user-scope-proven-file"),
-        pytest.param(False, "skills/x/SKILL.md", True, id="project-scope-proven-file"),
-        pytest.param(True, "notes.md", True, id="user-scope-unrecorded-file"),
+        pytest.param("uninstall", True, "skills/x/SKILL.md", False, id="user-scope-proven-file"),
+        pytest.param(
+            "install", True, "skills/x/SKILL.md", True, id="user-scope-proven-file-on-install"
+        ),
+        pytest.param("uninstall", False, "skills/x/SKILL.md", True, id="project-scope-proven-file"),
+        pytest.param("uninstall", True, "notes.md", True, id="user-scope-unrecorded-file"),
     ],
 )
-def test_i10_allows_a_user_scope_removal_of_a_lock_recorded_file_through_a_user_link(
-    tmp_path: Path, user_scope: bool, remove: str, flagged: bool
+def test_i10_allows_uninstall_g_to_remove_a_lock_recorded_file_through_a_user_link(
+    tmp_path: Path, command: str, user_scope: bool, remove: str, flagged: bool
 ) -> None:
-    """I10-X1 (links.scope_policy, #5578): only a proven file, only at user scope."""
+    """I10-X1 (links.scope_policy, #5578): only a proven file, only under ``uninstall -g``."""
     from apm_cli.deps.lockfile import LockFile
     from tests.lifecycle import oracles
 
@@ -96,7 +99,7 @@ def test_i10_allows_a_user_scope_removal_of_a_lock_recorded_file_through_a_user_
     (dotfiles / "claude" / remove).unlink()
     after = observe()
 
-    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation(command))
 
     assert bool(found) is flagged, found
     assert (dotfiles / "claude" / remove).exists() is False

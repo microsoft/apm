@@ -102,8 +102,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "I10": OracleLaw(
         "no removal through a link: a path present before and absent after never lies "
         "below a link or below a link's target; removing a link itself is allowed (#6453) "
-        "(I10-X1, links.scope_policy #5578: at user scope, removing a file the lock records "
-        "through a user-owned link in the deploy root is allowed)",
+        "(I10-X1, links.scope_policy #5578: uninstall -g may remove a file the lock records "
+        "through a user-owned link in the deploy root)",
         ("links.scope_policy",),
     ),
     "R": OracleLaw(
@@ -1297,8 +1297,8 @@ def removals_through_links(
     or below a captured link's target (links.scope_policy, #6453).
 
     Removing a link itself (unlinking it) deletes nothing through it and is allowed.
-    I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` at user scope; a
-    removal through a user-owned link in that root, of a recorded path or a path
+    I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` for ``uninstall -g``;
+    a removal through a user-owned link in that root, of a recorded path or a path
     below one, is the authorized #5578 cleanup and is allowed.
 
     O(links) to map targets plus O(removed paths x depth); no filesystem call.
@@ -1357,7 +1357,9 @@ def _i10_no_removal_through_a_link(
     if before is None or after is None or op.edit_only:
         return None
     proven = None
-    deploy_root = _deploy_root_id(before) if before.user_scope else None
+    # Only the op #5578 authorizes; install and update retire nothing through a link.
+    uninstall = (op.command or op.name.split("-", 1)[0]) == "uninstall"
+    deploy_root = _deploy_root_id(before) if before.user_scope and uninstall else None
     if deploy_root is not None:
         proven = (deploy_root, frozenset(_lock_recorded(before.lock)))
     found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
