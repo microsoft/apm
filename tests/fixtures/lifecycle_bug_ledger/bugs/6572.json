@@ -1,5 +1,6 @@
 {
   "issue": 6572,
+  "pr": 6588,
   "fixed_in": "Unreleased",
   "summary": "After apm install -g --target X for a target the user manifest's targets: leaves out, the root-context hint tells the user to add X to targets: in ~/.apm/apm.yml before running apm compile -g, since compile -g writes only declared targets; with no targets: or X declared, the hint is unchanged.",
   "failure_modes": [
