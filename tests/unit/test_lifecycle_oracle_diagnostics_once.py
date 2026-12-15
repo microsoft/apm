@@ -9,6 +9,7 @@ warnings.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,26 @@ def test_a_full_80_column_warning_is_whole_at_the_world_width() -> None:
     stdout = "\n".join([_FULL, " alpha", "[*] next", _FULL, " beta"])
 
     assert _i9(stdout) == [f"repeated warning: {_FULL!r}"]
+
+
+_LIFECYCLE = Path(__file__).resolve().parents[1] / "lifecycle"
+# A width set from a literal in code ("COLUMNS": "400", env["COLUMNS"] = "400", COLUMNS=400).
+_WIDTH_LITERAL = re.compile(r"""^[^#]*(?<!\w)['"]?COLUMNS['"]?\]?\s*[=:]\s*['"]?\d""", re.M)
+_WIDTH_USERS = ("world/builder.py", "machines/_gate_kit.py", "oracles.py", "journeys/normalize.py")
+
+
+def test_world_width_has_one_definition_every_user_imports() -> None:
+    """The I9 oracle undoes wraps at the width the worlds run at: one constant, no copies."""
+    sources = {
+        p.relative_to(_LIFECYCLE).as_posix(): p.read_text() for p in _LIFECYCLE.rglob("*.py")
+    }
+    definitions = [n for n, t in sources.items() if re.search(r"^WORLD_COLUMNS = \d+$", t, re.M)]
+    assert definitions == ["world/builder.py"]
+    copies = [n for n, t in sources.items() if _WIDTH_LITERAL.search(t)]
+    assert copies == [], f"COLUMNS set from a literal, not WORLD_COLUMNS: {copies}"
+    for name in _WIDTH_USERS[1:]:
+        assert "from tests.lifecycle.world.builder import WORLD_COLUMNS" in sources[name], name
+    assert all("WORLD_COLUMNS)" in sources[name] for name in _WIDTH_USERS), "a user ignores it"
 
 
 def test_the_cell_owns_only_one_drift_copy_per_stream() -> None:
