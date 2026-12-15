@@ -1,0 +1,17 @@
+{
+  "issue": 6351,
+  "pr": 6351,
+  "fixed_in": "0.41.0",
+  "summary": "The context-file deprecation announced removal before the migration kept relative links working.",
+  "why_missed": "No cell ran the documented migration and followed the links afterwards.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_deprecation_lifecycle.py::test_the_documented_migration_keeps_skill_links_working"
+  ],
+  "negative_control": "tests/integration/test_context_deprecation_lifecycle.py::test_the_documented_migration_keeps_skill_links_working"
+}

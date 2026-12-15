@@ -1,0 +1,21 @@
+{
+  "issue": 6327,
+  "pr": 6333,
+  "fixed_in": "0.41.0",
+  "summary": "After prune, install --no-frozen re-keyed a diamond local dependency to the other tied parent.",
+  "why_missed": "The generated-graph oracle compared rows install legitimately redraws under a promoted survivor, so it could not tell a draw from drift.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_prune_oracle_negative_controls.py::test_only_a_shallower_row_under_a_promoted_survivor_is_masked",
+    "tests/unit/install/test_prune_oracle_negative_controls.py::test_a_row_drawn_under_the_wrong_tied_parent_fails",
+    "tests/unit/install/test_prune_oracle_negative_controls.py::test_a_row_drawn_under_a_survivor_that_does_not_declare_it_fails",
+    "tests/unit/install/test_prune_oracle_negative_controls.py::test_no_row_is_drawn_without_a_promotion",
+    "tests/unit/install/test_prune_oracle_negative_controls.py::test_a_drawn_row_fails_when_install_changes_more_than_its_parent"
+  ],
+  "negative_control": "tests/unit/install/test_prune_oracle_negative_controls.py::test_only_a_shallower_row_under_a_promoted_survivor_is_masked"
+}

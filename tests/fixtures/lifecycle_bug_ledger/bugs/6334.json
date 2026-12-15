@@ -1,0 +1,18 @@
+{
+  "issue": 6334,
+  "pr": 6335,
+  "fixed_in": "0.41.0",
+  "summary": "audit --ci --fail-fast under enforcement: warn stopped before the fail-closed content-hash check and passed.",
+  "why_missed": "No cell combined fail-fast with a warn policy and a failing fail-closed check.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_audit_warn_fail_closed_lifecycle.py::test_audit_ci_warn_policy_keeps_content_hash_check_fail_closed_under_fail_fast",
+    "tests/unit/test_audit_policy_command.py::TestCiWithPolicyFlag::test_fail_fast_still_evaluates_fail_closed_checks"
+  ],
+  "negative_control": "tests/integration/test_audit_warn_fail_closed_lifecycle.py::test_audit_ci_warn_policy_keeps_content_hash_check_fail_closed_under_fail_fast"
+}

@@ -1,0 +1,18 @@
+{
+  "issue": 6384,
+  "pr": 6384,
+  "fixed_in": "0.41.0",
+  "summary": "audit told users to edit a file an earlier APM had re-rendered, instead of running apm install and committing.",
+  "why_missed": "The audit hint cells covered only user edits.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_audit_keeps_edit_guidance_for_an_edited_earlier_render"
+  ],
+  "negative_control": "tests/integration/test_copilot_flat_hook_lifecycle.py::test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote"
+}

@@ -1,7 +1,9 @@
 {
   "issue": 6260,
+  "pr": 6263,
   "fixed_in": "Unreleased",
   "summary": "After a pull whose apm.lock.yaml dropped a hook package, apm install kept that package's merged entry in .claude/settings.json and Claude kept running it, while apm audit --ci printed a 'Run apm install' remedy that changed nothing. A full, non-frozen project install now retires such an entry when it matches its sidecar record exactly and no locked or declared dependency accounts for it, also when no dependency remains; an edited or unattributable entry is kept, keeps its claim and is named with a manual remedy, which audit --ci prints too.",
+  "why_missed": "Hook retirement cells removed packages through uninstall, never through a pulled lockfile, so I5 never saw a dropped package's merged hook entry kept",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -29,5 +31,6 @@
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_bare_legacy_entry_of_the_last_dropped_package_is_named_on_every_run",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_distinct_kept_entries_that_print_alike_are_counted_and_the_remedy_converges",
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_kept_entrys_receipted_script_stays_with_its_settings"
-  ]
+  ],
+  "negative_control": "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pull_that_drops_the_last_hook_package_retires_its_entry"
 }
