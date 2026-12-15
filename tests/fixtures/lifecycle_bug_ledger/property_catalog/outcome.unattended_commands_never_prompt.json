@@ -1,0 +1,6 @@
+{
+  "id": "outcome.unattended_commands_never_prompt",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A command with no terminal to ask on never prompts: it runs unattended with its documented defaults, or fails naming the flag that answers."
+}

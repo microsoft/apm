@@ -68,7 +68,9 @@ steps:
     key_lines: ["[x]", apm.lock.yaml]
     # Under CI plain 'apm install' is frozen again, so the tip names --no-frozen (#5549).
     remediate:
-      - {advice: apm install --no-frozen}
+      - advice: apm install --no-frozen
+        outcome:
+          has: {apm.lock.yaml: [apm-guide]}
   - n: 8
     edit:
       - replace: apm.yml

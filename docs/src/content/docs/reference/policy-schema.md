@@ -36,8 +36,11 @@ Those controls are owned by the **agent harness** that runs your agents, not by 
 
 Discovery order, in priority:
 
-1. Explicit policy source on `apm audit --ci` via `--policy <ref>` or `apm policy status` via `--policy-source <ref>`. `apm install` auto-discovers from the project's git remote and supports `--no-policy`; it does not accept `--policy` today.
-2. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
+1. Explicit policy source. `apm audit --ci --policy <ref>` replaces discovery for that audit and fails closed when `<ref>` cannot load. `apm install --policy <ref>` and `apm update --policy <ref>` add a tighter policy on top of discovery. `apm policy status --policy-source <ref>` inspects `<ref>`. `apm install` also supports `--no-policy`.
+2. `APM_POLICY_SOURCE`: a local file or `https://` URL that replaces git-remote discovery for project-scope install, update, audit and policy status. `apm audit --ci --policy <ref>` replaces it for that audit; `apm install --policy` and `apm update --policy` add a tighter policy on top of it. `apm audit --ci --policy org` replaces it with git-remote discovery and fails closed (exit 1) when discovery resolves no org policy. Without `APM_POLICY_SOURCE`, `--policy org` is plain discovery: `policy.fetch_failure_default` decides fetch failures, and `absent`, `no_git_remote` and `empty` pass through.
+3. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
+
+User scope (`-g`) resolves no org policy: it has no git remote, and it ignores `APM_POLICY_SOURCE`.
 
 The `<ref>` accepts:
 
@@ -201,9 +204,10 @@ Rules over MCP server references, including transitive ones declared by deep dep
 | Field                       | Type                    | Default | Notes                                                                  |
 |-----------------------------|-------------------------|---------|------------------------------------------------------------------------|
 | `required_fields`           | list of strings         | `[]`    | Top-level keys every `apm.yml` must declare (e.g. `description`, `license`). |
-| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `-g`, `--mcp` and local bundles included) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
+| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included; `-g` resolves no org policy) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
 | `content_types`             | object or null          | `null`  | `{allow: [...]}`. Restricts primitive content types (e.g. `skill`, `prompt`). |
 | `require_explicit_includes` | boolean                 | `false` | When `true`, manifests must declare an explicit `includes:` list rather than rely on directory globs. |
+| `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares valid, non-empty `targets:` or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |
 
 ## unmanaged_files
 
@@ -351,6 +355,7 @@ unmanaged-files check.
 | `*.deny` / `require` lists  | Union, deduplicated, parent order preserved. Omitting the field, `null` and `[]` all leave the parent list unchanged; a child cannot drop a parent entry. |
 | `dependencies.max_depth`    | `min(parent, child)`.                                                            |
 | `manifest.require_explicit_includes` | Logical OR; once enabled, descendants cannot relax it.                 |
+| `manifest.require_explicit_targets` | Logical OR; once enabled, descendants cannot relax it.                  |
 | `dependencies.require_resolution` | Stricter wins (`block` > `policy-wins` > `project-wins`).                  |
 | `dependencies.require_pinned_constraint` | Logical OR -- once a parent enables it, child cannot relax.            |
 | `mcp.self_defined`          | Stricter wins (`deny` > `warn` > `allow`).                                       |
@@ -460,6 +465,7 @@ manifest:
       - prompt
       - instruction
   require_explicit_includes: true
+  require_explicit_targets: true
 
 unmanaged_files:
   action: deny

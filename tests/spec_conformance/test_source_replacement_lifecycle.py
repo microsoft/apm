@@ -13,6 +13,7 @@ from tests.integration.test_dependency_replacement_lifecycle import (
     _replacement_fixture,
     _snapshot,
 )
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = pytest.mark.e2e
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.e2e
 @pytest.mark.parametrize("keep_targets", [True, False], ids=["declared-targets", "no-target"])
 def test_empty_graph_replacement_intent_is_persisted(tmp_path: Path, keep_targets: bool) -> None:
     _assert_empty_graph_replacement_lifecycle(
-        tmp_path, ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli")), keep_targets
+        tmp_path, ApmLifecycleRunner(apm_command(instrumented=True)), keep_targets
     )
 
 
@@ -33,7 +34,7 @@ def test_frozen_replacement_refuses_untrusted_content_without_rewriting(
 ) -> None:
     fixture = replace(
         _replacement_fixture(tmp_path, Path(sys.executable)),
-        runner=ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli")),
+        runner=ApmLifecycleRunner(apm_command(instrumented=True)),
     )
     fixture.replace({"path": "../local-base"})
     fixture.install()

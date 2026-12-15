@@ -287,7 +287,13 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
         assert "Now use [tools](../beta/references/x.md)" in alpha
         assert "](../../docs/tools.md)" not in alpha
     changed = {line[3:] for line in _git(clone, bumped.env, "status", "--porcelain").splitlines()}
-    assert changed == {"apm.yml", "apm.lock.yaml", *(f"{r}/alpha/SKILL.md" for r in _ROOTS)}
+    # A locked clone with no block and no opt-in is never marked unasked (#6621).
+    assert ".gitattributes" not in changed
+    assert changed == {
+        "apm.yml",
+        "apm.lock.yaml",
+        *(f"{r}/alpha/SKILL.md" for r in _ROOTS),
+    }
 
     edited = edited_clone / ".claude/skills/alpha/SKILL.md"
     edited.write_text("Local edits.\n", encoding="ascii")

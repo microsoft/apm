@@ -165,10 +165,10 @@ class InstallService:
 
     @staticmethod
     def frozen_writes(frozen: bool) -> AbstractContextManager[list[str] | None]:
-        """Protect the complete caller lifetime with the canonical write chokepoint."""
+        """The canonical write chokepoint; notes the disposition before any branch writes."""
         from apm_cli.deps.lockfile import suppress_lockfile_writes
 
-        return suppress_lockfile_writes() if frozen else nullcontext()
+        return suppress_lockfile_writes() if verdict_record.note_frozen(frozen) else nullcontext()
 
     @staticmethod
     def catalog_freshness(
@@ -337,7 +337,7 @@ class InstallService:
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)
-            runner.fire("pre-install", event)
+            runner.fire_pre_install(event, deferrable=request.plan_callback is not None)
             if request.frozen:
                 # req-lk-006: the lockfile is never written in frozen mode.
                 # Suppress at the chokepoint, then decide from what was
@@ -965,10 +965,9 @@ class InstallService:
         if not drifted and not unresolved:
             return
         if deployed:
-            tip = (
-                f"{_FROZEN_REPAIR_TIP} To keep local edits, first "
-                f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
-            )
+            from apm_cli.install.local_edits import frozen_deployed_tip
+
+            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=_FROZEN_REPAIR_TIP)
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)

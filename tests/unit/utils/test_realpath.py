@@ -76,16 +76,49 @@ def test_a_subclass_resolves_its_own_filesystem_path(tree: Path) -> None:
 
 
 @_LINKS
-def test_a_symlink_loop_ends_as_pathlib_ends_it(tree: Path) -> None:
-    """Python 3.12 raises RuntimeError here; 3.13+ returns a path. Match either."""
+def test_a_symlink_loop_ends_as_pathlib_3_12_ends_it(tree: Path) -> None:
+    """Python 3.12 raises RuntimeError here; 3.13+ pathlib returns the looping path,
+    which resolve_path never does (#6472): it raises 3.12's error on every Python."""
 
     def outcome(resolve):
         try:
             return resolve(tree / "loop_a")
         except (OSError, RuntimeError) as exc:
-            return type(exc)
+            return type(exc), str(exc).startswith("Symlink loop from ")
 
-    assert outcome(resolve_path) == outcome(Path.resolve)
+    assert outcome(resolve_path) == (RuntimeError, True)
+    if sys.version_info < (3, 13) and sys.platform != "win32":
+        assert outcome(Path.resolve) == (RuntimeError, True)
+    assert (tree / "loop_a").is_symlink()
+
+
+@_LINKS
+def test_an_answer_that_stops_on_a_link_is_a_loop_and_a_missing_one_is_not(tree: Path) -> None:
+    """Windows reports a path through a looping folder as missing (#6472): the
+    non-strict answer stopping on a link is the loop. A missing name under a plain
+    folder, and a dangling link's answer (its missing target), are not."""
+    assert realpath._stops_on_link(tree / "loop_a" / "f") is True
+    assert realpath._stops_on_link(tree / "dir" / "missing" / "deeper" / "x.md") is False
+    assert realpath._stops_on_link(tree / "nowhere" / "target") is False
+    assert realpath._stops_on_link(tree / "dir" / "file.md") is False
+
+
+def test_a_path_through_a_dangling_folder_link_is_missing_not_a_loop(tmp_path: Path) -> None:
+    """The negative control of Windows' loop reading (#6472), on every platform: a
+    path through a folder link to nowhere resolves as pathlib resolves it, and is
+    absent (never unreadable), so audit never judges it."""
+    from apm_cli.utils.paths import lexists_or_unreadable
+
+    folder = tmp_path / "folder"
+    try:
+        folder.symlink_to(tmp_path / "nowhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    config = folder / "mcp.json"
+
+    assert resolve_path(config) == config.resolve()
+    assert lexists_or_unreadable(config) is False
+    assert folder.is_symlink()
 
 
 def test_a_relative_path_matches_pathlib(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,8 @@ _DOCUMENT = {
         "PreToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     }
 }
@@ -92,7 +94,8 @@ _EARLIER_NESTED = {
         "preToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     },
     "version": 1,
@@ -121,21 +124,32 @@ def test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups(
         ("command", "echo start", 10)
     ]
     assert "timeout" not in session[0]
-    assert [e["command"] for e in hooks["preToolUse"]] == ["echo any-tool"]
+    # #6530: the 'Bash' guard keeps Copilot's tool names; match-all has no matcher.
+    assert [(e["command"], e.get("matcher")) for e in hooks["preToolUse"]] == [
+        ("echo any-tool", None),
+        ("echo bash-only", "bash|powershell"),
+    ]
 
     output = " ".join((result.stdout + result.stderr).split())
-    # I9: two 'Bash' groups under one event give one line, not two identical ones.
-    assert output.count("matcher 'Bash'") == 1, output
-    assert "matcher 'Bash' (2 groups) has no Copilot equivalent" in output, output
+    # I9: two 'Notebook.*' groups under one event give one line, not two identical ones.
+    assert output.count("matcher 'Notebook.*'") == 1, output
+    assert "matcher 'Notebook.*' (2 groups) has no Copilot equivalent" in output, output
+    assert "matcher 'Bash'" not in output, output
     assert "skipped for Copilot only" in output
     assert "Claude and other targets keep it" in output
 
     claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
-    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash", "Bash"]
+    assert [group.get("matcher") for group in claude["PreToolUse"]] == [
+        "*",
+        "Bash",
+        "Notebook.*",
+        "Notebook.*",
+    ]
     assert [group["hooks"][0]["command"] for group in claude["PreToolUse"]] == [
         "echo any-tool",
         "echo bash-only",
-        "echo bash-too",
+        "echo notebook-only",
+        "echo notebook-too",
     ]
     assert claude["SessionStart"][0]["hooks"][0]["command"] == "echo start"
 
@@ -224,11 +238,11 @@ def test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote(
     assert before.returncode == 1, before.stdout + before.stderr
     said = " ".join((before.stdout + before.stderr).split())
     assert _COPILOT in said, said
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
+    assert "renders them differently" not in said, said
     assert (
-        "1 file(s) still match apm.lock.yaml but this APM version renders them differently; "
-        "run 'apm install' to adopt the new rendering, then commit the result"
-    ) in said, said
-    assert "aside" not in said, said
+        "move the edited files aside, then run 'apm install' to restore the locked content"
+    ) in said.lower(), said
 
     upgrade = _install(apm_binary_path, env, root, "copilot-flat-hooks-audit-install")
     assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
@@ -262,3 +276,98 @@ def test_audit_keeps_edit_guidance_for_an_edited_earlier_render(
     ), said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
+
+
+def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377: a frozen install names the one re-render step and leaves files and lock as they were."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    earlier = generated.read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-earlier", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
+    assert (
+        "Tip: 1 file(s) differ from what the locked packages render; move the listed files "
+        "aside, then run 'apm install --no-frozen' to restore the locked content, then commit "
+        "the result"
+    ) in said, said
+    assert "were still deployed" not in said, said
+    assert generated.read_bytes() == earlier
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+    adopted = runner.run(("install", "--no-frozen"), scenario_id="frozen-adopt", cwd=root, env=env)
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert generated.read_bytes() == flat_bytes
+    again = runner.run(("install", "--frozen"), scenario_id="frozen-again", cwd=root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377 control: under --frozen an edited 0.39.x render keeps the edited-file advice."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-edit-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    _record_as_039_render(env, root, generated)
+    user_edit = json.loads(json.dumps(_EARLIER_NESTED))
+    user_edit["hooks"]["sessionStart"][0]["hooks"][0]["command"] = "echo edited-by-user"
+    edited = _write_earlier(generated, user_edit)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-edited", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert "Move the edited files aside, then run 'apm install'" in said, said
+    assert "renders them differently" not in said, said
+    assert generated.read_bytes() == edited
+
+
+def test_the_frozen_restore_tip_runs_as_printed_under_ci(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """RA-020: the frozen tip's restore runs as printed with CI=true still set (plain
+    'apm install' would re-enter frozen mode and refuse) and restores the package render."""
+    import re
+    import shlex
+
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-ci-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    env = {**env, "CI": "true"}
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install",), scenario_id="ci-frozen", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    printed = re.search(r"move the listed files aside, then run '([^']+)'", said)
+    assert printed is not None, said
+    argv = shlex.split(printed.group(1))
+    assert argv[:3] == ["apm", "install", "--no-frozen"], argv
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    shutil.move(str(generated), str(aside / generated.name))  # the remedy, as printed
+
+    restored = runner.run(tuple(argv[1:]), scenario_id="ci-restore", cwd=root, env=env)
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert generated.read_bytes() == flat_bytes
+    clean = runner.run(("audit", "--ci"), scenario_id="ci-audit", cwd=root, env=env)
+    assert clean.returncode == 0, clean.stdout + clean.stderr

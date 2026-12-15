@@ -82,6 +82,11 @@ class Obligation:
                 receipt.oracle_id == OBLIGATION_ORACLE
                 and receipt.params.get("obligation") in (self.id, *self.aliases)
                 and _meets(receipt.params.get("strength"), self.strength)
+                # A cell is credited only for the dimensions the step varied (#5511).
+                and not receipts.unexercised_dimensions(self.id, receipt.params)
+                and not receipts.unexercised_dimensions(
+                    str(receipt.params["obligation"]), receipt.params
+                )
             )
         if self.outcome not in ("any", receipt.outcome):
             return False
@@ -224,17 +229,45 @@ def uncovered(obligations: Iterable[Obligation], earned: Collection[receipts.Rec
     return [item.id for item in obligations if not any(item.covered_by(r) for r in earned)]
 
 
+# The only witnesses allowed to skip a required cell, under the binary driver only and
+# with exactly this reason: their probe is a sitecustomize that the engine entry loads
+# and a frozen binary does not (#6389). The engine-driver lanes run them.
+ENGINE_ONLY_PROBE = "open probe loads only via the engine entry (sitecustomize)"
+BINARY_DRIVER_SKIPS: Mapping[str, str] = {
+    "tests/lifecycle/scenarios/test_list_conformance.py::test_hc_list_12": ENGINE_ONLY_PROBE,
+}
+
+
+def binary_driver_skip(
+    node: str, reason: str, allowed: Mapping[str, str] = BINARY_DRIVER_SKIPS
+) -> bool:
+    """*node* skipped for its allowlisted reason while the binary driver is selected."""
+    from tests.lifecycle.driver import selected_driver
+
+    expected = allowed.get(node.split("[", 1)[0])
+    return (
+        expected is not None
+        and selected_driver() == "binary"
+        and reason.removeprefix("Skipped: ") == expected
+    )
+
+
 def skipped_witness_failure(
-    catalog: Catalog, node: str, reason: str, no_skip: Collection[str]
+    catalog: Catalog,
+    node: str,
+    reason: str,
+    no_skip: Collection[str],
+    allowed: Mapping[str, str] = BINARY_DRIVER_SKIPS,
 ) -> str | None:
     """Why a skipped *node* fails the ratchet: it witnesses cells that may never skip.
 
     A required harness conformance cell must earn a passing receipt; a cell that
     does not apply leaves through the contract (``applies()``), never through a
-    run-time skip.
+    run-time skip. The one exception is ``BINARY_DRIVER_SKIPS``: named witnesses,
+    the binary driver, the exact reason.
     """
     cells = sorted(item.id for item in catalog.witnessed_by(node) if item.id in no_skip)
-    if not cells:
+    if not cells or binary_driver_skip(node, reason, allowed):
         return None
     return (
         f"{node} is the witness of {len(cells)} required cell(s) and was skipped "

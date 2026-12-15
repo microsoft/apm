@@ -37,7 +37,7 @@ $ apm install --frozen
 [!] Install interrupted after <DUR>.
 --- stderr
 Usage: apm install [OPTIONS] [PACKAGES]...
-Try apm install --help' for help.
+Try 'apm install --help' for help.
 
 Error: Multiple harnesses detected: claude, copilot
 

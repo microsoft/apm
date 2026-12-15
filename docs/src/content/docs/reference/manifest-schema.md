@@ -198,6 +198,10 @@ The exception is `target: all` on its own: `apm install` and `apm compile` selec
 For project-scope commands, when both fields are omitted, APM auto-detects from the
 [documented filesystem signals](../cli/targets/#detection-signals).
 Once set, the field is authoritative.
+An org policy can require the declaration: with
+[`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
+fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
+auto-detect.
 
 ```yaml
 # Single target
@@ -240,7 +244,7 @@ are kept.
 | `cursor` | Emits to `.cursor/rules/`, `.cursor/agents/`, and `.agents/skills/`. |
 | `opencode` | Emits `AGENTS.md`, `.opencode/agents/`, `.opencode/commands/`, and `.agents/skills/`. |
 | `codex` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`, agents to `.codex/agents/`. |
-| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
+| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/agents/`, `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
 | `antigravity` | Emits `AGENTS.md` and deploys rules, skills, hooks, and MCP config under `.agents/`. |
 | `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/`, `.windsurf/hooks.json`. |
 | `kiro` | Emits `AGENTS.md` and deploys to `.kiro/steering/`, `.kiro/skills/`, `.kiro/hooks/`, `.kiro/settings/mcp.json`. |
@@ -249,7 +253,8 @@ are kept.
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
 
 :::tip[Deterministic committed output]
-Teams that commit the files `apm compile` generates face a consistency problem:
+The files `apm compile` generates are committed
+([what to commit](../../concepts/how-apm-works/#what-to-commit)), which raises a consistency problem:
 without `target:` or `targets:` set, auto-detection decides which files to produce
 based on which tool folders exist on the local machine. The committed set silently tracks
 whoever last ran `apm compile`. Setting `targets:` makes the output deterministic
@@ -365,7 +370,7 @@ policy:
 
 | Sub-key | Type | Default | Allowed values | Semantic |
 |---|---|---|---|---|
-| `fetch_failure_default` | `string` | `warn` | `warn`, `block` | Posture when no enforceable policy is available (fetch failures or no-policy outcomes). `warn` keeps installs unblocked; `block` opts into fail-closed semantics for both `apm install` and `apm audit --ci`. With `apm audit --ci --policy org`, it applies only to fetch failures; `absent`, `no_git_remote`, and `empty` pass through. An explicit `apm audit --ci --policy <path\|url\|owner/repo>` always fails closed and ignores this field. |
+| `fetch_failure_default` | `string` | `warn` | `warn`, `block` | Posture when no enforceable policy is available (fetch failures or no-policy outcomes). `warn` keeps installs unblocked; `block` opts into fail-closed semantics for both `apm install` and `apm audit --ci`. With `apm audit --ci --policy org`, it applies only to fetch failures; `absent`, `no_git_remote`, and `empty` pass through, unless `--policy org` replaces a set `APM_POLICY_SOURCE`, which then fails closed. An explicit `apm audit --ci --policy <path\|url\|owner/repo>` always fails closed and ignores this field. |
 | `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the raw bytes of the fetched leaf org policy. Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
 | `hash_algorithm` | `string` | `sha256` | `sha256`, `sha384`, `sha512` | Digest algorithm for `policy.hash`. Inferred from the `<algo>:` prefix when present. MD5 and SHA-1 are rejected at parse time. |
 
@@ -628,6 +633,8 @@ list `targets: []` is rejected at parse time -- omit the key to mean
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 When several manifests declare the same dependency (your `apm.yml` and one or
 more parent packages), APM installs it once. Each declaration's `skills:` reach

@@ -21,6 +21,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # run as a script
+from tests.utils.apm_launcher import apm_command, guarded_env
+
 
 def _package(root: Path) -> Path:
     package = root / "f-skip"
@@ -50,10 +53,10 @@ def main(output: Path) -> None:
         (project / "apm.yml").write_text(
             "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii"
         )
-        env = {**os.environ, "HOME": str(root / "home"), "APM_NO_UPDATE_CHECK": "1"}
+        env = guarded_env({**os.environ, "HOME": str(root / "home"), "APM_NO_UPDATE_CHECK": "1"})
         for args in (("install", str(package)), ("approve", str(package)), ("install",)):
             subprocess.run(
-                [sys.executable, "-m", "apm_cli.cli", *args], cwd=project, env=env, check=True
+                [*apm_command(instrumented=True), *args], cwd=project, env=env, check=True
             )
         shutil.copyfile(project / ".claude" / "settings.json", output)
 

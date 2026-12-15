@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end journey benchmarks of the real ``apm`` CLI on the perf fixtures.
 
-Runs the installed CLI as a subprocess (``--apm``, else ``APM_BINARY_PATH``,
-else ``.venv/bin/apm`` or ``.venv/Scripts/apm.exe``, else ``apm`` on PATH)
+Runs the installed CLI as a subprocess (``--apm``, else the shared launcher;
+counts and profiles require a Python console script, never a PATH fallback)
 through critical user journeys on the seeded fixtures of ``tests/fixtures/perf``
 and writes JSON plus
 markdown: wall p50/p90, requests, round trips and connects per command, the
@@ -43,11 +43,14 @@ import math
 import os
 import platform
 import pstats
+import select
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
@@ -69,14 +72,20 @@ from tests.fixtures.perf import (  # noqa: E402
     isolated_environment,
     serve_offline,
 )
-from tests.fixtures.perf.counters import read_spawn_log  # noqa: E402
+from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR, read_spawn_log  # noqa: E402
 from tests.fixtures.perf.generator import consumer_manifest, remove_tree, write_lf  # noqa: E402
-from tests.fixtures.perf.offline import POLICY_ORG  # noqa: E402
+from tests.fixtures.perf.offline import POLICY_ORG, carry_system_tls  # noqa: E402
 from tests.fixtures.perf.plugins import (  # noqa: E402
     NEW_FILES,
     NEW_SKILLS,
     PluginWorld,
     build_plugin_world,
+)
+from tests.utils.apm_launcher import (  # noqa: E402
+    LauncherError,
+    apm_command,
+    explicit_console_script,
+    guarded_env,
 )
 
 LOCAL_JOURNEYS = ("compile", "audit", "audit-ci", "pack", "install-bundle")
@@ -114,7 +123,6 @@ _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
 DEFAULT_RTT_JOURNEYS = ("install-cold", "install-warm", "install-frozen", "update")
 _COMMAND_TIMEOUT_S = 1800
-_SPAWN_COUNTER_DIR = Path(__file__).resolve().parent / "spawn_counter"
 
 # The North Star scoreboard: tree-10 at 30 ms RTT, 5 runs, CPU and counts on.
 # Mode -> journey: no-op (all installed), warm (lockfile, no apm_modules, warm
@@ -262,11 +270,30 @@ class _RealWorld:
         self.cache_dir.mkdir(parents=True)
 
 
+def _carry_system_tls(env: dict[str, str]) -> dict[str, str]:
+    """Copy Git for Windows' system TLS settings into the isolated global config.
+
+    Git for Windows keeps its TLS backend and CA bundle in the SYSTEM config,
+    which the isolated world hides (``GIT_CONFIG_NOSYSTEM``). Copying them back
+    preserves the runner's configured trust source (the backend and any CA
+    bundle), so a real-network cell measures what a Windows user with that
+    configuration gets, whichever fetch path ``cache/inprocess_fetch.py`` then
+    picks for it. Returns the copied values, so the record shows which backend
+    was modeled.
+    """
+    if sys.platform != "win32" or not env.get("GIT_CONFIG_GLOBAL"):
+        return {}
+    return carry_system_tls(env["GIT_CONFIG_GLOBAL"])
+
+
 @contextlib.contextmanager
 def open_world(fixture: Fixture, directory: Path) -> Iterator[object]:
     remove_tree(directory / "env")
     if fixture.real:
         isolated, env = isolated_environment(directory / "env")
+        system_tls = _carry_system_tls(env)
+        if system_tls:
+            fixture.stats["git_system_tls"] = system_tls
         with counting_tunnel() as tunnel:
             yield _RealWorld(isolated, env, tunnel)
         return
@@ -314,22 +341,76 @@ def _routes(observations) -> dict[str, int]:
 def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int, object]:
     """``wait4`` the child (CPU of it and its waited-for descendants), bounded.
 
-    A child still running at the deadline is killed and reaped, and the
-    command fails like ``subprocess.run(timeout=...)`` would.
+    Blocks until the child exits, so a clock read right after the return sees
+    the exit within the scheduler's wake-up latency. A ``WNOHANG`` poll with
+    sleep steps quantized every wall sample to the step (up to 100 ms). A child
+    still running at the deadline is killed before it is reaped (its PID is
+    still ours), and the command fails like ``subprocess.run(timeout=...)`` would.
     """
-    deadline = time.monotonic() + timeout_s
-    delay = 0.005
-    while True:
-        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
-        if pid:
-            return status, usage
-        if time.monotonic() >= deadline:
-            proc.kill()
-            _, killed, _ = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(killed)
-            raise subprocess.TimeoutExpired(proc.args, timeout_s)
-        time.sleep(delay)
-        delay = min(delay * 2, 0.1)
+    exited = _wait_exit(proc.pid, timeout_s)
+    if not exited:
+        os.kill(proc.pid, signal.SIGKILL)
+    _, status, usage = os.wait4(proc.pid, 0)
+    if not exited:
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    return status, usage
+
+
+def _wait_exit(pid: int, timeout_s: float) -> bool:
+    """Block until child *pid* exits (True) or *timeout_s* passes (False); never reap it.
+
+    An unreaped child keeps its PID, so killing it afterwards cannot hit another process.
+    """
+    if hasattr(select, "kqueue"):
+        return _kqueue_wait_exit(pid, timeout_s)
+    return _waitid_wait_exit(pid, timeout_s)
+
+
+def _kqueue_wait_exit(pid: int, timeout_s: float) -> bool:
+    """macOS and BSD (no ``os.waitid`` on macOS before Python 3.13): ``NOTE_EXIT``."""
+    queue = select.kqueue()
+    try:
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        try:
+            return bool(queue.control([event], 1, timeout_s))
+        except ProcessLookupError:
+            return True  # already a zombie: nothing left to watch
+    finally:
+        queue.close()
+
+
+def _waitid_wait_exit(pid: int, timeout_s: float) -> bool:
+    """``waitid(WNOWAIT)``; it has no timeout, so a timer kills the child at the deadline.
+
+    The timer kills under the lock before ``exited`` is set, and ``waitid`` never
+    reaps, so the kill always lands on our still-unreaped child.
+    """
+    expired = threading.Event()
+    exited = threading.Event()
+    lock = threading.Lock()
+
+    def _expire() -> None:
+        with lock:
+            if not exited.is_set():
+                expired.set()
+                os.kill(pid, signal.SIGKILL)
+
+    timer = threading.Timer(timeout_s, _expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        with lock:
+            exited.set()
+        timer.cancel()
+    return not expired.is_set()
 
 
 _CREATE_SUSPENDED = 0x00000004
@@ -484,21 +565,53 @@ def _job_cpu_seconds(user_100ns: int, kernel_100ns: int) -> float:
 
 def _run_measured(
     argv: list[str], timeout_s: float, *, platform: str = sys.platform, **popen_kwargs
-) -> tuple[int, float]:
-    """Run *argv* to completion, bounded; return its exit code and CPU seconds.
+) -> tuple[int, float, int]:
+    """Run *argv* to completion, bounded; return its exit code, CPU seconds and wall ns.
 
     CPU is user + sys of the child and its descendants: ``wait4`` on POSIX
     (descendants it waited for), a Job Object on Windows (every process ever
-    in the job).
+    in the job). Wall is ``perf_counter_ns`` read right before the spawn and
+    right after the blocking wait returns.
     """
     if platform == "win32":
+        start = time.perf_counter_ns()
         proc, job = _job_popen(argv, **popen_kwargs)
         cpu = _job_wait_with_deadline(proc, job, timeout_s)
-        return proc.returncode, cpu
+        return proc.returncode, cpu, time.perf_counter_ns() - start
+    start = time.perf_counter_ns()
     proc = subprocess.Popen(argv, **popen_kwargs)
     status, usage = _wait4_with_deadline(proc, timeout_s)
+    wall_ns = time.perf_counter_ns() - start
     proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_utime + usage.ru_stime
+    return proc.returncode, usage.ru_utime + usage.ru_stime, wall_ns
+
+
+def timer_resolution(reads: int = 2000) -> dict:
+    """The wall clock's declared resolution and its smallest measured step."""
+    info = time.get_clock_info("perf_counter")
+    step = math.inf
+    for _ in range(reads):
+        first = time.perf_counter_ns()
+        second = time.perf_counter_ns()
+        while second == first:
+            second = time.perf_counter_ns()
+        step = min(step, second - first)
+    return {
+        "clock": "perf_counter_ns",
+        "implementation": info.implementation,
+        "monotonic": info.monotonic,
+        "declared_resolution_ns": info.resolution * 1e9,
+        "measured_step_ns": int(step),
+    }
+
+
+def _timer_text(timer: dict | None) -> str:
+    if not timer:
+        return "unrecorded"
+    return (
+        f"{timer['clock']} ({timer['implementation']}), declared resolution "
+        f"{timer['declared_resolution_ns']:g} ns, measured step {timer['measured_step_ns']} ns"
+    )
 
 
 @dataclass
@@ -548,15 +661,15 @@ class Context:
         return subprocess.run(
             [*self.apm, *argv],
             cwd=cwd,
-            env=self.child_env(),
+            env=guarded_env(self.child_env()),
             capture_output=True,
             text=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
         )
 
-    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float]:
-        """Run one command; return its exit code, output tail and CPU seconds.
+    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float, int]:
+        """Run one command; return its exit code, output tail, CPU seconds and wall ns.
 
         CPU is user + sys of the child and every descendant it waited for
         (``wait4``; on Windows, every process of its Job Object), so
@@ -565,15 +678,19 @@ class Context:
         env = self.child_env()
         if self.spawn_log is not None:
             env["APM_PERF_SPAWN_LOG"] = str(self.spawn_log)
-            env["PYTHONPATH"] = str(_SPAWN_COUNTER_DIR)
+            env["PYTHONPATH"] = os.pathsep.join(
+                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
+            )
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
+        if not isinstance(argv, Exec):
+            env = guarded_env(env)
         with (
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
         ):
-            returncode, cpu = _run_measured(
+            returncode, cpu, wall_ns = _run_measured(
                 full, _COMMAND_TIMEOUT_S, cwd=cwd, env=env, stdout=out, stderr=err
             )
             out.seek(0)
@@ -581,7 +698,7 @@ class Context:
             # Redact before slicing: a token cut at the boundary leaves no fragment.
             tail = _redact(out.read().decode(errors="replace"))[-3000:] + "\n"
             tail += _redact(err.read().decode(errors="replace"))[-3000:]
-        return returncode, tail, cpu
+        return returncode, tail, cpu, wall_ns
 
     def checked(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         """Run one untimed setup command; a nonzero exit fails the cell (redacted)."""
@@ -780,6 +897,18 @@ _REPLAY_LINE = "[i] verdict record: "
 # Journeys whose setup keeps the installed project between their own samples.
 # install-noop does not: a kept project would replay from sample 2 on.
 _KEEP_INSTALLED = ("install-noop-replay",)
+# The release budget's fresh cells (#6279): with --trace-fresh they carry the
+# verdict-record trace too, so each sample proves the shipped entrypoint ran
+# ("attested": a full install that wrote its record). Off by default.
+FRESH_TRACE_JOURNEYS = ("install-cold", "install-cold-auth")
+
+
+def _journey(name: str, args: argparse.Namespace) -> Journey:
+    """*name*'s journey, with the verdict-record trace on a fresh cell under --trace-fresh."""
+    journey = JOURNEYS[name]
+    if getattr(args, "trace_fresh", False) and name in FRESH_TRACE_JOURNEYS:
+        return replace(journey, env=(*journey.env, *_REPLAY_TRACE))
+    return journey
 
 
 def _setup_replay(ctx: Context) -> None:
@@ -912,7 +1041,7 @@ def _skills_mapping(ctx: Context) -> tuple[str, str]:
             # another build's code (the same-engine trap). Fail closed instead.
             raise RuntimeError(
                 f"cannot ask the apm build {apm!r} where it deploys OpenCode skills: "
-                "pass an apm from a venv (its python beside it) or 'python -m apm_cli.cli'"
+                "pass an apm installed in a venv (its python beside it)"
             )
         out = subprocess.run(
             [python, "-c", _SKILLS_MAPPING_PROBE],
@@ -1079,7 +1208,7 @@ def _record_re_pass(ctx: Context) -> None:
     # The timed run's own environment (spawn counter included): a user re-runs
     # the same command in the same shell.
     argv, cwd = _plugin_install(ctx, (*plugins.pre, *plugins.new))
-    code, tail, _cpu = ctx.timed_run(argv, cwd)
+    code, tail, _cpu, _wall_ns = ctx.timed_run(argv, cwd)
     if code != 0:
         raise RuntimeError(f"setup `apm {' '.join(argv)}` failed ({code}):\n{tail}")
     # Why a replay later hits or misses starts here: "recorded" or "no record (...)".
@@ -1288,10 +1417,11 @@ class Sample:
     traffic: dict
     returncode: int
     cpu_s: float = 0.0
-    spawns: dict = field(default_factory=dict)
-    modules: int = 0
+    # None when the run had no counter hook (no --counts, a frozen binary): N/A, not 0.
+    spawns: dict | None = field(default_factory=dict)
+    modules: int | None = 0
     routes: dict = field(default_factory=dict)
-    git_verbs: dict = field(default_factory=dict)
+    git_verbs: dict | None = field(default_factory=dict)
     fs: dict = field(default_factory=dict)
     # Verified-state record outcome per step (noop journeys): "hit", "miss (...)".
     replay: str = ""
@@ -1316,24 +1446,29 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     returncode = 0
     cpu = 0.0
     replays: list[str] = []
-    start = time.perf_counter()
+    # Wall is the sum of each child's spawn-to-reap time, never the harness between them.
+    wall_ns = 0
     for argv, cwd in journey.steps(ctx):
-        code, tail, step_cpu = ctx.timed_run(argv, cwd)
+        code, tail, step_cpu, step_wall_ns = ctx.timed_run(argv, cwd)
         cpu += step_cpu
+        wall_ns += step_wall_ns
         replays.append(_replay_outcome(tail))
         if code != 0:
             returncode = code
             output = f"$ apm {' '.join(argv)}\n{tail}"
             break
-    wall = time.perf_counter() - start
     oracle = journey.oracle(ctx) if journey.oracle and returncode == 0 else {}
     counters = read_spawn_log(ctx.spawn_log)
     spawns, modules = counters["spawns"], counters["modules"]
-    sample = Sample(round(wall, 4), 0.0, True, _traffic(ctx.world), returncode)
+    sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
+    if ctx.spawn_log is None:
+        sample.spawns = sample.modules = sample.git_verbs = None
     sample.routes = _routes(_observations(ctx.world)[seen:])
-    sample.replay = "; ".join(r for r in replays if r)
+    # Keep an untraced step as an empty outcome: dropping it would hide a step
+    # that bypassed the entrypoint behind its traced neighbours (#6279).
+    sample.replay = "; ".join(replays) if any(replays) else ""
     sample.oracle = oracle
     return sample, output
 
@@ -1357,7 +1492,7 @@ def _profile(ctx: Context, journey: Journey, out: Path) -> str | None:
         result = subprocess.run(
             [python, "-m", "cProfile", "-o", str(target), str(apm), *argv],
             cwd=cwd,
-            env=ctx.world.env,
+            env=guarded_env(ctx.world.env),
             capture_output=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
@@ -1532,16 +1667,32 @@ def _git_sha() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def resolve_apm(explicit: str | None) -> list[str]:
-    venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return [str(Path(candidate).resolve())]
-    found = shutil.which("apm")
-    if found:
-        return [found]
-    raise SystemExit("no apm CLI found: pass --apm or set APM_BINARY_PATH")
+def resolve_apm(explicit: str | None, *, instrumented: bool = False) -> list[str]:
+    """The shipped apm the bench runs: ``--apm`` when given, else the shared launcher.
+
+    A named executable that is missing fails closed; nothing falls back to another
+    build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
+    """
+    # Only None means omitted: an explicit empty --apm "" is an error, never a fallback.
+    if explicit is not None and not explicit.strip():
+        raise SystemExit(f"--apm {explicit!r}: empty path (no fallback to another apm)")
+    try:
+        if explicit is not None:
+            if instrumented:
+                return [str(explicit_console_script(explicit))]
+            return list(apm_command(env={"APM_BINARY_PATH": explicit}))
+        return list(apm_command(instrumented=instrumented))
+    except LauncherError as exc:
+        if explicit is not None:
+            if instrumented and Path(explicit).is_file() and os.access(explicit, os.X_OK):
+                raise SystemExit(
+                    f"--apm {explicit!r} needs an installed console script for instrumentation; no fallback: {exc}"
+                ) from exc
+            raise SystemExit(
+                f"--apm {explicit!r} is not an executable file; pass an installed apm "
+                "(a venv's bin/apm or Scripts/apm.exe, or a packaged binary); no fallback"
+            ) from exc
+        raise SystemExit(f"no shipped apm to bench: {exc}") from exc
 
 
 def _journeys_for(
@@ -1571,11 +1722,17 @@ def _journeys_for(
 
 
 def run(args: argparse.Namespace) -> dict:
-    apm = resolve_apm(args.apm)
+    apm = resolve_apm(args.apm, instrumented=args.counts or args.profile)
     work = Path(args.work).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    version = subprocess.run([*apm, "--version"], capture_output=True, text=True, check=False)
+    version = subprocess.run(
+        [*apm, "--version"],
+        env=guarded_env(os.environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     report: dict = {
         "meta": {
             "sha": _git_sha(),
@@ -1596,10 +1753,12 @@ def run(args: argparse.Namespace) -> dict:
             "rtt_journeys": args.rtt_journeys,
             "max_load": args.max_load,
             "uptime_start": _uptime(),
+            "timer": timer_resolution(),
         },
         "fixtures": {},
         "results": [],
     }
+    print(f"[i] wall clock: {_timer_text(report['meta']['timer'])}", flush=True)
     wanted = args.journeys.split(",") if args.journeys else list(ALL_JOURNEYS)
     for index, name in enumerate(args.fixtures.split(",")):
         fixture = prepare_fixture(name, work)
@@ -1618,7 +1777,7 @@ def run(args: argparse.Namespace) -> dict:
                 first = index == 0 and rtt_index == 0
                 names = _journeys_for(fixture, rtt, first, wanted, args.rtt_journeys)
                 for journey in names:
-                    record = measure(ctx, JOURNEYS[journey], args)
+                    record = measure(ctx, _journey(journey, args), args)
                     report["results"].append(record)
                     _progress(record)
                     _write(report, out)
@@ -1724,7 +1883,7 @@ def _cell(value) -> str:
 def _spawn_cell(spawns: dict | None) -> str:
     """Total spawns plus the per-executable split, e.g. ``42 (git 40, uv 2)``."""
     if not spawns:
-        return "0" if spawns == {} else "-"
+        return "0" if spawns == {} else "N/A"
     split = ", ".join(f"{name} {count}" for name, count in spawns.items())
     return f"{sum(spawns.values())} ({split})"
 
@@ -1779,7 +1938,8 @@ def scoreboard_row(report: dict, previous: tuple[str, dict[str, float]] = ("", {
         cells.append(f"{_cell(r['p50_s'])} / {_cell(cpu)}")
         if mode != "boot":
             requests.append(str(r["traffic"].get("requests", "-")))
-            spawns.append(str(sum((r.get("spawns") or {}).values())))
+            hooked = r.get("spawns")
+            spawns.append("N/A" if hooked is None else str(sum(hooked.values())))
         if mode in _NORTH_STAR:
             if r["p50_s"] is not None:
                 wall_gaps.append(r["p50_s"] - 1.0)
@@ -1821,6 +1981,7 @@ def render_markdown(report: dict) -> str:
         "",
         f"- CLI: `{meta['apm_version']}` ({meta['apm']})",
         f"- Host: {meta['platform']}, {meta['cpus']} CPUs, Python {meta['python']}",
+        f"- Wall clock: {_timer_text(meta.get('timer'))}",
         f"- Started: {meta['started']}; runs per cell: {meta['runs']}; "
         f"samples count only at 1-min load < {meta['max_load']}",
         f"- uptime at start: `{meta['uptime_start']}`",
@@ -1898,7 +2059,7 @@ def verify_real(args: argparse.Namespace) -> int:
             result = subprocess.run(
                 [*apm, "install"],
                 cwd=project,
-                env=world.env,
+                env=guarded_env(world.env),
                 capture_output=True,
                 text=True,
                 timeout=600,
@@ -1956,6 +2117,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
         "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
+    )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release budget (#6279): the fresh install journeys also carry the "
+        "verdict-record trace, so every sample proves the shipped entrypoint ran",
     )
     run_parser.add_argument(
         "--preset",

@@ -103,6 +103,12 @@ apm lifecycle test pre-install -v         # verbose dry-run
 Supported events: `pre-install`, `post-install`, `pre-update`, `post-update`,
 `pre-uninstall`, `post-uninstall`, `pre-compile`. Default: `post-install`.
 
+During `apm update`, `pre-update` and then `pre-install` fire only after the
+update is approved (yes or `--yes`), once each, before anything is applied; a
+declined or refused run fires neither. An approved update fires `pre-update`,
+`pre-install`, `post-install`, `post-update`, in that order. `apm install` is
+unchanged: `pre-install` fires before dependencies are resolved.
+
 Note: `apm lifecycle test` bypasses the project-script trust gate -- it is an
 explicit developer inspection tool for their own repository.
 
