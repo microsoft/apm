@@ -16,8 +16,11 @@ Invariants checked after every row:
 * SEAM     a failed commit rolls personal state back with the rest (journaled).
 
 A red row is a strict known failure naming its review thread, so it turns
-green only when the owner fold lands. Policy for personal targets (thread
-targets.py:455) needs the policy service world and is not in this matrix.
+green only when the owner fold lands (the fixing PR removes the mark). The
+inferred rows flip at T-TEAM compose with #6616, which wires the inferred team;
+the ``targets: []`` mode crosses at compose with #6613, which admits it.
+POLICY rows run in a policy-capable world (``base=lifecycle_world``): a denied
+personal target is refused exactly like a denied team target (targets.py:455).
 """
 
 from __future__ import annotations
@@ -25,9 +28,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
@@ -298,3 +303,120 @@ def test_user_scope_has_no_personal_overlay(tmp_path: Path, mode: str) -> None:
     assert bob.snapshot() == before, f"a user-scope install wrote into the project: {args}"
     assert not _receipt(bob), args
     _check(bob, world, tracked_before, _snapshot_tree(_outside(world)), args)
+
+
+_SEAM_RETIRE = _thread(
+    ":975", "personal retirement is not journaled: a failed commit keeps it", r"SEAM"
+)
+
+
+@pytest.mark.parametrize("mode", ["declared"])
+@_SEAM_RETIRE.mark()
+def test_a_failed_commit_after_a_retire_restores_personal_state(tmp_path: Path, mode: str) -> None:
+    """SEAM probe: the team swaps its package, so install retires the old personal copy,
+    then the lock write fails. The retired personal file and the receipt must be as before the run."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, mode, "untracked")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    if not (bob.project / _PERSONAL_SKILL).is_file():
+        raise AssertionError(
+            f"PRECONDITION the personal overlay did not deploy: {_args(bob, first)}"
+        )
+    ana.pull()
+    ana.write("packages/other/SKILL.md", _SKILL.replace("name: review", "name: other"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("./packages/review", "./packages/other"))
+    ana.commit_push("team swaps the package, retiring the old copy")
+    bob.pull()
+    personal_before = (bob.project / _PERSONAL_SKILL).read_bytes()
+    receipt_before = _receipt(bob)
+    bob.env["APM_TEST_FAIL_LOCK_REPLACE"] = "1"
+
+    failed = bob.apm("install")
+
+    args = _args(bob, failed)
+    assert failed.returncode != 0, f"precondition: the armed lock write did not fail: {args}"
+    violations = []
+    personal = bob.project / _PERSONAL_SKILL
+    if not personal.is_file() or personal.read_bytes() != personal_before:
+        violations.append("SEAM a retired personal file is gone after a failed install")
+    if _receipt(bob) != receipt_before:
+        violations.append("SEAM the personal receipt changed after a failed install")
+    assert not violations, "\n".join([*violations, repr(args)])
+    # Control: healed, the same install does retire the stale copy, so the probe is not vacuous.
+    bob.env.pop("APM_TEST_FAIL_LOCK_REPLACE")
+    healed = bob.apm("install")
+    assert healed.returncode == 0, _args(bob, healed)
+    assert not personal.exists(), f"control: the stale personal copy was not retired: {args}"
+
+
+_POLICY_BYPASS = _thread(
+    "targets.py:455", "personal targets bypass the target policy gate", r"POLICY"
+)
+
+
+def _govern(world: TeamWorld, dev: Dev, org: str, allow: list[str]) -> None:
+    """Serve an org policy allowing only *allow* targets and point *dev*'s remote at it."""
+    tree = world.root / f"policy-src-{org}"
+    tree.mkdir()
+    document = {
+        "name": org,
+        "version": "1.0",
+        "enforcement": "block",
+        "compilation": {"target": {"allow": allow}},
+    }
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    world.base.services.publish(f"{org}/.github", tree, tag=None)
+    url = f"https://github.com/{org}/consumer.git"
+    subprocess.run(
+        ("git", "-C", str(dev.project), "remote", "set-url", "origin", url),
+        env=dev.env,
+        check=True,
+    )
+
+
+def test_a_denied_team_target_is_refused(tmp_path: Path, lifecycle_world) -> None:
+    """POLICY control: the same policy refuses cursor when the TEAM declares it."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, cursor]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team declares claude and cursor")
+    bob = world.dev("bob", harness="claude")
+    _govern(world, bob, "policy-m-team-deny", ["claude"])
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0 and "cursor" in text, args
+    assert not (bob.project / _PERSONAL_SKILL).exists(), args
+
+
+@_POLICY_BYPASS.mark()
+def test_a_denied_personal_target_is_refused_like_a_team_target(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """POLICY: a home-detected personal cursor under a policy that allows only claude."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world, "declared", "untracked")
+    bob = world.dev("bob", harness="cursor")
+    _govern(world, bob, "policy-m-personal-deny", ["claude"])
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    violations = []
+    if (bob.project / _PERSONAL_SKILL).exists():
+        violations.append("POLICY a denied personal cursor target deployed")
+    if "cursor" not in text:
+        violations.append("POLICY the refusal does not name the denied cursor target")
+    assert not violations, "\n".join([*violations, repr(args)])
