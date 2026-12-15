@@ -328,11 +328,15 @@ def _discard_staging(staging: Path) -> None:
 
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
     """APPLY never deletes: any receipted output the lock no longer claims runs the full pipeline."""
+    from apm_cli.install.overlay_state import load_receipt
+
     claimed = {
         (project_root / rel).resolve().as_posix()
         for dep in lock.dependencies.values()
         for rel in (getattr(dep, "deployed_file_hashes", None) or {})
     }
+    # This clone's personal harness files are claimed by its per-clone receipt (S4).
+    claimed |= {(project_root / rel).resolve().as_posix() for rel in load_receipt(project_root)}
     if any(physical not in claimed for physical in receipts):
         raise Decline("orphaned output")
 

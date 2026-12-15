@@ -25,6 +25,7 @@ Shared per worker, never cloned (``shared-<base name>`` beside ``base``)::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -248,8 +249,7 @@ def build_template(base: Path) -> World:
         # http.sslBackend from the global config (#2545), so openssl applies.
         with Path(env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as config:
             config.write("[http]\n\tsslBackend = openssl\n")
-    for user_root in (".copilot", ".claude", ".codex"):
-        (isolated.home / user_root).mkdir()
+    seed_home_harnesses(isolated.home)
 
     project = isolated.work_root / "project"
     _write_manifest(project / "apm.yml", "lifecycle-consumer")
@@ -325,3 +325,21 @@ def build_template(base: Path) -> World:
         cache_root=isolated.cache_root,
         user_cwd=user_cwd,
     )
+
+
+# Harness home folders the world's user-scope cells deploy into.
+HOME_HARNESSES = (".copilot", ".claude", ".codex")
+
+
+def seed_home_harnesses(home: Path) -> None:
+    """Create the harness home folders (a developer who has these harnesses)."""
+    for user_root in HOME_HARNESSES:
+        (home / user_root).mkdir(exist_ok=True)
+
+
+def unseed_home_harnesses(home: Path) -> None:
+    """Remove the still-empty harness home folders: a project-scope cell models a
+    developer with no harness at home unless it opts in (``home_harnesses`` mark)."""
+    for user_root in HOME_HARNESSES:
+        with contextlib.suppress(OSError):
+            (home / user_root).rmdir()

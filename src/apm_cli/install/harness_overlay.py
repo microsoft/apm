@@ -42,6 +42,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     git_dir,
     git_run,
     load_receipt,
+    lock_claims,
     personal_entries,
     render_exclude,
     retire_personal,
@@ -245,8 +246,16 @@ def detected_choice(
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
     tracked = tracked_paths(project_root, present.values())
-    untracked = tuple(name for name, folder in present.items() if folder not in tracked)
+    # A folder APM itself deployed (the lock records it) is no developer's signal:
+    # a harness the team dropped never turns personal through its own outputs.
+    recorded = _lock_roots(project_root)
+    untracked = tuple(name for name, folder in present.items() if folder not in tracked | recorded)
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
+
+
+def _lock_roots(project_root: Path) -> frozenset[str]:
+    """Top-level project folders holding a file apm.lock.yaml records."""
+    return frozenset(path.split("/", 1)[0] for path in lock_claims(project_root))
 
 
 def _read_hinted(project_root: Path) -> set[str]:
@@ -553,6 +562,10 @@ def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...
             continue
         withheld = getattr(ctx, "personal_withheld", {}) or {}
         ctx.personal_withheld = {**withheld, name: withheld.get(name, frozenset()) | {"hooks"}}
+        ctx.personal_hook_clash = {
+            **(getattr(ctx, "personal_hook_clash", None) or {}),
+            name: clash[0],
+        }
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -729,21 +742,21 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
 def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     """Move this run's personal-harness records out of the team lock into the receipt.
 
-    A record the prior lockfile already held stays with the team (S3 keeps it
-    until the explicit migration). Personal files no longer produced for a
-    still-personal harness are retired; edited ones are kept.
+    A harness that left the team set takes its rows out of apm.lock.yaml: its
+    outputs move to the receipt while it is personal (T1). Personal files no
+    longer produced for a still-personal harness are retired; edited ones are kept.
     """
+    _name_import_withholds(ctx)
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     if not personal:
         return records
     from apm_cli.core.target_detection import canonical_target_token
 
-    held = set(prior_ledger.records) if prior_ledger is not None else set()
     team: dict = {}
     produced: dict[str, ReceiptEntry] = {}
     for key, record in records.items():
         target = canonical_target_token(record.locator.target)
-        if target not in personal or key in held:
+        if target not in personal:
             team[key] = record
             continue
         digest = file_digest(ctx.project_root / record.locator.value)
@@ -764,6 +777,45 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
 
     _after_commit(ctx, publish)
     return team
+
+
+def withheld_kinds(ctx, harness: str) -> frozenset[str]:
+    """The primitive kinds withheld from personal *harness* this run."""
+    return (getattr(ctx, "personal_withheld", None) or {}).get(harness, frozenset())
+
+
+def note_withheld_hooks(ctx, harness: str, package: str, count: int) -> None:
+    """Count, once per package, the hooks personal *harness* does not receive."""
+    seen = getattr(ctx, "personal_withheld_seen", None) or set()
+    if (harness, package) in seen:
+        return
+    ctx.personal_withheld_seen = seen | {(harness, package)}
+    counts = getattr(ctx, "personal_withheld_hooks", None) or {}
+    ctx.personal_withheld_hooks = {**counts, harness: counts.get(harness, 0) + count}
+
+
+def _name_import_withholds(ctx) -> None:
+    """Name each withheld imported hook once, only when the run integrated hooks."""
+    clashes = getattr(ctx, "personal_hook_clash", None) or {}
+    counts = getattr(ctx, "personal_withheld_hooks", None) or {}
+    ctx.personal_hook_clash = {}
+    if not clashes or not ctx.logger:
+        return
+    record = getattr(ctx.logger, "record_withheld", None)
+    for name, team in sorted(clashes.items()):
+        count = counts.get(name, 0)
+        if count <= 0:
+            continue
+        files = merged_config_files(ctx.project_root, team)
+        path = files[0] if files else team
+        if record is not None:
+            record(name, path, "hooks-import", count)
+            continue
+        ctx.logger.warning(
+            f"Not writing your {name} hooks: the team's {team} hooks ({path}) also run "
+            f"in {name}, so they would run twice. To share {name} with the team, run: "
+            f"apm targets add {name}"
+        )
 
 
 def _note_exclude(ctx, produced: Mapping[str, ReceiptEntry]) -> None:
@@ -795,7 +847,7 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
 
     A path only personal harnesses received this run goes to the per-clone
     receipt (and the exclude block), never into apm.lock.yaml; a path a team
-    harness also writes, or one the prior lockfile held, stays the team's.
+    harness also writes stays the team's.
     Returns ``(files, hashes, ledger)`` without the personal paths.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
@@ -805,10 +857,9 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
 
     from apm_cli.core.target_detection import canonical_target_token
 
-    held = set(prior_ledger.records) if prior_ledger is not None else set()
     owners: dict[str, set] = {}
-    for key, record in ledger.records.items():
-        target = None if key in held else canonical_target_token(record.locator.target)
+    for record in ledger.records.values():
+        target = canonical_target_token(record.locator.target)
         owners.setdefault(record.locator.value, set()).add(target)
     mine = {path for path, targets in owners.items() if targets <= personal}
     if not mine:

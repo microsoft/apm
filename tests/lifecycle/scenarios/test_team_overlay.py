@@ -369,3 +369,62 @@ def test_a_personal_target_never_adds_servers_to_a_tracked_mcp_file(tmp_path: Pa
     assert result.returncode == 0, args
     assert (bob.project / ".cursor" / "mcp.json").read_bytes() == shared, args
     assert " .cursor/mcp.json" not in "\n".join(bob.status()), (bob.status(), args)
+
+
+_SESSION_HOOK = (
+    '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo t"}]}]}}\n'
+)
+
+
+@pytest.mark.parametrize("hooks", [True, False], ids=["package-hooks", "no-hooks"])
+def test_a_withheld_imported_hook_is_named_once_only_when_hooks_exist(
+    tmp_path: Path, hooks: bool
+) -> None:
+    # #6608 review: personal cursor hooks would double-run with the team's claude ones.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    if hooks:
+        ana.write("packages/review/.apm/hooks/session.json", _SESSION_HOOK)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    named = [line for line in result.stdout.splitlines() if "your cursor hooks" in line]
+    assert len(named) == (1 if hooks else 0), (named, args)
+    assert not (bob.project / ".cursor" / "hooks.json").exists(), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_a_converged_install_writes_no_overlay_state(tmp_path: Path) -> None:
+    # I2 (#6608 R3): per-clone state is written only when it changes, never for nothing.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    carol = world.dev("carol", harness="claude")
+    bob = world.dev("bob", harness="cursor")
+    first = (carol.apm("install"), bob.apm("install"))
+    assert all(r.returncode == 0 for r in first), [
+        _args(d, r) for d, r in zip((carol, bob), first, strict=True)
+    ]
+    assert not (carol.project / ".git" / "apm").exists(), _args(carol, first[0])
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    exclude = bob.project / ".git" / "info" / "exclude"
+    stamps = [(p, p.stat().st_mtime_ns) for p in (state, exclude)]
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert [(p, p.stat().st_mtime_ns) for p, _ in stamps] == stamps, args

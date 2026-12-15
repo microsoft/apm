@@ -97,16 +97,30 @@ def _read_state(project_root: Path) -> dict:
 
 
 def _write_state(project_root: Path, key: str, value: object) -> Path | None:
-    """Set one section of the state file, keeping the others; ``None`` outside git."""
+    """Set one section of the state file, keeping the others; ``None`` outside git.
+
+    Written only when its bytes change, and never created just to hold nothing
+    (an empty receipt or hint list), so a converged install writes no state (I2).
+    """
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    state = _read_state(project_root)
-    path = state_path(project_root, create=True)
+    path = state_path(project_root)
     if path is None:
         return None
+    state = _read_state(project_root)
+    empty = not (value.get("files") if isinstance(value, dict) else value)
+    if key not in state and empty and key != "choice":
+        return path if path.exists() else None
     state["version"] = 1
     state[key] = value
-    atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+    text = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return path
+    except OSError:
+        pass
+    state_path(project_root, create=True)
+    atomic_write_text(path, text)
     return path
 
 
@@ -241,9 +255,25 @@ def contained_file(project_root: Path, relative: str) -> bool:
     return not has_symlink_component(project_root, path) and not path.is_symlink()
 
 
+def lock_claims(project_root: Path) -> frozenset[str]:
+    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return frozenset()
+    if lock is None:
+        return frozenset()
+    ledger = DeploymentLedgerCodec.from_lockfile(lock)
+    return frozenset(record.locator.value for record in ledger.records.values())
+
+
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
-    """*produced* without paths git tracks or a link reaches: those are never personal."""
-    tracked = tracked_paths(project_root, produced)
+    """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
+    shared .agents/skills root) or one a link reaches: those are never personal."""
+    tracked = tracked_paths(project_root, produced) | lock_claims(project_root)
     return {
         path: entry
         for path, entry in produced.items()
@@ -291,13 +321,13 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
 
     A missing file just leaves the receipt. An edited file is kept, named once
     and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. A git-tracked path is the team's: it leaves the receipt
-    and is never deleted. A path reached through a linked folder is never read
+    the project root. A git-tracked or lock-recorded path is the team's: it
+    leaves the receipt and is never deleted. A path reached through a linked folder is never read
     or deleted, so nothing outside the project is touched.
     """
     receipt = load_receipt(project_root)
     wanted = set(keep)
-    tracked = tracked_paths(project_root, receipt)
+    tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
