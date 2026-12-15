@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -293,8 +294,13 @@ def test_a_named_update_reports_no_restore_for_an_unselected_stale_copy(
 # -- #6586: the report claims exactly what the lockfile records ----------------
 
 
-def _report_world(tmp_path: Path, apm_binary_path: Path, *, child: bool = False):
-    """moving-pkg (optionally depending on child-pkg) behind local Git rewrites."""
+def _report_world(
+    tmp_path: Path, apm_binary_path: Path, *, child: bool = False, parent_path: str | None = None
+):
+    """moving-pkg (optionally depending on child-pkg) behind local Git rewrites.
+
+    With *parent_path*, moving-pkg lives in that subdirectory of its repository.
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
     packages = LocalPackageFactory(isolated.package_root)
     repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
@@ -304,7 +310,11 @@ def _report_world(tmp_path: Path, apm_binary_path: Path, *, child: bool = False)
     for name, deps in plan:
         source = packages.create(name, version="1.0.0", dependencies=deps)
         packages.add_skill(source, name, f"---\nname: {name}\ndescription: m\n---\nm\n")
-        repo = repos.create(name, source_tree=source.root)
+        tree = source.root
+        if name == "moving-pkg" and parent_path is not None:
+            tree = isolated.package_root / "moving-pkg-tree"
+            shutil.copytree(source.root, tree / parent_path)
+        repo = repos.create(name, source_tree=tree)
         first = repos.commit(repo, message="first")
         repos.install_url_rewrite(repo, f"https://github.com/apm-fixture-org/{name}.git")
         made[name] = (repo, first)
@@ -319,10 +329,12 @@ def _report_world(tmp_path: Path, apm_binary_path: Path, *, child: bool = False)
     return project.root, repos, made, apm
 
 
-def _declare(root: Path, ref: str | None) -> None:
+def _declare(root: Path, ref: str | None, *extra: dict, path: str | None = None) -> None:
     manifest = load_yaml(root / "apm.yml")
     entry = {"git": _REMOTE} if ref is None else {"git": _REMOTE, "ref": ref}
-    manifest["dependencies"] = {"apm": [entry]}
+    if path is not None:
+        entry["path"] = path
+    manifest["dependencies"] = {"apm": [entry, *extra]}
     dump_yaml(manifest, root / "apm.yml")
 
 
@@ -352,6 +364,27 @@ def test_removing_a_locked_ref_reports_the_lock_entry_it_writes(
     assert (row.get("resolved_ref"), row["resolved_commit"]) == (None, second.sha), row
     (change,) = _document(result)["data"]["plan"]["changes"]
     assert change["to"] == {"ref": None, "commit": second.sha}, change
+    assert change["observed"] == "applied", change
+
+
+def test_removing_a_locked_ref_at_the_same_commit_is_observed_applied(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 1: ref main locked at A, ref removed, default branch still at A:
+    the lock drops the ref and the report observes that as applied."""
+    root, _repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    _repo, first = made["moving-pkg"]
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    _declare(root, None)
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    row = _locked_row(root)
+    assert (row.get("resolved_ref"), row["resolved_commit"]) == (None, first.sha), row
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["to"] == {"ref": None, "commit": first.sha}, change
     assert change["observed"] == "applied", change
 
 
@@ -406,6 +439,51 @@ def test_a_named_update_reports_a_restored_transitive_copy(
     stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
 
     result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+_CHILD = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
+
+
+def _stale_child(root: Path) -> Path:
+    stale = root / "apm_modules" / "apm-fixture-org" / "child-pkg" / "apm.yml"
+    stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    return stale
+
+
+def test_a_named_update_reports_a_restored_child_also_declared_at_the_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: the child is the parent's and the project's, so its lock row
+    names no parent; restoring it under the parent's update is still reported."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main", _CHILD)
+    assert apm("install").returncode == 0
+    stale = _stale_child(root)
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: a subdirectory parent's child records the parent's repository,
+    not its lock key; restoring it under the parent's update is still reported."""
+    root, _repos, _made, apm = _report_world(
+        tmp_path, apm_binary_path, child=True, parent_path="sub"
+    )
+    _declare(root, "main", path="sub")
+    assert apm("install").returncode == 0
+    stale = _stale_child(root)
+
+    result = apm("update", f"{_KEY}/sub", "--yes", "-f", "json")
 
     assert result.returncode == 0, _evidence(result)
     assert "# edited" not in stale.read_text(encoding="utf-8")

@@ -86,15 +86,23 @@ def _pin(ref: str | None, commit: str | None) -> dict:
     }
 
 
-def _target(ref: str | None, commit: str | None, content_hash: str | None) -> tuple:
-    return (ref or None, commit, content_hash)
+def _target(
+    ref: str | None, commit: str | None, content_hash: str | None, old_ref: str | None = None
+) -> tuple:
+    """The planned ``(ref, commit, content hash)``; None marks a field not planned.
+
+    A ref the plan removes is planned as absent (``""``, as ``lock_rows`` records
+    it), so a same-commit ref removal still compares against the written row.
+    """
+    planned_ref = ref or ("" if old_ref else None)
+    return (planned_ref, commit or None, content_hash or None)
 
 
 def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:
     """Compare the lockfile after the run with the plan; never assume success.
 
     *target* holds the planned ``(ref, commit, content hash)``; None fields are
-    not planned and not compared.
+    not planned and not compared (an absent ref, ``""``, is compared).
     """
     if after is None:
         return UNKNOWN
@@ -103,7 +111,7 @@ def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:
             return APPLIED
         return NOT_APPLIED if after.get(key) == before.get(key) else UNKNOWN
     row = after.get(key)
-    planned = [(index, value) for index, value in enumerate(target) if value]
+    planned = [(index, value) for index, value in enumerate(target) if value is not None]
 
     def matches(snapshot) -> bool:
         return snapshot is not None and all(snapshot[index] == value for index, value in planned)
@@ -137,7 +145,12 @@ def _change_entry(entry, before: dict, after, *, observe_outcome: bool) -> dict:
             _observed(
                 entry.action,
                 entry.dep_key,
-                _target(entry.new_resolved_ref, entry.new_resolved_commit, entry.new_content_hash),
+                _target(
+                    entry.new_resolved_ref,
+                    entry.new_resolved_commit,
+                    entry.new_content_hash,
+                    entry.old_resolved_ref,
+                ),
                 before,
                 after,
             )
