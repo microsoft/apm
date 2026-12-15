@@ -685,7 +685,8 @@ class TestEnforceFrozenDeployedHashes:
         return _make_request(project_dir=tmp_path, manifest_deps=[])
 
     def test_drifted_deployed_file_names_the_rerender_remedy(self, tmp_path: Path):
-        """After deploy, drift is a rendering change: an edit is refused before deploy (#6377)."""
+        """After deploy, drift without a retired-renderer proof gets the restore remedy:
+        its lock hash may have been edited with it (RA-020; a proven retired render is kept)."""
         from apm_cli.utils.content_hash import compute_file_hash
 
         req = self._project(tmp_path, b"edited\n", recorded=None)
@@ -698,9 +699,8 @@ class TestEnforceFrozenDeployedHashes:
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
         assert exc.value.tip == (
-            "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
-            "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root "
-            "DIR or --global if specified), then commit the result"
+            "Tip: 1 file(s) differ from what the locked packages render; move the listed "
+            "files aside, then run 'apm install' to restore the locked content"
         )
         assert "apm export-patch" not in exc.value.tip
 
