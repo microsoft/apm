@@ -1549,9 +1549,9 @@
         "pr": "#6376"
       },
       "fs.lockfile_reads": {
-        "budget": 14,
-        "measured": 13,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 17; composed tree on main 1e5107b38, Linux",
+        "budget": 15,
+        "measured": 14,
+        "reason": "13 -> 14: the replay re-judges native admission (live trust and org MCP policy, #6376 review); baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 17; composed tree on main 1e5107b38, Linux",
         "pr": "#6376"
       },
       "fs.lstat_calls": {
@@ -1561,9 +1561,9 @@
         "pr": "#6376"
       },
       "fs.open_reads": {
-        "budget": 122,
-        "measured": 116,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 152; composed tree on main 1e5107b38, Linux",
+        "budget": 128,
+        "measured": 121,
+        "reason": "116 -> 121: the replay re-judges native admission (live trust and org MCP policy, #6376 review); baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 152; composed tree on main 1e5107b38, Linux",
         "pr": "#6376"
       },
       "fs.realpath_calls": {
@@ -1579,9 +1579,9 @@
         "pr": "#6376"
       },
       "fs.stat_calls": {
-        "budget": 616,
-        "measured": 586,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 960; composed tree on main 1e5107b38, Linux",
+        "budget": 653,
+        "measured": 621,
+        "reason": "586 -> 621: the replay re-judges native admission (live trust and org MCP policy, #6376 review); baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 960; composed tree on main 1e5107b38, Linux",
         "pr": "#6376"
       },
       "git.remote": {

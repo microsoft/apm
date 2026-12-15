@@ -776,7 +776,9 @@ def try_apply(
         _refuse_claude_carried_rules(project_root, targets, lock)
         from apm_cli.install import native_replay
 
-        if reason := native_replay.refusal(project_root, lock, targets):
+        if reason := native_replay.refusal(
+            project_root, lock, targets, getattr(fetch, "policy", None)
+        ):
             raise Decline(reason)  # the native plugin phases are not settled (#6361)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)

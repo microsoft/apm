@@ -257,3 +257,24 @@ def test_a_verified_state_record_never_serves_a_native_plugin_project(
     repaired = _install(world)
 
     assert "full run (claude marketplace registration)" in repaired.stderr, repaired.stderr
+
+
+def test_a_changed_plugin_approval_takes_the_full_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Native admission re-judges trust on every full run: with the executables gate
+    on, a plugin pin that no longer matches parks the plugin (#6376 review)."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    manifest = world.project / "apm.yml"
+    data = load_yaml(manifest)
+    data["executables"] = {"allow": {}}  # the gate on; a skills-only plugin needs no pin
+    dump_yaml(data, manifest)
+    assert _install(world, APM_INSTALL_FAST_PATH="0").returncode == 0
+    assert _HIT in _install(world).stderr  # converged under the gate: a hit is proven first
+    data["executables"] = {"allow": {"test/kit": {"plugin": "sha256:" + "0" * 64}}}
+    dump_yaml(data, manifest)
+
+    _assert_full_run_converged(world, "native plugin admission")
+    assert "Parked native plugin test/kit" in _install(world, APM_INSTALL_FAST_PATH="0").stdout

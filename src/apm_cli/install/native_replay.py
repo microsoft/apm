@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 
-def refusal(project_root: Path, lock: Any, targets: Any) -> str | None:
+def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> str | None:
     """The reason the replay must decline, or ``None`` when the phases are settled."""
     from apm_cli.codex_plugins.ledger import ledger_path_for
     from apm_cli.constants import APM_MODULES_DIR
@@ -52,9 +52,36 @@ def refusal(project_root: Path, lock: Any, targets: Any) -> str | None:
             lockfile=lock,
             deploy_root=project_root,
             run_targets=frozenset(target.name for target in targets),
-        )
+        ) or _admission_refusal(project_root, modules_dir, lock, policy)
     except (OSError, ValueError, RuntimeError):
         return "native plugin state unreadable"
+
+
+def _admission_refusal(project_root: Path, modules_dir: Path, lock: Any, policy: Any) -> str | None:
+    """Native admission re-judges each plugin on every full run (claude_plugins/admission.py):
+    live trust (a deny, a changed pin) and org policy may park it, or warn under
+    ``enforcement: warn``; the replay serves only a plugin that run admits silently.
+    """
+    from apm_cli.claude_plugins.admission import locked_native_retired, native_policy_finding
+    from apm_cli.core.scope import scope_manifest_path
+    from apm_cli.install.exec_gate import trust_context_for_policy
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest_path = scope_manifest_path(project_root, user_scope=False)
+
+    def trust_ctx() -> Any:
+        allow = APMPackage.from_apm_yml(manifest_path).allow_executables
+        return trust_context_for_policy(manifest_path, policy, allow)  # never writes
+
+    if locked_native_retired(lock, modules_dir, trust_ctx, policy):
+        return "native plugin admission"
+    for dep in lock.dependencies.values():
+        if dep.native_plugin is None:
+            continue
+        root = dep.to_dependency_ref().get_install_path(modules_dir)
+        if native_policy_finding(root, policy, transitive=(dep.depth or 1) > 1):
+            return "native plugin policy"
+    return None
 
 
 def route_notice(project_root: Path, dep: Any) -> str:
