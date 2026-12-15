@@ -218,3 +218,23 @@ def test_a_default_branch_that_never_resolves_is_fetched_by_name_as_before() -> 
 
     assert admit_fetch_ref(downloader, DependencyReference.parse("o/pkg"), None) is None
     assert downloader.calls == 2
+
+
+@pytest.mark.parametrize("width", [64, 40])
+def test_a_sha256_object_id_is_refused_before_any_fetch(width: int) -> None:
+    """#6503: a commit named by 64 hex digits comes from a SHA-256 repository, which APM
+    cannot fetch yet; it is refused with one clear message. A SHA-1 commit is unchanged."""
+    from apm_cli.cache.commit_reachability import admit_fetch_ref
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    sha = "b" * width
+    downloader = _FlakyResolver(0, sha)
+    dep = DependencyReference.parse("o/pkg")
+
+    if width == 40:
+        assert admit_fetch_ref(downloader, dep, None) == sha
+        return
+    with pytest.raises(RuntimeError) as caught:
+        admit_fetch_ref(downloader, dep, None)
+    assert str(caught.value).startswith("SHA-256 repositories are not supported yet")
+    assert "'path' dependency" in str(caught.value)
