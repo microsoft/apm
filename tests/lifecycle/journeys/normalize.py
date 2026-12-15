@@ -18,6 +18,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePath
 
+from tests.lifecycle.world.builder import WORLD_COLUMNS
+
 GOLDEN_SCHEMA = 1
 GOLDEN_HEADER = f"# apm journey golden v{GOLDEN_SCHEMA}"
 GOLDENS = Path(__file__).parent / "goldens"
@@ -28,7 +30,7 @@ GOLDENS = Path(__file__).parent / "goldens"
 JOURNEY_ENV: Mapping[str, str] = {
     "NO_COLOR": "1",
     "TERM": "dumb",
-    "COLUMNS": "400",
+    "COLUMNS": str(WORLD_COLUMNS),
     "LANG": "C.UTF-8",
     "APM_E2E_TESTS": "1",
 }

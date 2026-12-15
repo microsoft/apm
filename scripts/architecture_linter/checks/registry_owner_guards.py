@@ -440,6 +440,10 @@ _TARGET_REWRITE_CALLS: dict[str, tuple[str, ...]] = {
         "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
         "targets = option_target_names(target_flag)",
     ),
+    # The compile -g hint respells a singular target: through the owner (#6572).
+    "src/apm_cli/install/phases/finalize.py": (
+        "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
+    ),
     "src/apm_cli/install/manifest_helpers.py": (
         "return option_target_names(target)",
         "return bootstrap_manifest_targets(target, manifest_display)",
