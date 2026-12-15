@@ -1014,16 +1014,26 @@ class JourneyRun:
     def _o6(self, facts: _StepFacts) -> list[str]:
         step = facts.step
         if any(c.result.returncode for c in facts.apm):
-            changed = [] if step.get("remediate_from") else sorted(facts.delta)
+            # A failing step keeps an empty delta unless its partial state is announced:
+            # a write the journey lists in the step's files: and an output line names
+            # (index O6). The command's generic write set does not excuse it (#5487).
+            partial = [str(p) for p in step.get("files") or ()]
+            changed = (
+                []
+                if step.get("remediate_from")
+                else [
+                    p
+                    for p in sorted(facts.delta)
+                    if not (any(_matches(p, f) for f in partial) and _announced(p, facts.text))
+                ]
+            )
             facts.record("O6", Evidence(expected=[], observed=changed))
             return [f"failing step changed {changed}"] if changed else []
         found = []
         for path in sorted(facts.delta):
             if _declared(path, step):
                 continue
-            parts = path.split("/")
-            names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
-            if not any(name in facts.text for name in names):
+            if not _announced(path, facts.text):
                 found.append(f"{path} changed but no output line announces it")
         facts.record(
             "O6", Evidence(present={"project": _added(facts)}, expected=[], observed=found)
@@ -1635,6 +1645,13 @@ def _matches(path: str, pattern: str) -> bool:
     if pattern.endswith("/"):
         return path.startswith(pattern)
     return fnmatch.fnmatchcase(path, pattern)
+
+
+def _announced(path: str, text: str) -> bool:
+    """An output line names *path* or one of its parent directories."""
+    parts = path.split("/")
+    names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
+    return any(name in text for name in names)
 
 
 def _declared(path: str, step: dict) -> bool:

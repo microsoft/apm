@@ -89,6 +89,7 @@ steps:
   - n: 8
     run: [apm marketplace add ./my-plugin/apm.yml --name alice-dev, apm install my-plugin@alice-dev]
     exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitignore, apm_modules/]
     note: >-
       the consumer registers the plugin repository's live authoring catalog by path
       (reference/cli/marketplace.md, Live local authoring catalogs) and installs by name.

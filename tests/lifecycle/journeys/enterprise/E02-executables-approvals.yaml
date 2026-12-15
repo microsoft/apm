@@ -42,6 +42,8 @@ steps:
   - n: 4
     run: [apm deny lifecycle/p-exec, apm install --frozen]
     exit: [0, 1]
+    # The deny records itself in apm.yml (announced); the refused --frozen writes nothing.
+    files: [apm.yml]
     key_lines:
       - "[i] Denied lifecycle/p-exec#1.0.0: 1 hook(s), 1 MCP server(s), 1 bin executable(s)"
       - "[x] --frozen: apm.lock.yaml is out of sync with apm.yml."

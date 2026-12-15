@@ -4,9 +4,9 @@
   "lanes": {
     "T-7a": {"ceiling": 31, "burn_down": "1.0.0"},
     "T-7c": {"ceiling": 28, "burn_down": "1.0.0"},
-    "T-8a": {"ceiling": 47, "burn_down": "1.0.0"},
-    "T-8b": {"ceiling": 20, "burn_down": "1.0.0"},
-    "T-8c": {"ceiling": 34, "burn_down": "1.0.0"},
+    "T-8a": {"ceiling": 15, "burn_down": "1.0.0"},
+    "T-8b": {"ceiling": 6, "burn_down": "1.0.0"},
+    "T-8c": {"ceiling": 6, "burn_down": "1.0.0"},
     "harness": {"ceiling": 443, "burn_down": "1.0.0"}
   },
   "bumps": [
