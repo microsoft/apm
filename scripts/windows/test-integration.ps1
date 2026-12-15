@@ -139,6 +139,14 @@ function Initialize-Runtimes {
     & apm runtime setup copilot
     if ($LASTEXITCODE -ne 0) { Write-ErrorText "Failed to set up Copilot runtime"; exit 1 }
 
+    # CI pins the Copilot CLI (.github/scripts/ci/copilot-cli-version): npm
+    # "latest" can ship without a usable platform package.
+    $copilotPinFile = Join-Path $PSScriptRoot "..\..\.github\scripts\ci\copilot-cli-version"
+    $copilotPin = (Get-Content -Raw $copilotPinFile).Trim()
+    Write-Info "Pinning GitHub Copilot CLI to @github/copilot@$copilotPin..."
+    & npm install -g "@github/copilot@$copilotPin" --no-fund --no-audit
+    if ($LASTEXITCODE -ne 0) { Write-ErrorText "Failed to install @github/copilot@$copilotPin"; exit 1 }
+
     Write-Info "Setting up Codex runtime..."
     & apm runtime setup codex
     if ($LASTEXITCODE -ne 0) { Write-ErrorText "Failed to set up Codex runtime"; exit 1 }
@@ -150,6 +158,13 @@ function Initialize-Runtimes {
     # Add runtime paths to session
     $runtimeDir = Join-Path (Join-Path $env:USERPROFILE ".apm") "runtimes"
     $env:PATH = "$runtimeDir;$env:PATH"
+
+    $copilotVersion = (& copilot --version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $copilotVersion -notmatch '\d+\.\d+\.\d+' -or $copilotVersion -match 'no platform package') {
+        Write-ErrorText "GitHub Copilot CLI is unusable: $copilotVersion"
+        exit 1
+    }
+    Write-Success "GitHub Copilot CLI ready: $copilotVersion"
 
     Write-Success "All runtimes configured (Copilot, Codex, LLM)"
 }

@@ -246,14 +246,29 @@ setup_runtimes() {
     # Verify runtimes are available
     log_info "Verifying runtime installations..."
     
-    # Check GitHub Copilot CLI
-    if command -v copilot >/dev/null 2>&1; then
-        local copilot_version=$(copilot --version 2>&1 || echo "unknown")
-        log_success "GitHub Copilot CLI ready: $copilot_version"
-    else
+    # Check GitHub Copilot CLI. CI pins the version in
+    # .github/scripts/ci/copilot-cli-version: npm "latest" can ship without a
+    # usable platform package, which would turn every Copilot cell red. An
+    # unusable binary fails here, before any test runs.
+    local copilot_pin
+    copilot_pin=$(tr -d '[:space:]' < .github/scripts/ci/copilot-cli-version)
+    log_info "Pinning GitHub Copilot CLI to @github/copilot@${copilot_pin}..."
+    if ! npm install -g "@github/copilot@${copilot_pin}" --no-fund --no-audit; then
+        log_error "Failed to install @github/copilot@${copilot_pin}"
+        exit 1
+    fi
+    if ! command -v copilot >/dev/null 2>&1; then
         log_error "GitHub Copilot CLI not found in PATH after setup"
         exit 1
     fi
+    local copilot_version
+    if ! copilot_version=$(copilot --version 2>&1) \
+        || ! grep -qE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$copilot_version" \
+        || grep -qi 'no platform package' <<<"$copilot_version"; then
+        log_error "GitHub Copilot CLI is unusable: $copilot_version"
+        exit 1
+    fi
+    log_success "GitHub Copilot CLI ready: $copilot_version"
     
     # Check codex
     if command -v codex >/dev/null 2>&1; then
