@@ -562,3 +562,17 @@ def test_a_trailing_newline_never_passes_an_allowlist(argv: list[str], shown: st
     printed = shape_argv(argv)
     assert "\n" not in printed
     assert printed == shown
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["ghp_J13Sentinel0000000000000000000000", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"],
+    ids=["gh-token", "jwt"],
+)
+def test_a_deny_matched_secret_with_a_trailing_newline_stays_masked(secret: str) -> None:
+    """#6444: deny patterns keep search semantics, so a trailing newline never unmasks."""
+    from apm_cli.utils.credential_rendering import redact_secrets
+
+    assert secret not in shape_argv(["tool", f"{secret}\n"])
+    assert secret not in redact_secrets(f"tool {secret}\n")
+    assert secret not in redact_secrets(f"--token={secret}\n")
