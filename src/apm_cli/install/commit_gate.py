@@ -431,10 +431,15 @@ def refuse_denied_install_entry(
     file claims) by :func:`judge_mcp_install_files`.
     """
     from apm_cli.core.scope import get_manifest_path
-    from apm_cli.install.errors import reject_disabled_targets_before_entry
+    from apm_cli.install.errors import (
+        reject_disabled_targets_before_entry,
+        reject_manifest_file_before_write,
+    )
 
     if cli_target and not dry_run:
         reject_disabled_targets_before_entry(get_manifest_path(scope), cli_target, logger)
+    # Two local sources on one slot refuse before the scripts gate discovers policy (#6544).
+    reject_manifest_file_before_write(get_manifest_path(scope), scope)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )

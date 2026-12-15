@@ -101,14 +101,13 @@ def test_local_package_that_drops_a_dependency_removes_it_in_one_install(
     assert "pkg-b" not in tree.stdout
 
 
-def test_local_sources_sharing_one_slot_reuse_this_runs_copy(
+def test_local_sources_sharing_one_slot_are_refused_naming_both(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Two local packages in same-named directories share one ``_local/`` slot.
+    """Two root local packages in same-named directories cannot share ``_local/shared``.
 
-    Now that every local source is rechecked, the second one reaches the slot
-    after the first already staged it this run. It must reuse that copy, as
-    before, instead of failing to stage the slot twice, on cold and warm runs.
+    Sharing the slot installed one package and dropped the other behind exit 0
+    (#6544). Install refuses before staging anything, cold and warm.
     """
     isolated = IsolatedApmEnvironment.create(tmp_path / "shared", base_env=dict(os.environ))
     env = isolated.subprocess_env()
@@ -132,13 +131,12 @@ def test_local_sources_sharing_one_slot_reuse_this_runs_copy(
 
     for scenario in ("shared-cold", "shared-warm"):
         result = runner.run(_INSTALL, scenario_id=scenario, cwd=project.root, env=env)
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "already staged" not in result.stdout + result.stderr
-        lock = load_yaml(project.root / "apm.lock.yaml")
-        assert sorted(dep["local_path"] for dep in lock["dependencies"]) == [
-            "../../packages/a/shared",
-            "../../packages/b/shared",
-        ]
+        out = result.stdout + result.stderr
+        assert result.returncode == 1, out
+        assert "../../packages/a/shared and ../../packages/b/shared" in out, out
+        assert "set 'alias:' on one" in out, out
+        assert not (project.root / "apm.lock.yaml").exists()
+        assert not (project.root / "apm_modules" / "_local").exists()
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])

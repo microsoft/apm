@@ -1687,6 +1687,62 @@ def test_git_to_registry_switch_drops_the_stale_cache_pin(
     verify_marker(pin.parent, commit)
 
 
+# Two local sources whose directories share one name (#6544): one _local/review slot.
+_SAME_BASENAME = ("./vendor-a/review", "./vendor-b/review")
+
+
+def _project_bytes(root: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.promise(
+    "P-LAW-reference.distinct_declarations_distinct_slots", "P-LAW-outcome.status_matches_state"
+)
+def test_local_sources_sharing_a_basename_are_refused_by_every_resolving_op(
+    lifecycle_template, tmp_path: Path
+) -> None:
+    """X|<op>|local-path|SLOT=shared for install, update and lock (#6544).
+
+    PROMISE: P-LAW-reference.distinct_declarations_distinct_slots -- two root local
+    dependencies whose directories share a name never share ``apm_modules/_local/<name>``:
+    each resolving op fails naming both before any write (owner: MaterializationSlots,
+    src/apm_cli/models/dependency/materialization.py). Control: the printed remedy, an
+    ``alias:`` on one, lets every op succeed and deploys both skills.
+    """
+    bench = Bench(WorldPool(lifecycle_template, tmp_path).fresh(), "project")
+    project = bench.manifest_dir
+    for path, skill in zip(_SAME_BASENAME, ("alpha", "beta"), strict=True):
+        root = project / path / ".apm" / "skills" / skill
+        root.mkdir(parents=True)
+        (project / path / "apm.yml").write_text(
+            f"name: {skill}\nversion: 1.0.0\n", encoding="ascii"
+        )
+        (root / "SKILL.md").write_text(skill_text(skill, f"Use {skill}."), encoding="ascii")
+    data = bench.manifest()
+    data["targets"] = ["copilot"]
+    data["dependencies"] = {"apm": list(_SAME_BASENAME)}
+    bench.write_manifest(data)
+    before = _project_bytes(project)
+    for op in ("install", "update", "lock"):
+        result = bench.run((op,))
+        out = result.stdout + result.stderr
+        assert result.returncode == 1, f"{op} exit {result.returncode}: {out}"
+        assert all(path.removeprefix("./") in out for path in _SAME_BASENAME), f"{op}: {out}"
+        assert "set 'alias:' on one" in out, f"{op}: {out}"
+        assert _project_bytes(project) == before, f"{op} wrote before refusing"
+
+    data["dependencies"] = {"apm": [_SAME_BASENAME[0], {"path": _SAME_BASENAME[1], "alias": "b"}]}
+    bench.write_manifest(data)
+    for op in ("install", "update", "lock"):
+        result = bench.run((op,))
+        assert result.returncode == 0, f"aliased {op}: {result.stdout}\n{result.stderr}"
+        for skill in ("alpha", "beta"):
+            assert (project / ".agents" / "skills" / skill / "SKILL.md").is_file(), (op, skill)
+
+
 def test_source_generated_sequences_keep_cross_cutting_laws(
     lifecycle_template, tmp_path: Path
 ) -> None:

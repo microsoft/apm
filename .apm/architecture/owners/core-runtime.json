@@ -58,7 +58,6 @@
       "selectors": [
         "src/apm_cli/core/command_logger.py",
         "src/apm_cli/core/deprecations.py",
-        "src/apm_cli/primitives/context_deprecation.py",
         "src/apm_cli/utils/json_output.py"
       ],
       "guards": ["registry-delegation-output-diagnostics", "registry-delegation-deprecation-catalog"]
