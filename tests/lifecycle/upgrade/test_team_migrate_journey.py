@@ -10,9 +10,11 @@ Ben then run this branch's build (the driver's entry point). Nothing the team
 committed changes, ``git status`` stays clean, no command waits on a prompt
 (stdin is a terminal nobody types into), and against the release's own
 converged output the first install adds at most one ``[i]`` line, about the
-team set, and the next install adds none. Then Ben opens Cursor in his clone
-(an untracked ``.cursor/``): Cursor gets the team's skills, and neither the
-lockfile nor ``git status`` sees it.
+team set, and the next install adds none. Ben clones with Cursor already open in his
+clone (an untracked ``.cursor/``): Cursor gets the team's skills, and neither the
+lockfile nor ``git status`` sees it. A harness Ben installs later (Gemini) is
+named in exactly one hint and deployed only after ``apm targets add gemini
+--local`` (amendment 2 of #5955's record).
 
 The negative control deletes the lock-recorded harness's folder in Ben's clone:
 the lockfile alone keeps Claude in the team set, so an untracked folder is the
@@ -24,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -31,7 +34,7 @@ import pytest
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.known import KnownFailure
-from tests.lifecycle.team_world import LOCKFILE, TeamWorld
+from tests.lifecycle.team_world import LOCKFILE, TeamWorld, harness_home_dir
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import producer_engine
 
@@ -57,6 +60,8 @@ _SEAMLESS = KnownFailure(
 PRODUCER = max(producers.pins(), key=producers.version_key)
 TEAM = "claude"
 SKILLS = ("review", "ship")
+AGENT = "triage"  # a package with an agent: a harness's own folder shows its deployment
+LATER = "gemini"  # a harness Ben installs after his first install
 # A prompt on a pseudo-terminal blocks until the driver's timeout; Windows has no pty.
 PTY = os.name != "nt"
 _DURATION = re.compile(r"\d+(\.\d+)?\s*(ms|s)\b")
@@ -74,8 +79,16 @@ def _lines(stdout: str) -> list[str]:
 
 
 def _added(stdout: str, baseline: list[str]) -> list[str]:
-    """Output lines the release's own converged install does not print."""
-    return [line for line in _lines(stdout) if line not in baseline]
+    """Output lines beyond the release's own converged install, counted by occurrence:
+    a line the release prints once and this build prints twice adds one."""
+    unmatched = Counter(baseline)
+    added = []
+    for line in _lines(stdout):
+        if unmatched[line]:
+            unmatched[line] -= 1
+        else:
+            added.append(line)
+    return added
 
 
 def _released_team_project(world: TeamWorld):
@@ -84,13 +97,18 @@ def _released_team_project(world: TeamWorld):
     alice = world.dev("alice", harness=TEAM)
     alice.write(".gitignore", "apm_modules/\n")
     (alice.project / KNOWN_TARGETS[TEAM].root_dir).mkdir()
-    deps = "".join(f"    - path: ./packages/{name}\n" for name in SKILLS)
+    deps = "".join(f"    - path: ./packages/{name}\n" for name in (*SKILLS, AGENT))
     alice.write("apm.yml", f"name: web\nversion: 1.0.0\ndependencies:\n  apm:\n{deps}")
     for name in SKILLS:
         alice.write(
             f"packages/{name}/SKILL.md",
             f"---\nname: {name}\ndescription: {name} the change\n---\n{name.title()} it.\n",
         )
+    alice.write(f"packages/{AGENT}/apm.yml", f"name: {AGENT}\nversion: 1.0.0\n")
+    alice.write(
+        f"packages/{AGENT}/.apm/agents/{AGENT}.agent.md",
+        f"---\nname: {AGENT}\ndescription: Triage incoming issues\n---\nTriage the issue.\n",
+    )
     release = producer_engine(PRODUCER).command
     released = driver.run(alice, ["install"], entry_point=release)
     assert released.returncode == 0, (PRODUCER, released.stdout, released.stderr)
@@ -132,26 +150,17 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     assert _committed(alice) == team
     assert alice.status() == [], alice.status()
 
+    # Ben clones with Cursor already open in it (an untracked .cursor/): it is his harness.
     ben = world.dev("ben")
-    joined = driver.run(ben, ["install"], terminal_stdin=PTY)
-    assert joined.returncode == 0, (joined.stdout, joined.stderr)
-    added = _added(joined.stdout, baseline)
-    assert len(added) <= 1 and all(map(_TEAM_SET.match, added)), (
-        f"ben's first install added lines beyond one [i] team-set line: {added}"
-    )
-    assert _committed(ben) == team, "ben's install rewrote committed bytes"
-    assert ben.status() == [], f"ben's install left git status dirty: {ben.status()}"
-
-    # Ben opens Cursor in his clone: an untracked harness folder is his, not the team's.
     (ben.project / KNOWN_TARGETS["cursor"].root_dir).mkdir()
-    personal = driver.run(ben, ["install"], terminal_stdin=PTY)
-    errors = [line for line in personal.stderr.splitlines() if line.startswith("Error:")]
-    assert personal.returncode == 0, (
-        f"ben's install with an untracked .cursor/ exited {personal.returncode}: {errors}"
+    joined = driver.run(ben, ["install"], terminal_stdin=PTY)
+    errors = [line for line in joined.stderr.splitlines() if line.startswith("Error:")]
+    assert joined.returncode == 0, (
+        f"ben's install with an untracked .cursor/ exited {joined.returncode}: {errors}"
     )
     for name in SKILLS:
         received = ben.project / _skill_dir("cursor") / name / "SKILL.md"
-        assert received.read_text(encoding="utf-8") == team[f"packages/{name}/SKILL.md"].decode()
+        assert received.read_bytes() == team[f"packages/{name}/SKILL.md"], received
     assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE], "cursor entered the lock"
     assert _committed(ben) == team, "ben's personal harness rewrote committed bytes"
     assert ben.status() == [], f"ben's personal harness shows in git status: {ben.status()}"
@@ -162,6 +171,29 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     assert repeated == [], f"ben's converged install repeated information: {repeated}"
     assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE]
     assert ben.status() == [], ben.status()
+
+    # Amendment 2: a harness installed later is named once and never deployed silently.
+    later_root = ben.project / KNOWN_TARGETS[LATER].root_dir
+    (ben.home / harness_home_dir(LATER)).mkdir(parents=True)
+    found = driver.run(ben, ["install"], terminal_stdin=PTY)
+    assert found.returncode == 0, (found.stdout, found.stderr)
+    hints = [line for line in _lines(found.stdout) if LATER in line]
+    assert len(hints) == 1 and f"apm targets add {LATER} --local" in hints[0], hints
+    assert not later_root.exists(), f"{LATER} was deployed without being added"
+    quiet = driver.run(ben, ["install"], terminal_stdin=PTY)
+    assert quiet.returncode == 0, (quiet.stdout, quiet.stderr)
+    assert [line for line in _lines(quiet.stdout) if LATER in line] == [], quiet.stdout
+    assert not later_root.exists(), f"{LATER} was deployed without being added"
+
+    # The printed hint: $ apm targets add gemini --local, then install deploys it for Ben only.
+    chosen = driver.run(ben, ["targets", "add", LATER, "--local"], terminal_stdin=PTY)
+    assert chosen.returncode == 0, (chosen.stdout, chosen.stderr)
+    assert _committed(ben) == team, "a --local choice changed a committed file"
+    deployed = driver.run(ben, ["install"], terminal_stdin=PTY)
+    assert deployed.returncode == 0, (deployed.stdout, deployed.stderr)
+    assert [p for p in later_root.rglob("*") if p.is_file()], f"{LATER} got nothing after add"
+    assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE], f"{LATER} entered the lock"
+    assert ben.status() == [], f"ben's {LATER} shows in git status: {ben.status()}"
 
 
 def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path: Path) -> None:

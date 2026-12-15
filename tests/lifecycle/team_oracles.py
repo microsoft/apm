@@ -12,6 +12,7 @@ Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import tarfile
 import zipfile
@@ -214,14 +215,21 @@ def harness_receives(dev: Dev, harness: str, skills: Iterable[str], *, args) -> 
 
 
 def archive_entries(archive: Path) -> list[str]:
-    """Member file paths of a tar or zip archive, or the files under a bundle folder."""
+    """Member paths of a tar or zip archive, or of a bundle folder: files and links
+    (symbolic, hard, to a folder or dangling), never plain folders."""
     if archive.is_dir():
-        return sorted(p.relative_to(archive).as_posix() for p in archive.rglob("*") if p.is_file())
+        entries = []
+        for folder, dirs, names in os.walk(archive):
+            for name in [*dirs, *names]:
+                path = Path(folder) / name
+                if path.is_symlink() or (name in names and path.is_file()):
+                    entries.append(path.relative_to(archive).as_posix())
+        return sorted(entries)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as bundle:
             return sorted(name for name in bundle.namelist() if not name.endswith("/"))
     with tarfile.open(archive) as bundle:
-        return sorted(member.name for member in bundle.getmembers() if member.isfile())
+        return sorted(member.name for member in bundle.getmembers() if not member.isdir())
 
 
 def archive_team_only(
@@ -233,11 +241,11 @@ def archive_team_only(
     *entries* are project-relative paths, optionally under one bundle folder
     (``web-1.0.0/.cursor/...``), as ``archive_entries`` lists them.
     """
-    owned = _minus(_owned(personal), _owned(team))
+    mine, shared = _owned(personal), _owned(team)
     violations = [
         f"archive holds {entry}"
         for entry in entries
-        if _in(entry, owned) or _in(entry.partition("/")[2], owned)
+        if _only(entry, mine, shared) or _only(entry.partition("/")[2], mine, shared)
     ]
     _fail("archive.team_only", violations, args)
 

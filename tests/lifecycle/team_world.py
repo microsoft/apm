@@ -130,20 +130,30 @@ class Dev:
         return [line for line in out.splitlines() if line.strip()]
 
     def snapshot(self) -> dict[str, str]:
-        """``{relative path: sha256}`` of every file in the checkout but .git and apm_modules."""
+        """``{relative path: sha256}`` of every file in the checkout but .git and apm_modules.
+
+        A symlink (to a file or a folder, or dangling) is recorded as
+        ``symlink:<target>`` and never followed, so a linked deployment shows.
+        """
         files: dict[str, str] = {}
-        for path in sorted(self.project.rglob("*")):
-            relative = path.relative_to(self.project)
-            if relative.parts[0] in _SKIPPED_TREES or not path.is_file():
-                continue
-            files[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return files
+        for folder, dirs, names in os.walk(self.project):
+            here = Path(folder)
+            if here == self.project:
+                dirs[:] = [d for d in dirs if d not in _SKIPPED_TREES]
+            for name in [*dirs, *names]:
+                path = here / name
+                relative = path.relative_to(self.project).as_posix()
+                if path.is_symlink():
+                    files[relative] = f"symlink:{os.readlink(path)}"
+                elif name in names and path.is_file():
+                    files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return dict(sorted(files.items()))
 
     def write(self, relative: str, text: str) -> Path:
         """Write a project file (an author editing the shared project)."""
         path = self.project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF on every OS, as committed
         return path
 
     def __repr__(self) -> str:
