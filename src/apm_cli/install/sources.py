@@ -209,9 +209,10 @@ class LocalDependencySource(DependencySource):
                 logger.download_complete(dep_ref.local_path, ref_suffix="local")
         else:
             # Resolve proved this image equal to its source this run (#6704): keep it.
+            kept = ctx.kept_local_images.get(dep_key) if install_path.is_dir() else None
             result_path = (
                 install_path
-                if dep_key in ctx.kept_local_images and install_path.is_dir()
+                if kept is not None
                 else _copy_local_package(
                     dep_ref,
                     install_path,
@@ -230,8 +231,9 @@ class LocalDependencySource(DependencySource):
             if logger:
                 logger.download_complete(dep_ref.local_path, ref_suffix="local")
 
-            # Hash the validated copy before synthesis or integration, as frozen preflight does.
-            local_digests = package_digests(ctx, install_path)
+            # Hash the validated copy before synthesis or integration, as frozen preflight does;
+            # a kept image was hashed by the resolve check that kept it (#6704).
+            local_digests = kept if kept is not None else package_digests(ctx, install_path)
             materialize_marketplace_manifest(dep_ref, install_path)
             validation = validate_apm_package(
                 install_path,

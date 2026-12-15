@@ -630,7 +630,7 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     the package and *source*, materialized exactly as install copies it, hashes to
     the image on disk. A plugin image is normalized in place, so it never equals
     its raw source and stays with :func:`reuse_unchanged_local_plugin`. Integrate
-    reads ``ctx.kept_local_images`` and skips its copy.
+    reads ``ctx.kept_local_images`` (the image's digests) and skips its copy and hash.
     """
     lockfile = getattr(ctx, "existing_lockfile", None)
     dep_key = dep_ref.get_unique_key()
@@ -639,21 +639,24 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         return False
     if install_path.is_symlink() or not install_path.is_dir():
         return False
-    from apm_cli.utils.content_hash import compute_package_hash
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.source_helpers import package_digests
 
-    framed = locked.content_hash_framed
+    framed = records_framed_content_hashes(lockfile)
     try:
         # The image is the copier's own output, so it is hashed in place; a link
         # in it (the copier dereferences every link) means it is not that output.
         if any(entry.is_symlink() for entry in install_path.rglob("*")):
             return False
-        unchanged = compute_local_package_hash(source, framed=framed) == (
-            compute_package_hash(install_path, framed=framed)
+        # The digests integrate records for this image, read once and handed over.
+        digests = package_digests(ctx, install_path)
+        unchanged = compute_local_package_hash(source, framed=framed) == digests.select(
+            framed=framed
         )
     except (OSError, ValueError, PathTraversalError):
         return False
     if unchanged:
-        ctx.kept_local_images.add(dep_key)
+        ctx.kept_local_images[dep_key] = digests
     return unchanged
 
 
