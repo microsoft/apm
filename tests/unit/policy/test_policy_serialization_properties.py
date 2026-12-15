@@ -315,13 +315,21 @@ def test_effective_policy_cache_serialization_is_lossless_and_canonical(
 def test_cold_and_warm_policy_results_are_observationally_equivalent(
     data: dict[str, Any],
 ) -> None:
-    """A canonical warm-cache read preserves cold outcome and authored warnings."""
+    """A canonical warm-cache read preserves cold outcome and authored warnings.
+
+    Both reads happen at one pinned instant: with ``cache.ttl: 1`` a wall-clock
+    stall of 2s between them makes the warm read correctly stale (a slow Windows
+    runner did), which is the TTL property's case, not this one.
+    """
     content = _policy_yaml(data)
     response = SimpleNamespace(status_code=200, text=content, headers={})
 
     with tempfile.TemporaryDirectory() as temp_dir:
         project_root = Path(temp_dir)
-        with patch("apm_cli.policy.discovery.policy_get", return_value=response) as request:
+        with (
+            patch("apm_cli.policy.discovery.policy_get", return_value=response) as request,
+            patch("time.time", return_value=10_000.0),
+        ):
             cold = discovery._fetch_from_url(POLICY_URL, project_root)
             warm = discovery._fetch_from_url(POLICY_URL, project_root)
 
