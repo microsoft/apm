@@ -17,7 +17,10 @@ from apm_cli.core.team_inference import (
     infer_team_set,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-inferred-team-harness-set", "P-LAW-team.upgrade_is_silent"),
+]
 
 
 def _record(target: str, *, scope: str = "project", value: str = "x.md") -> DeploymentRecord:
