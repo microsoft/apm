@@ -153,6 +153,9 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
+    # False keeps a passing warned check out of ``--sarif-include-warnings``: its
+    # owner rules it is no SARIF result (stale-render, #6382).
+    sarif_reportable: bool = True
     # The rule behind each violation, for ``apm audit --ci`` JSON
     # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
     rule_hits: tuple[RuleHit, ...] = ()
@@ -282,7 +285,7 @@ class CIAuditResult:
         for check in self.checks:
             if check.advisory:
                 results.append(_advisory_sarif_result(check))
-            elif include_warned and check.warned and check.passed:
+            elif include_warned and check.warned and check.passed and check.sarif_reportable:
                 details = "; ".join(check.details)
                 text = f"{check.message}: {details}" if details else check.message
                 results.append(_advisory_sarif_result(check, text))

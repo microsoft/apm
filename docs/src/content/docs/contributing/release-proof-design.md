@@ -221,8 +221,8 @@ state it starts from, recording exit code, stdout and stderr: `apm install`,
 | U1 no churn | after the candidate's `apm install`, `apm.yml` bytes are equal; `apm.lock.yaml` is equal except for fields in the allowlist; every deployed file has the same bytes and none is added or removed |
 | U2 control equality | the upgraded state equals the fresh control: deployed paths and bytes per target, lockfile semantic content |
 | U3 exit parity | each command in step 2 exits as the same command did in step 1; `apm audit --ci` exits 0; the `apm list --format json` payloads have the same shape and `schema_version` |
-| U4a frozen tolerance | in step 4, the producer's `apm install --frozen` exits 0, or refuses with the documented message when `lockfile_version` advanced (the compatibility page rules) |
-| U4b audit certification | in step 4, the producer's `apm audit --ci` exits 0, or exits 1 with the documented "cannot certify ... records fields this APM does not know" refusal (`certification_refusal`, `src/apm_cli/deps/lockfile_generator.py`) naming only fields the allowlist marks as reviewed additive deltas |
+| U4a frozen tolerance | in step 4, the producer's `apm install --frozen` exits 0, or, when `lockfile_version` advanced, exits 1 with the documented "Unsupported lockfile version" refusal and writes nothing (the compatibility page rules) |
+| U4b audit certification | in step 4, the producer's `apm audit --ci` exits 0; or exits 1 with the documented "cannot certify ... records fields this APM does not know" refusal (`certification_refusal`, `src/apm_cli/deps/lockfile_generator.py`) naming only fields the allowlist marks as reviewed additive deltas; or, under the U4a condition (`lockfile_version` advanced), exits 1 with the "Unsupported lockfile version" refusal and writes nothing, since a producer that cannot read the format never reaches the field check (`tests/integration/test_unsupported_lockfile_version_lifecycle.py`) |
 
 The allowlist, `tests/lifecycle/upgrade/allowed_deltas.yaml`, names each field
 or path, the reason, the release and whether it is an additive lock field
