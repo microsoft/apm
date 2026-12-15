@@ -6506,8 +6506,8 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="registry_delegation.json_error_source_free",
         path="src/apm_cli/commands/_update_json.py",
         old='        print(f"[x] {message}", file=sys.stderr)\n',
-        new="        exc.show()\n",
-        intent="An apm update --format json failure prints the raw exception through click.",
+        new="        exc.show(file=sys.stdout)\n",
+        intent="An apm update --format json failure prints the raw exception to stdout through click.",
     ),
 )
 
@@ -6515,6 +6515,21 @@ EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
     case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
 )
+
+
+def test_a_json_failure_may_show_the_click_detail_on_stderr() -> None:
+    """Negative case: click's default show() writes stderr, where diagnostics belong,
+    so it is not a JSON-document write and the guard stays quiet."""
+    path = "src/apm_cli/commands/_update_json.py"
+    original = '        print(f"[x] {message}", file=sys.stderr)\n'
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.json_error_source_free"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "        exc.show()\n")}
+    )
+    assert report.failures == ()
+    assert not any(item.rule_id == rule for item in report.violations), report.violations
 
 
 @cache

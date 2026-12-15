@@ -10,7 +10,8 @@ inside an ``except ... as name`` handler, none may receive ``name`` interpolated
 in an f-string, ``str(name)``/``repr(name)``, or a text attribute of ``name``
 (``format_message()``, ``args``, ``message``), directly or through a local
 assigned from one (``msg = str(name)``); nor may such a handler call
-``name.show()``, which prints the exception's own text.
+``name.show()`` aimed at stdout, which prints the exception's own text into the
+document's stream. A plain ``show()`` writes stderr, where diagnostics belong.
 """
 
 from __future__ import annotations
@@ -77,15 +78,34 @@ def _echoes_exception(argument: ast.AST, name: str, index) -> bool:
     return False
 
 
-def _shows(node: ast.AST, name: str) -> bool:
-    """``name.show()``: click's renderer prints the exception's own text."""
+def _is_stdout(node: ast.AST | None) -> bool:
+    """``sys.stdout`` or ``click.get_text_stream("stdout")``: the JSON document's stream."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "stdout" and isinstance(node.value, ast.Name) and node.value.id == "sys"
     return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_text_stream"
+        and any(isinstance(arg, ast.Constant) and arg.value == "stdout" for arg in node.args)
+    )
+
+
+def _shows(node: ast.AST, name: str) -> bool:
+    """``name.show(file=<stdout>)``: click prints the exception's own text where the
+    JSON document goes. A plain ``show()`` writes stderr, where diagnostics belong."""
+    if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "show"
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == name
-    )
+    ):
+        return False
+    target = node.args[0] if node.args else None
+    for keyword in node.keywords:
+        if keyword.arg == "file":
+            target = keyword.value
+    return _is_stdout(target)
 
 
 def _laundered(handler: ast.ExceptHandler, index) -> set[str]:
@@ -122,7 +142,7 @@ def _handler_findings(index, path: str, rule_id: str) -> list[Violation]:
             violation(
                 rule_id,
                 path,
-                f"{handler.name}.show() prints the raw exception text; print "
+                f"{handler.name}.show() prints the raw exception text to stdout; print "
                 f"{_OWNER_FUNCTION}(prefix, {handler.name}) from core/json_envelope.py",
                 line=node.lineno,
             )
