@@ -59,8 +59,9 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped-full",
 )
 # A converged project whose lock records one Claude-format git plugin that no
-# target loads natively (opencode): it deploys loose and replays (#6332).
-LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
+# target loads natively (opencode): it deploys loose; a repeat is the attested
+# no-op users get, and after the user adds a note of their own it replays (#6332, #6578).
+LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin", "install-noop-loose-plugin-replay")
 # The same plugin on claude + copilot: the lock records it as a native plugin, and
 # the no-op replay serves it once the native phases are settled (#6361).
 NATIVE_JOURNEYS = ("install-noop-native-plugin",)

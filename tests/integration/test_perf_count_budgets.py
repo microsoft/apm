@@ -504,6 +504,8 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
 
 
 _NOOP_REPLAY = "install fast path: no-op (desired state already deployed)"
+# The setup install attests its state, so a user's next install is this no-op (#6578).
+_NOOP_ATTESTED = "install fast path: no-op (attested record)"
 
 
 @pytest.fixture(scope="module")
@@ -512,7 +514,12 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
     try:
         yield _run_plugin_noop_journey(
-            work, list(apm_engine_command), "install-noop-loose-plugin", ("opencode",)
+            work,
+            list(apm_engine_command),
+            "install-noop-loose-plugin",
+            ("opencode",),
+            fast_path=_NOOP_ATTESTED,
+            replay_journey="install-noop-loose-plugin-replay",
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -556,9 +563,19 @@ def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
 
 
 def _run_plugin_noop_journey(
-    work: Path, apm: list[str], journey: str, targets: tuple[str, ...]
+    work: Path,
+    apm: list[str],
+    journey: str,
+    targets: tuple[str, ...],
+    *,
+    fast_path: str = _NOOP_REPLAY,
+    replay_journey: str | None = None,
 ) -> dict[str, tuple]:
-    """Converge the plugin project, then count a repeat install that must replay."""
+    """Converge the plugin project, then count a repeat install that takes *fast_path*.
+
+    *replay_journey* then counts the engine replay on a path users hit: the user adds
+    a note of their own under a target root, so no record proves the run any more.
+    """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
@@ -578,8 +595,24 @@ def _run_plugin_noop_journey(
         result, counts = run_counted(
             [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
         )
-        replayed = _NOOP_REPLAY in result.stderr
-        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+        runs = {
+            journey: (
+                result,
+                fast_path in result.stderr,
+                flatten(counts, world.traffic().as_dict()),
+            )
+        }
+        if replay_journey is not None:
+            note = project / ".agents" / "notes.md"
+            note.parent.mkdir(exist_ok=True)
+            note.write_text("My own notes.\n", encoding="utf-8")
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install"], cwd=project, env=env, log=work / f"{replay_journey}.jsonl"
+            )
+            traffic = world.traffic().as_dict()
+            runs[replay_journey] = (result, _NOOP_REPLAY in result.stderr, flatten(counts, traffic))
+        return runs
 
 
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)

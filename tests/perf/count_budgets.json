@@ -181,58 +181,58 @@
     },
     "install-noop": {
       "fs.files_written": {
-        "budget": 14,
-        "measured": 13,
-        "reason": "8 -> 13: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 11,
+        "measured": 10,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 13 -> 10; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.hash_objects": {
-        "budget": 2049,
-        "measured": 1951,
-        "reason": "319 -> 1951: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 1183,
+        "measured": 1126,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 1951 -> 1126; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.hashed_bytes": {
-        "budget": 1642359,
-        "measured": 1564151,
-        "reason": "507832 -> 1564151: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 1398089,
+        "measured": 1331513,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 1564151 -> 1331513; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.lockfile_reads": {
-        "budget": 26,
-        "measured": 24,
-        "reason": "17 -> 24: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 21,
+        "measured": 20,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 24 -> 20; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.lstat_calls": {
-        "budget": 3106,
-        "measured": 2958,
-        "reason": "23099 -> 3106: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 1701,
+        "measured": 1620,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 2958 -> 1620; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.open_reads": {
-        "budget": 791,
-        "measured": 753,
-        "reason": "636 -> 753: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 974,
+        "measured": 927,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 753 -> 927; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.realpath_calls": {
-        "budget": 440,
-        "measured": 419,
-        "reason": "2762 -> 440: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 174,
+        "measured": 165,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 419 -> 165; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.scandir_calls": {
-        "budget": 525,
-        "measured": 500,
-        "reason": "346 -> 500: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 493,
+        "measured": 469,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 500 -> 469; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.stat_calls": {
-        "budget": 4672,
-        "measured": 4449,
-        "reason": "6999 -> 4672: #5372/#5385/#5368 (train 1124l) and #5382 cut stat calls; earlier #5367 (#5370 adds ~60 TLS probe stats, within this); night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 776,
+        "measured": 739,
+        "reason": "#6578: the counted no-op now writes the verified-state record a user's first no-op writes (APM_PERF_* no longer suppress it): one read per input, tagged once, and far fewer stat, lstat and realpath calls; a repeat is a record hit that rewrites nothing (files_written 3, open_reads 620); 4449 -> 739; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "git.remote": {
         "budget": 3,
@@ -1587,58 +1587,58 @@
     },
     "install-noop-loose-plugin": {
       "fs.files_written": {
-        "budget": 14,
-        "measured": 13,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 13; the #6370 baseline (7) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 11,
+        "measured": 10,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.hash_objects": {
-        "budget": 1521,
-        "measured": 1448,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 1448; the #6370 baseline (18) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 779,
+        "measured": 741,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.hashed_bytes": {
-        "budget": 282008,
-        "measured": 268579,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 268579; the #6370 baseline (1108) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 216275,
+        "measured": 205976,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.lockfile_reads": {
-        "budget": 20,
-        "measured": 19,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 19; the #6370 baseline (13) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.lstat_calls": {
-        "budget": 924,
-        "measured": 880,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 880; the #6370 baseline (374) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 823,
+        "measured": 783,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.open_reads": {
-        "budget": 208,
-        "measured": 198,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 198; the #6370 baseline (99) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 177,
+        "measured": 168,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.realpath_calls": {
-        "budget": 138,
-        "measured": 131,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 131; the #6370 baseline (64) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 115,
+        "measured": 109,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.scandir_calls": {
-        "budget": 78,
-        "measured": 74,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 74; the #6370 baseline (26) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 74,
+        "measured": 70,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "fs.stat_calls": {
-        "budget": 607,
-        "measured": 578,
-        "reason": "#6346: measured through the shipped apm entrypoint (installed wheel, Lifecycle Smoke Linux at ff937892): 578; the #6370 baseline (504) ran python -m apm_cli.cli, which skips the entrypoint's verdict and local re-pass records (apm_cli/entrypoint.py replay/recording); a converged opencode project with one loose Claude-format git plugin, installed again; the no-op cost on this path is routed to QL",
-        "pr": "#6346"
+        "budget": 350,
+        "measured": 333,
+        "reason": "#6578: the setup install attests its state, so a user's repeat install is the attested no-op; the replay stays budgeted in install-noop-loose-plugin-replay; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
       },
       "git.remote": {
         "budget": 3,
@@ -1659,12 +1659,86 @@
         "pr": "#6370"
       }
     },
+    "install-noop-loose-plugin-replay": {
+      "fs.files_written": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 1537,
+        "measured": 1463,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 320845,
+        "measured": 305566,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lockfile_reads": {
+        "budget": 20,
+        "measured": 19,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 974,
+        "measured": 927,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 245,
+        "measured": 233,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 130,
+        "measured": 123,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 99,
+        "measured": 94,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 605,
+        "measured": 576,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#6578: the engine no-op replay after the user adds a note of their own under .agents/, a real change no verified-state or attested record proves; composed tree (main 697c32e9 + #6578), Linux",
+        "pr": "#6578"
+      }
+    },
     "install-noop-native-plugin": {
       "fs.files_written": {
-        "budget": 8,
-        "measured": 7,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 8; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 6,
+        "measured": 5,
+        "reason": "#6578: the counted repeat records like a user's; 7 -> 5; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
+        "pr": "#6578"
       },
       "fs.hash_objects": {
         "budget": 32,
