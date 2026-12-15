@@ -189,6 +189,30 @@ def test_project_angle_placeholder_is_refused_before_any_write(
     assert _tree(scene) == before
 
 
+def test_bare_install_fast_path_still_refuses_a_project_angle_placeholder(
+    scene: HarnessScene,
+) -> None:
+    """A converged project whose apm.yml and lock say <TOKEN> (0.41 state, current lock
+    version) must not exit through the no-op or diff-apply fast path (#6297, L1)."""
+    scene.write_manifest([_stdio("srv", "${TOKEN}")], user=False, targets=["copilot"])
+    assert scene.run("install").returncode == 0
+    for name in ("apm.yml", "apm.lock.yaml"):
+        path = scene.project / name
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("${TOKEN}", "<TOKEN>"), encoding="utf-8"
+        )
+    before = _tree(scene)
+
+    result = scene.run("install")
+
+    assert result.returncode == 1, describe(result)
+    assert (
+        f"[x] MCP server 'srv' in apm.yml uses '<TOKEN>' in env.TOK, args[1]; {_REMOVED} "
+        "Write '${TOKEN}' instead." in flat(result.stdout + " " + result.stderr)
+    ), describe(result)
+    assert _tree(scene) == before
+
+
 def test_mcp_side_door_angle_placeholder_is_refused_before_apm_yml_is_written(
     scene: HarnessScene,
 ) -> None:
