@@ -1,0 +1,139 @@
+"""The team world and its oracles: API smoke plus one negative control per oracle (Refs #5955).
+
+No APM command runs here: the world is plain git plus isolated homes, and
+each oracle is shown both passing on a sound state and failing on a broken one.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.team_world import TeamWorld, harness_home_dir
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+
+
+def _result(stdout: str = "", stderr: str = "") -> CommandResult:
+    return CommandResult(
+        command=("apm", "install"), cwd=Path("."), returncode=0, stdout=stdout, stderr=stderr
+    )
+
+
+def test_developers_share_one_remote_with_their_own_homes(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write("README.md", "team\n")
+    ana.commit_push("init")
+    bob = world.dev("bob", harness=("cursor", "copilot"))
+    bob.write("notes.txt", "bob\n")
+    bob.commit_push("bob notes")
+    ana.pull()
+    ci = world.ci()
+
+    assert (bob.project / "README.md").read_text(encoding="utf-8") == "team\n"
+    assert (ana.project / "notes.txt").read_text(encoding="utf-8") == "bob\n"
+    assert (ci.project / "notes.txt").is_file()
+    assert (ana.home / harness_home_dir("claude")).is_dir()
+    assert not (bob.home / harness_home_dir("claude")).exists()
+    assert (bob.home / harness_home_dir("cursor")).is_dir()
+    assert (bob.home / harness_home_dir("copilot")).is_dir()
+    assert ana.env["HOME"] != bob.env["HOME"] != ci.env["HOME"]
+    assert ci.env["CI"] == "true" and "CI" not in ana.env
+    assert "CLAUDE_CONFIG_DIR" in ana.env and "CLAUDE_CONFIG_DIR" not in bob.env
+    assert not list(ci.home.iterdir()) or [p.name for p in ci.home.iterdir()] == [".apm"]
+    assert world.lock_bytes(ana) is None
+    assert bob.snapshot()["README.md"] == ana.snapshot()["README.md"]
+
+
+def test_team_lock_stable_negative_control() -> None:
+    oracles.team_lock_stable(b"lock", b"lock", who="bob", args="install")
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  bob changed apm\.lock\.yaml"):
+        oracles.team_lock_stable(b"lock", b"lock2", who="bob", args="install")
+
+
+def test_team_locks_agree_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana, bob = world.dev("ana"), world.dev("bob")
+    ana.write("apm.lock.yaml", "a\n")
+    bob.write("apm.lock.yaml", "a\n")
+    oracles.team_locks_agree([ana, bob], args="pull")
+    bob.write("apm.lock.yaml", "b\n")
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  lockfiles differ"):
+        oracles.team_locks_agree([ana, bob], args="pull")
+
+
+def test_no_personal_files_negative_control(tmp_path: Path) -> None:
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    bob.write(".claude/skills/review/SKILL.md", "team\n")
+    oracles.no_personal_files(bob, ["cursor"], args="install")
+    bob.write(".cursor/rules/review.mdc", "personal\n")
+    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.cursor/"):
+        oracles.no_personal_files(bob, ["cursor"], args="install")
+
+
+def test_selection_names_source_negative_control() -> None:
+    named = _result(stdout="[i] Targets: claude, cursor (apm.yml + personal)")
+    oracles.selection_names_source(named, ["claude", "cursor"], args="install")
+    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  harness 'cursor'"):
+        oracles.selection_names_source(_result(stdout="claude"), ["cursor"], args="install")
+
+
+def test_ci_team_only_negative_control() -> None:
+    before = {"apm.yml": "1"}
+    oracles.ci_team_only(
+        before, {**before, ".claude/skills/r/SKILL.md": "2"}, ["claude"], args="ci"
+    )
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.cursor/rules/r\.mdc"):
+        oracles.ci_team_only(before, {**before, ".cursor/rules/r.mdc": "2"}, ["claude"], args="ci")
+
+
+def test_no_foreign_harness_writes_negative_control() -> None:
+    before: dict[str, str] = {}
+    oracles.no_foreign_harness_writes(
+        before,
+        {".cursor/rules/r.mdc": "1", ".claude/x.md": "1"},
+        own=["cursor"],
+        team=["claude"],
+        args="install",
+    )
+    with pytest.raises(AssertionError, match=r"harness\.no_foreign_writes:\n  wrote \.windsurf/"):
+        oracles.no_foreign_harness_writes(
+            before, {".windsurf/rules/r.md": "1"}, own=["cursor"], team=["claude"], args="install"
+        )
+
+
+def test_no_cross_dev_deletes_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write("shared.md", "team\n")
+    ana.commit_push("shared")
+    bob = world.dev("bob")
+    oracles.no_cross_dev_deletes(bob, args="install")
+    (bob.project / "shared.md").unlink()
+    with pytest.raises(AssertionError, match=r"git\.no_cross_dev_deletes:\n  bob:  D shared\.md"):
+        oracles.no_cross_dev_deletes(bob, args="install")
+
+
+def test_harness_receives_negative_control(tmp_path: Path) -> None:
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    with pytest.raises(AssertionError, match=r"harness\.receives:\n  bob's cursor has no review"):
+        oracles.harness_receives(bob, "cursor", ["review"], args="install")
+    bob.write(".agents/skills/review/SKILL.md", "skill\n")
+    oracles.harness_receives(bob, "cursor", ["review"], args="install")
+
+
+def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:
+    """With base=lifecycle_world, each developer reaches the world's packages and git
+    rewrites from its own HOME, and no base-home path leaks into its environment."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+
+    assert world.packages == lifecycle_world.packages and world.packages
+    assert ana.env["HOME"] == str(ana.home)
+    assert not [k for k, v in ana.env.items() if str(lifecycle_world.home) in v]
+    inherited = Path(lifecycle_world.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
+    assert inherited in Path(ana.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
