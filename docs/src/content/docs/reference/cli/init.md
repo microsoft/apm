@@ -51,13 +51,23 @@ marketplace authoring block, use [`apm marketplace init`](../marketplace/).
 | `--author` | `git config user.name` | Project author written to `apm.yml`. |
 | `-v`, `--verbose` | off | Show detailed output. |
 
-Metadata flags set their field directly with `--yes`. Without `--yes`
-(including piped, non-TTY input), they become the prompt defaults, so an
+Metadata flags set their field directly with `--yes` or when no terminal is
+attached (piped, non-TTY input): `init` then runs unattended and never
+prompts. On a terminal without `--yes`, they become the prompt defaults, so an
 empty answer keeps the flag value. Values are trimmed like prompt answers.
 They cannot be combined with `--discover`.
 
-Target precedence: `--target` flag > interactive prompt > auto-detect at
-compile time (used with `--yes` or in non-TTY shells).
+Target precedence: `--target` flag > existing `apm.yml` targets > interactive
+prompt. `targets:` is the team's set, so `init` never guesses it from the
+harness folders it finds: the prompt lists them, marked `tracked` or
+`not tracked` by git (no mark outside a git repository or when git cannot
+answer), with none pre-selected. Unattended (`--yes` or no
+terminal), `init` records no `targets:` and prints one line naming the found
+folders and where to declare them:
+
+```text
+[i] Found harness folders: .claude/ (tracked), .cursor/ (not tracked). No team targets recorded; declare them under 'targets:' in apm.yml
+```
 
 `init` writes only manifest-safe stable targets, canonicalizing aliases first.
 For example, `--target agents` and `--target vscode` persist `copilot`,
@@ -133,7 +143,9 @@ the author and target harness remain responsible for compliance.
   - `description` -- generated from project name.
   - `version` -- `1.0.0`.
 - **Plain init with existing `apm.yml`:** prints `[!] apm.yml already exists`
-  and prompts to overwrite. With `--yes`, overwrites without asking.
+  and prompts to overwrite. With `--yes`, overwrites without asking. With no
+  terminal and no `--yes`, it never prompts: it leaves the file untouched and
+  exits `1`, naming `--yes`.
 - **Discovery:** reports existing admissible skill or package directories.
   Loose native rules, hooks, MCP configuration, and other unsupported content
   remain unsupported; discovery never translates or executes content.

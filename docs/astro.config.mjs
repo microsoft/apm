@@ -310,6 +310,7 @@ export default defineConfig({
 					items: [
 						// Starlight strips dots from slugs: openapm-v0.1.md -> /specs/openapm-v01/.
 						{ label: 'OpenAPM v0.1', slug: 'specs/openapm-v01' },
+						{ label: "Editor's draft", slug: 'specs/openapm-editors-draft' },
 						{ label: 'Conformance', slug: 'specs/conformance' },
 					],
 				},

@@ -778,32 +778,15 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
     )
     before = ArtifactSnapshot.capture(scenario.project.root / ".github")
     lock_before = (scenario.project.root / "apm.lock.yaml").read_bytes()
-    scenario.run("install", *_INSTALL)
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
-    lock = load_yaml(scenario.project.root / "apm.lock.yaml")
-    dependencies = {row["local_path"]: row for row in lock["dependencies"]}
-    assert set(dependencies) == {"./ai/renamed.instructions.md", "./second/renamed.instructions.md"}
-    assert (
-        dependencies["./ai/renamed.instructions.md"]["content_hash"]
-        != dependencies["./second/renamed.instructions.md"]["content_hash"]
-    )
-    assert not dependencies["./ai/renamed.instructions.md"].get("deployed_files")
-    relative = ".github/instructions/renamed.instructions.md"
-    digest = f"sha256:{sha256(second.read_bytes()).hexdigest()}"
-    assert dependencies["./second/renamed.instructions.md"]["deployed_files"] == [relative]
-    assert dependencies["./second/renamed.instructions.md"]["deployed_file_hashes"] == {
-        relative: digest
-    }
-    assert lock["deployments"][0]["owners"] == ["./second/renamed.instructions.md"]
-    assert lock["deployments"][0]["active_owner"] == "./second/renamed.instructions.md"
-    assert lock["deployments"][0]["content_hash"] == digest
-    assert len(lock["deployments"]) == 1
-    assert (scenario.project.root / "apm.lock.yaml").read_bytes() != lock_before
-    assert before.diff(
-        ArtifactSnapshot.capture(scenario.project.root / ".github")
-    ).changed == frozenset({"instructions/renamed.instructions.md"})
+    # Two same-name files share one _local slot: install refuses before any
+    # write instead of letting the second silently replace the first (#6544).
+    refused = scenario.run("install", *_INSTALL, expected=1)
+    out = refused.stdout + refused.stderr
+    assert "./ai/renamed.instructions.md" in out, out
+    assert "./second/renamed.instructions.md" in out, out
+    assert "set 'alias:' on one" in out, out
+    assert (scenario.project.root / "apm.lock.yaml").read_bytes() == lock_before
+    assert_unchanged(before, ArtifactSnapshot.capture(scenario.project.root / ".github"))
     assert renamed.read_bytes() != second.read_bytes()
     scenario.factory.replace_apm_dependencies(
         scenario.project,
