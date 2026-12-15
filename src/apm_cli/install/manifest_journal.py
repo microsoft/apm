@@ -403,7 +403,18 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
         f"{path.name} changed while this install ran: your edits are kept and the install"
         f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
     )
+    _KEPT_FOR_USER.add(target)  # no restore of this command writes over it either
     raise InstallFailureAlreadyRendered(f"{path.name} changed during the install")
+
+
+# The apm.yml files a commit point refused to replace because the user edited them
+# (#6467): every restore this command runs afterwards leaves them as the user wrote them.
+_KEPT_FOR_USER: set[Path] = set()
+
+
+def user_edit_kept(path: Any) -> bool:
+    """Whether this command kept the user's edit of the ``apm.yml`` at *path*."""
+    return bool(_KEPT_FOR_USER) and _resolved(Path(os.path.abspath(path))) in _KEPT_FOR_USER
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
@@ -713,6 +724,8 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     """
     from apm_cli.utils.atomic_io import umask_file_mode
 
+    if user_edit_kept(manifest_path):
+        return  # the commit point kept the user's edit: nothing to put back (#6467)
     destination = _resolved(manifest_path)
     try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
         mode = stat.S_IMODE(os.stat(destination).st_mode)

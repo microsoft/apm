@@ -623,3 +623,47 @@ def test_an_apm_yml_changed_during_the_install_is_never_overwritten(
     output = " ".join(capsys.readouterr().err.split())
     assert "apm.yml changed while this install ran" in output
     assert "apm install ./x" in output
+
+
+def test_a_migrating_update_refused_over_a_user_edit_keeps_the_edit(workspace: Path) -> None:
+    """#6467 review: the user edits apm.yml while a migrating update runs; the commit
+    point refuses to publish, and neither the rollback nor the update's own restore
+    writes over the user's bytes."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+    from apm_cli.marketplace.subdir_migration import (
+        lock_bytes,
+        read_manifest_text,
+        restore_manifest,
+        rewrite_manifest,
+    )
+    from apm_cli.models.results import InstallResult
+
+    manifest, lock = workspace / "apm.yml", workspace / "apm.lock.yaml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    original = read_manifest_text(manifest)
+    lock_before = lock_bytes(get_lockfile_path(workspace))
+    transaction = _live_update(workspace)
+    edited = _ROOT_MANIFEST + b"# the user's own line\n"
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        with lockfile_write_scope(LockfileWriter.UPDATE):
+            rewrite_manifest(manifest, [_subdir_migration()])
+            manifest.write_bytes(edited)  # the user edits apm.yml mid-update
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+            transaction.commit(InstallResult())
+    transaction.rollback()
+    restored = restore_manifest(
+        manifest,
+        original,
+        lock_path=get_lockfile_path(workspace),
+        lock_before=lock_before,
+        new_keys=[_subdir_migration().new_key],
+    )
+
+    assert manifest.read_bytes() == edited
+    assert restored is False
