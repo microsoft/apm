@@ -96,6 +96,7 @@ def _removable(project: Path, rel: str, applied: AppliedProfile, claimed: set[st
 def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, str]]]:
     """Write *plan*; returns the destination folders written and the files kept."""
     from ..utils.atomic_io import atomic_copy
+    from ..utils.paths import SpellingAliasIndex
 
     project = plan.checkout.project
     previous = record.profiles.get(plan.profile)
@@ -117,8 +118,15 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
             os._exit(1)
     kept: list[tuple[str, str]] = []
     tops = {d for s in previous.skills.values() for d in s.dirs} if previous else set()
+    spellings = SpellingAliasIndex(plan.files())
     for rel in stale:
         if not os.path.lexists(project / rel):
+            continue
+        alias = spellings.alias(rel, project)
+        if alias is not None:
+            # One entry under two spellings (case-insensitive folder): it is a
+            # planned live file; adopt the planned spelling, never remove it.
+            os.replace(project / rel, project / alias)
             continue
         reason = _removable(project, rel, previous, claimed | others)
         if reason is not None:

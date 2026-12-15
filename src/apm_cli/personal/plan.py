@@ -340,13 +340,16 @@ def _source_files(name: str, folder: Path, problems: list[str]) -> list[Path]:
     from ..security.gate import ignore_non_content
 
     files: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+    errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(folder, onerror=errors.append, followlinks=False):
         for entry in [*dirnames, *filenames]:
             if os.path.islink(os.path.join(dirpath, entry)):
                 problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
         skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
         dirnames[:] = [d for d in dirnames if d not in skipped]
         files.extend(Path(dirpath) / f for f in filenames if f not in skipped)
+    for error in errors:
+        problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
     return sorted(files)
 
 
@@ -435,15 +438,21 @@ def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record
     folder = project / rel_dir
     if applied is None or has_symlink_component(project, folder):
         return False
-    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+    errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(folder, onerror=errors.append, followlinks=False):
         if any(os.path.islink(os.path.join(dirpath, d)) for d in dirnames):
             return False
         for name in filenames:
             path = Path(dirpath) / name
             rel = path.relative_to(project).as_posix()
-            if path.is_symlink() or not applied.unchanged(rel, file_digest(path)):
+            try:
+                digest = file_digest(path)
+            except OSError:
                 return False
-    return True
+            if path.is_symlink() or not applied.unchanged(rel, digest):
+                return False
+    # A folder that could not be listed completely is not proven unchanged.
+    return not errors
 
 
 def _check_destination(
