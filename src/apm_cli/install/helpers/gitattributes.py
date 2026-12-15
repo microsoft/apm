@@ -329,6 +329,15 @@ def _unlisted_reason(entry: str) -> tuple[str, str, str]:
     )
 
 
+def _unlisted_drift(unlisted: list[str]) -> str:
+    """The audit line for a marking that could not be fully evaluated."""
+    if unlisted[0].startswith(_UNNAMED_OWNERS):
+        _, why, _ = _unlisted_reason(unlisted[0])
+        return f"{GITATTRIBUTES_FILENAME} not fully evaluated: {why}"
+    named = ", ".join(f"'{claim}'" for claim in unlisted)
+    return f"{GITATTRIBUTES_FILENAME} not fully evaluated: could not list {named}"
+
+
 class _UnlistedClaim(OSError):
     """A claimed directory, or a directory below it, could not be listed."""
 
@@ -550,11 +559,7 @@ def marking_drift(project_root: Path) -> str | None:
         return f"not evaluated: apm.lock.yaml could not be read ({type(error).__name__})"
     paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
     if unlisted:
-        if unlisted[0].startswith(_UNNAMED_OWNERS):
-            _, why, _ = _unlisted_reason(unlisted[0])
-            return f"{GITATTRIBUTES_FILENAME} not fully evaluated: {why}"
-        named = ", ".join(f"'{claim}'" for claim in unlisted)
-        return f"{GITATTRIBUTES_FILENAME} not fully evaluated: could not list {named}"
+        return _unlisted_drift(unlisted)
     try:
         outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
     except GeneratedMarkingRefused as error:
