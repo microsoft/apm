@@ -10,6 +10,7 @@ document is written to stdout per handled outcome, success or failure.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable, Iterator
@@ -133,15 +134,25 @@ def local_path_field(path: object) -> str | None:
 
 
 def ci_text_local_path(path: object) -> str:
-    """A local path in human-readable output (#6518): in CI, where logs are shared,
-    an absolute one is shown in its JSON form (:func:`local_path_field`); anywhere
-    else, and for any other text, as written."""
+    """A local path in human-readable output (#6518).
+
+    In CI, where logs are shared, an absolute one is shown in its JSON form
+    (:func:`local_path_field`) followed by its folder name, so two local
+    sources stay two lines and each stays recognisable; the home folder itself
+    is never named. Anywhere else, and for any other text, it is shown as written.
+    """
     from ..lens.ci_scope import is_ci
 
     text = str(path)
-    if _is_local_absolute(text) and is_ci():
-        return local_path_field(text) or LOCAL_PATH_PLACEHOLDER
-    return text
+    if not (_is_local_absolute(text) and is_ci()):
+        return text
+    label = local_path_field(text) or LOCAL_PATH_PLACEHOLDER
+    trimmed = text.rstrip("/\\")
+    name = re.split(r"[/\\]", trimmed)[-1]
+    home = os.path.normpath(os.path.expanduser("~"))
+    if not name or name == "~" or os.path.normpath(os.path.expanduser(trimmed)) == home:
+        return label
+    return f"{label} {name}"
 
 
 def dependency_key_field(key: object) -> str | None:
