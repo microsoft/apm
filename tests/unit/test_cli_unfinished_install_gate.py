@@ -329,10 +329,14 @@ def test_the_orphaned_store_leaves_no_listener_at_the_write_seam(tmp_path, monke
     from apm_cli.integration import write_seam
 
     project, store = _orphaned_store(tmp_path, monkeypatch)
-    before = sorted(p.name for p in store.rglob("*"))
+
+    def contents() -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+    before = contents()
     later = project / ".github" / "agents" / "b.md"
 
     write_seam.write_text_lf(later, "later\n")
 
     assert later.read_text(encoding="utf-8") == "later\n"
-    assert sorted(p.name for p in store.rglob("*")) == before
+    assert contents() == before
