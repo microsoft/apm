@@ -1,13 +1,13 @@
 """#5955 corpus regression cells that need no option-A record (QL S2, green on main).
 
 MATCH rows: a project whose root carries one harness's markers (or explicit
-apm.yml targets) selects exactly that harness, and resolving writes nothing.
+apm.yml targets) selects exactly that harness, and resolving writes nothing
+in the project or HOME (every path and its bytes).
 CONTROL rows: workflow files and prose about harnesses are not markers.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -38,24 +38,38 @@ def _declared_targets(project: Path) -> list[str] | None:
 def test_a_single_harness_project_selects_exactly_that_harness(tmp_path: Path, entry) -> None:
     project = tmp_path / "project"
     materialize(entry, project, tmp_path / "home")
-    before = sorted(os.walk(project))
+    # Every file and directory of the world (project and HOME), with its bytes.
+    before = {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    }
 
     resolved = resolve_targets(project, yaml_targets=_declared_targets(project))
 
     assert resolved.targets == list(entry.expected.targets)
-    assert sorted(os.walk(project)) == before
+    assert {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    } == before
 
 
 @pytest.mark.parametrize("entry", _CONTROL, ids=[e.id for e in _CONTROL])
 def test_workflows_and_prose_are_never_harness_markers(tmp_path: Path, entry) -> None:
     project = tmp_path / "project"
     materialize(entry, project, tmp_path / "home")
-    before = sorted(os.walk(project))
+    # Every file and directory of the world (project and HOME), with its bytes.
+    before = {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    }
 
     with pytest.raises(NoHarnessError):
         resolve_targets(project, yaml_targets=_declared_targets(project))
 
-    assert sorted(os.walk(project)) == before
+    assert {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(tmp_path.rglob("*"))
+    } == before
 
 
 def test_every_class_is_checked_here_or_pending_the_record() -> None:
