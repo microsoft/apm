@@ -1,0 +1,360 @@
+{
+  "artifact": {
+    "kind": "wheel",
+    "name": "apm_cli-0.40.4-py3-none-any.whl",
+    "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+  },
+  "laws": {
+    "list.audit_is_the_gate": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_observes_drift_and_audit_gates_it": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/commands/list_cmd.py",
+        "symbol": "_run"
+      },
+      "mutation": "law-audit-ignores-drift",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_observes_drift_and_audit_gates_it"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "listed = scene.apm(\"list\", \"-f\", \"json\")",
+          "lineno": 207
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_observes_drift_and_audit_gates_it": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_list_observes_drift_and_audit_gates_it"
+    },
+    "list.exit_contract": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_exit_code_never_depends_on_item_state": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/commands/list_cmd.py",
+        "symbol": "_run"
+      },
+      "mutation": "law-exit-on-drift",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_exit_code_never_depends_on_item_state"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "assert scene.apm(\"list\", expect=None).returncode == 0",
+          "lineno": 184
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_exit_code_never_depends_on_item_state": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_the_exit_code_never_depends_on_item_state"
+    },
+    "list.honesty_vocabulary": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "status_cell"
+      },
+      "mutation": "law-state-renamed",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "assert _words(stream) & BANNED == set(), flags",
+          "lineno": 399
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word"
+    },
+    "list.json_contract": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[error]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[no-match]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[success]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[user]": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "json"
+      },
+      "mutation": "law-error-drops-schema-version",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[no-match]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[success]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[user]"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "doc = list_oracle.document(result)",
+          "lineno": 343
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[error]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[no-match]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[success]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document[user]": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_every_outcome_is_one_schema_valid_document"
+    },
+    "list.one_row_per_copy": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "copies"
+      },
+      "mutation": "list-law-one-row-per-item",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_engine.py",
+          "line": "doc = list_oracle.document(_listed(run, \"list -f json\").stdout)",
+          "lineno": 240
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder"
+    },
+    "list.read_only": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-f-json]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g--f-json]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-t-agent-skills]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v--t-agent-skills]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[./no-such-folder]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[.]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[default]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item--f-json]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~/no-such-folder]": "passed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~]": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/cli.py",
+        "symbol": "cli"
+      },
+      "mutation": "law-read-only-update-check",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-f-json]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g--f-json]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-t-agent-skills]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v--t-agent-skills]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[./no-such-folder]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[.]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[default]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item--f-json]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~/no-such-folder]",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~]"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "assert _tree(scene.snapshot()) == before",
+          "lineno": 126
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-f-json]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g--f-json]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-g]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-t-agent-skills]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v--t-agent-skills]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[-v]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[./no-such-folder]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[.]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[default]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item--f-json]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[no-such-item]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~/no-such-folder]": "failed",
+          "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home[~]": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home"
+    },
+    "list.reflects_lifecycle_state": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "status_cell"
+      },
+      "mutation": "list-law-reflects-status-flattened",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_engine.py",
+          "line": "assert statuses[sorted(copies)[0]] == \"modified\"",
+          "lineno": 117
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state"
+    },
+    "list.target_is_filter": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "_in_folders"
+      },
+      "mutation": "list-law-target-widens",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_engine.py",
+          "line": "assert narrowed == [row for row in every if kept(row)]",
+          "lineno": 224
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_engine.py::test_target_is_a_filter_over_the_unfiltered_list"
+    },
+    "list.text_json_agree": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-0.40.4-py3-none-any.whl",
+        "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/lens/render.py",
+        "symbol": "summary_block"
+      },
+      "mutation": "law-text-collapse-differs",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json"
+        ],
+        "red_at": {
+          "file": "tests/lifecycle/scenarios/test_list_laws.py",
+          "line": "assert list_oracle.summary(text) == doc[\"summary\"][\"copies\"]",
+          "lineno": 360
+        },
+        "tests": {
+          "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json": "failed"
+        }
+      },
+      "test": "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json"
+    }
+  },
+  "schema_version": 1
+}

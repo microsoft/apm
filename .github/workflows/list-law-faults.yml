@@ -1,0 +1,70 @@
+name: List Law Faults
+
+# Runs each apm list law's named fault (tests/lifecycle/mutations/list_faults.yaml)
+# on a mutant of the wheel built from this commit, and fails when a law the
+# lifecycle ledger credits (#6315) no longer qualifies: its test must pass on the
+# clean install and go red at its step on the mutant. Uploads the wheel and the
+# per-law evidence (fault, artifact, test, result). Not a required check.
+
+on:
+  pull_request:
+    paths:
+      - 'src/apm_cli/**'
+      - 'tests/lifecycle/**'
+      - 'tests/fixtures/lifecycle_bug_ledger/**'
+      - '.github/workflows/list-law-faults.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: list-law-faults-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  list-law-faults:
+    name: List Law Faults
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        timeout-minutes: 5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        timeout-minutes: 5
+        run: uv sync --frozen --extra dev
+
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+
+      - name: Run every list law fault on the built wheel
+        run: |
+          uv run --frozen --extra dev python -m tests.lifecycle.fault_executor \
+            --wheel dist/apm_cli-*.whl --out list-fault-evidence.json --check
+
+      - name: Upload the wheel and the fault evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: list-law-faults
+          path: |
+            dist/apm_cli-*.whl
+            list-fault-evidence.json
+          if-no-files-found: error
+          retention-days: 14
