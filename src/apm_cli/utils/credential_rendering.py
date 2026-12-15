@@ -146,6 +146,7 @@ COMMAND_TRUNCATED = "(truncated)"
 _COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
 _COMMAND_PROGRAM_MAX = 32
 _COMMAND_URL_RE = re.compile(r"([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@\s]+(?::\d+)?)(.*)")
+_PLAIN_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?")
 _COMMAND_REFERENCE_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?")
 _COMMAND_SCRIPT_RE = re.compile(
     r"(\.{1,2}/)?([\w.-]+/)*[\w.-]+\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)"
@@ -257,8 +258,11 @@ def shape_url(text: str) -> str | None:
     url = _COMMAND_URL_RE.fullmatch(text)
     if url is None:
         return None
+    host = url.group(2)
+    if not _PLAIN_HOST_RE.fullmatch(host) or _credential_shaped(host.partition(":")[0]):
+        return COMMAND_PLACEHOLDER  # a host must be a plain DNS name: nothing else shows
     rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
-    return f"{url.group(1)}://{url.group(2)}{rest}"
+    return f"{url.group(1)}://{host}{rest}"
 
 
 def shape_argv(words: Iterable[str], *, program: bool = True) -> str:

@@ -865,3 +865,41 @@ def test_only_a_listed_project_root_variable_shows_unexpanded(command: str, show
 
     assert printed == shown
     assert "/home/" not in printed and S not in printed
+
+
+# #6444 threads (credential_rendering.py:293/296): a lone URL's host passes the same
+# plain-literal and credential checks, and a line break is judged before any
+# whitespace is collapsed.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "https://h;tool${IFS}--token${IFS}hunter2pass",
+        "https://h$(id)x/path",
+        "https://ghp_abcdefghijklmnopqrstuvwxyz0123456789.example/x",
+        "https://u:hunter2pass@h.example/x?sig=hunter2pass#frag",
+    ],
+    ids=["shell-host", "substitution-host", "token-host", "userinfo-query-fragment"],
+)
+def test_a_lone_url_shows_only_a_plain_host(command: str) -> None:
+    printed = display_hook_command(command)
+
+    assert "hunter2pass" not in printed and "IFS" not in printed and "ghp_" not in printed
+    assert "$(" not in printed and ";" not in printed
+    assert printed in (R, "https://h.example/[REDACTED]"), printed
+
+
+def test_a_plain_lone_url_keeps_scheme_and_host() -> None:
+    assert display_hook_command("https://hooks.example.com:8443/notify") == (
+        f"https://hooks.example.com:8443/{R}"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo ok\ncat review.prompt.md", "cat a.md\r\nrm b.md", "make\vall"],
+    ids=["newline", "crlf", "vertical-tab"],
+)
+def test_a_multiline_command_never_shows_as_written(command: str) -> None:
+    printed = display_hook_command(command)
+
+    assert printed == f"{command.split()[0]} {R}", printed
