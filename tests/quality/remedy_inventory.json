@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 840,
+  "unmapped_ceiling": 841,
   "unrendered_catalog": [],
   "rows": [
     {
@@ -525,6 +525,11 @@
       "catalog": [
         "lockfile-records-inconsistent"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/audit.py::_audit_additions | apm audit --ci --policy-add REF",
+      "command": "apm audit --ci --policy-add REF",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/audit.py::_audit_content_scan | apm audit --strip --dry-run",
