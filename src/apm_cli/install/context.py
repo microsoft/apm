@@ -72,6 +72,8 @@ class InstallContext:
     target_override_source: str | None = None
     # This developer's harnesses this run (install/harness_overlay.py, #5955).
     personal_targets: tuple[str, ...] = ()
+    personal_source: str = ""
+    personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

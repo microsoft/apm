@@ -10,6 +10,7 @@ known reason and turns green when the overlay lands.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -89,7 +90,8 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
         before, bob.snapshot(), own=["cursor"], team=["claude"], args=args
     )
     oracles.selection_names_source(result, ["claude", "cursor"], args=args)
-    assert "your harness" in result.stdout.lower(), args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "cursor yours" in selection[0], (selection, args)
 
 
 @_known(
@@ -192,12 +194,13 @@ def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> No
     oracles.no_cross_dev_deletes(bob, args=args)
 
 
-def test_a_personal_harness_never_merges_into_a_tracked_shared_file(tmp_path: Path) -> None:
+def test_a_tracked_shared_config_withholds_only_that_output(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
-    ana = _team_project(world, declared=("cursor",))
-    ana.write(".claude/settings.json", '{"permissions": {}}\n')
-    ana.commit_push("team shares Claude settings")
-    bob = world.dev("bob", harness="claude")
+    ana = _team_project(world)
+    ana.write(".cursor/mcp.json", '{"mcpServers": {}}\n')
+    ana.write(".cursor/hooks.json", '{"version": 1, "hooks": {}}\n')
+    ana.commit_push("team shares Cursor config files")
+    bob = world.dev("bob", harness="cursor")
     before, lock_before = bob.snapshot(), world.lock_bytes(bob)
 
     result = bob.apm("install")
@@ -205,8 +208,31 @@ def test_a_personal_harness_never_merges_into_a_tracked_shared_file(tmp_path: Pa
     args = _args(bob, result)
     assert result.returncode == 0, args
     output = f"{result.stdout}\n{result.stderr}"
-    assert "Not deploying your claude: git tracks .claude/settings.json" in output, args
-    after = bob.snapshot()
-    assert after[".claude/settings.json"] == before[".claude/settings.json"], args
-    assert not [p for p in oracles.changed(before, after) if p.startswith(".claude/")], args
+    for path in (".cursor/mcp.json", ".cursor/hooks.json"):
+        assert f"git tracks {path}" in output, (path, args)
+        assert bob.snapshot()[path] == before[path], (path, args)
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args
+
+
+def test_promoting_a_personal_harness_retires_its_receipt_and_exclude_lines(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    assert _exclude_block(bob), _args(bob, first)
+
+    add = bob.apm("targets", "add", "cursor")
+    result = bob.apm("install")
+
+    args = (_args(bob, add), _args(bob, result))
+    assert add.returncode == 0 and result.returncode == 0, args
+    receipt = bob.project / ".git" / "apm" / "personal-receipt.json"
+    files = json.loads(receipt.read_text(encoding="utf-8"))["files"] if receipt.is_file() else {}
+    assert not [p for p, e in files.items() if e["harness"] == "cursor"], (files, args)
+    assert not _exclude_block(bob), args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)

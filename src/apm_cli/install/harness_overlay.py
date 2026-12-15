@@ -729,25 +729,67 @@ def merged_config_files(project_root: Path, harness: str) -> list[str]:
 
 
 def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]:
-    """Drop a personal harness that would merge entries into a file git tracks.
+    """Withhold only the outputs a personal harness would merge into a tracked file.
 
-    Interim until personal entries go to the harness's own local files: the
-    team's shared settings or MCP file is never written for one developer.
+    The team's shared hook settings or MCP file is never written for one
+    developer: a tracked hook file withholds that harness's hooks
+    (``ctx.personal_withheld``), a tracked MCP file its MCP servers; its skills,
+    rules and other files still deploy. One [!] line names each file.
     """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
     files = {name: merged_config_files(ctx.project_root, name) for name in harnesses}
     tracked = tracked_paths(ctx.project_root, [f for names in files.values() for f in names])
-    kept = []
+    withheld: dict[str, frozenset[str]] = {}
     for name in harnesses:
-        hit = sorted(f for f in files[name] if f in tracked)
-        if not hit:
-            kept.append(name)
-        elif ctx.logger:
-            ctx.logger.warning(
-                f"Not deploying your {name}: git tracks {', '.join(hit)}, and APM never "
-                f"writes your entries into a shared file. To share {name} with the "
-                f"team, run: apm targets add {name}"
-            )
-    return tuple(kept)
+        for path in sorted(f for f in files[name] if f in tracked):
+            kind = "hooks" if path.endswith(_hook_file(name, _MERGE_HOOK_TARGETS)) else "mcp"
+            withheld[name] = withheld.get(name, frozenset()) | {kind}
+            if ctx.logger:
+                noun = "hooks" if kind == "hooks" else "MCP servers"
+                ctx.logger.warning(
+                    f"Not writing your {name} {noun}: git tracks {path}, and APM never "
+                    f"writes your entries into a shared file. To share {name} with the "
+                    f"team, run: apm targets add {name}"
+                )
+    ctx.personal_withheld = withheld
+    return harnesses
+
+
+def _hook_file(name: str, registry) -> str:
+    config = registry.get(name)
+    return "/" + config.config_filename if config else "\0"
+
+
+def personal_profiles(ctx, profiles: list) -> list:
+    """*profiles* with each personal harness's withheld primitives removed."""
+    from dataclasses import replace
+
+    withheld = getattr(ctx, "personal_withheld", {}) or {}
+    return [
+        replace(p, primitives={k: v for k, v in p.primitives.items() if k not in withheld[p.name]})
+        if p.name in withheld
+        else p
+        for p in profiles
+    ]
+
+
+def selection_line(resolved, ctx) -> str:
+    """The run's ONE selection line: team targets and this developer's, with sources.
+
+    Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
+    """
+    from apm_cli.core.target_detection import format_provenance, provenance_line
+
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in resolved.targets]
+    if not personal:
+        return format_provenance(resolved)
+    team = ", ".join(resolved.targets) or "none"
+    source = (
+        f"{team} from {resolved.source}; {', '.join(personal)} yours, "
+        f"{ctx.personal_source}, not in apm.lock.yaml"
+    )
+    return provenance_line([*resolved.targets, *personal], source)
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
@@ -759,11 +801,13 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     Project scope only.
     """
     ctx.personal_targets = ()
+    ctx.personal_source = ""
     split = _run_split(ctx)
     if user_scope or split is None or _mode(split) == "legacy":
         return ()
     if _mode(split) == "inferred" and git_dir(ctx.project_root) is None:
         return ()
+    promote_personal(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))
     if saved is not None and ctx.logger:
@@ -779,15 +823,32 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
-    if ctx.logger:
-        from apm_cli.core.target_detection import provenance_line
-
-        ctx.logger.info(
-            provenance_line(
-                personal.harnesses, f"your harness, {personal.source}; not in apm.lock.yaml"
-            )
-        )
+    ctx.personal_source = personal.source
     return personal.harnesses
+
+
+def promote_personal(project_root: Path, names: Iterable[str]) -> list[str]:
+    """Hand personal harnesses *names* to the team (R6): retire only their personal state.
+
+    Their files stay where they are for the team's install to adopt: the saved
+    choice drops them, their receipt entries go, and so do their exclude
+    lines, so the team can stage the promoted files. Returns the harnesses
+    promoted (those that were personal).
+    """
+    promoted = set(names)
+    saved = read_saved_choice(project_root)
+    receipt = load_receipt(project_root)
+    held = {entry.harness for entry in receipt.values()}
+    moved = sorted(promoted & ({*(saved or ())} | held))
+    if not moved:
+        return []
+    if saved is not None:
+        save_choice(project_root, [name for name in saved if name not in promoted])
+    save_receipt(
+        project_root,
+        {path: entry for path, entry in receipt.items() if entry.harness not in promoted},
+    )
+    return moved
 
 
 def withhold_conflicting_personal(ctx, conflicts) -> bool:

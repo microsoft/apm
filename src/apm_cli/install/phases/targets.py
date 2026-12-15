@@ -357,7 +357,6 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
-    from apm_cli.core.target_detection import format_provenance
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -433,7 +432,10 @@ def _resolve_targets_by_scope(
             ctx.logger.error(str(exc), symbol="error")
         raise SystemExit(2) from exc
 
-    _provenance_msg = format_provenance(_resolved)
+    from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
+    from apm_cli.install.harness_overlay import selection_line
+
+    _provenance_msg = selection_line(_resolved, ctx)
     from apm_cli.install import verdict_attest
 
     verdict_attest.note_run_targets(_provenance_msg)
@@ -460,6 +462,7 @@ def _resolve_targets_by_scope(
             )
         raise SystemExit(1) from None
 
+    _v2_targets = selection_personal_profiles(ctx, _v2_targets)
     _v2_names = {t.name for t in _v2_targets}
     _legacy_only = [t for t in targets if t.name not in _v2_names and t.name not in _CANONICAL]
     return _v2_targets + _legacy_only
