@@ -905,23 +905,18 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[grok-build]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[kiro]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[pi]"
+        "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted"
       ],
       "conformance_class": "producer",
       "id": "req-mf-005",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, which v0.1 requires rejecting; every other unregistered value is rejected",
       "section": "4.2.1",
-      "status": "active",
-      "test_count": 5,
+      "status": "partial",
+      "test_count": 2,
       "tests": [
         "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
-        "tests/spec_conformance/test_manifest_reqs.py::test_manifest_target_enum_is_pinned",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[grok-build]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[kiro]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[pi]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_manifest_target_enum_is_pinned"
       ]
     },
     {
@@ -3363,9 +3358,6 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[grok-build]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[kiro]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[pi]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
@@ -3376,15 +3368,13 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected",
       "section": "8.5.3",
-      "status": "active",
-      "test_count": 11,
+      "status": "partial",
+      "test_count": 8,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[grok-build]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[kiro]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[pi]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
@@ -3616,8 +3606,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 3,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
@@ -3632,8 +3622,8 @@
       "xfail": 0
     },
     "producer": {
-      "active": 9,
-      "partial": 0,
+      "active": 8,
+      "partial": 1,
       "skipped": 0,
       "text-only": 3,
       "unbound": 0,
