@@ -684,20 +684,13 @@ def mark_workspace(journal: Any) -> None:
 
 
 def clear_workspace(journal: Any) -> None:
-    """Unmark the workspace once neither its record nor another of its stores is left."""
+    """Unmark the workspace once none of its journals is left (the one shared check)."""
     if journal.root is None:
         return
-    from apm_cli.install.manifest_journal import manifest_record_path
-    from apm_cli.install.unfinished_marker import clear
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.manifest_journal import settle_marker
 
-    workspace = journal.workspace
-    clear(
-        workspace,
-        lambda: (
-            manifest_record_path(workspace).exists()
-            or workspace_stores_left(journal.store_parent, workspace)
-        ),
-    )
+    settle_marker(journal.workspace, manifest_file(journal.workspace))
 
 
 def workspace_stores_left(store_parent: Path, workspace: Path) -> bool:

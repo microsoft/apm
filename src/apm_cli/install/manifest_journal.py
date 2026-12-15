@@ -105,6 +105,7 @@ def _remove(path: Path) -> None:
 
     global _ACTIVE
     if _ACTIVE is not None and _ACTIVE.path == path:
+        _ACTIVE._forget_staged()  # replay abandons it: no stale overlay or companion stays
         _ACTIVE = None  # this process journals that record no longer
 
     with contextlib.suppress(FileNotFoundError):
@@ -254,6 +255,8 @@ class ManifestJournal:
             "resolved": str(_resolved(self.manifest_path)),
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
+        self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
+        _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
         from apm_cli.install.unfinished_marker import mark
 
         for marked in dict.fromkeys([self.workspace, self.manifest_path.parent]):
@@ -270,9 +273,11 @@ class ManifestJournal:
     def expect(self, text: str) -> None:
         """Record the bytes a write is about to publish, as LF or platform newlines."""
         lf = text.replace("\r\n", "\n")
-        self._add(
-            [_digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))]
-        )
+        named = [
+            _digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))
+        ]
+        _WRITTEN.update(named)
+        self._add(named)
 
     def publish(self, text: str, *, exact: bool = False) -> None:
         """Name *text* and stage it for the commit point; this command reads it in place (#6383).
@@ -314,7 +319,8 @@ class ManifestJournal:
         self._record["commit"] = lockfile_identity
         _write(self.path, self._record)
 
-    def discard(self) -> None:
+    def _forget_staged(self) -> None:
+        """Drop the staged apm.yml and its lockfile companion: it will never be published."""
         if self.staged is not None:
             from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
 
@@ -322,6 +328,9 @@ class ManifestJournal:
             _STAGED.pop(self.staged[0], None)
             self.staged = None
             _forget_manifest_reads()
+
+    def discard(self) -> None:
+        self._forget_staged()
         _remove(self.path)
         settle_marker(self.workspace, self.manifest_path)
 
@@ -330,9 +339,9 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
 
     A record settles here, and so does replay: a crash after both journals settled
-    leaves a marker with nothing behind it, which the next install entry clears. A
-    record of this workspace, another record naming *manifest* (a ``--root`` install),
-    or a store of this workspace keeps both marked (#6383).
+    leaves a marker with nothing behind it, which the next install entry clears. Each
+    folder keeps its marker while its own evidence is left: its record, a record naming
+    its ``apm.yml`` (a ``--root`` install from it), or its own deploy store (#6383).
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.journal_modes import workspace_stores_left
@@ -342,15 +351,17 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     manifest = Path(os.path.abspath(manifest))
     snapshots = get_apm_home() / "install-snapshots"
 
-    def journals_left() -> bool:
+    def journals_left(marked: Path) -> bool:
+        # The marked folder's own evidence: its record, a record naming its apm.yml
+        # (a --root install from it), or its own deploy stores.
         return (
-            _record_path(workspace).exists()
-            or bool(workspaces_naming(manifest))
-            or workspace_stores_left(snapshots, workspace)
+            _record_path(marked).exists()
+            or bool(workspaces_naming(marked / manifest.name))
+            or workspace_stores_left(snapshots, marked)
         )
 
     for marked in dict.fromkeys([workspace, manifest.parent]):
-        clear(marked, journals_left)
+        clear(marked, lambda marked=marked: journals_left(marked))
 
 
 # The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
@@ -369,7 +380,12 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
     staged = journal.staged
     if staged is not None:
         _refuse_if_edited(journal, staged[0])
-        _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
+        journal._publishing = True  # an interrupt from here on may land after the rename
+        try:
+            _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
+        except OSError:
+            journal._publishing = False  # the rename never happened: apm.yml holds its bytes
+            raise
         journal.staged = None
         _STAGED.pop(staged[0], None)
         _forget_manifest_reads()
@@ -401,7 +417,46 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
         f"{path.name} changed while this install ran: your edits are kept and the install"
         f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
     )
+    # No restore of this command writes over it either, whatever link now names it.
+    _KEPT_FOR_USER.update({target, path, _resolved(path)})
     raise InstallFailureAlreadyRendered(f"{path.name} changed during the install")
+
+
+# The apm.yml files a commit point refused to replace because the user edited them
+# (#6467): every restore this command runs afterwards leaves them as the user wrote them.
+_KEPT_FOR_USER: set[Path] = set()
+
+
+def user_edit_kept(path: Any) -> bool:
+    """Whether this command's commit point kept the user's edit of the apm.yml at *path*."""
+    named = Path(os.path.abspath(path))
+    return named in _KEPT_FOR_USER or _resolved(named) in _KEPT_FOR_USER
+
+
+def restore_overwrites_user(path: Any) -> bool:
+    """Whether an in-process restore of the ``apm.yml`` at *path* would replace user bytes.
+
+    True for an edit a commit point kept, and for an apm.yml this command journaled
+    whose bytes on disk (through whatever link now names them) are not ones this
+    command wrote: the user edited or relinked it meanwhile (#6467). Replay proves
+    ownership from its record instead.
+    """
+    named = Path(os.path.abspath(path))
+    if user_edit_kept(named):
+        return True
+    if named not in _JOURNALED:
+        return False  # not journaled here: the caller's own restore stands
+    try:
+        current = _resolved(named).read_bytes()
+    except OSError:
+        return False
+    return _digest(current) not in _WRITTEN
+
+
+# The apm.yml paths a journal of this process covers, and the digests of every apm.yml
+# this command wrote or named for a write: a restore puts back only those (#6467).
+_JOURNALED: set[Path] = set()
+_WRITTEN: set[str] = set()
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
@@ -422,6 +477,9 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
     """
     if journal is None or journal.staged is None:
         return False
+    if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
+        journal._forget_staged()
+        return False
     journal.discard()
     if logger is not None:
         logger.progress("apm.yml restored to its previous state.")
@@ -436,6 +494,8 @@ def _write_manifest(path: Path, text: str, exact: bool) -> None:
     atomic_write_text(
         target, text, new_file_mode=umask_file_mode(target), normalize_line_endings=not exact
     )
+    with contextlib.suppress(OSError):
+        _WRITTEN.add(_digest(target.read_bytes()))  # the bytes this command put there
 
 
 def _forget_manifest_reads() -> None:
@@ -711,6 +771,8 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     """
     from apm_cli.utils.atomic_io import umask_file_mode
 
+    if user_edit_kept(manifest_path):
+        return  # the commit point kept the user's edit: nothing to put back (#6467)
     destination = _resolved(manifest_path)
     try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
         mode = stat.S_IMODE(os.stat(destination).st_mode)
@@ -775,8 +837,8 @@ def rollback_manifest(
                 )
         return
     try:
-        if snapshot is None:
-            return
+        if snapshot is None or restore_overwrites_user(manifest_path):
+            return  # nothing to put back, or the user's bytes are there now (#6467)
         if link is not None and manifest_link_identity(manifest_path) != link:
             _keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return

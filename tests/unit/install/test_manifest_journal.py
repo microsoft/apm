@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -623,3 +624,178 @@ def test_an_apm_yml_changed_during_the_install_is_never_overwritten(
     output = " ".join(capsys.readouterr().err.split())
     assert "apm.yml changed while this install ran" in output
     assert "apm install ./x" in output
+
+
+def test_a_migrating_update_refused_over_a_user_edit_keeps_the_edit(workspace: Path) -> None:
+    """#6467 review: the user edits apm.yml while a migrating update runs; the commit
+    point refuses to publish, and neither the rollback nor the update's own restore
+    writes over the user's bytes."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+    from apm_cli.marketplace.subdir_migration import (
+        lock_bytes,
+        read_manifest_text,
+        restore_manifest,
+        rewrite_manifest,
+    )
+    from apm_cli.models.results import InstallResult
+
+    manifest, lock = workspace / "apm.yml", workspace / "apm.lock.yaml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    original = read_manifest_text(manifest)
+    lock_before = lock_bytes(get_lockfile_path(workspace))
+    transaction = _live_update(workspace)
+    edited = _ROOT_MANIFEST + b"# the user's own line\n"
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        with lockfile_write_scope(LockfileWriter.UPDATE):
+            rewrite_manifest(manifest, [_subdir_migration()])
+            manifest.write_bytes(edited)  # the user edits apm.yml mid-update
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+            transaction.commit(InstallResult())
+    transaction.rollback()
+    restored = restore_manifest(
+        manifest,
+        original,
+        lock_path=get_lockfile_path(workspace),
+        lock_before=lock_before,
+        new_keys=[_subdir_migration().new_key],
+    )
+
+    assert manifest.read_bytes() == edited
+    assert restored is False
+
+
+def test_a_replayed_record_leaves_no_staged_apm_yml_for_a_later_commit(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """#6467 review: an install staged apm.yml and died in this process (a simulated
+    crash); replay removes its record. A later lockfile commit in the same process
+    never publishes that stale overlay."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    manifest = workspace / "apm.yml"
+    crashed = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    crashed.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    replay_abandoned_manifest(workspace, MagicMock(), manifest)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(other / "apm.lock.yaml", "lockfile_version: '1'\n")
+
+    assert (other / "apm.lock.yaml").is_file()
+    assert manifest.read_bytes() == _PRIOR
+    assert sealed_bytes(manifest) is None
+
+
+_NEW = _PRIOR + b"dependencies:\n  apm: [./x]\n"
+_USERS = _PRIOR + b"# the user's own line\n"
+
+
+def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
+    """Run one install of ``./x`` until *point*; the user acts on apm.yml (*shape*) just
+    before it. Returns the journal and the apm.yml link identity taken at the start."""
+    from apm_cli.install.manifest_journal import manifest_link_identity
+
+    manifest = workspace / "apm.yml"
+    if shape in ("symlinked", "relinked"):
+        (workspace / "shared.yml").write_bytes(_PRIOR)
+        manifest.unlink()
+        manifest.symlink_to("shared.yml")
+    link = manifest_link_identity(manifest)
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+
+    def user_acts() -> None:
+        if shape == "edited":
+            manifest.write_bytes(_USERS)
+        elif shape == "relinked":
+            (workspace / "other.yml").write_bytes(_USERS)
+            manifest.unlink()
+            manifest.symlink_to("other.yml")
+
+    if point != "before-stage":
+        journal.publish(_NEW.decode())
+    if point in ("before-stage", "after-stage"):
+        user_acts()
+        return journal, link
+    if point == "after-rename":
+        user_acts()
+        replace = os.replace
+
+        def interrupted(source, destination):
+            replace(source, destination)
+            if Path(destination).name in ("apm.yml", "shared.yml"):
+                raise KeyboardInterrupt  # right after the rename
+
+        monkeypatch.setattr(os, "replace", interrupted)
+        with pytest.raises((KeyboardInterrupt, InstallFailureAlreadyRendered)):
+            publish_staged_manifest(journal)
+        monkeypatch.setattr(os, "replace", replace)
+        return journal, link
+    publish_staged_manifest(journal)  # after-lock-commit: apm.yml, then its lockfile
+    (workspace / "apm.lock.yaml").write_bytes(b"lockfile_version: '1'\n")
+    user_acts()
+    return journal, link
+
+
+def _recover(workspace: Path, journal, link, path: str, committed: bool) -> None:
+    """Run one recovery owner over what the interrupted install left."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+    from apm_cli.marketplace.subdir_migration import restore_manifest
+
+    manifest = workspace / "apm.yml"
+    if path == "replay":
+        with contextlib.suppress(InstallFailureAlreadyRendered):  # a refused replay keeps all
+            replay_abandoned_manifest(workspace, MagicMock(), manifest)
+        return
+    if committed:  # the lock is on disk: the transaction settles, nothing is rolled back
+        journal.discard()
+        return
+    rollback_manifest(manifest, _PRIOR, None, True, link=link, journal=journal)
+    if path == "update":  # the update's own restore of its pre-migration apm.yml
+        restore_manifest(
+            manifest,
+            _PRIOR.decode(),
+            lock_path=workspace / "apm.lock.yaml",
+            lock_before=None,
+            new_keys=[],
+        )
+
+
+@pytest.mark.parametrize("shape", ["plain", "edited", "symlinked", "relinked"])
+@pytest.mark.parametrize("path", ["replay", "update", "rollback"])
+@pytest.mark.parametrize(
+    "point", ["before-stage", "after-stage", "after-rename", "after-lock-commit"]
+)
+def test_the_users_apm_yml_survives_every_interruption_and_recovery(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, point: str, path: str, shape: str
+) -> None:
+    """#6467 durability matrix (QL): wherever an install stops and whichever owner
+    recovers, the user's bytes survive, and apm.yml is the old or the new declaration,
+    matching its lockfile, never a mix."""
+    journal, link = _interrupted_install(workspace, monkeypatch, point, shape)
+    committed = point == "after-lock-commit"
+
+    _recover(workspace, journal, link, path, committed)
+
+    manifest = workspace / "apm.yml"
+    assert sealed_bytes(manifest) is None, "a staged overlay outlived its install"
+    if shape == "edited":
+        assert manifest.read_bytes() == _USERS
+    elif shape == "relinked":
+        assert os.readlink(manifest) == "other.yml"
+        assert (workspace / "other.yml").read_bytes() == _USERS
+        assert (workspace / "shared.yml").read_bytes() in (_PRIOR, _NEW)
+    else:
+        assert manifest.read_bytes() == (_NEW if committed else _PRIOR)
+    if shape == "symlinked":
+        assert os.readlink(manifest) == "shared.yml"
