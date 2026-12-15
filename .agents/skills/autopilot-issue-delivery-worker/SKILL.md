@@ -73,6 +73,8 @@ approved: n/a
 - `APPROVAL_URL` -- nominated scope-comment URL; discovered when absent
   (see Gate)
 - `HUMAN_SCOPE_RECEIPT` -- nominated scope-comment evidence, not a second grant
+- `CALLER_NAMED` -- `true` only when the human caller named this issue;
+  default `false` (selector dispatch)
 
 ## ORIGIN and assignment
 
@@ -123,6 +125,8 @@ Refuse unless the issue already has `status/accepted` or the
 parent recorded a bounded accept. That is the queue signal,
 not permission. `triage/recommended` and `status/triaged` are
 not authorization. Escalate; do not implement.
+Re-read the issue labels when you claim it. Refuse an issue carrying
+`status/blocked` or `status/deferred` unless `CALLER_NAMED` is `true`.
 
 Selector `bugs` also requires `type/bug`. Selector `all` accepts
 any type.
