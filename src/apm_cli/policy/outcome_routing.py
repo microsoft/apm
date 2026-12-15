@@ -421,6 +421,12 @@ class _TrustReaderLog:
     def policy_discovery_miss(self, **kwargs) -> None:
         self._pending.append(kwargs)
 
+    def policy_schema_notice(self, notice: str) -> None:
+        """Forward the newer-minor notice to the command's once-per-run owner (#6626)."""
+        render = getattr(self._logger, "policy_schema_notice", None)
+        if render is not None:
+            render(notice)
+
     def policy_source_unavailable(
         self, source: str, error: str, blocking: bool = False, explicit: bool = False
     ) -> None:

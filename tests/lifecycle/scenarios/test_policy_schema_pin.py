@@ -363,7 +363,10 @@ def test_a_nested_unknown_key_warns_once_and_still_enforces(lifecycle_world) -> 
 def test_a_nested_vendor_key_stays_silent(lifecycle_world) -> None:
     world = lifecycle_world
     _serve_policy(world, "policy-pin-vendor", {**_PERMISSIVE, "mcp": {"x-acme-owner": "sec"}})
-    report = _status_json(world)
+    status = driver.run(world, ["policy", "status", "--json"])
+    assert status.returncode == 0, _text(status)
+    assert "x-acme-owner" not in status.stdout + status.stderr, _text(status)
+    report = json.loads(status.stdout)
     assert report["outcome"] == "found", report
     assert report["warnings"] == [], report
 

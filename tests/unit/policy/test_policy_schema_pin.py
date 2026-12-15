@@ -375,3 +375,151 @@ def test_schema_required_must_be_a_boolean() -> None:
     with pytest.raises(PolicyValidationError) as caught:
         load_policy(_yaml({"$schema": KNOWN, "schema_required": "yes", **_PLAIN}))
     assert "schema_required must be a boolean" in str(caught.value)
+
+
+# -- L1/Copilot review folds on 56c678e9 ------------------------------------------
+
+
+def test_a_required_policy_refuses_an_unknown_scanner_name() -> None:
+    """(3) A misspelled scanner would silently lose its restriction."""
+    extra = {"security": {"audit": {"scanners": {"skillspecor": {"allow_args": False}}}}}
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        load_policy(_required(KNOWN, extra))
+    assert "'security.audit.scanners.skillspecor'" in str(caught.value), str(caught.value)
+
+
+def test_an_unrequired_unknown_scanner_keeps_its_single_warning() -> None:
+    """Control: no second warning for a non-required policy."""
+    extra = {"security": {"audit": {"scanners": {"skillspecor": {"allow_args": False}}}}}
+    _policy, warnings = load_policy(_yaml(_merge(_PLAIN, extra)))
+    assert [w for w in warnings if "skillspecor" in w] == [
+        w for w in warnings if w.startswith("security.audit.scanners: unknown scanner")
+    ]
+    assert len([w for w in warnings if "skillspecor" in w]) == 1, warnings
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "mcp:\n  7:\n    deny: [bad]\n",
+        "security:\n  audit:\n    scanners:\n      trivy:\n        8: true\n",
+        "9: top\n",
+    ],
+)
+def test_a_required_policy_refuses_a_non_string_key(extra: str) -> None:
+    """(4) A non-string key never escapes strict reading."""
+    document = f"$schema: '{KNOWN}'\nschema_required: true\nname: strict\n{extra}"
+    with pytest.raises(UnsupportedPolicySchemaError):
+        load_policy(document)
+
+
+def test_an_unrequired_nested_non_string_key_warns() -> None:
+    _policy, warnings = load_policy("name: plain\nmcp:\n  7:\n    deny: [bad]\n")
+    assert "Unknown policy key: 'mcp.7'" in warnings, warnings
+
+
+def _required_cache_document(schema: str) -> str:
+    """The canonical cache document a reader writes for a required policy."""
+    policy, _warnings = load_policy(_yaml({"$schema": schema, "schema_required": True, **_PLAIN}))
+    return discovery._cache_document(policy)
+
+
+def test_the_cache_document_keeps_a_required_contract(cache_root: Path) -> None:
+    """(2) A cached required policy is re-validated through the parser on reload."""
+    policy, warnings = load_policy(_required(KNOWN))
+    _write_cache("contoso/.github", policy, cache_root, warnings=warnings)
+    key = discovery._cache_key("contoso/.github")
+    text = (discovery._get_cache_dir(cache_root) / f"{key}.yml").read_text("utf-8")
+    assert "schema_required: true" in text, text
+    assert KNOWN in text, text
+    entry = _read_cache_entry("contoso/.github", cache_root)
+    assert entry is not None
+    assert policy_schema_pin(entry.policy) == KNOWN
+
+
+def test_a_cached_contract_this_reader_cannot_read_is_never_served(cache_root: Path) -> None:
+    """(2) A cache written under a newer required minor is rejected on reload, offline."""
+    policy, warnings = load_policy(_required(KNOWN))
+    _write_cache("contoso/.github", policy, cache_root, warnings=warnings)
+    key = discovery._cache_key("contoso/.github")
+    cache_dir = discovery._get_cache_dir(cache_root)
+    newer = f"{_SCHEMAS}policy-v0.9.schema.json"
+    document = (cache_dir / f"{key}.yml").read_text("utf-8").replace(KNOWN, newer)
+    (cache_dir / f"{key}.yml").write_text(document, encoding="utf-8")
+    meta_path = cache_dir / f"{key}.meta.json"
+    meta = json.loads(meta_path.read_text("utf-8"))
+    meta["fingerprint"] = discovery._policy_fingerprint(document)
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert _read_cache_entry("contoso/.github", cache_root) is None
+
+
+def test_the_effective_fingerprint_ignores_the_contract() -> None:
+    """Control: a known pin, required or not, keeps the unpinned policy fingerprint."""
+    from apm_cli.policy.outcome_routing import effective_policy_fingerprint
+
+    pinned = load_policy(_required(KNOWN))[0]
+    plain = load_policy(_yaml(_PLAIN))[0]
+
+    def _fp(policy):
+        return effective_policy_fingerprint(
+            discovery.PolicyFetchResult(policy=policy, outcome="found", source="org:o/.github")
+        )
+
+    assert _fp(pinned) == _fp(plain)
+
+
+def test_a_required_ancestor_contract_survives_the_merge(tmp_path: Path, cache_root: Path) -> None:
+    """(2) The strictest required contract of the chain labels the effective policy."""
+    parent = tmp_path / "parent.yml"
+    parent.write_text(
+        f"$schema: '{KNOWN}'\nschema_required: true\nname: parent\n"
+        "dependencies:\n  deny: [old/*]\n",
+        encoding="utf-8",
+    )
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(f"name: leaf\nextends: '{parent}'\n", encoding="utf-8")
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    assert result.outcome == "found", result
+    assert "schema_required: true" in discovery._cache_document(result.policy)
+
+
+def test_status_shows_one_newest_notice_across_extends(tmp_path: Path, cache_root: Path) -> None:
+    """(6) Leaf 0.2, parent 0.3: the fetch result carries ONE notice, naming 0.3."""
+    parent = tmp_path / "parent.yml"
+    parent.write_text(
+        f"$schema: '{_SCHEMAS}policy-v0.3.schema.json'\nname: parent\n", encoding="utf-8"
+    )
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(
+        f"$schema: '{_SCHEMAS}policy-v0.2.schema.json'\nname: leaf\nextends: '{parent}'\n",
+        encoding="utf-8",
+    )
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    notices = [w for w in result.warnings if "newer than this apm" in w]
+    assert notices == [
+        "policy uses schema 0.3, newer than this apm supports (0.1); "
+        "unknown fields are ignored -- upgrade apm"
+    ], result.warnings
+
+
+def test_a_trust_reader_announces_the_newer_minor_once(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """(5) approve/compile route through resolve_trust_policy: the notice still shows."""
+    from apm_cli.policy.outcome_routing import resolve_trust_policy
+
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(
+        f"$schema: '{_SCHEMAS}policy-v0.9.schema.json'\nname: leaf\ndependencies:\n  deny: [x/*]\n",
+        encoding="utf-8",
+    )
+    fetch = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    logger = InstallLogger()
+    for _reader in ("approve", "compile"):
+        resolve_trust_policy(tmp_path, logger=logger, fetch_result=fetch)
+    out = capsys.readouterr()
+    lines = [line for line in (out.out + out.err).splitlines() if "newer than this apm" in line]
+    assert lines == [
+        "[!] policy uses schema 0.9, newer than this apm supports (0.1); "
+        "unknown fields are ignored -- upgrade apm"
+    ], out

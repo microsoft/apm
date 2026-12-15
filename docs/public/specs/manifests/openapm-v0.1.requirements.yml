@@ -307,7 +307,6 @@ requirements:
     keyword: MUST
     section: "6.6"
     conformance_class: governance
-    notes: "Proposed amendment 0.1.92 (issues #6626, #6638): an unknown key nested inside a known policy block warns like an unknown top-level key (vendor-extension keys silent); a policy MAY name its schema in $schema and set schema_required: true, and then a reader of an older minor of that major refuses the policy and fails closed offline, naming the required schema and the upgrade, and any unknown top-level or nested key of that policy fails closed"
   - id: req-pl-010
     keyword: MUST
     section: "6.2"

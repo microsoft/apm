@@ -69,10 +69,12 @@ from .outcome_routing import keep_policy_answer
 from .parser import (
     PolicyValidationError,
     UnsupportedPolicySchemaError,
+    compose_contract,
+    contract_header,
     forget_authorship,
     load_policy,
-    policy_schema_pin,
-    with_schema_pin,
+    normalize_schema_notices,
+    with_policy_contract,
 )
 from .project_config import (
     _DEFAULT_HASH_ALGORITHM,
@@ -872,8 +874,9 @@ def _resolve_and_persist_chain(
 
     # chain_policies is already ordered [root, ..., leaf].
     merged = _inheritance_mod.resolve_policy_chain(chain_policies)
-    # The nearest (leaf) document's contract pin labels the effective policy.
-    with_schema_pin(merged, policy_schema_pin(fetch_result.policy))
+    # The composition keeps every level's required contract, else the leaf's pin.
+    with_policy_contract(merged, *compose_contract(fetch_result.policy, chain_policies))
+    fetch_result.warnings[:] = normalize_schema_notices(fetch_result.warnings)
     # Each composed policy's own evidence, in the merge's order (#6000).
     fetch_result.rule_origins = _attribution.compose_origins(
         [_level_origins(result, policy) for policy, _, result in composed]
@@ -1856,6 +1859,15 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
     return serialized
 
 
+def _cache_document(policy: ApmPolicy) -> str:
+    """The cached policy document: its contract lines, then the canonical policy.
+
+    A reload parses it through the policy load owner, so a contract this
+    reader cannot honour is refused offline instead of served (#6626).
+    """
+    return contract_header(policy) + _serialize_policy(policy)
+
+
 def _serialize_policy(policy: ApmPolicy) -> str:
     """Serialize an ApmPolicy to deterministic YAML for caching."""
     return yaml.dump(
@@ -1949,8 +1961,6 @@ def _read_cache_entry(
         policy, _warnings = load_policy(serialized)
         # Canonical cache YAML spells out every field: it proves no authorship.
         forget_authorship(policy)
-        pin = meta.get("policy_schema")
-        with_schema_pin(policy, pin if isinstance(pin, str) else None)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
         cached_warnings = meta.get("warnings", [])
         if not isinstance(cached_warnings, list):
@@ -2042,7 +2052,7 @@ def _write_cache(
     policy_file = cache_dir / f"{key}.yml"
     meta_file = cache_dir / f"{key}.meta.json"
 
-    serialized = _serialize_policy(policy)
+    serialized = _cache_document(policy)
     fingerprint = _policy_fingerprint(serialized)
 
     # The document and its metadata are one pair: a reader rejects a document
@@ -2077,9 +2087,6 @@ def _write_cache(
             "fingerprint": fingerprint,
             "raw_bytes_hash": raw_bytes_hash or "",
         }
-        pin = policy_schema_pin(policy)
-        if pin is not None:
-            meta["policy_schema"] = pin
         if rule_origins is None and len(meta["chain_refs"]) == 1:
             rule_origins = _attribution.single_origins(policy)
         evidence = _attribution.origins_to_cache(

@@ -156,7 +156,7 @@ def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
     unknown = sorted(
         str(key) for key in data if not is_extension_key(key) and key not in _KNOWN_TOP_LEVEL_KEYS
     )
-    unknown += _unknown_nested_keys(data)
+    unknown += _unknown_nested_keys(data) + _unknown_scanner_names(data)
     if unknown:
         keys = ", ".join(f"'{printable_ascii_text(key)}'" for key in unknown)
         raise UnsupportedPolicySchemaError(
@@ -169,12 +169,69 @@ def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
 _NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this apm supports")
 
 
+def normalize_schema_notices(warnings: list[str]) -> list[str]:
+    """Keep one newer-minor notice, the newest, where the first one stood (#6626)."""
+    notice = schema_notice(warnings)
+    if notice is None:
+        return list(warnings)
+    kept: list[str] = []
+    for warning in warnings:
+        if not _NEWER_SCHEMA_RE.match(warning):
+            kept.append(warning)
+        elif notice not in kept:
+            kept.append(notice)
+    return kept
+
+
 def schema_notice(warnings: list[str]) -> str | None:
     """The one newer-minor notice for a composed policy: its newest pin wins (#6626)."""
     notices = [(m, w) for w in warnings if (m := _NEWER_SCHEMA_RE.match(w))]
     if not notices:
         return None
     return max(notices, key=lambda item: (int(item[0].group(1)), int(item[0].group(2))))[1]
+
+
+_REQUIRED_ATTR = "_apm_policy_schema_required"
+
+
+def policy_schema_required(policy: ApmPolicy | None) -> bool:
+    """Whether the policy's contract pin is required (``schema_required: true``)."""
+    return bool(getattr(policy, _REQUIRED_ATTR, False))
+
+
+def with_policy_contract(policy: ApmPolicy, pin: str | None, required: bool) -> ApmPolicy:
+    """Record the contract on *policy*; merge, serialization and equality never see it."""
+    with_schema_pin(policy, pin)
+    if pin is not None and required:
+        object.__setattr__(policy, _REQUIRED_ATTR, True)
+    return policy
+
+
+def _contract_version(pin: str) -> tuple[int, int]:
+    match = _POLICY_SCHEMA_RE.fullmatch(pin)
+    return (int(match.group(1)), int(match.group(2))) if match else (-1, -1)
+
+
+def compose_contract(leaf: ApmPolicy, chain: list[ApmPolicy]) -> tuple[str | None, bool]:
+    """The contract of a composed policy: the newest required pin in the chain, else the leaf's.
+
+    A cache of the composition must keep every requirement a level made, so a
+    reader that cannot honour one never serves the composed rules.
+    """
+    required = [policy_schema_pin(p) for p in chain if policy_schema_required(p)]
+    required = [pin for pin in required if pin is not None]
+    if required:
+        return max(required, key=_contract_version), True
+    return policy_schema_pin(leaf), False
+
+
+def contract_header(policy: ApmPolicy) -> str:
+    """The ``$schema``/``schema_required`` lines a canonical policy document keeps."""
+    pin = policy_schema_pin(policy)
+    if pin is None:
+        return ""
+    header = f"$schema: {pin}\n"
+    return header + ("schema_required: true\n" if policy_schema_required(policy) else "")
 
 
 def policy_schema_pin(policy: ApmPolicy | None) -> str | None:
@@ -316,17 +373,31 @@ def _unknown_nested_keys(data: dict) -> list[str]:
         if not isinstance(block, dict):
             continue
         for key in block:
-            if isinstance(key, str) and key not in known and not is_extension_key(key):
-                unknown.append(".".join((*path, key)))
+            if key not in known and not is_extension_key(key):
+                unknown.append(".".join((*path, str(key))))
     scanners = _field(data, ("security", "audit", "scanners"))
     if isinstance(scanners, dict):
         for name, block in scanners.items():
             if not isinstance(block, dict):
                 continue
             for key in block:
-                if isinstance(key, str) and key != "allow_args" and not is_extension_key(key):
+                if key != "allow_args" and not is_extension_key(key):
                     unknown.append(f"security.audit.scanners.{name}.{key}")
     return sorted(unknown)
+
+
+def _unknown_scanner_names(data: dict) -> list[str]:
+    """Scanner names the registry does not know; a warning owner already reports them."""
+    from ..security.external.registry import SUPPORTED_SCANNERS
+
+    scanners = _field(data, ("security", "audit", "scanners"))
+    if not isinstance(scanners, dict):
+        return []
+    return sorted(
+        f"security.audit.scanners.{name}"
+        for name in scanners
+        if name not in SUPPORTED_SCANNERS and not is_extension_key(name)
+    )
 
 
 def _field(data: dict, path: tuple[str, ...]) -> Any:
@@ -734,7 +805,9 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
     _check_required_reading(data, pinned)
 
     try:
-        return with_schema_pin(_build_policy(data), data.get("$schema")), warnings
+        policy = _build_policy(data)
+        required = data.get("schema_required") is True
+        return with_policy_contract(policy, data.get("$schema"), required), warnings
     except (TypeError, AttributeError, ValueError) as exc:
         # A shape validate_policy did not foresee is still a malformed policy.
         raise PolicyValidationError([f"Policy has an invalid field: {exc}"], warnings) from exc
