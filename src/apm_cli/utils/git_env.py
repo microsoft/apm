@@ -34,6 +34,7 @@ from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_re
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
+from .git_askpass_scope import scoped_askpass
 from .git_env_support import (
     _HELPER_FENCE_INTENT_ENV,
     GitConfigEntry,
@@ -496,16 +497,15 @@ _NO_ANSWER_LOCK = threading.Lock()
 def non_answering_askpass() -> str:
     """Path of an askpass program that prints nothing and exits 1 (R177c).
 
-    A 401 is then never answered with prompt text as credentials, and git
-    fails with "could not read Username". Never empty: Windows drops an
-    empty variable and git would fall back to ``core.askPass``. The script is
-    a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
-    binary under PyInstaller). It lives in one private (0700) directory per
-    process, outside every project and APM's durable state (no command, not
-    even a dry run, writes it there), verified before first use and removed
-    at exit. A script that vanishes fails closed: git cannot run it and asks
-    nothing.
+    A 401 is never answered with prompt text as credentials: git fails with
+    "could not read Username". Never empty (Windows would fall back to
+    ``core.askPass``); a shell script (``.cmd`` on Windows), never the apm binary.
+    Its private (0700) temp folder, outside every project and durable state, is
+    the open ``askpass_scope()``'s (removed when it exits, #6499), else one per
+    process, removed at exit. A vanished script fails closed: git asks nothing.
     """
+    if (scoped := scoped_askpass()) is not None:
+        return scoped
     global _NO_ANSWER_ASKPASS
     with _NO_ANSWER_LOCK:
         if _NO_ANSWER_ASKPASS is None:
