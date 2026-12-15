@@ -249,6 +249,8 @@ even if the repository adds skills later; `apm update` looks again and prints
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 Aliases are persisted in `apm.lock.yaml` for replay and removal without changing
 source identity or local `../sibling` source anchors. After upgrading an older
@@ -428,6 +430,10 @@ instead: `apm install pkg@catalog` writes `{id, registry, version}` to
 without the catalog, through a registry declared in `apm.yml`, like any
 registry dependency.
 Unknown keys in a marketplace entry are rejected.
+Two root marketplace entries that resolve to the same Git source are refused
+by `apm install` before any write (the lockfile records one marketplace per
+source); keep one. `apm update` names the same cause for a project already
+installed that way: keep one entry, run `apm install`, then `apm update`.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
 version). If the catalog later points that version at another commit, install

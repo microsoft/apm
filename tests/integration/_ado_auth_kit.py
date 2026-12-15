@@ -189,9 +189,17 @@ class AdoAuthScenario:
             yield proxy
 
     def run(
-        self, args: tuple[str, ...], *, cwd: Path, env: Mapping[str, str], step: str
+        self,
+        args: tuple[str, ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        step: str,
+        terminal_stdin: bool = False,
     ) -> CommandResult:
-        return self.runner.run(args, scenario_id=step, cwd=cwd, env=env)
+        return self.runner.run(
+            args, scenario_id=step, cwd=cwd, env=env, terminal_stdin=terminal_stdin
+        )
 
 
 def manifest(dependencies: str = "", extra: str = "") -> str:

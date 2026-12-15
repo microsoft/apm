@@ -14,7 +14,9 @@ registry-delegation-experimental-flags  Every experimental flag has a
 :func:`library_output_findings` is the adapter-output sub-check of
 ``registry_delegation.output_diagnostics`` (owned by
 :mod:`registry_owner_guards`): MCP client adapters and the safe installer
-emit through ``CommandLogger`` (#4089).
+emit through ``CommandLogger`` (#4089). :func:`json_schema_version_findings`
+is its JSON sub-check: every JSON object emitter takes ``schema_version``
+from utils/json_output.py (#6310).
 
 Every check consumes only :class:`FactsProvider` cached lines; no rule reads a
 file or shells out.
@@ -110,6 +112,57 @@ def library_output_findings(provider: FactsProvider, rule_id: str) -> list[Viola
             )
             for number, line in enumerate(facts.lines, start=1)
             if not line.lstrip().startswith("#") and _RAW_OUTPUT.search(line)
+        )
+    return findings
+
+
+# --- JSON schema version -----------------------------------------------------
+
+# Every JSON object document the CLI prints gets ``schema_version`` from
+# utils/json_output.py (#6310). ``apm list`` keeps its own version in
+# lens/render.py, and on-disk caches version themselves; neither is listed here.
+_JSON_SCHEMA_OWNER_IMPORT = re.compile(
+    r"\bjson_output import (?:with_schema_version|JSON_SCHEMA_VERSION)\b"
+)
+_JSON_OBJECT_EMITTERS = (
+    "src/apm_cli/adopt/render.py",
+    "src/apm_cli/commands/audit.py",
+    "src/apm_cli/commands/deps/why.py",
+    "src/apm_cli/commands/pack.py",
+    "src/apm_cli/commands/policy.py",
+    "src/apm_cli/policy/models.py",
+    "src/apm_cli/security/audit_report.py",
+)
+_SCHEMA_VERSION_LITERAL = re.compile(r"""["']schema_version["']\s*:\s*\d""")
+
+
+def json_schema_version_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    """JSON object emitters take ``schema_version`` from utils/json_output.py only."""
+    findings: list[Violation] = []
+    for path in _JSON_OBJECT_EMITTERS:
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        if not any(_JSON_SCHEMA_OWNER_IMPORT.search(line) for line in facts.lines):
+            findings.append(
+                violation(
+                    rule_id,
+                    path,
+                    "JSON object output must take schema_version from utils/json_output.py "
+                    "(with_schema_version or JSON_SCHEMA_VERSION)",
+                )
+            )
+        findings.extend(
+            violation(
+                rule_id,
+                path,
+                "do not spell the JSON schema_version number; use with_schema_version or "
+                "JSON_SCHEMA_VERSION from utils/json_output.py",
+                line=number,
+            )
+            for number, line in enumerate(facts.lines, start=1)
+            if _SCHEMA_VERSION_LITERAL.search(line)
         )
     return findings
 

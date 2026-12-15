@@ -270,7 +270,8 @@ For the helper credential only, APM runs `git credential approve` after
 success and `git credential reject` after an HTTP 401 for it (once per
 repository per run; never for 403, sign-in redirects, network or TLS errors,
 `ADO_APM_PAT`, or `az` tokens; helper errors never fail the command). It sets
-`GCM_INTERACTIVE=0` when stdin is not a terminal or `CI` is set.
+`GCM_INTERACTIVE=0` when `APM_NON_INTERACTIVE` or `CI` is set or stdin is not
+a terminal.
 
 ```bash
 # Recommended: bearer mode (no env var needed)

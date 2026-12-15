@@ -28,7 +28,7 @@ external callers keep working.
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
@@ -48,7 +48,50 @@ class DirectDependencyError(RuntimeError):
     """
 
 
-def _reject_duplicate_local_refs(refs: list[Any]) -> None:
+class NoEnabledTargetRequested(SystemExit):
+    """Every ``--target`` is a disabled experimental target; hints are printed.
+
+    ``install`` exits 0 without writing anything (#6328). A ``SystemExit`` so
+    the install teardown treats it as an early exit and discards a ``--root``
+    it created.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+
+def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:
+    """Refuse two root local directories on one ``_local/<name>`` slot (#6544).
+
+    The resolver's slot claim refuses them too, but only after scripts,
+    marketplace resolution and positional validation. *refs* are in manifest
+    order, production first; like the resolver's root queue, only the first
+    declaration of a resolution key is selected and claims a slot.
+    """
+    from collections import Counter
+
+    from apm_cli.models.dependency.materialization import MaterializationSlots
+
+    selected: dict[str, Any] = {}
+    for ref in refs:
+        selected.setdefault(ref.get_resolution_key(), ref)
+    local = [ref for ref in selected.values() if ref.is_local]
+    # Only locals whose slot names match can collide; the claim resolves paths,
+    # so it runs for those alone (count budgets, #5838).
+    names = Counter(_local_slot_name(ref) for ref in local)
+    slots = MaterializationSlots(Path("apm_modules"), source_root)
+    for ref in local:
+        if names[_local_slot_name(ref)] > 1 and (collision := slots.claim(ref)) is not None:
+            raise DirectDependencyError(collision)
+
+
+def _local_slot_name(ref: Any) -> str:
+    """The ``_local`` directory name a root local lands in, before any path checks."""
+    alias = ref.alias.strip() if isinstance(ref.alias, str) else ""
+    return (alias or PurePath(ref.local_path or "").name).casefold()
+
+
+def _reject_duplicate_local_refs(refs: list[Any], source_root: Path | None) -> None:
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
     duplicates = find_duplicate_local_declarations(refs)
@@ -58,27 +101,40 @@ def _reject_duplicate_local_refs(refs: list[Any]) -> None:
             f"apm.yml declares the same local dependency directory twice: {details}. "
             "Remove the duplicate entry and re-run."
         )
+    _reject_shared_local_slots(refs, source_root)
 
 
 def reject_duplicate_local_declarations(apm_package: Any) -> None:
     """Refuse a manifest that names one local dependency directory twice (#5455)."""
     _reject_duplicate_local_refs(
-        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()],
+        getattr(apm_package, "source_path", None) or getattr(apm_package, "package_path", None),
     )
 
 
-def reject_manifest_before_write(apm_package: Any, logger: Any) -> None:
+def reject_manifest_before_write(
+    apm_package: Any,
+    logger: Any,
+    *,
+    cli_target: str | list[str] | None = None,
+    create_config: bool = True,
+) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
     The one pre-write manifest check of ``install`` and ``update``, called
     before any hook, script, marketplace or lock write. An undeployable manifest
     target exits 2 (``phases.targets``); one local dependency directory declared
-    twice raises :class:`DirectDependencyError`.
+    twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
+    disabled experimental targets prints the enable hints and raises
+    :class:`NoEnabledTargetRequested` (#6328).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
+    if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
+        raise NoEnabledTargetRequested
 
 
 def _declared_local_refs(data: Any) -> list[Any]:
@@ -99,24 +155,56 @@ def _declared_local_refs(data: Any) -> list[Any]:
     return refs
 
 
-def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
-    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, logger: Any) -> None:
+    """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
 
-    ``apm install -g`` reconciles marketplaces before it parses its install
-    plan, so the user manifest's dependency entries are checked first. The read
-    is quiet: a manifest or entry that does not parse falls through to the
-    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    Runs at install entry, before policy discovery, marketplace reconcile and
+    positional package probes, so the refusal needs no network and the
+    manifest checks keep their precedence (#6328). Any other ``--target``
+    costs no manifest read.
     """
-    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if not only_disabled_experimental_targets(cli_target, None):
+        return
+    try:
+        apm_package = APMPackage.from_apm_yml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unparsable manifest
+        return
+    reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
+
+
+def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
+    """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
+
+    Runs once, at install entry: before the scripts gate discovers policy and
+    before ``apm install -g`` reconciles marketplaces, so the manifest's
+    dependency entries are checked before any network access, positional
+    validation, fetch or write (#6544). It reads the raw entries in either
+    *scope*, so it never prints the manifest's own warnings a second time. The
+    read is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one manifest read.
+    """
     from apm_cli.utils.yaml_io import load_yaml
 
-    if scope is not InstallScope.USER:
-        return
+    del scope  # both scopes read the same raw entries
     try:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest
         return
-    _reject_duplicate_local_refs(_declared_local_refs(data))
+    try:
+        _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
+    except DirectDependencyError:
+        # An invalid manifest keeps its own error first, as v0.40.2 reported it;
+        # parsing only on this path keeps the manifest's warnings to one print.
+        from apm_cli.models.apm_package import APMPackage
+
+        try:
+            APMPackage.from_apm_yml(manifest_path, create_config=False)
+        except Exception:
+            return
+        raise
 
 
 class PreviewIncomplete(Exception):
@@ -125,6 +213,23 @@ class PreviewIncomplete(Exception):
 
 class InstallFailureAlreadyRendered(RuntimeError):
     """Signal a failed install whose user-facing diagnostics are complete."""
+
+
+class NonRegularPackageFileError(RuntimeError):
+    """A package copy holds a FIFO, socket or device; install never reads it (#6397).
+
+    Raised by the pre-deploy source scan (``install/noop_diff.py``) with the
+    file's project-relative path; the install refuses by that name.
+    """
+
+    def __init__(self, shown: str) -> None:
+        from apm_cli.core.remediation import PACKAGE_FILE_NOT_REGULAR
+
+        self.shown = shown
+        super().__init__(
+            "Refusing to read a package file that is not a regular file: "
+            f"{shown}. {PACKAGE_FILE_NOT_REGULAR.sentence()}"
+        )
 
 
 class DependencyResolutionError(RuntimeError):

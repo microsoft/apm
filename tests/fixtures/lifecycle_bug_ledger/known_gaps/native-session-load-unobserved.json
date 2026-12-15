@@ -1,0 +1,9 @@
+{
+  "id": "native-session-load-unobserved",
+  "summary": "The engine checks deployed files and config, never the native harness session that loads them, so a file a harness only loads under some session conditions passes.",
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "bounded_by": "tests/integration/test_claude_known_marketplace_lifecycle.py::test_the_first_registering_install_names_the_project_root_rule_once",
+  "next_decision": "Real-harness cell: start the harness and assert what it loads."
+}

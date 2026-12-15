@@ -80,7 +80,12 @@ def _killed_install(world: ReplayWorld, fault: str, **kill: str) -> None:
     )
     command = (*driver.driver_command("engine"), "install", "-g")  # writes through the link
     result = subprocess.run(
-        command, cwd=world.isolated.home, env=env, capture_output=True, text=True, timeout=300
+        command,
+        cwd=world.isolated.home,
+        env=driver.driver_env(env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 

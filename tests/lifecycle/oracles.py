@@ -17,17 +17,19 @@ credit ``tests/quality/test_promise_obligations.py`` accepts.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -86,18 +88,22 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "each command writes only its declared write set",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
-    "I6": OracleLaw("output is ASCII; JSON mode prints valid JSON", ()),
+    "I6": OracleLaw(
+        "output is ASCII; JSON mode prints valid JSON", ("outcome.json_mode_single_document",)
+    ),
     "I7": OracleLaw(
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written)",
-        ("transaction.failed_command_preserves_state",),
+        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
-        "exit code is in the command's documented contract", ("outcome.status_matches_state",)
+        "exit code is in the command's documented contract, and no command stops on an "
+        "uncaught symlink loop error",
+        ("outcome.status_matches_state", "links.loop_fails_closed"),
     ),
-    "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -218,6 +224,24 @@ MUTATING_COMMANDS = frozenset(
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -233,7 +257,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -425,6 +449,7 @@ def _emit_receipt(
     }
     if result is not None:
         params["exit"] = result.returncode
+    params.update(observed_dimensions(op.scope, before, result))
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
@@ -438,6 +463,130 @@ def _emit_receipt(
             lane=receipts.current_lane(),
         )
     )
+
+
+# Option spellings that select user scope (``--global``/``-g``, ``approve --user``).
+_USER_SCOPE_OPTS = frozenset({"--global", "-g", "--user"})
+_FAST_PATH_TRACE = re.compile(r"^\[i\] install fast path: (.+)$", re.M)
+
+
+def observed_dimensions(
+    declared_scope: str,
+    before: Observation | ArtifactSnapshotSet | None,
+    result: CommandResult | None,
+) -> dict[str, str]:
+    """The receipt dimensions (``receipts.DIMENSIONS``) the step actually exercised."""
+    return {
+        "world": _observed_world(before),
+        "scope": _observed_scope(declared_scope, result),
+        "served": _observed_served(result),
+    }
+
+
+def _observed_world(before: Observation | ArtifactSnapshotSet | None) -> str:
+    """The project state the step started from: empty, manifest, locked or lock-only."""
+    if isinstance(before, Observation):
+        manifest = before.state.manifest_bytes is not None
+        lock = before.state.lockfile_bytes is not None
+    elif isinstance(before, ArtifactSnapshotSet) and "project" in dict(before.snapshots):
+        paths = before.snapshot("project").paths
+        manifest, lock = "apm.yml" in paths, "apm.lock.yaml" in paths
+    else:
+        return "unobserved"
+    return {
+        (False, False): "empty",
+        (True, False): "manifest",
+        (True, True): "locked",
+        (False, True): "lock-only",
+    }[(manifest, lock)]
+
+
+def _observed_scope(declared: str, result: CommandResult | None) -> str:
+    """``user`` or ``project`` as APM's own parser reads the argv; *declared* otherwise.
+
+    The CLI's Click commands parse the arguments, so grouped short switches
+    (``-gv``) count and anything after ``--`` (a forwarded MCP command) does not.
+    A command with no scope option runs where its caller chose (*declared*).
+    """
+    if result is None:
+        return "unobserved"
+    return _scope_of(_apm_args(tuple(result.command))) or declared
+
+
+def _apm_args(command: tuple[str, ...]) -> tuple[str, ...]:
+    """The APM arguments of *command*, after its entry point (``python -m apm_cli.cli`` or apm)."""
+    if "apm_cli.cli" in command:
+        return command[command.index("apm_cli.cli") + 1 :]
+    return command[1:]
+
+
+@functools.lru_cache(maxsize=512)
+def _scope_of(args: tuple[str, ...]) -> str:
+    """``user``/``project`` for a command with a scope option, ``""`` without one."""
+    import click
+
+    from apm_cli.cli import cli
+
+    command: click.Command | None = cli
+    name, rest, parent = "apm", list(args), None
+    # The innermost command with a scope option decides: a group's -g is not
+    # forwarded to its subcommand (``apm lock -g export`` reads the project lock).
+    scope = ""
+    try:
+        while command is not None:
+            # make_context consumes its argument list; keep rest for _rejected_option.
+            ctx = command.make_context(name, list(rest), parent=parent, resilient_parsing=True)
+            options = [p for p in command.params if _USER_SCOPE_OPTS & set(p.opts)]
+            if options:
+                scope = "user" if any(ctx.params.get(p.name) for p in options) else "project"
+            # Click 8.2 keeps a group's subcommand in _protected_args (args in Click 9).
+            remaining = [*getattr(ctx, "_protected_args", ()), *ctx.args]
+            if not isinstance(command, click.Group) or not remaining:
+                break
+            name, rest, parent = remaining[0], remaining[1:], ctx
+            # Click's own lookup: the full command (APM's get_command may swap in the
+            # option-less install fast entry and clears an in-process manifest cache).
+            command = click.Group.get_command(command, ctx, name)
+            resolved = getattr(command, "resolved", None)
+            command = resolved() if callable(resolved) else command
+    except click.ClickException as exc:
+        return "user" if _rejects_scope(exc) else "project"
+    if scope:
+        return scope
+    # A command with no scope option refuses one (``audit -g``: no such option); a
+    # refusal cell then exercised the user scope it asked for. Only the option Click
+    # rejects counts, never a value it consumed (``pack --output -g``).
+    return "user" if _rejects_scope(_rejected_option(command, name, rest)) else ""
+
+
+def _rejected_option(command, name: str, rest: list[str]):
+    """The usage error Click's parser raises for *rest*, without running any callback."""
+    import click
+
+    if command is None:
+        return None
+    try:
+        command.make_parser(click.Context(command, info_name=name)).parse_args(list(rest))
+    except click.UsageError as exc:
+        return exc
+    return None
+
+
+def _rejects_scope(exc) -> bool:
+    """The usage error is Click rejecting a user-scope option (``-g`` of ``-gv`` included)."""
+    import click
+
+    return isinstance(exc, click.NoSuchOption) and exc.option_name in _USER_SCOPE_OPTS
+
+
+def _observed_served(result: CommandResult | None) -> str:
+    """``fast`` or ``full`` from the fast path's trace line; ``unobserved`` without one."""
+    if result is None:
+        return "unobserved"
+    decisions = _FAST_PATH_TRACE.findall(result.stdout + "\n" + result.stderr)
+    if not decisions:
+        return "unobserved"
+    return "full" if decisions[-1].startswith("full run") else "fast"
 
 
 def _durable_digest(observation: Observation | None) -> str:
@@ -839,6 +988,13 @@ def _exact_write(
     return False
 
 
+# The shipped entrypoint's install verdict store under the APM home (#6295) is
+# bookkeeping for I2 and I5: any command may record or probe it, and its listing
+# probe moves directory times on every run. Its own scenarios pin its contents
+# (tests/lifecycle/scenarios/test_converged_install_writes_nothing.py).
+_VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -858,6 +1014,8 @@ def _i5_write_set(
             exact = (compile_home_record(output), compile_outputs_record(output))
         existed = {entry.relative_path for entry in snapshot.entries}
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
+        if root_id == "home":
+            observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path
@@ -926,7 +1084,7 @@ def _i7_failure_preserves_state(
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
-    if not _FAILURE_ANNOUNCEMENT.search(result.stdout + result.stderr):
+    if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
@@ -1072,6 +1230,23 @@ _FAILURE_ANNOUNCEMENT = re.compile(
     r"\[x\]|\berror\b|\bfail|\bdenied\b|\bnot found\b|\babort|\bcannot\b|\binvalid\b|\brefus",
     re.I,
 )
+# I7 and O5: 'apm audit' exits 2 on warning-only findings (reference/cli/audit.md, Exit
+# codes) and says so in its summary line; only that command and exit qualify.
+_AUDIT_WARNING_EXIT = re.compile(r"^\[!\] \d+ warning\(s\) in \d+ file\(s\)", re.M)
+
+
+def audit_warning_exit(command: str, returncode: int, output: str) -> bool:
+    """An 'apm audit' that exits 2 and announces its warning-only findings (I7, O5)."""
+    return command == "audit" and returncode == 2 and bool(_AUDIT_WARNING_EXIT.search(output))
+
+
+def _announced(op: Operation, result: CommandResult) -> bool:
+    """Whether a failed command says why it failed (I7)."""
+    output = result.stdout + result.stderr
+    command = op.command or op.name.split("-", 1)[0]
+    return bool(_FAILURE_ANNOUNCEMENT.search(output)) or audit_warning_exit(
+        command, result.returncode, output
+    )
 
 
 def _i8_exit_code(
@@ -1080,10 +1255,20 @@ def _i8_exit_code(
     del before, after, model
     if result is None:
         return None
+    from tests.utils.lifecycle_evidence import stops_on_symlink_loop
+
     contract = op.exit_contract
-    if result.returncode in contract:
-        return []
-    return [Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")]
+    found = []
+    if result.returncode not in contract:
+        found.append(
+            Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
+        )
+    found.extend(
+        Violation("I8", f"{stream} has an uncaught symlink loop error")
+        for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+        if stops_on_symlink_loop(text)
+    )
+    return found
 
 
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
@@ -1091,6 +1276,16 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     del before, after, model, op
     if result is None:
         return None
+    # apm run forwards a script's own output: its repeats are not APM's, so no
+    # repeat is judged and no receipt is earned; a traceback still fails.
+    subcommand = next((arg for arg in _apm_argv(result.command) if not arg.startswith("-")), "")
+    if subcommand == "run":
+        tracebacks = [
+            Violation("I9", f"{stream} has a Python traceback")
+            for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+            if "Traceback (most recent call last)" in text
+        ]
+        return tracebacks or None
     lines = [line.rstrip() for line in result.stdout.splitlines() if line.strip()]
     found = []
     consecutive = dict.fromkeys(
@@ -1109,15 +1304,103 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
                 repeated[line.strip()] = None
             seen.add(line.strip())
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
+    # A warning about one condition prints once per command, however many
+    # targets or servers share it (#6368): any repeated [!] line is noise.
+    # Console wraps are undone first, so two warnings sharing a wrapped opening
+    # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
+    from tests.utils.lifecycle_evidence import _logical_lines
+
+    warnings = [
+        line.strip()
+        for text in (result.stdout, result.stderr)
+        for line in _logical_lines(text, WORLD_COLUMNS)
+        if line.lstrip().startswith("[!]")
+    ]
+    found.extend(
+        Violation("I9", f"repeated warning: {line!r}")
+        for line in dict.fromkeys(warnings)
+        if warnings.count(line) > 1 and line not in consecutive
+    )
     # A duplicate that a strict known output cell owns is reported by the global
     # output hook on the same command; the family law does not report it twice.
     from tests.utils.lifecycle_evidence import owned_duplicate_lines
 
     owned = owned_duplicate_lines(result)
-    found = [v for v in found if _duplicated_line(v.message) not in owned]
+    unowned = [v for v in found if _duplicated_line(v.message) not in owned]
+    excused = len(unowned) < len(found)
+    found = _family_cells(result, unowned)
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
+    # An owned (known) duplicate is an expected failure, never a pass: when it is
+    # the only finding, the law is withheld (no I9 receipt).
+    if not found and (excused or _owned_by_family_cell(result)):
+        return None
+    return found
+
+
+def _apm_argv(command) -> tuple[str, ...]:
+    """APM's own arguments: everything after the FIRST launcher, so an option value
+    named like the binary (``-o apm``) is never taken for it."""
+    from tests.utils.lifecycle_evidence import is_apm_entry_point
+
+    command = tuple(command)
+    for index in range(1, len(command) + 1):
+        if is_apm_entry_point(command[:index]):
+            return command[index:]
+    return ()
+
+
+def _covering_family_cells(result: CommandResult) -> list:
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
+
+    args = _apm_argv(result.command)
+
+    # The defect spans both streams: a fix that drops the stdout copy must still
+    # leave the cell covering (on stderr), so it reports that it no longer fails.
+    def covers(cell) -> bool:
+        if cell.covers(args, "", result.stdout):
+            return True
+        printed = re.search(cell.stdout_summary, result.stdout, re.MULTILINE)
+        return printed is None and cell.covers(args, "", result.stderr)
+
+    return [
+        cell
+        for cell in KNOWN_OUTPUT_CELLS
+        if cell.family_only and cell.law == "I9" and covers(cell)
+    ]
+
+
+def _owned_by_family_cell(result: CommandResult) -> bool:
+    return bool(_covering_family_cells(result))
+
+
+def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
+    """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
+    from tests.utils.lifecycle_evidence import _logical_lines
+
+    for cell in _covering_family_cells(result):
+        # The cell owns exactly its defect: one summary on each stream, both in
+        # its warning form; any extra summary of any status is not owned.
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
+        warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
+        printed = [
+            sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
+            for lines in streams
+        ]
+        owned = warned == [1, 1] and printed == [1, 1]
+        mine = [v for v in found if re.fullmatch(cell.message, v.message)] if owned else []
+        if not mine:
+            found.append(
+                Violation(
+                    "I9",
+                    f"known cell {cell.id} ({cell.issue}) did not fail; "
+                    "the defect now passes, so remove the cell",
+                )
+            )
+        found = [v for v in found if v not in mine]
     return found
 
 
@@ -1157,6 +1440,8 @@ def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> l
     changed = []
     for root_id, snapshot in before.snapshots:
         for path in sorted(_durable_changes(snapshot, after.snapshot(root_id))):
+            if root_id == "home" and any(_within(path, store) for store in _VERDICT_STORE):
+                continue
             if path.rsplit("/", 1)[-1] != "apm.lock.yaml":
                 changed.append(f"{root_id}:{path}")
     return changed
@@ -1292,12 +1577,15 @@ def check_obligation(
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    params: dict[str, object] = {"obligation": cell_id, "strength": strength}
+    params.update(observed_dimensions(scope, before, result))
+    problems += receipts.unexercised_dimensions(cell_id, params)
     assert not problems, f"{cell_id}:\n" + "\n".join(problems) + _evidence(result)
     pre, post = _artifacts(before), _artifacts(after)
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
-            params={"obligation": cell_id, "strength": strength},
+            params=params,
             pre_digest=_artifact_digest(pre),
             argv=tuple(result.command) if result is not None else (),
             scope=scope,

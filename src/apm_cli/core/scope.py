@@ -394,15 +394,14 @@ def get_lockfile_dir(scope: InstallScope) -> Path:
 
 
 def ensure_user_dirs() -> Path:
-    """Create the user APM root and its ``apm_modules/`` directory.
+    """Create the user APM root.
 
+    ``apm_modules/`` is created by the first dependency download, as in
+    project scope, so an install that refuses leaves none behind (#6328).
     Returns ``$APM_HOME`` when configured, otherwise ``~/.apm/``.
     """
-    from ..constants import APM_MODULES_DIR
-
     user_root = get_apm_home()
     user_root.mkdir(parents=True, exist_ok=True)
-    (user_root / APM_MODULES_DIR).mkdir(exist_ok=True)
     return user_root
 
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -297,14 +296,11 @@ def _masked_user_target() -> str:
 
 
 MASKED = _masked_user_target()
-_SRC = Path(__file__).resolve().parents[3] / "src"
 # Runs the CLI with the fingerprint form an earlier release recorded (the exact
 # digest of the entry). Used only to seed an earlier-version state.
 _EARLIER_RELEASE = (
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.install.mcp.fingerprint as o; "
-    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed); "
-    "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
+    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed)\n"
 )
 
 
@@ -454,8 +450,7 @@ def test_an_earlier_fingerprint_form_is_recorded_once(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = _user_world(lifecycle_world, monkeypatch)
-    earlier = (sys.executable, "-c", _EARLIER_RELEASE, str(_SRC))
-    seeded = driver.run(world, ("install",), scope="user", entry_point=earlier)
+    seeded = driver.run(world, ("install",), scope="user", preload=_EARLIER_RELEASE)
     assert seeded.returncode == 0, _flat(seeded)
     assert [h.split(":")[0] for h in _lock_hashes(world, "user", MASKED)] == ["sha256"]
 

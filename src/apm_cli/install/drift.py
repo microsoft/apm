@@ -34,7 +34,7 @@ import tempfile
 import tracemalloc
 from dataclasses import dataclass, replace
 from pathlib import Path
-from shutil import copytree, rmtree
+from shutil import rmtree
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -80,10 +80,12 @@ from apm_cli.install.drift_render import (
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
     _clear_path,
+    _copy_install_tree,
     _make_integrators,
     _only_retired_sources_differ,
     _owned_entries_by_source,
     _walk_managed,
+    replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
@@ -208,13 +210,6 @@ def _make_scratch_root(project_root: Path) -> Path:
 
     atexit.register(_cleanup)
     return scratch
-
-
-def _copy_install_tree(source: Path, target: Path) -> None:
-    """Clone one materialized package tree into the scratch modules root."""
-    _clear_path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copytree(source, target, symlinks=True)
 
 
 # ---------------------------------------------------------------------------
@@ -532,8 +527,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     ``config.records`` lets packages proven by their render record be served
     (``install/drift_records.py``); ``False`` replays every package live.
 
-    The scratch directory is registered for atexit cleanup so callers do
-    not need to manage its lifetime.
+    The scratch directory is registered for atexit cleanup; callers never manage it.
 
     Raises
     ------
@@ -550,6 +544,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         _root_holds_only_hook_primitives,
     )
     from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.install.retired_renders import begin_capture
     from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
     from apm_cli.integration.targets import resolve_audit_targets
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -583,6 +578,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
+    begin_capture(scratch_root)  # retired renderers' inputs, for stale files (#6382)
     apm_modules_dir = (
         config.modules_root.resolve()
         if config.modules_root is not None
@@ -671,6 +667,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                 _ReadOnlyProjectGuard(project_root, protected_subpaths),
                 config_file_provenance.replay_render(),
             ):
+                prepared = []
                 for lock_dep in lock.get_all_dependencies():
                     if lock_dep.local_path == _SELF_KEY:
                         # Synthesized self-entry: the root's own local content,
@@ -711,10 +708,14 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
-                    dep_key = lock_dep.get_unique_key()
-
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
+                    prepared.append((lock_dep, install_path, package_info, selection))
+                integrators["skill"].skill_winners = replay_skill_winners(
+                    prepared, converged_targets, config.on_package is not None, integrators["skill"]
+                )
+                for lock_dep, install_path, package_info, selection in prepared:
+                    dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
                     # Withhold what the install gate withheld (#3924) or would

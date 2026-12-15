@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from apm_cli.integration.targets import USER_ROOT_VARIABLES
+
 _NETWORK_GUARD = """\
 import _socket
 import builtins
@@ -263,6 +265,20 @@ _STRIPPED_ENV_NAMES = (
     | _APM_REMOTE_CONTROL_ENV_NAMES
 )
 _STRIPPED_ENV_PREFIXES = _APM_AUTH_ENV_PREFIXES + _GIT_CONFIG_INJECTION_PREFIXES
+# A harness user-root variable (COPILOT_HOME, CLAUDE_CONFIG_DIR, ...) inherited
+# from the machine would redirect user-scope writes to its real directory
+# (#6371). Read from the product catalog so a new target variable is covered.
+# create() strips every inherited value, so each harness falls back to its
+# default root under the scenario HOME (XDG_CONFIG_HOME is then pinned there).
+# Not protected: a test may still select a root through overrides.
+ISOLATED_USER_ROOT_ENV_NAMES = frozenset(
+    variable.env_var.upper() for variable in USER_ROOT_VARIABLES.values()
+)
+# Harness state an inherited variable would redirect to the machine's real files:
+# the Copilot desktop app resolver prefers APM_COPILOT_APP_DB over HOME, so a
+# developer's value would let a test write workflows into their real app database.
+# Stripped like the user roots above; a test may still pin one through overrides.
+ISOLATED_HARNESS_STATE_ENV_NAMES = frozenset({"APM_COPILOT_APP_DB"})
 DURABLE_ENVIRONMENT_ROOTS = (
     "HOME",
     "USERPROFILE",
@@ -312,8 +328,11 @@ def _is_protected_override(name: str) -> bool:
 
 def _should_strip_inherited(name: str) -> bool:
     normalized_name = _normalized_env_name(name)
-    return normalized_name in _PROTECTED_OVERRIDE_NAMES or normalized_name.startswith(
-        _STRIPPED_ENV_PREFIXES
+    return (
+        normalized_name in _PROTECTED_OVERRIDE_NAMES
+        or normalized_name in ISOLATED_USER_ROOT_ENV_NAMES
+        or normalized_name in ISOLATED_HARNESS_STATE_ENV_NAMES
+        or normalized_name.startswith(_STRIPPED_ENV_PREFIXES)
     )
 
 

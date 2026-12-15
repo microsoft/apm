@@ -21,7 +21,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 frozen-policy --\n(?P<body>.*?)# -- end W4 frozen-policy --",
     re.S,
@@ -69,6 +76,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "frozen local content unit tests",
     "frozen-hook-pins-stale": "covered by the hook approval pin parity lifecycle test, "
     "which retires the stale hook with a plain install",
+    "frozen-rendering-changed": "executed by test_copilot_flat_hook_lifecycle::"
+    "test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote",
     "frozen-lockfile-withheld": "covered by the frozen deployed-hash lifecycle test, which "
     "re-renders a locked file with an older APM rendering",
     "frozen-operation-rejected": "usage refusal; the reported state is the flag combination, "
@@ -113,7 +122,7 @@ COMPONENT_ONLY: dict[str, str] = {
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 frozen-policy block markers missing from core/remediation.py"
+    assert match, "W4 frozen-policy block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

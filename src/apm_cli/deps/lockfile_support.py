@@ -6,7 +6,7 @@ Re-exported by :mod:`apm_cli.deps.lockfile`; behaviour is unchanged.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -164,3 +164,42 @@ def _ledger_without_owner(ledger: DeploymentLedger, owner: str) -> DeploymentLed
             record = replace(record, owners=owners, active_owner=active)
         records[key] = record
     return DeploymentLedger(records=records)
+
+
+def index_marketplace_labels(
+    labelled: Iterable[tuple[tuple[str | None, str | None], Any]],
+) -> dict[tuple[str, str], Any]:
+    """Index items by their ``(marketplace, package)`` discovery label.
+
+    The one marketplace declaration association rule: an unlabelled item is
+    skipped, and a label two items share maps to ``None`` (ambiguous).
+    """
+    index: dict[tuple[str, str], Any] = {}
+    for (via, plugin), item in labelled:
+        if via and plugin:
+            pair = (via, plugin)
+            index[pair] = None if pair in index else item
+    return index
+
+
+def locked_marketplace_sources(lock: Any) -> dict[tuple[str, str], Any]:
+    """The verified source each ``(marketplace, package)`` label locked, by the label rule.
+
+    The audit reads them from ``apm.lock.yaml`` as install reads its resolution (#6611).
+    """
+    rows = getattr(lock, "dependencies", {}).values()
+    index = index_marketplace_labels(
+        ((row.discovered_via, row.marketplace_plugin_name), row) for row in rows
+    )
+    return {pair: row.to_dependency_ref() for pair, row in index.items() if row is not None}
+
+
+def policy_source(dep: Any, verified: Mapping[tuple[str, str], Any]) -> Any:
+    """The identity ``dependencies.allow`` and ``deny`` judge for *dep* (#6321, #6611).
+
+    A marketplace declaration is judged as the verified source it resolved to when
+    *verified* proves one; any other dependency is judged as declared.
+    """
+    if getattr(dep, "is_marketplace", False):
+        return verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
+    return dep

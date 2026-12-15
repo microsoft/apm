@@ -4,12 +4,17 @@
     {
       "id": "remediation-advice",
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
-      "owner": "core/remediation.py (Remediation catalog and renderers); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
-      "selectors": ["src/apm_cli/core/remediation.py", "src/apm_cli/policy/allowlist_remedy.py"],
+      "owner": "core/remediation.py (Remediation catalog and renderers; its install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
+      "selectors": [
+        "src/apm_cli/core/remediation.py",
+        "src/apm_cli/core/remediation_install_policy.py",
+        "src/apm_cli/policy/allowlist_remedy.py"
+      ],
       "guards": [
         "contracts-tooling-kept-note-owner",
         "contracts-tooling-remediation-advice",
-        "contracts-tooling-remediation-drift-kinds"
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers"
       ]
     },
     {
@@ -65,7 +70,9 @@
         "src/apm_cli/deps/apm_resolver.py",
         "src/apm_cli/deps/same_repo_pin.py",
         "src/apm_cli/commands/deps/_inventory.py",
+        "src/apm_cli/commands/deps/_json_report.py",
         "src/apm_cli/commands/deps/cli.py",
+        "src/apm_cli/deps/outdated_report.py",
         "src/apm_cli/install/phases/download.py",
         "src/apm_cli/install/phases/integrate.py",
         "src/apm_cli/install/helpers/plan_inputs.py",
@@ -78,7 +85,7 @@
         "src/apm_cli/install/phases/lockfile_rekey.py",
         "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -270,6 +277,34 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "journal-kill-points",
+      "decision": "Which journaled phases the crash grid kills on both sides: every public method of a *Journal class under src/apm_cli/, each registered with the scenario that reaches it",
+      "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
+      "selectors": ["tests/lifecycle/crash/kill_points.py"],
+      "guards": ["contracts-tests-journal-kill-points"]
+    },
+    {
+      "id": "test-harness-launch",
+      "decision": "How test and benchmark harnesses start APM: only through the shipped apm command (console script apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli (#6295)",
+      "owner": "tests/utils/apm_launcher.py (apm_command resolves the shipped command; guarded_env adds the in-child entry guard in tests/utils/entry_guard)",
+      "selectors": ["tests/utils/apm_launcher.py", "tests/utils/entry_guard/sitecustomize.py"],
+      "guards": ["contracts-tests-shipped-entrypoint-launch"]
+    },
+    {
+      "id": "journey-oracle-set",
+      "decision": "Which oracles apply to a journey step: derived from each oracle's applies predicate plus the step's hand-listed oracles (additive only), for both the obligation generator and the journey runner",
+      "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
+      "selectors": ["tests/lifecycle/journeys/effective.py"],
+      "guards": ["contracts-tests-journey-oracle-owner"]
+    },
+    {
+      "id": "mutating-command-set",
+      "decision": "Whether an APM command line may change durable state (manifest, lock, deployed files, stores): for the I-laws (operation_for), the journey runner and the journey O6/O9 predicate",
+      "owner": "tests/lifecycle/oracles.py (mutates, MUTATING_COMMANDS)",
+      "selectors": ["tests/lifecycle/oracles.py"],
+      "guards": ["contracts-tests-mutating-command-owner"]
     }
   ]
 }

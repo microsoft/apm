@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = pytest.mark.component
 
@@ -25,7 +27,6 @@ audit_project = audit_contract.project
 @pytest.mark.parametrize("tracked", [False, True])
 def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tracked):
     import subprocess
-    import sys
     from pathlib import Path
 
     from apm_cli.deps.lockfile import LockFile
@@ -47,8 +48,9 @@ def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tr
     paths = [prompt, workspace / "apm.yml", workspace / "apm.lock.yaml"]
     before = {path: path.read_bytes() for path in paths}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "audit", "--strip"],
+        [*apm_command(instrumented=True), "audit", "--strip"],
         cwd=workspace,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=60,
@@ -416,6 +418,44 @@ def test_policy_host_qualified_patterns_match_effective_host(monkeypatch):
 
     monkeypatch.setenv("GITHUB_HOST", "ghes.other.example")
     assert not allowed("example-org/repo")
+
+
+@pytest.mark.req("req-pl-018")
+def test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path(tmp_path):
+    """Clause (a): a marketplace declaration's match subject is the package path
+    its resolution verified, never its catalog label (#6321)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.pipeline_entry import (
+        declared_policy_subjects,
+        verified_marketplace_sources,
+    )
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.policy.policy_checks import _check_dependency_allowlist
+    from apm_cli.policy.schema import DependencyPolicy
+
+    source = "git.example.invalid/acme/skills/packages/review"
+    resolution = SimpleNamespace(
+        dependency_graph=None,
+        deps_to_install=[DependencyReference.parse(f"{source}#review-v1.0.0")],
+        existing_lockfile=None,
+        marketplace_provenance={
+            source: {"discovered_via": "acme", "marketplace_plugin_name": "review"}
+        },
+    )
+    declared = [DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"})]
+
+    def allowed(pattern: str, sources) -> bool:
+        subjects = declared_policy_subjects(tmp_path, declared, sources)
+        return _check_dependency_allowlist(
+            list(subjects.sources or subjects.deps), DependencyPolicy(allow=(pattern,))
+        ).passed
+
+    verified = verified_marketplace_sources(resolution)
+    assert allowed("git.example.invalid/acme/**", verified)
+    assert not allowed("git.example.invalid/other/**", verified)
+    # Without a verified source the declaration keeps failing closed.
+    assert not allowed("git.example.invalid/acme/**", {})
 
 
 @pytest.mark.req("req-pl-018")
