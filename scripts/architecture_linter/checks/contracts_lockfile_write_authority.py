@@ -89,6 +89,8 @@ _DECORATOR_REACH = 12
 _FLUSH = "flush_lockfile_writes"
 FLUSH_SITES = frozenset(
     {
+        # init --discover --apply commits its pin before apm.yml (#6550).
+        ("src/apm_cli/adopt/lock_pin.py", "pin_in_place"),
         ("src/apm_cli/commands/prune.py", "prune"),
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),

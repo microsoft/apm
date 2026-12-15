@@ -13,6 +13,8 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.yaml_io import load_yaml
+from tests.lifecycle.crash.seam import KILLED
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import (
     ArtifactSnapshot,
@@ -22,6 +24,7 @@ from tests.utils.artifact_snapshot import (
     assert_unchanged,
 )
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -490,3 +493,77 @@ def test_a_local_that_deploys_nothing_stays_a_no_op_through_partial_and_full_ins
     full = apm("install", "--no-policy")
     assert_unchanged(converged, ArtifactSnapshot.capture(root))
     assert "[i] No changes -- install state already up to date" in full.stdout, full.stdout
+
+
+# SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
+_KILL_AFTER_PIN = """
+import os
+import signal
+
+import apm_cli.adopt.lock_pin as _pin
+
+_pin_original = _pin.pin_in_place
+
+
+def _pin_then_die(*args, **kwargs):
+    result = _pin_original(*args, **kwargs)
+    os.kill(os.getpid(), signal.SIGKILL)
+    return result
+
+
+_pin.pin_in_place = _pin_then_die
+"""
+
+
+@pytest.mark.parametrize("next_command", ["apply", "install", "audit"])
+def test_an_apply_killed_between_the_pin_and_apm_yml_converges(
+    tmp_path: Path, apm_binary_path: Path, next_command: str
+) -> None:
+    """The pin commits first: a kill before apm.yml leaves an orphan pin. A rerun of
+    apply converges to declared plus pinned; a plain install drops the orphan and
+    deletes nothing; audit reports the window plainly."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    manifest = b"name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+    (onboarding.root / "apm.yml").write_bytes(manifest)
+    env = preloaded_env(
+        onboarding.isolated.subprocess_env(), _KILL_AFTER_PIN, tmp_path / "kill-hook"
+    )
+    killer = ApmLifecycleRunner(apm_command(instrumented=True))
+    with expect_output_violation("I8", reason="the test SIGKILLs apply after the pin"):
+        killed = killer.run(_APPLY, cwd=onboarding.root, env=env, scenario_id="onboarding-kill")
+    assert killed.returncode in KILLED, killed.stdout + killed.stderr
+    assert (onboarding.root / "apm.yml").read_bytes() == manifest
+    orphan = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert [(row.local_path, row.deployed_files) for row in orphan.dependencies.values()] == [
+        (_REFERENCE, [])
+    ]
+    source = ArtifactSnapshot.capture(onboarding.source)
+    window = onboarding.artifacts()
+    lock_bytes = (onboarding.root / "apm.lock.yaml").read_bytes()
+
+    if next_command == "apply":
+        onboarding.run(_APPLY, "rerun-after-kill")
+        assert _declared_local_paths(onboarding.root) == [_REFERENCE]
+        assert (onboarding.root / "apm.lock.yaml").read_bytes() == lock_bytes
+    elif next_command == "install":
+        onboarding.run(("install", "--no-policy"), "install-after-kill")
+        assert LockFile.read(onboarding.root / "apm.lock.yaml").dependencies == {}
+        for layout in (".github", "apm_modules"):
+            assert not [p for p in (onboarding.root / layout).rglob("*") if p.is_file()]
+        # The orphan claimed nothing, so dropping it deletes nothing on disk.
+        assert_only_snapshot_paths_changed(
+            window,
+            onboarding.artifacts(),
+            {
+                # Created, never deleted: install's own empty layout directories.
+                "project": {"apm.lock.yaml", ".gitignore", ".github", "apm_modules"},
+                "home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS},
+                # The install's empty git cache layout, not project or user state.
+                "cache": {"git", "git/checkouts_v1", "git/db_v1"},
+            },
+        )
+    else:
+        audit = onboarding.run(("audit",), "audit-after-kill")
+        assert "Traceback" not in audit.stdout + audit.stderr, audit.stderr
+        assert_snapshot_set_unchanged(window, onboarding.artifacts())
+    assert_unchanged(source, ArtifactSnapshot.capture(onboarding.source))

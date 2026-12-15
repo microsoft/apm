@@ -79,8 +79,8 @@ def test_discovery_is_read_only_and_apply_changes_only_consumer(workspace: Path)
         }
     ]
     assert lock.get("deployments") == []
-    # The lock mirrors apm.yml's declared targets: none was chosen, so none is recorded.
-    assert lock.get("manifest_targets") == []
+    # The pin commits before apm.yml exists, so no declared target set is recorded.
+    assert "manifest_targets" not in lock
     applied = snapshot(workspace)
     result = invoke("--write", "--yes")
     assert result.exit_code == 0, result.output

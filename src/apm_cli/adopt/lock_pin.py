@@ -14,6 +14,7 @@ from typing import Any
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+from apm_cli.deps.lockfile_write_authority import flush_lockfile_writes
 from apm_cli.models.dependency import DependencyReference
 
 from .manifest_edit import local_directory
@@ -26,7 +27,12 @@ def _skill_folder(directory: Path) -> bool:
 
 
 def pin_in_place(consumer: Path, root: Path, additions: list[dict[str, Any]]) -> bool:
-    """Stage one lock row per added skill folder; return whether the lockfile changes."""
+    """Commit one lock row per added skill folder; return whether the lockfile changed.
+
+    The caller pins before it writes apm.yml, and the commit is flushed here: a kill
+    between the two leaves an orphan pin that a rerun re-offers and converges, and
+    that a plain install drops with nothing to delete.
+    """
     path = get_lockfile_path(consumer)
     checked_path(path, root)
     lock = None
@@ -47,4 +53,7 @@ def pin_in_place(consumer: Path, root: Path, additions: list[dict[str, Any]]) ->
             )
         )
         changed = True
-    return lock.write(path) if changed else False
+    if not changed or not lock.write(path):
+        return False
+    flush_lockfile_writes()
+    return True
