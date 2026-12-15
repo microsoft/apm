@@ -683,6 +683,15 @@ def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     _sync(_Target(project_root), logger=logger)
 
 
+def _records_files(lockfile: Any) -> bool:
+    """Whether *lockfile* records any deployed file (read without walking a claim)."""
+    if lockfile is None:
+        return False
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+
+    return bool(DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile))
+
+
 def _sync(
     target: _Target, *, logger: Any = None, create: bool = True, lock_changed: bool = True
 ) -> None:
@@ -698,22 +707,21 @@ def _sync(
             f"Not marking generated files: {GITATTRIBUTES_FILENAME} is not a regular UTF-8 file",
         )
         return
-    if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
+    parsed = _parse(text.splitlines(keepends=True), target.key, target.path)
+    if parsed.opt_out:
         return  # GA15: an opted-out repository is never walked, warned about or written
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
-    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
-    outcome = plan(
-        text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=create
-    )
-    if outcome is None:
-        return
-    if outcome.withheld:
-        # An existing project: never write unasked; name the opt-in once, on a run
-        # that changed the lock, so a no-op stays silent.
-        if paths and lock_changed and not _WITHHELD_HINTED:
+    if parsed.block is None and not (create or parsed.opt_in):
+        # A locked project APM never marks unasked, decided before any claim is
+        # walked or warned about; the opt-in is named once, on a run that changed
+        # a lock recording files, so a no-op stays silent.
+        if lock_changed and _records_files(lockfile) and not _WITHHELD_HINTED:
             _WITHHELD_HINTED.append(True)
             _info(logger, OPT_IN_HINT)
         return
+    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    # An authorized project hears why a claim kept its marking, even when nothing
+    # else changes (an opted-in project whose every claim is unlisted).
     for claim in unlisted:
         if f"unlisted:{claim}" not in _WARNED_SKIPS:
             _WARNED_SKIPS.add(f"unlisted:{claim}")
@@ -723,6 +731,11 @@ def _sync(
                 logger,
                 kept_note(*_unlisted_reason(claim)),
             )
+    outcome = plan(
+        text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=create
+    )
+    if outcome is None:
+        return
     for value in outcome.skipped:
         if value in _WARNED_SKIPS:
             continue

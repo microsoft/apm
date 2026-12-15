@@ -1000,6 +1000,53 @@ def test_an_upgraded_install_with_an_unlisted_claim_stays_silent(
     assert _git(world.repo, "status", "--porcelain") == status
 
 
+def test_an_unopted_locked_project_never_walks_a_refused_claim(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6621: authorization is decided before any claim is walked, so an unopted
+    locked project with a project-root claim prints nothing and writes nothing."""
+    import yaml
+
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    lock = world.root / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    data["dependencies"][0]["deployed_files"] += ["."]
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    locked = lock.read_bytes()
+    unopted = b"*.md text\n"
+    world.attributes.write_bytes(unopted)
+
+    synced = world.apm("prune")
+
+    output = synced.stdout + synced.stderr
+    assert synced.returncode == 0, _evidence(synced)
+    assert "Not marking generated files" not in output, _evidence(synced)
+    assert "generated-marking" not in output, _evidence(synced)
+    assert lock.read_bytes() == locked
+    assert world.attributes.read_bytes() == unopted
+
+
+def test_an_opted_in_project_hears_why_no_block_appears(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6621: an opted-in project with no block whose every claim is unlisted (an MCP
+    config no adapter can name) is told why; the file keeps its bytes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(_OPTED_IN)
+    env = {**world.env, "MCP_REGISTRY_URL": "not a url"}
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    output = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert output.count("could not be named") == 1, _evidence(installed)
+    assert world.attributes.read_bytes() == _OPTED_IN
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
