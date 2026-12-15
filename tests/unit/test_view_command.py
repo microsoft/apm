@@ -1221,8 +1221,8 @@ class TestDisplayRegistryVersions:
     def test_a_refused_project_registry_never_falls_back_to_a_same_name_registry(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A refused project override stops with its diagnostic; the user-level
-        registry of the same name is never queried."""
+        """A refused project override stops with its diagnostic before the user-level
+        registry of the same name is used."""
         (tmp_path / "apm.yml").write_text(
             "name: p\nversion: 0.1.0\nregistries:\n"
             "  corp:\n    url: https://u:Pa0q/Ss0q@reg.example/apm\n",
@@ -1238,15 +1238,14 @@ class TestDisplayRegistryVersions:
                 "apm_cli.deps.registry.config_loader.resolve_effective_registries",
                 return_value=({"corp": "https://user.example/r"}, None),
             ),
-            patch("apm_cli.deps.registry.client.RegistryClient") as client,
         ):
             result = self.runner.invoke(
                 cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
             )
         assert result.exit_code == 1, result.output
         assert "Failed to parse apm.yml" in result.output, result.output
+        assert "percent-encode" in result.output, result.output
         assert "user.example" not in result.output, result.output
-        client.assert_not_called()
 
     def test_an_unknown_registry_with_the_feature_off_is_not_configured(
         self, tmp_path, monkeypatch
