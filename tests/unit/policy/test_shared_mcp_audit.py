@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -140,3 +141,47 @@ def test_a_claimed_mcp_only_runtime_is_judged_beyond_the_profiles(
         )
         for detail in details
     ), details
+
+
+def test_a_dependency_server_is_read_from_the_prepared_replay_modules(
+    home: Path, tmp_path: Path
+) -> None:
+    """A cold checkout has no apm_modules: a dependency's server comes from the replay."""
+    project = tmp_path / "project"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": ["windsurf"],
+            "dependencies": {"apm": ["owner/repo"]},
+        },
+        project / "apm.yml",
+    )
+    modules = tmp_path / "scratch" / "apm_modules"
+    package = modules / "owner" / "repo"
+    package.mkdir(parents=True)
+    dump_yaml(
+        {"name": "repo", "version": "1.0.0", "dependencies": {"mcp": [_DECLARED]}},
+        package / "apm.yml",
+    )
+    lock = _lock()
+    lock.dependencies = LockFile.from_yaml(
+        "lockfile_version: '1'\ndependencies:\n  - repo_url: owner/repo\n    deployed_files: []\n"
+    ).dependencies
+    shared = _wrote(project, "windsurf")
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {}}))
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+
+    live = check_shared_mcp_entries(manifest, lock, ["windsurf"], False, True)
+    replayed = check_shared_mcp_entries(
+        manifest, lock, ["windsurf"], False, True, SimpleNamespace(modules_root=modules)
+    )
+
+    assert live == ()
+    assert [detail for result in replayed for detail in result.details] == [
+        f"MCP server 'notes' (windsurf): this project declares it, but it is missing from "
+        f"{shared.as_posix()}"
+    ]
+    assert all(result.passed and result.warned for result in replayed)
