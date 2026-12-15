@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from apm_cli.install.harness_overlay import load_receipt, receipt_path
+from apm_cli.install.harness_overlay import load_receipt, state_path
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import Dev, TeamWorld
 
@@ -140,11 +140,11 @@ def test_a_forged_receipt_never_hides_a_stray_file(tmp_path: Path) -> None:
     policy = _deny_policy(bob, roots)
     stray = f"{roots[0]}/stray-by-hand.md"
     bob.write(stray, "not APM's\n")
-    receipt = receipt_path(bob.project)
-    forged = json.loads(receipt.read_text(encoding="utf-8"))
-    forged["root_identity"] = [0, 0]
-    forged["files"][stray] = {"harness": "cursor", "sha256": "0" * 64}
-    receipt.write_text(json.dumps(forged), encoding="utf-8")
+    state = state_path(bob.project)
+    forged = json.loads(state.read_text(encoding="utf-8"))
+    forged["receipt"]["root_identity"] = [0, 0]
+    forged["receipt"]["files"][stray] = {"harness": "cursor", "sha256": "0" * 64}
+    state.write_text(json.dumps(forged), encoding="utf-8")
 
     audit = bob.apm("audit", "--ci", "-f", "json", "--policy", str(policy))
 
