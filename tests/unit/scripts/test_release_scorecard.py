@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -31,6 +32,7 @@ parse_changelog = _SCRIPT.parse_changelog
 regression_candidates = _SCRIPT.regression_candidates
 regressions_confirmed = _SCRIPT.regressions_confirmed
 releases_between = _SCRIPT.releases_between
+reported_on_prerelease = _SCRIPT.reported_on_prerelease
 rollbacks = _SCRIPT.rollbacks
 scorecard = _SCRIPT.scorecard
 
@@ -150,6 +152,37 @@ def test_the_last_working_release_line(line: str, expected: str | None) -> None:
     assert last_working_release(body) == expected
 
 
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("0.3.0-rc.1", True),
+        ("0.41.0rc1", True),
+        ("0.41.0b2", True),
+        ("0.41.0a1", True),
+        ("1.0.0-beta.2", True),
+        ("0.40.3 binary", False),
+        ("0.40.3 as installed", False),
+        ("0.40.3 (brew)", False),
+        ("[e.g. 0.1.0-rc.1]", False),
+    ],
+    ids=[
+        "semver-rc",
+        "pep440-rc",
+        "pep440-b",
+        "pep440-a",
+        "semver-beta",
+        "prose-binary",
+        "prose-as-installed",
+        "release-with-note",
+        "placeholder",
+    ],
+)
+def test_only_a_prerelease_version_marks_a_report_as_prerelease(
+    version: str, expected: bool
+) -> None:
+    assert reported_on_prerelease(f"**Environment**\n - APM Version: {version}\n") is expected
+
+
 def _issue(number: int, created: str, body: str, title: str = "[BUG] x", labels=("type/bug",)):
     return {
         "number": number,
@@ -213,9 +246,12 @@ def test_the_scorecard_computes_criteria_2_and_6_and_links_the_rest() -> None:
         in table
     )
     assert table.count("not yet measurable") == 7
-    assert (
-        "Regressions (confirmed, label `regression`): 1\n- #8: https://github.com/microsoft/apm/issues/8\n"
-        in table
+    confirmed = table.split("Regressions (confirmed, label `regression`): 1\n- #8: ", 1)[1]
+    link = urlparse(confirmed.split("\n", 1)[0])
+    assert (link.scheme, link.hostname, link.path) == (
+        "https",
+        "github.com",
+        "/microsoft/apm/issues/8",
     )
     assert (
         "Regression candidates (not counted until triage confirms and labels them): #1 #7" in table
