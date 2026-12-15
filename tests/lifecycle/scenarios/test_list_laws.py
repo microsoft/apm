@@ -405,6 +405,54 @@ os.write(2, f"\\nIMPORTED={len(set(sys.modules) - before)}\\n".encode())
 """
 
 
+def _list_imports(
+    empty: Path, residue: tuple[str, ...] = ()
+) -> tuple[int, subprocess.CompletedProcess[str]]:
+    """``apm list`` in an empty project and HOME: modules imported, and its output.
+
+    *residue* names entries left under ``install-snapshots`` (``name/`` a directory).
+    """
+    (empty / "home").mkdir(parents=True)
+    home = str(empty / "home")
+    snapshots = empty / "home" / ".apm" / "install-snapshots"
+    for name in residue:
+        snapshots.mkdir(parents=True, exist_ok=True)
+        if name.endswith("/"):
+            (snapshots / name).mkdir()
+        else:
+            (snapshots / name).write_bytes(b"")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "HOME": home,
+        "USERPROFILE": home,
+        "APM_HOME": f"{home}/.apm",
+    }
+    child = subprocess.run(
+        [sys.executable, "-c", _IMPORTS],
+        cwd=empty,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    counts = [line for line in child.stderr.splitlines() if line.startswith("IMPORTED=")]
+    assert len(counts) == 1, child.stderr[-2000:]
+    return int(counts[0].partition("=")[2]), child
+
+
+def test_list_imports_ignore_owner_files_and_retained_copies(scene: Scene) -> None:
+    """A stray owner lock file or retained copies are not a journal (#6383): no extra
+    imports, no advice."""
+    clean, plain = _list_imports(scene.world.root / "clean")
+    residue = ("manifest-0123.json.owner", "deploy-abcd.owner", "retained-abcd/")
+    imported, child = _list_imports(scene.world.root / "residue", residue)
+    assert imported == clean, child.stderr[-2000:]
+    assert child.returncode == plain.returncode, child.stderr[-2000:]
+    assert "interrupted" not in (child.stdout + child.stderr).lower(), child.stderr[-2000:]
+
+
 def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
     """Modules ``apm list`` imports beyond ``apm_cli.cli`` (count_budgets.json imports.list)."""
     row = json.loads(_BUDGETS.read_text(encoding="utf-8"))["imports"]["list"]
