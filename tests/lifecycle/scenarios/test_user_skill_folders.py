@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from apm_cli.utils.path_security import is_link_stat
 from tests.lifecycle import driver
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
@@ -296,3 +297,60 @@ def test_a_project_bundle_install_never_reaches_a_user_legacy_copy(
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (world.project / _PACK_SHARED).is_file(), result.stdout
     assert (world.home / _PACK_OPENCODE).read_bytes() == before, result.stdout
+
+
+# #6453: the plain `apm install -g` legacy migration (#5830) keeps a linked legacy
+# folder with the same check and kept line as the bundle path above. Control: a
+# plain legacy copy is still retired (test_a_reinstall_removes_an_identical_earlier_
+# opencode_copy).
+_SKILL_FOLDER = ".config/opencode/skills/p-skill"
+_LEGACY_ROOT = ".config/opencode/skills"
+
+
+def _junction(link, target) -> None:
+    import subprocess
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("junctions exist on Windows only")
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+    )
+    if made.returncode != 0:
+        pytest.skip(f"cannot create a junction here: {made.stderr!r}")
+
+
+@pytest.mark.parametrize("link", ["folder", "parent", "junction"])
+def test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    world = lifecycle_world
+    spec = _user(world, _ALL)
+    earlier = _install(world, spec, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    moved = _SKILL_FOLDER if link != "parent" else _LEGACY_ROOT
+    linked = world.home / moved
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    if link == "junction":
+        _junction(linked, elsewhere)
+    else:
+        linked.symlink_to(elsewhere, target_is_directory=True)
+    folder = elsewhere if link != "parent" else elsewhere / "p-skill"
+    (folder / "sentinel.md").write_text("mine\n", encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
+    assert (world.home / _SHARED).is_file(), output
+    said = " ".join(output.split())
+    where = "it" if link != "parent" else str(linked)
+    kept = f"Kept {world.home / _SKILL_FOLDER}: {where} is a link to {elsewhere}."
+    assert said.count(kept) == 1, output
+    assert said.count(f"Kept {world.home / _SKILL_FOLDER}") == 1, output
+    assert "Remove it yourself if it is APM's." in said, output
