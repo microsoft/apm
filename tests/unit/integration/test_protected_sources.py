@@ -219,8 +219,6 @@ def test_cowork_root_discovery_runs_once_per_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cost: one cowork root discovery per command, not one per stale cowork claim."""
-    from apm_cli.integration import copilot_cowork_paths
-
     home = tmp_path / "home"
     (home / ".apm").mkdir(parents=True)
     cowork = tmp_path / "cowork-skills"
@@ -241,7 +239,9 @@ def test_cowork_root_discovery_runs_once_per_command(
         calls.append(1)
         return cowork
 
-    monkeypatch.setattr(copilot_cowork_paths, "resolve_copilot_cowork_skills_dir", discover)
+    monkeypatch.setattr(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir", discover
+    )
     stale = [f"cowork://skills/{name}/SKILL.md" for name in names]
 
     with invocation_scope():
