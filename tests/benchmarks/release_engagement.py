@@ -50,10 +50,20 @@ def engaged(outcome: str | None, token: str) -> bool:
 
 
 def shard_of(path: Path, root: Path) -> str:
-    """The shard directory a run JSON sits under (artifact layouts nest ``runs/``)."""
+    """The run and shard a run JSON sits under, e.g. ``run-2/perf-bench-shard-1``.
+
+    The path from *root* down to the shard directory is kept, so two pooled
+    workflow runs (the 30-pair rerun) never share a label; artifact layouts nest
+    ``runs/`` below the shard. Labels are ``<shard>/<pair>``: split at the last ``/``.
+    """
     parts = path.relative_to(root).parts
-    shard = next((p for p in parts if p.startswith(("perf-bench-shard-", "shard-"))), None)
-    return shard if shard is not None else path.parent.parent.name
+    index = next(
+        (i for i, p in enumerate(parts) if p.startswith(("perf-bench-shard-", "shard-"))), None
+    )
+    if index is not None:
+        return "/".join(parts[: index + 1])
+    owner = path.parent.parent
+    return "/".join(owner.relative_to(root).parts) or owner.name
 
 
 def _counter_logs(root: Path) -> dict:
@@ -74,7 +84,7 @@ def _counter_logs(root: Path) -> dict:
 
 def _counted(sides: dict, runs: dict) -> bool:
     """Both sides counted, non-empty, on every runner that timed or counted this cell."""
-    runners = {label.split("/")[0] for side in SIDES for label, _ in sides.get(side, [])}
+    runners = {label.rsplit("/", 1)[0] for side in SIDES for label, _ in sides.get(side, [])}
     runners |= {shard for _side, shard in runs}
     return bool(runners) and all(runs.get((side, r)) for side in SIDES for r in runners)
 

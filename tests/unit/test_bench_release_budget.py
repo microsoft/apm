@@ -397,3 +397,51 @@ def test_an_explicit_empty_apm_never_falls_back(explicit, monkeypatch) -> None:
 
     with pytest.raises(SystemExit, match="empty path"):
         journeys.resolve_apm(explicit)
+
+
+# -- a pooled rerun keeps each workflow run's identity ------------------------------
+
+
+def _pooled_run(root: Path, run: str, *, duplicate: bool = False) -> None:
+    record = {
+        "fixture": "tree-10",
+        "journey": "install-cold",
+        "rtt_ms": 30,
+        "cpu_p50_s": 1.0,
+        "samples": [{"replay": "attested"}],
+    }
+    shard = root / run / "perf-bench-shard-1"
+    for side in ("base", "new"):
+        files = ["journeys-1.json", "journeys-2.json"] if duplicate else ["journeys-1.json"]
+        for name in files:
+            timed = shard / f"{side}-00" / name
+            timed.parent.mkdir(parents=True, exist_ok=True)
+            timed.write_text(json.dumps({"results": [record]}), encoding="utf-8")
+        counted = shard / f"counts-{side}" / "journeys-1.json"
+        counted.parent.mkdir(parents=True, exist_ok=True)
+        counted.write_text(
+            json.dumps({"results": [{**record, "fs": {"stat_calls": 3}}]}), encoding="utf-8"
+        )
+
+
+def test_two_pooled_runs_with_the_same_shard_names_pair_as_distinct(tmp_path: Path) -> None:
+    _pooled_run(tmp_path, "run-1")
+    _pooled_run(tmp_path, "run-2")
+    cells = ci_bench._load(tmp_path)
+
+    rows = release_engagement.evaluate(cells, tmp_path, "pypi", 2)
+
+    assert ci_bench._paired(cells[("tree-10", "install-cold", 30)], ci_bench._cpu) == 1.0
+    assert (rows[0]["pairs"], rows[0]["counts"], rows[0]["verdict"]) == (2, "measured", "VALID")
+
+
+def test_a_duplicate_inside_one_run_is_still_void(tmp_path: Path) -> None:
+    _pooled_run(tmp_path, "run-1", duplicate=True)
+    _pooled_run(tmp_path, "run-2")
+
+    rows = release_engagement.evaluate(ci_bench._load(tmp_path), tmp_path, "pypi", 2)
+
+    assert rows[0]["verdict"] == "VOID"
+    assert any(
+        "duplicate pair labels (run-1/perf-bench-shard-1/00)" in r for r in rows[0]["reasons"]
+    )
