@@ -178,12 +178,13 @@ def _archive_cleanup_is_disjoint_from_sources(
         resolved_project = resolve_path(project_root)
         if filesystem_containment(resolved_project, resolved_bundle) is not False:
             return False
-        skills_root = resolve_path(project_root / ".apm" / "skills")
-        if skills_root.is_dir() and (
-            filesystem_containment(skills_root, resolved_bundle) is not False
-            or filesystem_containment(resolved_bundle, skills_root) is not False
-        ):
-            return False
+        for source_root in (project_root / ".apm" / "skills", project_root / "skills"):
+            skills_root = resolve_path(source_root)
+            if skills_root.is_dir() and (
+                filesystem_containment(skills_root, resolved_bundle) is not False
+                or filesystem_containment(resolved_bundle, skills_root) is not False
+            ):
+                return False
         for source in collected_sources:
             resolved_source = resolve_path(source)
             if filesystem_containment(resolved_source, resolved_bundle) is not False:

@@ -805,7 +805,10 @@ def test_agent_bundle_archive_keeps_a_previous_directory_holding_a_fifo(tmp_path
     assert str(directory) in result.warnings[0]
 
 
-def test_agent_bundle_archive_preserves_unselected_authored_skill(tmp_path: Path) -> None:
+@pytest.mark.parametrize("skills_layout", [".apm/skills", "skills"])
+def test_agent_bundle_archive_preserves_unselected_authored_skill(
+    tmp_path: Path, skills_layout: str
+) -> None:
     """Explicit includes cannot make archive cleanup delete an unselected skill."""
     project = _write_agent_project(tmp_path / "project")
     manifest = project / "apm.yml"
@@ -813,9 +816,9 @@ def test_agent_bundle_archive_preserves_unselected_authored_skill(tmp_path: Path
         manifest.read_text(encoding="utf-8") + "includes:\n  - .apm/skills/demo/SKILL.md\n",
         encoding="utf-8",
     )
-    output = project / ".apm" / "skills"
+    output = project / skills_layout
     authored_skill = output / "agent-pack-1.2.3"
-    authored_skill.mkdir()
+    authored_skill.mkdir(parents=True)
     source_file = authored_skill / "SKILL.md"
     source_file.write_text(
         "---\nname: agent-pack-1.2.3\ndescription: Keep this skill\n---\n\nUser content.\n",
