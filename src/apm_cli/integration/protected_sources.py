@@ -237,11 +237,17 @@ def _cowork_target(rel_path: str) -> Path | None:
 
 
 def _is_link(path_text: str, memo) -> bool:
-    """One lstat per directory per command, shared by every claim below it."""
+    """One lstat per directory per command, shared by every claim below it; a symlink or
+    a Windows junction, through the path-security owner's rule."""
     key = ("is-link", path_text)
     seen = None if memo is None else memo.get(key)
     if seen is None:
-        seen = os.path.islink(path_text)
+        from apm_cli.utils.path_security import is_link_stat
+
+        try:
+            seen = is_link_stat(os.lstat(path_text))
+        except OSError:
+            seen = False
         if memo is not None:
             memo[key] = seen
     return seen
@@ -317,7 +323,7 @@ def keeps(project_root: Path, rel_path: str, user_scope: bool, noted: list[Path]
         return False
     if match != "source":
         return True  # kept, unproven: no receipt is retired for it
-    # The retirement batch deduplicates (DeploymentMaterializationSession.retire).
+    # The receipt retirement folds the batch into a set, so a repeat is harmless.
     noted.append(_cowork_target(rel_path) or project_root / rel_path.rstrip("/"))
     return True
 

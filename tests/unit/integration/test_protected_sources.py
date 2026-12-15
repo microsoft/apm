@@ -557,3 +557,45 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
     assert other.read_text(encoding="utf-8") == "other\n", result
     warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
     assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]
+
+
+def test_a_user_scope_source_behind_a_junction_names_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/.agents/skills`` as a Windows junction to ``~/.claude/skills``: os.path.islink
+    misses a junction, the path-security owner's is_link_stat does not. Faked on any OS."""
+    import os
+
+    from apm_cli.utils import path_security
+
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    source = home / ".claude" / "skills" / "review"
+    source.mkdir(parents=True)
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ~/.claude/skills/review\n",
+        encoding="utf-8",
+    )
+    junction = home / ".agents" / "skills"
+    junction.mkdir(parents=True)  # a plain directory standing in for the junction
+    junction_ino = junction.lstat().st_ino
+    real_is_link, real_realpath = path_security.is_link_stat, os.path.realpath
+    monkeypatch.setattr(
+        path_security,
+        "is_link_stat",
+        lambda info: info.st_ino == junction_ino or real_is_link(info),
+    )
+    monkeypatch.setattr(
+        os.path,
+        "realpath",
+        lambda path, **kw: (
+            str(source.parent) if str(path) == str(junction) else real_realpath(path, **kw)
+        ),
+    )
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    clear_apm_yml_cache()
+
+    with invocation_scope():
+        assert protected_source(home, ".agents/skills/review/SKILL.md", True)
