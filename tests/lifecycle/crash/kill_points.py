@@ -55,11 +55,11 @@ SIDES = ("before", "after")
 # the entry must go. Never credited. Growing this set needs QL's ruling, and
 # tests/unit/test_kill_point_registry.py ratchets its size. The #6383 cells share
 # one root cause: the commit marker is durable before apm.lock.yaml reaches
-# disk; they flip green together, never one by one. The #6464 cells leave only
+# disk; they flip green together, never one by one. The #6403 cells leave only
 # empty target directories APM created.
 # Every #6383 cell breaks the same clause of the law.
 _SIGNATURE = r"neither the pre-state nor the converged state"
-# #6464: the only difference from the pre-state is empty directories APM created.
+# #6403: the only difference from the pre-state is empty directories APM created.
 # law_problems() classifies the FULL difference before truncating its diagnostics.
 _EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
 _REVIEW_BY = "2027-03-31"
@@ -95,23 +95,23 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.record", "before"): (
-        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.record", "after"): (
-        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
-        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.after_write", "after"): (
-        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.restore", "after"): (
-        KnownFailure("#6464", "empty target directories left after the rollback", _EMPTY_DIRS),
+        KnownFailure("#6403", "empty target directories left after the rollback", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
 }

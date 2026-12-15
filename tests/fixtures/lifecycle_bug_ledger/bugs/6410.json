@@ -1,0 +1,20 @@
+{
+  "issue": 6410,
+  "pr": 6424,
+  "fixed_in": "Unreleased",
+  "summary": "apm update ran pre-update scripts before the consent gate, so declining still executed project code.",
+  "why_missed": "The update scenarios declined consent only in projects without scripts.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_pre_scripts_only_after_consent",
+    "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_no_project_script_after_trust_is_revoked",
+    "tests/unit/core/test_deferred_pre_install_trust.py::test_deferred_pre_install_rechecks_trust_when_it_fires",
+    "tests/unit/core/test_deferred_pre_install_trust.py::test_http_project_script_rechecks_trust_after_earlier_commands"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_update_local_refresh.py::test_update_runs_pre_scripts_only_after_consent"
+}

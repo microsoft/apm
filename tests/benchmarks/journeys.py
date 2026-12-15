@@ -74,7 +74,7 @@ from tests.fixtures.perf import (  # noqa: E402
 )
 from tests.fixtures.perf.counters import read_spawn_log  # noqa: E402
 from tests.fixtures.perf.generator import consumer_manifest, remove_tree, write_lf  # noqa: E402
-from tests.fixtures.perf.offline import POLICY_ORG  # noqa: E402
+from tests.fixtures.perf.offline import POLICY_ORG, carry_system_tls  # noqa: E402
 from tests.fixtures.perf.plugins import (  # noqa: E402
     NEW_FILES,
     NEW_SKILLS,
@@ -265,11 +265,30 @@ class _RealWorld:
         self.cache_dir.mkdir(parents=True)
 
 
+def _carry_system_tls(env: dict[str, str]) -> dict[str, str]:
+    """Copy Git for Windows' system TLS settings into the isolated global config.
+
+    Git for Windows keeps its TLS backend and CA bundle in the SYSTEM config,
+    which the isolated world hides (``GIT_CONFIG_NOSYSTEM``). Copying them back
+    preserves the runner's configured trust source (the backend and any CA
+    bundle), so a real-network cell measures what a Windows user with that
+    configuration gets, whichever fetch path ``cache/inprocess_fetch.py`` then
+    picks for it. Returns the copied values, so the record shows which backend
+    was modeled.
+    """
+    if sys.platform != "win32" or not env.get("GIT_CONFIG_GLOBAL"):
+        return {}
+    return carry_system_tls(env["GIT_CONFIG_GLOBAL"])
+
+
 @contextlib.contextmanager
 def open_world(fixture: Fixture, directory: Path) -> Iterator[object]:
     remove_tree(directory / "env")
     if fixture.real:
         isolated, env = isolated_environment(directory / "env")
+        system_tls = _carry_system_tls(env)
+        if system_tls:
+            fixture.stats["git_system_tls"] = system_tls
         with counting_tunnel() as tunnel:
             yield _RealWorld(isolated, env, tunnel)
         return
