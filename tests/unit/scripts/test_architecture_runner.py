@@ -671,6 +671,7 @@ install-deployment-consumer-manifest-rewrite
 install-deployment-dependency-winner-selection
 install-deployment-deployment-frame-projection
 install-deployment-drift-claim-classification
+install-deployment-retired-render-stale
 install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
@@ -939,6 +940,7 @@ transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
+transport-platform-userinfo-redaction-owner
 transport-platform-windows-stable-path
 """
 _EXPECTED_RULE_IDS = frozenset(_EXPECTED_RULE_ID_TEXT.split()) | {"audit-primitive-discovery"}

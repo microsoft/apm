@@ -311,7 +311,8 @@
       "guards": [
         "transport-platform-credential-value-rendering",
         "transport-platform-hook-command-display",
-        "transport-platform-resolved-ref-display"
+        "transport-platform-resolved-ref-display",
+        "transport-platform-userinfo-redaction-owner"
       ]
     },
     {
