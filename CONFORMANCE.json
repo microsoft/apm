@@ -3195,8 +3195,9 @@
       "conformance_class": "consumer",
       "id": "req-tg-001",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates",
       "section": "8.4",
-      "status": "active",
+      "status": "partial",
       "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
@@ -3604,8 +3605,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 3,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
