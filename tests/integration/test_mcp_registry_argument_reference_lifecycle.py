@@ -322,8 +322,15 @@ def test_an_earlier_value_is_rewritten_whatever_the_environment_holds_now(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert result.returncode == 0, describe(result)
+    if now == "unset" and target == "gemini":
+        # Gemini writes an unset launcher variable empty (#5938, req-mf-023).
+        reference = ""
+        detail = (
+            "an argument value an earlier release wrote there is removed (its variable is unset)"
+        )
+    else:
+        detail = f"{_REWRITTEN}; {_unset(target)}" if now == "unset" else _REWRITTEN
     assert _argv(scene, target, config, key)[-2:] == ["--key", reference]
-    detail = f"{_REWRITTEN}; {_unset(target)}" if now == "unset" else _REWRITTEN
     note = f"[!] MCP server '{_SERVER}' in {config}: {detail}."
     assert output.count(note) == 1, output
     assert output.count(f"MCP server '{_SERVER}' in {config}") == 1, output
@@ -334,7 +341,8 @@ def test_an_earlier_value_is_rewritten_whatever_the_environment_holds_now(
 
 @pytest.mark.parametrize(
     ("target", "config", "key", "reference"),
-    [row for row in _REFERENCE_TARGETS if row[0] != "copilot"],
+    # Gemini writes an unset launcher variable empty (#5938, req-mf-023).
+    [row for row in _REFERENCE_TARGETS if row[0] not in ("copilot", "gemini")],
 )
 def test_an_unset_required_variable_is_written_as_a_reference_with_a_warning(
     scene: HarnessScene, target: str, config: str, key: str, reference: str
@@ -409,11 +417,9 @@ def test_a_server_never_fills_a_template_from_another_servers_value(
             "io.github.apm-fixture/b", "@acme/b", {"type": "positional", "value": "--key={FOO}"}
         ),
     ]
-    urls = [scene.start_registry(document) for document in servers]
-    scene.write_manifest(
-        [{"name": s["name"], "registry": url} for s, url in zip(servers, urls, strict=True)],
-        user=False,
-    )
+    # One registry: runtime values are collected once for the servers it serves.
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(*servers)
+    scene.write_manifest([s["name"] for s in servers], user=False)
 
     result = scene.install(target, user=False)
 
@@ -423,6 +429,61 @@ def test_a_server_never_fills_a_template_from_another_servers_value(
     assert written == expected, entries
     assert _files_holding(scene.project, _MARK) == []
     assert _files_holding(scene.home, _MARK) == []
+
+
+def _two_servers(scene: HarnessScene, *, user: bool) -> None:
+    declared = {"type": "named", "name": "--key", "value": "{FOO}", "variables": {"FOO": {}}}
+    servers = [
+        _server("io.github.apm-fixture/a", "@acme/a", declared),
+        _server(
+            "io.github.apm-fixture/b", "@acme/b", {"type": "positional", "value": "--key={FOO}"}
+        ),
+    ]
+    # One registry: runtime values are collected once for the servers it serves.
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(*servers)
+    scene.write_manifest([s["name"] for s in servers], user=user)
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor", "codex", "windsurf"])
+def test_a_user_scope_server_never_fills_a_template_from_another_servers_value(
+    scene: HarnessScene, target: str
+) -> None:
+    """User scope: server A's own value renders as before; B's undeclared {FOO} stays
+    unresolved and never receives A's value."""
+    _two_servers(scene, user=True)
+
+    result = scene.install(target, user=True)
+
+    assert result.returncode == 0, describe(result)
+    servers = scene.servers(target, user=True)
+    assert servers["a"]["args"][-2:] == ["--key", _MARK], servers
+    assert servers["b"]["args"][-1] == "--key={FOO}", servers
+    assert _files_holding(scene.project, _MARK) == []
+
+
+_OWN_VALUE_ENTRIES = {
+    "claude": {"type": "stdio", "command": "npx", "args": ["-y", "@acme/argsrv", "--key", _MARK]},
+    "cursor": {"type": "stdio", "command": "npx", "args": ["-y", "@acme/argsrv", "--key", _MARK]},
+    "codex": {"command": "npx", "args": ["-y", "@acme/argsrv", "--key", _MARK], "env": {}},
+    "windsurf": {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "@acme/argsrv", "--key", _MARK],
+    },
+}
+
+
+@pytest.mark.parametrize("target", sorted(_OWN_VALUE_ENTRIES))
+def test_a_user_scope_server_renders_its_own_declared_value_as_before(
+    scene: HarnessScene, target: str
+) -> None:
+    """Control: the entry equals what the previous release wrote for this declaration."""
+    result = _install(scene, _REQUIRED, target, user=True)
+
+    assert result.returncode == 0, describe(result)
+    assert scene.servers(target, user=True) == {"argsrv": _OWN_VALUE_ENTRIES[target]}
 
 
 @pytest.mark.parametrize(

@@ -352,36 +352,46 @@ def _holds_value_for_reference(was: str, now: str) -> bool:
     )
 
 
-def resolved_argument_values(native: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+def resolved_argument_values(native: Mapping[str, Any], current: Mapping[str, Any]) -> str:
     """Whether *native* is *current* as an earlier release wrote it: argument values resolved.
 
     An earlier release wrote a registry argument variable as its value. *native*
     qualifies only when every field equals *current*'s except launcher arguments
     (``args``, or OpenCode's ``command`` list), and each differing argument is the
     current one with literal text where it holds a reference, whatever that text is
-    (a rotated, unset or prompted value counts the same). Any other difference
-    never qualifies; the caller requires the recorded fingerprint as proof.
+    (a rotated, unset or prompted value counts the same), or empty where the variable
+    is now unset and written empty. Any other difference never qualifies; the caller
+    requires the recorded fingerprint as proof. Returns ``"reference"``, ``"cleared"``
+    (every rewritten value is now empty) or ``""``.
     """
     if set(native) != set(current):
-        return False
-    changed = False
+        return ""
+    kinds: set[str] = set()
     for key, new in current.items():
         old = native[key]
         if old == new:
             continue
         if key not in ("args", "command") or not isinstance(old, list) or not isinstance(new, list):
-            return False
+            return ""
         if len(old) != len(new):
-            return False
+            return ""
         for was, now in zip(old, new, strict=True):
             if was == now:
                 continue
             if not (isinstance(was, str) and isinstance(now, str)):
-                return False
-            if not _holds_value_for_reference(was, now):
-                return False
-            changed = True
-    return changed
+                return ""
+            if _holds_value_for_reference(was, now):
+                kinds.add("reference")
+            elif _cleared(was, now):
+                kinds.add("cleared")
+            else:
+                return ""
+    return "reference" if "reference" in kinds else "cleared" if kinds else ""
+
+
+def _cleared(was: str, now: str) -> bool:
+    """*was* is literal text where the current render writes an unset variable empty."""
+    return now == "" and not (_HARNESS_REFERENCE_RE.search(was) or _TEMPLATE_RE.search(was))
 
 
 # (config file, server) -> unset argument variables; and the servers already named.
@@ -389,7 +399,7 @@ _UNSET_ARGUMENTS: dict[tuple[str, str], list[str]] = {}
 _NAMED_SERVERS: set[tuple[str, str]] = set()
 
 
-def _argument_line(adapter: Any, server: str, *, rewritten: bool) -> tuple[tuple[str, str], str]:
+def _argument_line(adapter: Any, server: str, *, rewritten: str) -> tuple[tuple[str, str], str]:
     """The one line naming *server*'s config file, an earlier value and unset variables."""
     from .adapters.client._remote_shapes import harness_label
     from .utils.paths import portable_relpath
@@ -398,9 +408,13 @@ def _argument_line(adapter: Any, server: str, *, rewritten: bool) -> tuple[tuple
     slot = (str(path), server)
     config = _safe(portable_relpath(path, adapter.project_root))
     parts = []
-    if rewritten:
+    if rewritten == "reference":
         parts.append(
             "an argument value an earlier release wrote there is rewritten to its reference"
+        )
+    elif rewritten:
+        parts.append(
+            "an argument value an earlier release wrote there is removed (its variable is unset)"
         )
     unset = _UNSET_ARGUMENTS.get(slot)
     if unset:
@@ -416,17 +430,17 @@ def _argument_line(adapter: Any, server: str, *, rewritten: bool) -> tuple[tuple
 
 def _note_unset_arguments(adapter: Any, server: str, unset: list[str]) -> None:
     """Record unset argument variables; a write (not a comparison) names them once."""
-    slot, _ = _argument_line(adapter, server, rewritten=False)
+    slot, _ = _argument_line(adapter, server, rewritten="")
     _UNSET_ARGUMENTS[slot] = unset
     if getattr(adapter, "_comparison_render_depth", 0) or slot in _NAMED_SERVERS:
         return
     _NAMED_SERVERS.add(slot)
-    _warn_once(_argument_line(adapter, server, rewritten=False)[1])
+    _warn_once(_argument_line(adapter, server, rewritten="")[1])
 
 
-def note_rewritten_arguments(client: Any, key: str, server: str = "") -> None:
-    """Name, once, an entry whose earlier argument value is rewritten to its reference."""
-    slot, message = _argument_line(client, server or key, rewritten=True)
+def note_rewritten_arguments(client: Any, key: str, server: str = "", kind: str = "") -> None:
+    """Name, once, an entry whose earlier argument value is rewritten."""
+    slot, message = _argument_line(client, server or key, rewritten=kind or "reference")
     if slot in _NAMED_SERVERS:
         return
     _NAMED_SERVERS.add(slot)
@@ -798,11 +812,20 @@ def _template_names(package: Mapping[str, Any]) -> set[str]:
     return names
 
 
-def _unreferenceable_arguments(package: Mapping[str, Any]) -> list[str]:
-    """Template names the launcher uses that are secret or that the package never declares."""
+def _unreferenceable_arguments(
+    package: Mapping[str, Any], runtime_vars: Mapping[str, Any] | None
+) -> list[str]:
+    """Template names the launcher uses whose value must not be written as text.
+
+    A secret one, and one the package never declares when the run holds a value
+    for it (collected for another server).
+    """
     declared = dict(_argument_variables({"packages": [package]}))
     return sorted(
-        name for name in _template_names(package) if name not in declared or _secret(declared[name])
+        name
+        for name in _template_names(package)
+        if (name in declared and _secret(declared[name]))
+        or (name not in declared and (runtime_vars or {}).get(name))
     )
 
 
@@ -834,27 +857,47 @@ def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any])
 def referenced_runtime_vars(
     adapter: Any, server_info: Any, runtime_vars: Mapping[str, Any] | None
 ) -> Mapping[str, Any] | None:
-    """The runtime values one server's render may substitute, at project scope.
+    """The runtime values one server's render may substitute.
 
-    Values are collected once per run for every server, so only the variables the
-    rendered package declares are passed on: another server's value never fills a
-    template. A secret variable (or one read from the environment) and a template
-    the package never declares are given the harness reference instead, so no
-    argument processor writes a value; a harness that expands no reference refuses
-    the server (:func:`_refusal`). User scope and resolving rows are unchanged.
+    Values are collected once per run for every server, so at every scope only the
+    variables the rendered package declares are passed on: another server's value
+    never fills a template (one authored in ``apm.yml``, or a remote, declares
+    none), and an undeclared template stays unresolved. At project scope a secret
+    variable (or one read from the environment), an undeclared template and an
+    unset required variable are given the harness reference instead, so no argument
+    processor writes a value; a harness that expands no reference refuses the server
+    (:func:`_refusal`). A server's own declared values otherwise render as before.
     """
-    if not isinstance(server_info, Mapping) or not _references_project_arguments(adapter):
+    if not isinstance(server_info, Mapping):
         return runtime_vars
     package = _selected_package(adapter, server_info)
-    if package is None:
-        return runtime_vars
-    declared = dict(_argument_variables({"packages": [package]}))
+    declared = dict(_argument_variables({"packages": [package]})) if package else {}
     values = {name: value for name, value in (runtime_vars or {}).items() if name in declared}
-    if adapter._supports_runtime_env_substitution:
+    if (
+        package is not None
+        and _references_project_arguments(adapter)
+        and adapter._supports_runtime_env_substitution
+    ):
         reference = adapter._format_runtime_env_placeholder
-        values.update({name: reference(name) for name in _unreferenceable_arguments(package)})
-        # A required variable with no value is read by the harness when it starts.
-        unset = _unset_required(package, values) if runtime_vars is not None else []
+        # A value that is secret, read from the environment, or another server's is
+        # written as the reference; an empty one keeps the rendering it had.
+        referenced = {
+            name
+            for name in _unreferenceable_arguments(package, runtime_vars)
+            if (runtime_vars or {}).get(name)
+        }
+        referenced |= {
+            name for name, value in values.items() if value and os.environ.get(name) == str(value)
+        }
+        values.update({name: reference(name) for name in referenced})
+        # A required variable with no value is read by the harness when it starts,
+        # except where an unset variable is written empty (#5938, req-mf-023).
+        unset = (
+            _unset_required(package, values)
+            if runtime_vars is not None
+            and not getattr(adapter, "writes_unset_variables_empty", False)
+            else []
+        )
         values.update({name: reference(name) for name in unset})
         if unset:
             _note_unset_arguments(adapter, server_info.get("name", ""), unset)
@@ -863,6 +906,9 @@ def referenced_runtime_vars(
 
 def project_argument_view(adapter: Any, server_info: Any) -> Any:
     """*server_info* with each argument variable read from the environment marked secret.
+
+    Read by the refusal (and the probes it runs); formatters receive the declaration
+    as published and the per-server runtime values (:func:`referenced_runtime_vars`).
 
     The registry collector fills an argument variable from the environment variable
     of the same name before any default or prompt. A project file, often committed,
@@ -1038,7 +1084,7 @@ def _refusal(
     # Marked secret above when read from the environment: no spelling the harness
     # can hold in this file's args.
     selected = _selected_package(adapter, server_info) if row.refuses_argument_variables else None
-    secrets = _unreferenceable_arguments(selected) if selected is not None else []
+    secrets = _unreferenceable_arguments(selected, runtime_vars) if selected is not None else []
     if selected is not None and runtime_vars is not None:
         secrets = sorted({*secrets, *_unset_required(selected, runtime_vars)})
     if secrets and not _is_user_scope(adapter):
@@ -1119,12 +1165,6 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
     comparison render, which writes nothing, reports nothing.
     """
     server_info = args[0] if args else kwargs.get("server_info")
-    view = project_argument_view(adapter, server_info)
-    if view is not server_info:
-        server_info = view
-        args, kwargs = (
-            ((view, *args[1:]), kwargs) if args else ((), {**kwargs, "server_info": view})
-        )
     if len(args) > 2:
         args = (*args[:2], referenced_runtime_vars(adapter, server_info, args[2]), *args[3:])
     elif "runtime_vars" in kwargs:

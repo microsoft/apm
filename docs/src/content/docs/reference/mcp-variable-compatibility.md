@@ -121,9 +121,12 @@ with `apm install -g`. Only the launcher the harness uses counts: an unused
 package alternative never skips the server. On other harnesses, an entry an
 earlier release wrote with the value is rewritten to the reference on the next
 install, whatever the variable holds now. A required variable that is not set
-is written as the reference too; references resolve when the harness launches.
-One `[!]` line per server names the config file and any variable to set. User
-scope, Hermes Agent and Windsurf write the value as before.
+is written as the reference too (Gemini CLI writes it empty, as before);
+references resolve when the harness launches. One `[!]` line per server names
+the config file and any variable to set. At every scope, a server's arguments
+use only the variables that server declares, never a value collected for
+another server. Otherwise user scope, Hermes Agent and Windsurf write the value
+as before.
 
 ## How this was checked
 
