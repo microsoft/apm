@@ -48,7 +48,6 @@ from typing import Any
 
 from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
-from apm_cli.install.mcp.selected_config import SelectedMcpConfig
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
 from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
 from apm_cli.utils.paths import portable_relpath
@@ -186,7 +185,7 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
-class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, SelectedMcpConfig):
+class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
     """The MCP write evidence of one installation (project root, scope)."""
 
     def __init__(self, session: Any, project_root: Path, *, user_scope: bool) -> None:
@@ -285,6 +284,31 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, SelectedMcpConfig):
     def _spelled(self, path: str | None) -> str | None:
         """*path* in the one root-anchored spelling the evidence records (#5611)."""
         return config_spelling(self._session.root, self.project_root, path)
+
+    def _config(self, runtime: str) -> str | None:
+        """The config *runtime* selects now; None when there is none to look up, or
+        containment refuses the lookup (a looping folder, #6472): no record is judged."""
+        from apm_cli.utils.path_security import PathTraversalError
+
+        try:
+            return self._lookup_config(runtime)
+        except PathTraversalError:
+            return None
+
+    def _lookup_config(self, runtime: str) -> str | None:
+        client = self._client(runtime)
+        path = client.peek_config_path() if client is not None else None  # never mkdirs
+        return self._spelled(Path(path).absolute().as_posix()) if path else None
+
+    def _selected(self, write: McpWrite) -> bool:
+        """Whether *write* names the config this install selects (not another profile's)."""
+        return write.config is None or write.config == self._config(write.runtime)
+
+    def written_to_selected(self) -> dict[str, dict[str, str]]:
+        """See :func:`apm_cli.install.mcp.selected_config.written_to_selected`."""
+        from apm_cli.install.mcp.selected_config import written_to_selected
+
+        return written_to_selected(self)
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""

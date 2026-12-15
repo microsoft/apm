@@ -402,10 +402,34 @@ def forget_proofs(under: object = None) -> None:
 # path instead of raising. Before 3.13 pathlib stats the answer and turns ELOOP into
 # RuntimeError; that same stat and error are restored here on 3.13+ (#6472), so the
 # answer, the error and the syscall count match Python 3.12 on every version. Windows
-# reports a loop as ERROR_CANT_RESOLVE_FILENAME, which pathlib's errno check never
-# matched, so the check runs there on every version.
+# reports a loop as ERROR_CANT_RESOLVE_FILENAME or, through a looping folder, as a
+# missing path whose answer stops on a link, so the check runs there on every version.
 _PATHLIB_CHECKS_LOOPS = sys.version_info < (3, 13) and not _WINDOWS
 _WINDOWS_LOOP_ERROR = 1921  # ERROR_CANT_RESOLVE_FILENAME
+_WINDOWS_LINK_TAGS = (0xA000000C, 0xA0000003)  # IO_REPARSE_TAG_SYMLINK, _MOUNT_POINT
+
+
+def _stops_on_link(resolved: Path) -> bool:
+    """Whether Windows' non-strict realpath answer *resolved* stops on a link.
+
+    ``ntpath.realpath`` follows every link it can, so a link left in its answer is
+    one it could not follow: a cycle, which Windows reports as a missing path, not
+    as ERROR_CANT_RESOLVE_FILENAME (#6472). The nearest existing name decides, one
+    ``lstat`` per missing name, and only after the answer's stat failed.
+    """
+    current = str(resolved)
+    while True:
+        try:
+            info = os.lstat(current)
+        except OSError:
+            parent = os.path.dirname(current)
+            if parent == current:
+                return False
+            current = parent
+            continue
+        return stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_reparse_tag", 0) in _WINDOWS_LINK_TAGS
+        )
 
 
 def _stock_resolve(path: Path) -> Path:
@@ -416,7 +440,11 @@ def _stock_resolve(path: Path) -> Path:
     try:
         os.stat(resolved)
     except OSError as exc:
-        if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == _WINDOWS_LOOP_ERROR:
+        if (
+            exc.errno == errno.ELOOP
+            or getattr(exc, "winerror", None) == _WINDOWS_LOOP_ERROR
+            or (_WINDOWS and _stops_on_link(resolved))
+        ):
             raise RuntimeError(f"Symlink loop from {exc.filename!r}") from None
     return resolved
 

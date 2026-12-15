@@ -117,12 +117,14 @@ def lexists_or_unreadable(path: Path) -> bool | None:
     """Whether *path* exists without following its last link; None when unreadable.
 
     Only a missing path is absent. A permission error or a looping folder on the way
-    is unreadable (None), never absent, unlike ``os.path.lexists`` (#6472).
+    is unreadable (None), never absent, unlike ``os.path.lexists`` (#6472). Windows
+    reports a path through a looping folder as missing, so there a missing path is
+    absent only when it resolves.
     """
     try:
         os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
-        return False
+        return None if os.name == "nt" and resolved_or_none(Path(path)) is None else False
     except (OSError, ValueError):
         return None
     return True

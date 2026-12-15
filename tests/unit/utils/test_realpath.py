@@ -92,6 +92,17 @@ def test_a_symlink_loop_ends_as_pathlib_3_12_ends_it(tree: Path) -> None:
     assert (tree / "loop_a").is_symlink()
 
 
+@_LINKS
+def test_an_answer_that_stops_on_a_link_is_a_loop_and_a_missing_one_is_not(tree: Path) -> None:
+    """Windows reports a path through a looping folder as missing (#6472): the
+    non-strict answer stopping on a link is the loop. A missing name under a plain
+    folder, and a dangling link's answer (its missing target), are not."""
+    assert realpath._stops_on_link(tree / "loop_a" / "f") is True
+    assert realpath._stops_on_link(tree / "dir" / "missing" / "deeper" / "x.md") is False
+    assert realpath._stops_on_link(tree / "nowhere" / "target") is False
+    assert realpath._stops_on_link(tree / "dir" / "file.md") is False
+
+
 def test_a_relative_path_matches_pathlib(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tree)
     assert resolve_path(Path("dir/file.md")) == Path("dir/file.md").resolve()
