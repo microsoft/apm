@@ -270,6 +270,13 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "journal-kill-points",
+      "decision": "Which journaled phases the crash grid kills on both sides: every public method of a *Journal class under src/apm_cli/, each registered with the scenario that reaches it",
+      "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
+      "selectors": ["tests/lifecycle/crash/kill_points.py"],
+      "guards": ["contracts-tests-journal-kill-points"]
     }
   ]
 }
