@@ -494,3 +494,101 @@ def test_opt_out_marker_leaves_the_file_untouched(tmp_path: Path, apm_binary_pat
     world.attributes.write_bytes(kept)
     world.ok("uninstall", "../beta")
     assert world.attributes.read_bytes() == kept
+
+
+def test_each_project_keeps_its_own_block_and_a_new_one_goes_on_top(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA3/GA12: one block per project in a monorepo, each following its own lock."""
+    world = _World(tmp_path, apm_binary_path, repo_at_project=False)
+    world.depend(world.alpha)
+    second = world.packages.create("consumer2", targets=(_TARGET,))
+    world.packages.add_relative_dependency(second, world.beta)
+    third = world.packages.create("consumer3", targets=(_TARGET,))
+    world.packages.add_relative_dependency(third, world.beta)
+
+    def apm_in(project: LocalPackage, *args: str) -> None:
+        result = world.runner.run(args, cwd=project.root, env=world.env)
+        assert result.returncode == 0, _evidence(result)
+
+    def block(project: LocalPackage, lines: tuple[str, ...]) -> str:
+        key = "/" + project.root.relative_to(world.repo).as_posix()
+        return _block(key, tuple(f"{key}{line}" for line in lines))
+
+    apm_in(world.project, "install")
+    apm_in(second, "install")
+    assert world.attributes.read_text() == block(second, _BETA_LINES) + block(
+        world.project, _ALPHA_LINES
+    )
+
+    # A third project's block is inserted at the top; the others do not move.
+    apm_in(third, "install")
+    expected = (
+        block(third, _BETA_LINES) + block(second, _BETA_LINES) + block(world.project, _ALPHA_LINES)
+    )
+    assert world.attributes.read_text() == expected
+
+    # Each block follows only its own project's lock.
+    apm_in(second, "uninstall", "../beta")
+    assert world.attributes.read_text() == block(third, _BETA_LINES) + block(
+        world.project, _ALPHA_LINES
+    )
+
+
+def test_paths_git_cannot_match_exactly_are_skipped_with_a_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA1/GA13: a path with a space or a non-ASCII character is skipped, never widened."""
+    world = _World(tmp_path, apm_binary_path)
+    skill_dir = next(world.alpha.root.rglob("alpha-skill/SKILL.md")).parent
+    (skill_dir / "my notes.md").write_text("notes\n", encoding="utf-8")
+    (skill_dir / "caf\u00e9.md").write_text("cafe\n", encoding="utf-8")
+    world.depend(world.alpha)
+
+    result = world.ok("install")
+
+    warned = sorted(line for line in result.stdout.splitlines() if "Not marked generated" in line)
+    assert warned == [
+        "[!] Not marked generated in .gitattributes: '.claude/skills/alpha-skill/caf\\xe9.md'",
+        "[!] Not marked generated in .gitattributes: '.claude/skills/alpha-skill/my notes.md'",
+    ], _evidence(result)
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    assert (world.root / ".claude/skills/alpha-skill/my notes.md").is_file()
+
+
+def test_an_empty_user_file_is_deleted_with_the_last_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA7: a 0-byte .gitattributes holding only the block goes when the block goes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.attributes.write_bytes(b"")
+    world.depend(world.alpha)
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+    world.ok("uninstall", "../alpha")
+
+    assert not world.attributes.exists()
+
+
+@pytest.mark.parametrize(
+    "user_bytes",
+    [
+        pytest.param(b"\n", id="one-blank-line"),
+        pytest.param(b"# team note\n", id="one-comment-line"),
+        pytest.param(b"\xef\xbb\xbf", id="bom-only"),
+    ],
+)
+def test_a_file_with_any_other_content_is_never_deleted(
+    tmp_path: Path, apm_binary_path: Path, user_bytes: bytes
+) -> None:
+    """#3207 amendment 4: only a file holding solely APM's block may be deleted."""
+    world = _World(tmp_path, apm_binary_path)
+    world.attributes.write_bytes(user_bytes)
+    world.depend(world.alpha)
+    world.ok("install")
+    assert world.attributes.read_bytes() != user_bytes
+
+    world.ok("uninstall", "../alpha")
+
+    assert world.attributes.read_bytes() == user_bytes

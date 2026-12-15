@@ -190,17 +190,20 @@ replace `apm install`.
   pattern, so APM skips it with a warning rather than widen the pattern.
 - A project in a subdirectory writes to the repository-root file, with paths
   from the root (`/packages/app/.claude/...`). Each project in a monorepo
-  keeps its own block, named after its path. `apm install -g` and
+  keeps its own block, named after its path; a new project's block is added at
+  the top and the other blocks do not move. `apm install -g` and
   `apm install --frozen` (the default in CI) never write it and never fail on
   it, so a CI checkout stays clean; commit the block from a normal install.
-- When the last deployed file goes, the block goes too. A file that held only
-  the block is deleted.
+- When a project's last deployed file goes, its block goes too. A
+  `.gitattributes` that then holds nothing (it held only APM's block, or was
+  empty before the first install) is deleted. A file with any other content,
+  even one blank line or one comment, is never deleted.
 - The first install that creates a block prints how to opt out.
 - `apm audit` reports a missing or stale block as one `generated-marking`
   warning; it never changes the exit code.
 - If a block marker is damaged or the file has merge conflict markers, a
-  normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
-  run `apm install` to regenerate it.
+  normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
+  either block and run `apm install` to regenerate it.
 
 To opt out, commit this line anywhere outside the block:
 
