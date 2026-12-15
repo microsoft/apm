@@ -13,6 +13,8 @@ from scripts.architecture_linter.models import Rule, Violation
 POLICY_RULE = "contracts-tooling-policy-identity"
 BYTECODE_RULE = "contracts-tooling-python-artifact-membership"
 GRAPH_RULE = "contracts-tooling-required-graph-routing"
+MARKETPLACE_SOURCE_RULE = "contracts-tooling-marketplace-policy-source"
+LOCK_SUPPORT = "src/apm_cli/deps/lockfile_support.py"
 IDENTITY = "src/apm_cli/models/dependency/identity.py"
 MATCHER = "src/apm_cli/policy/matcher.py"
 CHECKS = "src/apm_cli/policy/policy_checks.py"
@@ -34,6 +36,19 @@ _REQUIRED_GRAPH_ROUTES = {
     ),
     "src/apm_cli/install/phases/policy_gate.py": "require_deps = pipeline_require_deps(ctx)",
 }
+
+
+# Closed world (#6611): dependencies.allow and deny judge a marketplace declaration
+# as its verified source, mapped only by lockfile_support.policy_source; install
+# feeds it the sources it resolved, the audit the ones apm.lock.yaml records.
+_MARKETPLACE_SOURCE_ROUTES = {
+    CHECKS: "deps = [policy_source(dep, verified) for dep in deps]",
+    "src/apm_cli/install/pipeline_entry.py": "policy_source(dep, verified) for dep in apm_deps",
+}
+_LABEL_PAIR_LOOKUP = re.compile(
+    r"\.get\(\(\s*\w+\.marketplace_name,\s*\w+\.marketplace_plugin_name\s*\)"
+)
+_SYNTHETIC_IDENTITY = re.compile(r"[\"']_marketplace[/\"']")
 
 
 def _unique_definitions(
@@ -208,6 +223,48 @@ def check_required_graph_routing(provider: FactsProvider) -> tuple[Violation, ..
     return tuple(findings)
 
 
+def check_marketplace_policy_source(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Only ``policy_source`` maps a marketplace declaration to its policy identity."""
+    findings = _unique_definitions(
+        provider,
+        MARKETPLACE_SOURCE_RULE,
+        LOCK_SUPPORT,
+        ("policy_source", "locked_marketplace_sources"),
+    )
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = checked_facts(provider, path, MARKETPLACE_SOURCE_RULE)
+        findings.extend(failures)
+        text = "\n".join(facts.lines)
+        route = _MARKETPLACE_SOURCE_ROUTES.get(path)
+        if route is not None and route not in text:
+            findings.append(
+                _summary(
+                    MARKETPLACE_SOURCE_RULE,
+                    path,
+                    "dependencies.allow and deny must judge a marketplace declaration "
+                    "through deps/lockfile_support.py policy_source",
+                )
+            )
+        if path != LOCK_SUPPORT and _LABEL_PAIR_LOOKUP.search(text):
+            findings.append(
+                _summary(
+                    MARKETPLACE_SOURCE_RULE,
+                    path,
+                    "only lockfile_support.policy_source maps a marketplace declaration "
+                    "to its verified source",
+                )
+            )
+        if path.startswith("src/apm_cli/policy/") and _SYNTHETIC_IDENTITY.search(text):
+            findings.append(
+                _summary(
+                    MARKETPLACE_SOURCE_RULE,
+                    path,
+                    "a policy check must not match the synthetic _marketplace identity",
+                )
+            )
+    return tuple(findings)
+
+
 def check_python_artifact_membership(provider: FactsProvider) -> tuple[Violation, ...]:
     """Copy, lock inventory, and cleanup must use the shared bytecode predicates."""
     findings = _unique_definitions(
@@ -249,6 +306,13 @@ RULES = (
         (GRAPH_RULE,),
         "Every dependencies.require judge builds its subjects through required_presence_graph.",
         check_required_graph_routing,
+    ),
+    Rule(
+        MARKETPLACE_SOURCE_RULE,
+        "contracts_tests",
+        (MARKETPLACE_SOURCE_RULE,),
+        "A marketplace declaration's policy identity has one owner: lockfile_support.policy_source.",
+        check_marketplace_policy_source,
     ),
     Rule(
         BYTECODE_RULE,

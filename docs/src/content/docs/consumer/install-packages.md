@@ -166,7 +166,10 @@ class.
 
 In a git repository, `apm install`, `apm update`, `apm uninstall` and
 `apm prune` keep one block at the top of the repository-root
-`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed.
+APM adds the block when it creates the project's first `apm.lock.yaml`. A
+project that already has a lockfile gets no block unless you opt in (see below),
+so upgrading APM never leaves new files in `git status`.
 
 ```text frame="none"
 # BEGIN apm generated files: /
@@ -178,9 +181,9 @@ GitHub then collapses those files in pull request diffs. This is
 presentation only: it is not a trust signal, and committed files do not
 replace `apm install`.
 
-- APM owns the block. Edits inside it are replaced, and a deleted block comes
-  back on the next install. Every line outside the block is left as you wrote
-  it.
+- APM owns the block. Edits inside it are replaced. Every line outside the
+  block is left as you wrote it. Deleting the block in a project with a
+  lockfile turns the marking off until you opt in.
 - The block sits at the top, so your own lines win. For example,
   `/.claude/rules/style.md -linguist-generated` below the block keeps that
   file in review.
@@ -208,19 +211,27 @@ replace `apm install`.
   empty before the first install) is deleted. A file with any other content,
   even one blank line or one comment, is never deleted.
 - The first install that creates a block prints how to opt out.
-- `apm audit` reports a missing or stale block as one `generated-marking`
-  warning; it never changes the exit code.
+- `apm audit` reports a stale block, or a missing one after opting in, as one
+  `generated-marking` warning; it never changes the exit code.
 - If a block marker is damaged or the file has merge conflict markers, a
   normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
   either block and run `apm install` to regenerate it.
 
-To opt out, commit this line anywhere outside the block:
+To opt an existing project in, commit this line anywhere outside the block;
+the next install adds the block:
+
+```text frame="none"
+# apm: generated-marking on
+```
+
+To opt out, commit this line instead:
 
 ```text frame="none"
 # apm: generated-marking off
 ```
 
-APM then never writes `.gitattributes`; an existing block stays as it is.
+APM then never writes `.gitattributes`; an existing block stays as it is. Use
+one of the two lines, once.
 
 ## Remove a package
 

@@ -1,0 +1,9 @@
+{
+  "id": "windows-recreated-root-refused",
+  "summary": "On Windows, released APM versions through 0.41 refuse their own deployment and MCP write receipts once the project root is recreated (copied, moved, restored or re-cloned), even when every recorded file holds the bytes APM wrote: the proof-by-files rebind (#5611) sat behind the win32 device-number flag. Fixed for the candidate by #6332.",
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "bounded_by": "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_crlf_skill_the_previous_release_installed_is_accepted_on_a_recreated_root",
+  "next_decision": "None for the candidate. Users of a released version on Windows remove the named receipt (the printed remedy) or upgrade; the upgrade lane keeps those producer cells as strict known cells on Windows."
+}
