@@ -360,9 +360,14 @@ def law_problems(cell: Cell) -> list[str]:
     if to_pre and to_converged:
         # Classify the full difference before the diagnostics are truncated, so a
         # signature never reads a list that hides a file behind six directories.
-        # Only directories that appeared: a missing directory is a deletion.
+        # Only directories that appeared: a missing directory is a deletion, and a
+        # mode entry counts only beside its added directory (snapshot keys it
+        # ``<path>@mode``, so a file's mode never passes as a directory's).
+        added = set(to_pre)
         extra_dirs = all(
-            d.startswith("extra: ") and d.endswith((_DIR, _DIR + _MODE)) for d in to_pre
+            d.startswith("extra: ")
+            and (d.endswith(_DIR) or (d.endswith(_MODE) and d.removesuffix(_MODE) + _DIR in added))
+            for d in to_pre
         )
         kind = "extra directories only" if extra_dirs else "files or removals"
         problems.append(

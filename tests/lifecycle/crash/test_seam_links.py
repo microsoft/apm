@@ -101,7 +101,8 @@ def test_a_deployed_file_named_like_a_record_is_still_compared(tmp_path: Path) -
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text("{}\n", encoding="ascii")
     state = snapshot({"project": project, "home": home})
-    files = sorted(key for key in state if not key.endswith("@dir"))
+    # Directories and permission bits are keyed beside the files; compare the files.
+    files = sorted(key for key in state if not key.endswith(("@dir", "@mode")))
     assert files == sorted(f"project/{rel}" for rel in _LOOKALIKES)
     assert not [
         key for key in state if key.startswith(("home/.apm/deployment", "home/.apm/install"))
@@ -169,3 +170,15 @@ def test_a_failed_setup_command_fails_the_cell_before_the_kill(
     with pytest.raises(AssertionError, match=r"setup 'install' exit 1"):
         seam.run_kill_cell(tmp_path, point, "before")
     assert ran == [("install",)]
+
+
+def test_a_mode_entry_without_its_added_directory_is_not_the_empty_directory_cell(
+    tmp_path: Path,
+) -> None:
+    """Only a directory's own mode rides with it; a stray mode entry is a file change."""
+    cell = _cell(tmp_path, pre={}, after={}, after_dirs=(".claude/orphan",))
+    cell.after = {**cell.after, "project/stray.md@mode": b"0o644"}
+    assert (tmp_path / "after" / ".claude" / "orphan").is_dir()
+    message = "\n".join(law_problems(cell))
+    assert "(vs pre: files or removals," in message, message
+    assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
