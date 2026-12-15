@@ -116,45 +116,35 @@ def _counted_chain() -> tuple[LockFile, Counter[str], Counter[str]]:
     return lock, emitted, touched
 
 
-def _quadratic_walk(lock: LockFile, root: str) -> list[DependencyReference]:
-    """Seeded control: the same chain walked by rescanning every lock row per parent."""
-    rows = lock.get_package_dependencies()
-    frontier = [row for row in rows if row.get_unique_key() == root]
-    reached = []
-    while frontier:
-        parent = frontier.pop(0)
-        reached.append(parent.to_dependency_ref())
-        frontier += [row for row in rows if row.resolved_by == parent.get_unique_key()]
-    return reached
-
-
 _CHAIN = [f"acme/n{i}" for i in range(1000)]
-# Geometric midpoint of measured per-row touches on the 1000-row chain: the real walk
-# touches a row at most 4 times, the quadratic control 2001 times; isqrt(4 * 2001) = 89.
-_TOUCH_LIMIT = 89
+# Per-row work of one walk, measured and deterministic: every row is keyed or linked
+# four times, the root twice (it is matched by its reference, not reached as a child).
+_TOUCHES = Counter({**dict.fromkeys(_CHAIN, 4), "acme/n0": 2})
 
 
 def test_a_thousand_row_chain_is_walked_once() -> None:
-    """Each row is emitted once, and keyed or linked a bounded number of times however
-    long the chain (#6432; counted work, not wall-clock time)."""
+    """Each of the 1000 rows is visited exactly once, with a fixed amount of work per
+    row (#6432; counted at the rows, not wall-clock time)."""
     lock, emitted, touched = _counted_chain()
 
     graph = required_presence_graph([DependencyReference.parse("acme/n0")], lock=lock)
 
     assert _names(graph) == _CHAIN
     assert emitted == Counter(dict.fromkeys(_CHAIN, 1))
-    assert max(touched.values()) <= _TOUCH_LIMIT, touched.most_common(3)
+    assert sum(emitted.values()) == 1000
+    assert touched == _TOUCHES, touched.most_common(3)
 
 
-def test_the_walk_oracle_sees_a_quadratic_walk() -> None:
-    """The seeded control reaches the same rows, but the touch bound rejects it."""
-    lock, emitted, touched = _counted_chain()
+def test_the_visit_oracle_sees_a_row_visited_twice() -> None:
+    """Seeded control: the same walk, then row n500 visited again, fails the oracle."""
+    lock, emitted, _touched = _counted_chain()
 
-    graph = _quadratic_walk(lock, "acme/n0")
+    graph = required_presence_graph([DependencyReference.parse("acme/n0")], lock=lock)
+    graph.append(lock.get_dependency("acme/n500").to_dependency_ref())
 
-    assert _names(graph) == _CHAIN
-    assert emitted == Counter(dict.fromkeys(_CHAIN, 1))
-    assert max(touched.values()) > _TOUCH_LIMIT, touched.most_common(3)
+    assert emitted["acme/n500"] == 2
+    assert sum(emitted.values()) == 1001
+    assert emitted != Counter(dict.fromkeys(_CHAIN, 1))
 
 
 def test_a_bare_default_host_parent_key_is_ambiguous_on_a_legacy_lock() -> None:
