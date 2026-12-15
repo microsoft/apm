@@ -103,6 +103,7 @@ def _check(root: Path, name: str, data: bytes) -> int:
         ("12.breaking-changes-and-upgrade-notes.md", "- Effect. (#12)"),
         ("12.security.md", "- Effect. (#10, #11, #12)"),
         ("12.added.md", "- Effect. -- by @user (#12)"),
+        ("12.fixed.md", "- Effect. (#12)\n<!-- ledger: n/a test-infra: a flaky shard -->"),
     ],
 )
 @pytest.mark.parametrize("ending", ["", "\n", "\r\n"], ids=["no-eol", "lf", "crlf"])
@@ -122,6 +123,13 @@ def test_valid_fragments_pass_check_with_any_line_ending(
         ("12.fixes.md", "- Effect. (#12)\n", "unknown section 'fixes'"),
         ("12.fixed.md", "- One. (#12)\n- Two. (#12)\n", "exactly one bullet line"),
         ("12.fixed.md", "- One. (#12)\r\n- Two. (#12)\r\n", "exactly one bullet line"),
+        ("12.fixed.md", "- One. (#12)\n<!-- ledger: n/a -->\n", "exactly one bullet line"),
+        ("12.fixed.md", "- One. (#12)\nledger: n/a test-infra: x\n", "exactly one bullet line"),
+        (
+            "12.fixed.md",
+            "- One. (#12)\n<!-- ledger: n/a test-infra: x -->\nx\n",
+            "exactly one bullet line",
+        ),
         ("12.fixed.md", "- One. (#12)\r", "printable ASCII"),
         ("12.fixed.md", "", "exactly one bullet line"),
         ("12.fixed.md", "- Effect \u2014 done. (#12)\n", "printable ASCII"),
@@ -323,3 +331,16 @@ def test_check_command_reports_every_bad_fragment(
         "[x] changelog.d/5.fixed.md",
         "[x] changelog.d/x.md",
     ]
+
+
+def test_a_ledger_not_applicable_comment_never_reaches_the_changelog(tmp_path: Path) -> None:
+    # Text mode, like every fixture here: CRLF on Windows, so both endings are covered.
+    marked = "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\n"
+    files = {**FIXTURE, "4120.fixed.md": marked + "<!-- ledger: n/a test-infra: a flake -->\n"}
+    root = _project(tmp_path, files=files)
+
+    fragments.assemble(root, "0.2.0", "2026-02-02")
+
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "ledger: n/a" not in changelog
+    assert f"## [0.2.0] - 2026-02-02\n\n{EXPECTED_BLOCK}\n" in changelog

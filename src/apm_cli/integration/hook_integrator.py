@@ -39,6 +39,7 @@ from apm_cli.hook_contract import (
     summarize_hook_command,
     walk_hook_commands,
 )
+from apm_cli.install.retired_renders import keeps_stale_render, note_render_inputs
 from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
@@ -247,13 +248,15 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
-    "gemini": {
-        # Copilot / Claude -> Gemini
-        "PreToolUse": "BeforeTool",
-        "preToolUse": "BeforeTool",
-        "PostToolUse": "AfterTool",
-        "postToolUse": "AfterTool",
-        "Stop": "SessionEnd",
+    "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
+        **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
+        **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
+        **dict.fromkeys(("UserPromptSubmit", "userPromptSubmit"), "BeforeAgent"),
+        "userPromptSubmitted": "BeforeAgent",
+        **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
+        "sessionStart": "SessionStart",
+        "sessionEnd": "SessionEnd",
+        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "AfterAgent"),
     },
     "kiro": {
         # Portable and legacy spellings -> Kiro v1 PascalCase triggers.
@@ -408,6 +411,17 @@ _APM_HOOKS_SIDECAR = "apm-hooks.json"
 def native_hook_config(target_name: str) -> _MergeHookConfig | None:
     """Return the canonical native container and content contract for a target."""
     return _MERGE_HOOK_TARGETS.get(target_name)
+
+
+def project_merged_hook_configs() -> frozenset[str]:
+    """Project-relative path of every native hook config APM merges entries into."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return frozenset(
+        f"{target.root_dir}/{config.config_filename}"
+        for name, config in _MERGE_HOOK_TARGETS.items()
+        if (target := KNOWN_TARGETS.get(name)) is not None
+    )
 
 
 class HookIntegrator(BaseIntegrator):
@@ -1093,6 +1107,15 @@ class HookIntegrator(BaseIntegrator):
 
             hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
+            # A drift replay keeps a retired renderer's inputs; a no-op elsewhere (#6382).
+            note_render_inputs(
+                "copilot",
+                "hooks",
+                target_path,
+                payload=dict(rewritten),
+                hooks=hooks,
+                event_map=event_map,
+            )
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             skipped_groups: list[tuple[str, str, int]] = []
             if isinstance(hooks, dict):
@@ -1141,8 +1164,21 @@ class HookIntegrator(BaseIntegrator):
                 )
                 continue
 
+            # A frozen install keeps a provable retired render, before any edit gate,
+            # and writes nothing (#6382).
+            if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
+                target_paths.append(target_path)
+                materializations.append(
+                    MaterializationResult(
+                        locator=locator,
+                        owners=frozenset({package_info.get_canonical_dependency_string()}),
+                        status=MaterializationStatus.WRITTEN,
+                        content_hash=compute_file_hash(target_path),
+                        validation=validation,
+                    )
+                )
             # An edited hook file is kept (#4626); its scripts are gated one by one below.
-            if not self.keeps_edited_output(
+            elif not self.keeps_edited_output(
                 target_path,
                 hook_file,
                 rel_path,

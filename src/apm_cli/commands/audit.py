@@ -28,9 +28,14 @@ from ..core.deployment_ledger import (
 )
 from ..core.remediation import HIDDEN_CHARACTERS_FOUND, HIDDEN_CHARACTERS_PREVIEWED
 from ..deps.lockfile import LockFile, get_lockfile_path
+from ..install import retired_renders as stale_renders
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
-from ..policy.explicit_source import is_explicit_policy_source
+from ..policy.explicit_source import (
+    audit_policy_is_required,
+    is_explicit_policy_source,
+    replaced_selection_reason,
+)
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -89,6 +94,8 @@ def _audit_additions(sources: tuple[str, ...], *, ci: bool, no_policy: bool) -> 
 
 def _explicit_policy_load_reason(policy_source: str, fetch_result) -> str:
     """Explain why an explicit ``--policy`` source produced no policy."""
+    if not is_explicit_policy_source(policy_source):
+        return replaced_selection_reason(fetch_result)
     if fetch_result.error or fetch_result.fetch_error:
         return fetch_result.error or fetch_result.fetch_error
     if fetch_result.outcome == "absent" and not policy_source.startswith("https://"):
@@ -527,19 +534,48 @@ def _preview_strip(
 
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
-    """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    # Advisory checks (generated-marking) never fail; only warn-enforced policy does.
-    warned = sum(1 for check in ci_result.checks if check.warned and not check.advisory)
+    """Summarize a passing run; advisory, stale and warn-mode lines stay apart (#3994, #6382)."""
     advisory = sum(1 for check in ci_result.checks if check.advisory)
-    if not warned:
+    stale, warned = stale_renders.split_warned(ci_result.checks)
+    if not warned and not stale:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
-        if advisory:
-            _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
-        return
-    _rich_warning(
-        f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
-        "'enforcement: warn' and fail once the policy switches to block."
+    if advisory:
+        _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
+    stale_renders.report_stale_files(stale, total, _rich_warning)
+    if warned:
+        _rich_warning(
+            f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations "
+            "under 'enforcement: warn' and fail once the policy switches to block."
+        )
+
+
+def _report_shared_marketplace(project_root: Path) -> None:
+    """Name another checkout's Claude registry entry for this project (#6431), on stderr."""
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_marketplaces import (
+        SHARED_MARKETPLACE_CHECK,
+        locked_project_report,
     )
+
+    if is_user_workspace(project_root):
+        return
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    report = (
+        locked_project_report(get_workspace_deploy_root(project_root), lockfile)
+        if lockfile is not None
+        else None
+    )
+    if report is None:
+        return
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
+        _rich_warning(line, symbol="warning", err=True)
+    else:
+        _rich_echo(line, color="blue", symbol="info", err=True)
 
 
 def _ci_report_format(cfg: _AuditConfig) -> str:
@@ -552,6 +588,7 @@ def _ci_report_format(cfg: _AuditConfig) -> str:
 
 
 def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    _REPORTED.append(True)
     if cfg.output_path:
         Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(cfg.output_path).write_text(output, encoding="utf-8")
@@ -876,27 +913,62 @@ def _echo_replay_summary(verbose: bool) -> None:
         )
 
 
+# Set once a report (JSON, SARIF or markdown) is written, so a later non-zero
+# exit is the report's verdict, not an error the JSON envelope must describe.
+_REPORTED: list[bool] = []
+
+
+# One prefix for every JSON error message; the detail goes to stderr only (#6318).
+_JSON_ERROR_PREFIX = "apm audit failed; diagnostics were written to stderr"
+
+
+def _json_error(code: str, exc: BaseException, exit_code: int = 1) -> None:
+    """Print the JSON error document on stdout and exit with the error's own code (#6318).
+
+    The message names only the exception class: its text (a path, a policy
+    source, a URL) stays on stderr, as ``source_free_message`` rules.
+    """
+    import json
+
+    from ..core.json_envelope import source_free_message
+    from ..utils.json_output import with_schema_version
+
+    error = {"code": code, "message": source_free_message(_JSON_ERROR_PREFIX, exc)}
+    click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
+    sys.exit(exit_code)
+
+
 @contextlib.contextmanager
 def _json_error_envelope(output_format: str):
-    """In ``--format json`` an unexpected error is a JSON document on stdout, exit 1 (I6).
+    """In ``--format json`` every error that ends the audit is one JSON document on stdout.
 
     The top-level handler would print plain text with an empty stdout, which no
-    JSON consumer can parse. Click's own exits and usage errors pass through.
+    JSON consumer can parse (I6, #6318): an unexpected exception, an APM
+    ``ClickException`` (a lockfile that is a directory) and an error exit that
+    wrote no report (an explicit ``--policy`` that cannot load) all print
+    ``{"ok": false, "errors": [...]}`` and keep their exit code (1, or 3 for an
+    external-scanner error); their detail stays on stderr. Click's usage
+    errors, its own exits and a report's own verdict exit pass through.
     """
+    if output_format != "json":
+        yield
+        return
+    _REPORTED.clear()
     try:
         yield
-    except (click.exceptions.Exit, click.ClickException, KeyboardInterrupt):
+    except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
         raise
-    except Exception as exc:
-        if output_format != "json":
+    except click.ClickException as exc:
+        exc.show()  # the detail, on stderr as in text mode
+        _json_error(type(exc).__name__.lstrip("_"), exc, exc.exit_code or 1)
+    except SystemExit as exc:
+        if exc.code in (0, None) or _REPORTED:
             raise
-        import json
-
-        from ..utils.json_output import with_schema_version
-
-        error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
-        click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
-        sys.exit(1)
+        # The exit's own [x] lines are already on stderr.
+        _json_error("AuditError", exc, exc.code if isinstance(exc.code, int) else 1)
+    except Exception as exc:
+        click.echo(f"{STATUS_SYMBOLS['error']} {printable_ascii_text(str(exc))}", err=True)
+        _json_error(type(exc).__name__, exc)
 
 
 def _announce_replaced_selection(policy_source: str) -> None:
@@ -1006,7 +1078,8 @@ def _audit_ci_gate(
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and (is_explicit_policy_source(policy_source) or additive_sources):
+    required = audit_policy_is_required(policy_source, cfg.project_root)
+    if fetch_result is not None and (required or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
         if fetch_result.outcome == "disabled":
@@ -1019,7 +1092,7 @@ def _audit_ci_gate(
                 err=True,
             )
             fetch_result = None
-        elif policy_source and is_explicit_policy_source(policy_source) and not fetch_result.found:
+        elif required and not fetch_result.found:
             display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(
@@ -1063,6 +1136,7 @@ def _audit_ci_gate(
                 ),
                 no_policy=no_policy,
                 policy_source=fetch_result.source,
+                audit=True,
             )
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)
@@ -1119,7 +1193,7 @@ def _audit_ci_gate(
                         policy_fetch=replay_fetch,
                     )
                     _echo_replay_summary(cfg.verbose)
-                ci_result.checks.append(drift_check)
+                drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1527,6 +1601,7 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
+                drift_findings = stale_renders.warn_stale_files(drift_findings)
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
@@ -1617,6 +1692,7 @@ def _audit_content_scan(
                 )
             )
     elif effective_format == "markdown":
+        _REPORTED.append(True)
         from ..security.audit_report import findings_to_markdown
 
         md_report = findings_to_markdown(
@@ -1632,6 +1708,7 @@ def _audit_content_scan(
         else:
             click.echo(md_report)
     else:
+        _REPORTED.append(True)
         from ..security.audit_report import (
             findings_to_json,
             findings_to_sarif,
@@ -1892,7 +1969,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --ci --policy org    # CI gate with org policy checks
         apm audit --ci --policy-add ./release.yml  # Tighten the org policy
         apm audit --ci -f json         # JSON CI report
-        apm audit --ci -f sarif        # SARIF for GitHub Code Scanning
+        apm audit --ci -f sarif        # SARIF for GitHub Code Scanning, warn-mode checks as warnings
         apm audit -o report.sarif      # Write SARIF to file
         apm audit --external skillspector                    # SkillSpector
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
@@ -1908,7 +1985,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit", readable=False)
+        with _json_error_envelope(output_format):
+            require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
     additions = _audit_additions(policy_add, ci=ci, no_policy=no_policy)
 
@@ -1977,14 +2055,13 @@ def audit(  # noqa: PLR0913 -- Click handler
             "Use 'apm audit --ci --policy <source>' to run policy checks."
         )
 
-    if not file_path:
-        _reject_invalid_manifest(project_root, logger)
-        if not strip and not is_user_workspace(project_root):
-            _warn_generated_marking_drift(project_root)
-
-    if not file_path:
-        _warn_claude_marketplace_policy(project_root)
     with _json_error_envelope(output_format):
+        if not file_path:
+            _reject_invalid_manifest(project_root, logger)
+            if not strip and not is_user_workspace(project_root):
+                _warn_generated_marking_drift(project_root)
+            _warn_claude_marketplace_policy(project_root)
+            _report_shared_marketplace(project_root)
         _audit_content_scan(
             cfg,
             package,

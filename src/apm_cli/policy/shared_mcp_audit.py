@@ -13,7 +13,6 @@ nothing is judged.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -33,15 +32,18 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
 
     Resolved read-only: audit never creates a runtime's config directory.
     """
+    from ..utils.paths import resolved_or_none
+
     config = Path(client.peek_config_path())
-    try:
-        inside = config.resolve().is_relative_to(Path(project_root).resolve())
-    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
-        inside = False
+    resolved = resolved_or_none(config)
+    root = resolved_or_none(Path(project_root))
+    # A path that cannot be resolved (a symlink loop, on every Python) is judged, and
+    # read as unusable, never skipped as a workspace file (#6472).
+    inside = resolved is not None and root is not None and resolved.is_relative_to(root)
     return None if inside else config
 
 
-def _written_here(project_root: Path) -> dict[str, set[str]]:
+def _written_here(project_root: Path) -> dict[str, dict[str, str]]:
     """Servers this machine's install of the project recorded writing to the config each
     runtime selects now, by runtime; a record of another profile's config proves nothing.
 
@@ -88,9 +90,10 @@ def _shared_entry_findings(
     claim alone never makes a server a candidate (it can be stale), a deliberate
     omission never counts, and an absent file is never judged."""
     from ..core.receipt_root import profile_mcp_entries
-    from ..core.target_detection import MCP_ONLY_TARGETS
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
+    from ..utils.path_security import PathTraversalError
+    from ..utils.paths import lexists_or_unreadable
 
     stored = lock.mcp_configs or {}
     omitted = set(lock.mcp_omissions or {})
@@ -101,24 +104,25 @@ def _shared_entry_findings(
     # claim discovers it alongside the profiles. A claim never re-adds an ordinary
     # runtime the current targets dropped. Only runtimes this machine recorded writing
     # to are resolved at all.
-    claimed = {
-        runtime
-        for runtime, servers in (lock.mcp_target_servers or {}).items()
-        if servers and runtime in MCP_ONLY_TARGETS
-    }
+    claimed = _claimed_mcp_only(lock)
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
             continue
-        config = _shared_config(client, project_root)
-        if config is None or not os.path.lexists(config):
-            continue
-        names = (_deployed_for(view, project_root, runtime) & written[runtime]) - omitted
-        if not names:
+        names = (_deployed_for(view, project_root, runtime) & set(written[runtime])) - omitted
+        try:
+            config = _shared_config(client, project_root)
+        except PathTraversalError:
+            # Containment refuses the lookup itself (a looping config folder, #6472):
+            # the config this project recorded writing is unverifiable, not absent.
+            config, present = Path(next(iter(written[runtime].values()))), None
+        else:
+            present = lexists_or_unreadable(config) if config is not None else False
+        if config is None or present is False or not names:
             continue
         shown = config.as_posix()
-        entries = profile_mcp_entries(client, config)
+        entries = profile_mcp_entries(client, config) if present else None
         if entries is None:
             unusable.append(
                 (
@@ -140,15 +144,33 @@ def _shared_entry_findings(
     return missing, unusable
 
 
+def _claimed_mcp_only(lock: LockFile) -> set[str]:
+    """MCP-only runtimes (IntelliJ) the lock claims servers for: no profile names them."""
+    from ..core.target_detection import MCP_ONLY_TARGETS
+
+    return {
+        runtime
+        for runtime, servers in (lock.mcp_target_servers or {}).items()
+        if servers and runtime in MCP_ONLY_TARGETS
+    }
+
+
 def _remedy(
-    fix: remediation.Remediation, findings: list[tuple[str, str]], targets: Sequence[str]
+    fix: remediation.Remediation,
+    findings: list[tuple[str, str]],
+    targets: Sequence[str],
+    lock: LockFile,
 ) -> remediation.Remediation:
     """*fix*, run for the findings' runtimes: plain install redeploys the project's own
-    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it."""
-    runtimes = {runtime for runtime, _ in findings}
+    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it,
+    and plain install deselects one the lock claims, so the command names every such
+    claim too (#6481). A named --target set replaces the project's own targets for that
+    run, so it keeps them as well: dropping one would deselect it, or fail the LSP
+    preflight when only it configures LSP."""
+    runtimes = {runtime for runtime, _ in findings} | _claimed_mcp_only(lock)
     if runtimes <= set(targets):
         return fix
-    return fix.with_command(f"apm install --target {','.join(sorted(runtimes))}")
+    return fix.with_command(f"apm install --target {','.join(sorted(runtimes | set(targets)))}")
 
 
 def check_shared_mcp_entries(
@@ -181,24 +203,26 @@ def check_shared_mcp_entries(
     missing, unusable = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:
-        fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names)
+        fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names, lock)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
                 passed=True,
                 warned=True,
+                advisory=True,
                 message=(f"{len(unusable)} shared MCP config(s) cannot be read -- {fix.clause()}"),
                 remediations=(fix,),
                 details=[detail for _, detail in unusable],
             )
         )
     if missing:
-        fix = _remedy(remediation.SHARED_MCP_ENTRY_MISSING, missing, names)
+        fix = _remedy(remediation.SHARED_MCP_ENTRY_MISSING, missing, names, lock)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
                 passed=True,
                 warned=True,
+                advisory=True,
                 message=(
                     f"{len(missing)} MCP entr(ies) this project declares are missing from a "
                     f"shared user-wide config -- {fix.clause()}"

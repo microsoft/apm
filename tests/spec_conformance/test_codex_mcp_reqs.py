@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 import tomlkit
 
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -44,7 +44,7 @@ def test_frozen_mcp_drift_precedes_codex_legacy_repair(
     args = ("install", "--only", "mcp", "--target", "codex")
     if user_scope:
         args += ("--global",)
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(args, cwd=isolated.work_root, env=environment)
     assert installed.returncode == 0, installed.stdout + installed.stderr
 

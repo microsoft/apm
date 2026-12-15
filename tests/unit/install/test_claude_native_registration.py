@@ -390,3 +390,21 @@ def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
 
     assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
     assert json.loads(content)["hooks"] == document["hooks"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_replay_refuses_a_root_wider_than_owner_on_posix(tmp_path: Path) -> None:
+    """The full run narrows a deployed root to owner-only modes (#1620)."""
+    deployed = tmp_path / "plugin.json"
+    deployed.write_text("{}", encoding="utf-8")
+    deployed.chmod(0o666)
+    assert registrar._wider_than_owner(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reports no POSIX modes")
+def test_the_replay_ignores_mode_bits_on_windows(tmp_path: Path) -> None:
+    """Windows reports a writable file as 0666 even after the chmod (#6376)."""
+    deployed = tmp_path / "plugin.json"
+    deployed.write_text("{}", encoding="utf-8")
+    deployed.chmod(0o600)
+    assert not registrar._wider_than_owner(tmp_path)

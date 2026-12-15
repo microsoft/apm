@@ -14,7 +14,7 @@ from urllib.parse import unquote, urlparse
 
 
 class _RegistryServer(ThreadingHTTPServer):
-    """HTTP server carrying one immutable MCP Registry server document."""
+    """HTTP server carrying immutable MCP Registry server documents (the first is primary)."""
 
     daemon_threads = True
 
@@ -23,8 +23,12 @@ class _RegistryServer(ThreadingHTTPServer):
         server_document: Mapping[str, Any],
         request_paths: deque[str],
         request_authorizations: deque[str | None],
+        more_documents: tuple[Mapping[str, Any], ...] = (),
     ) -> None:
         self.server_document = dict(server_document)
+        self.documents = {
+            str(document["name"]): dict(document) for document in (server_document, *more_documents)
+        }
         self.request_paths = request_paths
         self.request_authorizations = request_authorizations
         super().__init__(("127.0.0.1", 0), _RegistryRequestHandler)
@@ -45,10 +49,11 @@ class _RegistryRequestHandler(BaseHTTPRequestHandler):
                 "servers": [
                     {
                         "server": {
-                            "name": self.server.server_document["name"],
-                            "description": self.server.server_document.get("description", ""),
+                            "name": document["name"],
+                            "description": document.get("description", ""),
                         }
                     }
+                    for document in self.server.documents.values()
                 ],
                 "metadata": {},
             }
@@ -59,8 +64,9 @@ class _RegistryRequestHandler(BaseHTTPRequestHandler):
         suffix = "/versions/latest"
         if parsed.path.startswith(prefix) and parsed.path.endswith(suffix):
             encoded_name = parsed.path[len(prefix) : -len(suffix)]
-            if unquote(encoded_name) == self.server.server_document["name"]:
-                self._write_json(200, {"server": self.server.server_document})
+            document = self.server.documents.get(unquote(encoded_name))
+            if document is not None:
+                self._write_json(200, {"server": document})
                 return
         self._write_json(404, {"error": "not found"})
 
@@ -118,13 +124,17 @@ class LocalMcpRegistryFactory:
         root.mkdir(parents=True, exist_ok=False)
         self._root = root
 
-    def start(self, server_document: Mapping[str, Any]) -> LocalMcpRegistry:
-        """Start a registry endpoint for one immutable server document."""
-        if not isinstance(server_document.get("name"), str):
+    def start(
+        self, server_document: Mapping[str, Any], *more_documents: Mapping[str, Any]
+    ) -> LocalMcpRegistry:
+        """Start a registry endpoint for immutable server documents (usually one)."""
+        if not all(isinstance(d.get("name"), str) for d in (server_document, *more_documents)):
             raise ValueError("server_document.name must be a string")
         request_paths: deque[str] = deque()
         request_authorizations: deque[str | None] = deque()
-        server = _RegistryServer(server_document, request_paths, request_authorizations)
+        server = _RegistryServer(
+            server_document, request_paths, request_authorizations, more_documents
+        )
         thread = threading.Thread(
             target=server.serve_forever,
             name=f"mcp-registry-{self._root.name}",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -151,6 +152,29 @@ def test_the_journal_settles_only_when_the_staged_lockfile_reaches_disk(
     assert lock.exists() is lock_commits
     assert deployed.exists() is lock_commits
     assert not (apm_home / "install-snapshots").exists()
+
+
+def test_a_sigterm_dropped_before_a_frozen_commit_restores_the_deploys(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """--frozen writes no lockfile, so nothing settled the journal: a dropped SIGTERM rolls
+    the deploys back instead of settling them (#6457)."""
+    from apm_cli.core.termination import request_termination
+    from apm_cli.models.results import InstallResult
+
+    project = tmp_path / "project"
+    deployed = project / "a.md"
+    transaction = _transaction(project)
+    transaction.journal_deploy_writes()
+    write_seam.write_text_lf(deployed, "a\n")
+    with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+        request_termination()
+
+    with pytest.raises(KeyboardInterrupt):
+        transaction.commit(InstallResult())
+
+    assert not deployed.exists()
+    assert not transaction.committed
 
 
 class _no_error:

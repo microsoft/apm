@@ -1,7 +1,9 @@
 {
   "issue": 6321,
+  "pr": 6336,
   "fixed_in": "Unreleased",
   "summary": "apm update with nothing to change judges a marketplace dependency under dependencies.allow by the verified source install judges, not its synthetic _marketplace identity: an allowed source passes and an excluded one still exits 1 naming the real source.",
+  "why_missed": "Update's nothing-to-change path never ran under a dependencies.allow policy with a marketplace dependency",
   "failure_modes": [
     "outcome"
   ],
@@ -12,5 +14,6 @@
     "tests/integration/test_update_policy_marketplace_source_lifecycle.py::test_current_marketplace_dependency_is_judged_by_its_verified_source",
     "tests/unit/install/test_pipeline_entry.py::test_a_marketplace_declaration_is_judged_as_its_verified_source",
     "tests/unit/install/test_pipeline_entry.py::test_an_unproven_marketplace_declaration_keeps_its_declared_identity"
-  ]
+  ],
+  "negative_control": "tests/integration/test_update_policy_marketplace_source_lifecycle.py::test_current_marketplace_dependency_is_judged_by_its_verified_source"
 }

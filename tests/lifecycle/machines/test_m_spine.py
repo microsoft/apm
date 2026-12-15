@@ -1,6 +1,6 @@
 """M-SPINE: generated install, audit and repair sequences over the real CLI (#4098).
 
-The driver runs every command (``python -m apm_cli.cli`` on PR, the packaged
+The driver runs every command (the ``apm`` console script on PR, the packaged
 binary on the nightly) and ``check_cross_cutting`` checks I1-I9 after each
 one. The mandatory spine (#2867 witness) replays once per world; generated
 examples restore that post-spine world (``max_examples`` 4 on PR,

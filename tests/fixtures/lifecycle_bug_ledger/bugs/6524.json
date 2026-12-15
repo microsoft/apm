@@ -1,0 +1,25 @@
+{
+  "issue": 6524,
+  "pr": 6524,
+  "fixed_in": "Unreleased",
+  "summary": "Error and settings output renders every address through one shared formatter; an address with an unencoded '/', '?' or '#' before its last '@' is refused with a percent-encoding hint, and an extra '@' warns",
+  "failure_modes": [
+    "auth",
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "no cell covered addresses with '/', '?', '#' or a space before the last '@', or the scp form",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/utils/test_shared_redactor_routing.py::test_userinfo_is_masked_whatever_it_holds",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_address_entry_points_refuse_what_main_cannot_use",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_registry_and_publish_errors_name_no_address_part",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_install_with_a_registry_flag_shows_no_address_part",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_the_cli_backstop_renders_error_text_through_the_redactor",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_free_text_entry_points_hide_spaced_and_scp_userinfo",
+    "tests/unit/utils/test_shared_redactor_routing.py::test_git_diagnostics_and_free_text_share_one_userinfo_rule"
+  ],
+  "negative_control": "mutation: src/apm_cli/utils/credential_rendering.py:82 _FREE_TEXT_USERINFO_SPAN stops at the first '@' (r\"[^/@\\s:]*:[^/@\\s]*@\") -> tests/unit/utils/test_shared_redactor_routing.py::test_free_text_entry_points_hide_spaced_and_scp_userinfo fails on 'assert part not in shown.lower()'"
+}

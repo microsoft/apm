@@ -684,7 +684,9 @@ class TestEnforceFrozenDeployedHashes:
         _write_lockfile(tmp_path, [dep])
         return _make_request(project_dir=tmp_path, manifest_deps=[])
 
-    def test_drifted_deployed_file_fails_naming_both_envelopes(self, tmp_path: Path):
+    def test_drifted_deployed_file_names_the_rerender_remedy(self, tmp_path: Path):
+        """After deploy, drift without a retired-renderer proof gets the restore remedy:
+        its lock hash may have been edited with it (RA-020; a proven retired render is kept)."""
         from apm_cli.utils.content_hash import compute_file_hash
 
         req = self._project(tmp_path, b"edited\n", recorded=None)
@@ -696,8 +698,31 @@ class TestEnforceFrozenDeployedHashes:
         assert exc.value.reasons == [
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
-        assert "--no-frozen" in exc.value.tip
-        assert "apm export-patch" in exc.value.tip
+        assert exc.value.tip == (
+            "Tip: 1 file(s) differ from what the locked packages render; move the listed "
+            "files aside, then run 'apm install --no-frozen' to restore the locked content, "
+            "then commit the result"
+        )
+        assert "apm export-patch" not in exc.value.tip
+
+    def test_unresolved_deployed_path_keeps_the_repair_tip(self):
+        from apm_cli.install.local_edits import frozen_deployed_tip
+
+        tip = frozen_deployed_tip([object()], ["../outside"], repair="Tip: repair.")
+
+        assert tip.startswith("Tip: repair. To keep local edits, first run 'apm export-patch'")
+        assert tip.endswith(", or move them aside.")
+        assert "adopt the new rendering" not in tip
+
+    def test_edited_file_before_deploy_gets_the_edit_advice(self, tmp_path: Path):
+        req = self._project(tmp_path, b"edited\n", recorded=None)
+
+        with pytest.raises(FrozenInstallError, match="do not match the hashes") as exc:
+            InstallService._enforce_frozen_deployed_hashes(req, deployed=False)
+
+        assert exc.value.tip.startswith("Tip: nothing was deployed. ")
+        assert "Move the edited files aside" in exc.value.tip
+        assert "adopt the new rendering" not in exc.value.tip
 
     def test_matching_deployed_file_passes(self, tmp_path: Path):
         from apm_cli.utils.content_hash import compute_file_hash
@@ -885,3 +910,36 @@ class TestResolveFrozen:
     def test_resolve_intent_stays_non_frozen_under_ci(self, tmp_path: Path, intent: object) -> None:
         root = self._root(tmp_path, locked=True)
         assert resolve_frozen(None, intent, False, root, environ={"CI": "true"}) is False
+
+
+def _printed_restore(tip: str) -> str:
+    """The command the frozen restore tip prints, exactly as printed."""
+    return tip.split("then run '", 1)[1].rsplit("' to restore the locked content", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("user_scope", "root", "argv"),
+    [
+        (False, None, ["apm", "install", "--no-frozen"]),
+        (True, None, ["apm", "install", "--no-frozen", "-g"]),
+        (False, "out dir", ["apm", "install", "--no-frozen", "--root", "out dir"]),
+    ],
+    ids=["project", "global", "root"],
+)
+def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, argv):
+    """RA-020: the printed restore names --no-frozen in the invocation's scope, so run as
+    printed it restores the deployment the frozen install judged (-g or --root DIR)."""
+    import shlex
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    tip = frozen_deployed_tip(
+        [object()],
+        [],
+        repair="Tip: repair.",
+        user_scope=user_scope,
+        root=Path(root) if root else None,
+    )
+
+    assert shlex.split(_printed_restore(tip)) == argv
+    assert tip.endswith("then commit the result")

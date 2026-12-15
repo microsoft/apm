@@ -164,14 +164,15 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
 
     ``GIT_TERMINAL_PROMPT=0`` blocks terminal prompts. Git Credential Manager
     gates browser and dialog flows separately through ``GCM_INTERACTIVE``;
-    it is disabled when stdin is not a terminal or ``CI`` is set, so an
-    unattended run never waits on an interactive sign-in.
+    it is disabled when ``APM_NON_INTERACTIVE`` or ``CI`` is set or stdin is
+    not a terminal, so an unattended run never waits on an interactive sign-in.
+    Like every other ``APM_NON_INTERACTIVE`` reader, any non-empty value counts.
     """
     env = dict(base_env)
     from apm_cli.utils.git_env import set_non_answering_prompts
 
     set_non_answering_prompts(env)
-    if _truthy_env(env.get("CI")) or not _stdin_is_interactive():
+    if env.get("APM_NON_INTERACTIVE") or _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env
 

@@ -443,7 +443,13 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
     argv = (*driver.driver_command(), "init")
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        argv, cwd=project, env=world.env, stdin=worker, stdout=worker, stderr=worker, close_fds=True
+        argv,
+        cwd=project,
+        env=driver.driver_env(world.env),
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
     )
     os.close(worker)
     raw, answered, toggled = "", 0, False
@@ -487,7 +493,8 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-INIT-01"))
 def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
-    """``apm init`` offers the target in its picker and records it; ``-y`` detects it."""
+    """``apm init`` names the found folder in its picker and records the choice;
+    ``-y`` records no targets and names the folder (T11: asks, never guesses)."""
     project = _fresh(lifecycle_world, target, "picker")
     scene = Scene(lifecycle_world, target, scope, project, {"fresh": project})
     before = scene.snapshot()
@@ -495,7 +502,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     result = _init_with_picker(lifecycle_world, project, target)
 
     # The picker row init renders (commands/init.py _render_choices), whole line.
-    row = rf"\s+\d+\. \[x\] {re.escape(target)}(?:  \(detected [^)]+\))?"
+    signal = re.escape(target_detection.CANONICAL_SIGNAL[target])
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found {signal}\)"
     assert _has_line(result.stdout, row), (
         f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
@@ -517,8 +525,13 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     detected = _fresh(lifecycle_world, target, "detected")
     quiet = driver.run(_At(lifecycle_world, detected), ("init", "-y"), scope="project")
     assert quiet.returncode == 0, _flat(quiet)
-    declared = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8")).get("targets")
-    assert target in (declared or []), f"init -y did not detect {target}: {declared}"
+    manifest = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8"))
+    assert "targets" not in manifest, f"init -y guessed the team set: {manifest['targets']}"
+    found = (
+        rf"\[i\] Found harness folders: {signal}"
+        r"\. No team targets recorded; declare them under 'targets:' in apm.yml"
+    )
+    assert _has_line(quiet.stdout, found), f"init -y did not name the folder:\n{_flat(quiet)}"
 
 
 # -- HC-ALL-01 / HC-DEPLOY-01 --------------------------------------------------
@@ -557,6 +570,32 @@ def test_hc_deploy_01_commands(lifecycle_world: World, target, scope) -> None:
     removed = scene.apm("uninstall", scene.spec)
     scene.witness(
         "HC-DEPLOY-01.commands", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-DEPLOY-01.agents"))
+def test_hc_deploy_01_agents(lifecycle_world: World, target, scope) -> None:
+    """Each agent deploys in the target's native agent format and path."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    path = scene.primitive_path("agents", "hc-agent")
+    before = scene.snapshot()
+
+    installed = scene.apm("install", scene.spec)
+
+    assert path in scene.deployed(), f"{path} not recorded: {scene.deployed()}"
+    _, frontmatter, body = (scene.deploy_root / path).read_text(encoding="utf-8").split("---\n", 2)
+    assert yaml.safe_load(frontmatter)["name"] == "hc-agent", frontmatter
+    assert body.strip() == AGENT_MARKER, body
+    scene.witness(
+        "HC-DEPLOY-01.agents",
+        before,
+        installed,
+        Evidence(exit=0, present={scene.root_id: [path]}),
+    )
+    mid = scene.snapshot()
+    removed = scene.apm("uninstall", scene.spec)
+    scene.witness(
+        "HC-DEPLOY-01.agents", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
     )
 
 
