@@ -21,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import tempfile  # noqa: F401
+import threading
 import time
 import types
 from dataclasses import dataclass, field  # noqa: F401
@@ -1234,14 +1235,7 @@ def test_bench_report_fails_when_a_shard_is_missing(tmp_path: Path, capsys) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX wait4 path")
-@pytest.mark.parametrize("has_waitid", [True, False], ids=["waitid", "no-waitid"])
-def test_bench_timed_run_kills_a_hung_command(tmp_path: Path, monkeypatch, has_waitid) -> None:
-    if not has_waitid:
-        # macOS before Python 3.13: the same os, minus waitid.
-        names = ("wait4", "kill", "waitstatus_to_exitcode")
-        monkeypatch.setattr(
-            journeys, "os", types.SimpleNamespace(**{n: getattr(os, n) for n in names})
-        )
+def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
     marker = tmp_path / "still-running"
     script = f"import time, pathlib; time.sleep(30); pathlib.Path({str(marker)!r}).touch()"
     proc = subprocess.Popen([sys.executable, "-c", script])
@@ -1252,76 +1246,155 @@ def test_bench_timed_run_kills_a_hung_command(tmp_path: Path, monkeypatch, has_w
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("has_waitid", [True, False], ids=["waitid", "no-waitid"])
-def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch, has_waitid: bool) -> None:
-    # A fake child exits 37 ms after its spawn on a virtual clock that only the fake
-    # waits and sleeps advance, so host load cannot move the reading. The old WNOHANG
-    # poll slept 5, 10, 20, 40 ms between checks and reported 75 ms. Without waitid
-    # (macOS before Python 3.13) the harness blocks in wait4 instead.
-    duration_ns = 37_000_000
-    clock = [0]
-    children: list = []
+class _FakeChildWorld:
+    """Fake children on a virtual clock that only the fake waits and sleeps advance.
+
+    Each child exits *duration_ns* after its spawn. ``kqueue`` (macOS) or ``waitid``
+    (Linux) is the non-reaping exit wait; ``calls`` logs every kill and reap.
+    """
 
     class _Usage:
         ru_utime = 0.0
         ru_stime = 0.0
 
-    class _FakeChild:
-        args = ("fake",)
-        returncode = None
+    def __init__(self, monkeypatch, wait: str, duration_ns: int) -> None:
+        self.clock = 0
+        self.duration_ns = duration_ns
+        self.children: list = []
+        self.calls: list[tuple[str, int]] = []
+        self.os = types.SimpleNamespace(
+            wait4=self.wait4,
+            kill=self.kill,
+            waitstatus_to_exitcode=lambda status: status,
+            P_PID=1,
+            WEXITED=4,
+            WNOWAIT=0x1000000,
+            WNOHANG=1,
+        )
+        self.select = types.SimpleNamespace()
+        if wait == "waitid":
+            self.os.waitid = lambda _idtype, _pid, _options: self.block_until_exit()
+        else:
+            self.select = types.SimpleNamespace(
+                kqueue=lambda: self,
+                kevent=lambda *_args, **_kwargs: None,
+                KQ_FILTER_PROC=-5,
+                KQ_EV_ADD=1,
+                KQ_EV_ONESHOT=16,
+                KQ_NOTE_EXIT=0x80000000,
+            )
+        fake_time = types.SimpleNamespace(
+            perf_counter_ns=lambda: self.clock,
+            monotonic=lambda: self.clock / 1e9,
+            sleep=lambda seconds: self.advance(int(seconds * 1e9)),
+        )
+        fake_subprocess = types.SimpleNamespace(
+            Popen=self.popen, TimeoutExpired=subprocess.TimeoutExpired
+        )
+        monkeypatch.setattr(journeys, "os", self.os)
+        monkeypatch.setattr(journeys, "select", self.select, raising=False)
+        monkeypatch.setattr(journeys, "time", fake_time)
+        monkeypatch.setattr(journeys, "subprocess", fake_subprocess)
 
-        def __init__(self) -> None:
-            self.pid = 4242 + len(children)
-            self.exit_at = clock[0] + duration_ns
+    def advance(self, ns: int) -> None:
+        self.clock += ns
 
-    def fake_popen(argv, **kwargs):
-        children.append(_FakeChild())
-        return children[-1]
+    def popen(self, argv, **_kwargs):
+        child = types.SimpleNamespace(
+            pid=4242 + len(self.children),
+            args=argv,
+            returncode=None,
+            exit_at=self.clock + self.duration_ns,
+        )
+        self.children.append(child)
+        return child
 
-    def block_until_exit() -> None:
-        clock[0] = max(clock[0], children[-1].exit_at)
+    def block_until_exit(self) -> None:
+        self.clock = max(self.clock, self.children[-1].exit_at)
 
-    def fake_waitid(_idtype, _pid, _options):
-        block_until_exit()
+    def kill(self, pid, _signal) -> None:
+        self.calls.append(("kill", pid))
+        child = self.children[-1]
+        child.exit_at = min(child.exit_at, self.clock)
 
-    def fake_wait4(pid, options):
-        if options & fake_os.WNOHANG and clock[0] < children[-1].exit_at:
+    # The kqueue: exit or timeout, whichever comes first on the virtual clock.
+    def control(self, _changes, _max_events, timeout_s):
+        deadline = self.clock + int(timeout_s * 1e9)
+        if self.children[-1].exit_at <= deadline:
+            self.block_until_exit()
+            return [object()]
+        self.clock = deadline
+        return []
+
+    def close(self) -> None:
+        pass
+
+    def wait4(self, pid, options):
+        if options & self.os.WNOHANG and self.clock < self.children[-1].exit_at:
             return 0, 0, None
-        block_until_exit()
-        return pid, 0, _Usage()
+        self.block_until_exit()
+        self.calls.append(("reap", pid))
+        return pid, 0, self._Usage()
 
-    def fake_sleep(seconds: float) -> None:
-        clock[0] += int(seconds * 1e9)
 
-    fake_os = types.SimpleNamespace(
-        wait4=fake_wait4,
-        kill=lambda *_args: None,
-        waitstatus_to_exitcode=lambda _status: 0,
-        P_PID=1,
-        WEXITED=4,
-        WNOWAIT=0x1000000,
-        WNOHANG=1,
-    )
-    if has_waitid:
-        fake_os.waitid = fake_waitid
-    fake_time = types.SimpleNamespace(
-        perf_counter_ns=lambda: clock[0], monotonic=lambda: clock[0] / 1e9, sleep=fake_sleep
-    )
-    fake_subprocess = types.SimpleNamespace(
-        Popen=fake_popen, TimeoutExpired=subprocess.TimeoutExpired
-    )
-    monkeypatch.setattr(journeys, "os", fake_os)
-    monkeypatch.setattr(journeys, "time", fake_time)
-    monkeypatch.setattr(journeys, "subprocess", fake_subprocess)
+@pytest.mark.parametrize("wait", ["waitid", "kqueue"])
+def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch, wait: str) -> None:
+    # The old WNOHANG poll slept 5, 10, 20, 40 ms between checks and reported 75 ms.
+    world = _FakeChildWorld(monkeypatch, wait, duration_ns=37_000_000)
 
     errors_ms = sorted(
         abs(journeys._run_measured(["fake"], 30.0, platform="linux")[2] / 1e6 - 37.0)
         for _ in range(20)
     )
 
-    assert [child.returncode for child in children] == [0] * 20
+    assert [child.returncode for child in world.children] == [0] * 20
     assert statistics.median(errors_ms) <= 1.0, errors_ms
     assert errors_ms[-1] <= 20.0, errors_ms
+
+
+def test_bench_no_waitid_exit_at_the_deadline_is_not_killed_after_its_reap(monkeypatch) -> None:
+    # macOS before Python 3.13 has no waitid. The deadline fires right after the reap
+    # (the PID is free again); nothing may kill that PID or report a timeout.
+    world = _FakeChildWorld(monkeypatch, "kqueue", duration_ns=1_000_000)
+    deadline_callbacks: list = []
+
+    class _Timer:
+        def __init__(self, _interval, callback) -> None:
+            deadline_callbacks.append(callback)
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            pass
+
+    def reap_then_deadline(pid, options):
+        reaped = _FakeChildWorld.wait4(world, pid, options)
+        for callback in deadline_callbacks:
+            callback()
+        return reaped
+
+    world.os.wait4 = reap_then_deadline
+    monkeypatch.setattr(
+        journeys,
+        "threading",
+        types.SimpleNamespace(Timer=_Timer, Event=threading.Event, Lock=threading.Lock),
+    )
+
+    code, _cpu, _wall_ns = journeys._run_measured(["fake"], 30.0, platform="linux")
+
+    assert world.children[0].returncode == code == 0
+    assert world.calls == [("reap", 4242)]
+
+
+def test_bench_kqueue_deadline_kills_the_child_before_reaping_it(monkeypatch) -> None:
+    world = _FakeChildWorld(monkeypatch, "kqueue", duration_ns=60_000_000_000)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        journeys._run_measured(["fake"], 0.2, platform="linux")
+
+    assert world.calls == [("kill", 4242), ("reap", 4242)]
+    assert world.clock == 200_000_000
 
 
 def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch) -> None:

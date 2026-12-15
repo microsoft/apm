@@ -43,6 +43,7 @@ import math
 import os
 import platform
 import pstats
+import select
 import shutil
 import signal
 import statistics
@@ -318,9 +319,53 @@ def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int,
 
     Blocks until the child exits, so a clock read right after the return sees
     the exit within the scheduler's wake-up latency. A ``WNOHANG`` poll with
-    sleep steps quantized every wall sample to the step (up to 100 ms). A timer
-    kills a child still running at the deadline, and the command fails like
-    ``subprocess.run(timeout=...)`` would.
+    sleep steps quantized every wall sample to the step (up to 100 ms). A child
+    still running at the deadline is killed before it is reaped (its PID is
+    still ours), and the command fails like ``subprocess.run(timeout=...)`` would.
+    """
+    exited = _wait_exit(proc.pid, timeout_s)
+    if not exited:
+        os.kill(proc.pid, signal.SIGKILL)
+    _, status, usage = os.wait4(proc.pid, 0)
+    if not exited:
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    return status, usage
+
+
+def _wait_exit(pid: int, timeout_s: float) -> bool:
+    """Block until child *pid* exits (True) or *timeout_s* passes (False); never reap it.
+
+    An unreaped child keeps its PID, so killing it afterwards cannot hit another process.
+    """
+    if hasattr(select, "kqueue"):
+        return _kqueue_wait_exit(pid, timeout_s)
+    return _waitid_wait_exit(pid, timeout_s)
+
+
+def _kqueue_wait_exit(pid: int, timeout_s: float) -> bool:
+    """macOS and BSD (no ``os.waitid`` on macOS before Python 3.13): ``NOTE_EXIT``."""
+    queue = select.kqueue()
+    try:
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        try:
+            return bool(queue.control([event], 1, timeout_s))
+        except ProcessLookupError:
+            return True  # already a zombie: nothing left to watch
+    finally:
+        queue.close()
+
+
+def _waitid_wait_exit(pid: int, timeout_s: float) -> bool:
+    """``waitid(WNOWAIT)``; it has no timeout, so a timer kills the child at the deadline.
+
+    The timer kills under the lock before ``exited`` is set, and ``waitid`` never
+    reaps, so the kill always lands on our still-unreaped child.
     """
     expired = threading.Event()
     exited = threading.Event()
@@ -330,30 +375,18 @@ def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int,
         with lock:
             if not exited.is_set():
                 expired.set()
-                # Not proc.kill(): its poll() could reap the child under our wait.
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(proc.pid, signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
 
     timer = threading.Timer(timeout_s, _expire)
     timer.daemon = True
     timer.start()
-    reaped = None
     try:
-        if hasattr(os, "waitid"):
-            # WNOWAIT leaves the child a zombie: its PID stays ours until the timer is off.
-            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
-        else:
-            # macOS before Python 3.13 has no waitid: reap here, still blocking.
-            reaped = os.wait4(proc.pid, 0)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
     finally:
         with lock:
             exited.set()
         timer.cancel()
-    _, status, usage = reaped or os.wait4(proc.pid, 0)
-    if expired.is_set():
-        proc.returncode = os.waitstatus_to_exitcode(status)
-        raise subprocess.TimeoutExpired(proc.args, timeout_s)
-    return status, usage
+    return not expired.is_set()
 
 
 _CREATE_SUSPENDED = 0x00000004
