@@ -48,30 +48,36 @@ steps:
     files: []
     key_lines: ["modified"]
   - n: 4
-    run: [git checkout HEAD~1 -- apm.yml apm.lock.yaml, apm install --frozen]
-    exit: [0, 1]
-    drift: true
-    note: the previous apm.yml and apm.lock.yaml are restored; frozen refuses and writes nothing
-    files: [apm.yml, apm.lock.yaml]
-    key_lines: ["--frozen"]
-  - n: 5
-    run:
-      - mkdir -p edits-backup
-      - mv .agents/skills/review/SKILL.md edits-backup/SKILL.md
-      - apm install --no-frozen
+    run: [git checkout HEAD~1 -- apm.yml apm.lock.yaml]
     exit: 0
-    note: >-
-      the edit moved aside as the refusal advises; --no-frozen restores v1.0.0 and the
-      moved-aside edit keeps its bytes
+    drift: true
+    note: the previous apm.yml and apm.lock.yaml are restored from git
+    files: [apm.yml, apm.lock.yaml]
+  - n: 5
+    run: [apm install --frozen]
+    exit: 1
+    drift: true
+    note: frozen refuses on the restored lock and writes nothing
+    files: []
+    key_lines: ["--frozen"]
+  - n: 6
+    run: [mkdir -p edits-backup, mv .agents/skills/review/SKILL.md edits-backup/SKILL.md]
+    exit: 0
+    drift: true
+    note: the edit moved aside, as the frozen refusal advises
+    files: [edits-backup/SKILL.md, .agents/skills/review/SKILL.md]
+  - n: 7
+    run: [apm install --no-frozen]
+    exit: 0
+    note: --no-frozen restores v1.0.0; the moved-aside edit keeps its bytes
     files:
       - .gitattributes
       - apm_modules/
-      - edits-backup/SKILL.md
       - .agents/skills/legacy/SKILL.md
       - .agents/skills/review/SKILL.md
       - .agents/skills/triage/SKILL.md
     file_lines: {edits-backup/SKILL.md: ["RH_LOCAL_EDIT"], .agents/skills/review/SKILL.md: ["1.0.0"]}
-  - n: 6
+  - n: 8
     run: []
     exit: 0
     note: >-

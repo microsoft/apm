@@ -3156,7 +3156,17 @@ journeys:
     - O3
     - O9
   - n: 4
-    cmd: git checkout HEAD~1 -- apm.yml apm.lock.yaml; apm install --frozen
+    cmd: git checkout HEAD~1 -- apm.yml apm.lock.yaml
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml restored
+    oracles:
+    - O9
+  - n: 5
+    cmd: apm install --frozen
     argv:
     - - apm
       - install
@@ -3170,9 +3180,20 @@ journeys:
     - 'apm.yml and apm.lock.yaml restored by git; apm writes nothing'
     oracles:
     - O5
+    - O6
     - O9
-  - n: 5
-    cmd: move the edit aside; apm install --no-frozen
+  - n: 6
+    cmd: mkdir -p edits-backup; mv <edited skill> edits-backup/
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - the edited skill moved aside
+    oracles:
+    - O9
+  - n: 7
+    cmd: apm install --no-frozen
     argv:
     - - apm
       - install
@@ -3185,8 +3206,9 @@ journeys:
     - deployed files back at v1.0.0; the moved-aside edit kept
     oracles:
     - O1
+    - O6
     - O9
-  - n: 6
+  - n: 8
     cmd: 'harness check: a fresh session loads v1.0.0 and not v1.1.0 (real-harness cell)'
     kind: manual
     exit: 0

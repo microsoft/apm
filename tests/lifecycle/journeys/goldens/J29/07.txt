@@ -1,12 +1,4 @@
-# apm journey golden v1: J29 step 5
-$ mkdir -p edits-backup
-[exit 0]
---- stdout
---- stderr
-$ mv .agents/skills/review/SKILL.md edits-backup/SKILL.md
-[exit 0]
---- stdout
---- stderr
+# apm journey golden v1: J29 step 7
 $ apm install --no-frozen
 [exit 0]
 --- stdout
