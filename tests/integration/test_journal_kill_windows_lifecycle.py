@@ -1,0 +1,688 @@
+"""APMLifecycle: a kill at the deploy journal's commit leaves no half-applied install (#6383).
+
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- after ``apm
+install`` is killed at a journal phase, the project equals its state before
+the command or the state the command converges to, and one rerun converges.
+The deploy journal used to name the lockfile it was about to commit before
+that lockfile reached disk, so a kill around ``DeployJournal.mark_commit``
+(or before the rollback of a failure there) left every deployed file with no
+``apm.lock.yaml``. The journal now names, durably, the exact lockfile bytes
+just before they are written and marks the commit after; replay settles a
+journal killed in between only when the lockfile on disk holds those bytes. A
+failed mark puts back the files, the lockfile (byte for byte) and apm.yml,
+keeping the journal until all are back.
+
+The kills are deterministic: ``tests/integration/_deploy_kill/sitecustomize.py``
+exits right before or after the first call of one journal phase
+(``APM_TEST_KILL_PHASE``) and can fail a phase (``APM_TEST_RAISE_PHASE``).
+``APM_TEST_MARK_BEFORE_LOCK`` restores the old order: the negative control.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+from apm_cli.utils.content_hash import compute_file_hash
+from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
+from tests.integration.test_lockfile_commit_point_lifecycle import _held_at_commit
+from tests.lifecycle import driver
+from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.skill_selection_world import SkillSelectionWorld
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.skipif(os.name == "nt", reason="POSIX process kill"),
+]
+
+_KILL_HOOK = Path(__file__).with_name("_deploy_kill")
+_KILLED_EXIT = 137
+_DEPLOY = "apm_cli.install.deploy_snapshot:DeployJournal"
+_MANIFEST = "apm_cli.install.manifest_journal:ManifestJournal"
+# APM bookkeeping, not durable project state (as the #5515 O18 lane rules).
+_NOISE = frozenset({"apm_modules", ".git", ".apm-local"})
+
+
+def _world(root: Path, apm_binary_path: Path) -> FaultWorld:
+    return build_world(
+        root,
+        apm_binary_path,
+        packages=("alpha",),
+        targets=("claude", "copilot"),
+        skills=2,
+        installed=False,
+    )
+
+
+def _state(world: FaultWorld) -> dict[str, object]:
+    """Durable project state; the lockfile parsed, with this world's root erased."""
+    return _tree(world.project, str(world.isolated.root))
+
+
+def _tree(project: Path, root: str) -> dict[str, object]:
+    files: dict[str, object] = {}
+    for path in sorted(project.rglob("*")):
+        rel = path.relative_to(project)
+        if _NOISE.intersection(rel.parts) or not path.is_file() or path.is_symlink():
+            continue
+        raw = path.read_bytes().replace(root.encode(), b"<ROOT>")
+        key = rel.as_posix()
+        files[key] = yaml.safe_load(raw) if key == "apm.lock.yaml" else raw
+    return files
+
+
+def _install_faulted(world: FaultWorld, *args: str, **faults: str) -> subprocess.CompletedProcess:
+    """Run ``apm install [args]`` on the engine with the fault seam on."""
+    env = {**world.env, **faults}
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
+    )
+    command = (*driver.driver_command("engine"), "install", "--no-policy", *args)
+    return subprocess.run(
+        command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
+    )
+
+
+def _install_killed(world: FaultWorld, *args: str, **faults: str) -> None:
+    """Run ``apm install [args]`` with the kill seam; it must be killed."""
+    result = _install_faulted(world, *args, **faults)
+    assert result.returncode == _KILLED_EXIT, (result.args, result.stdout, result.stderr)
+
+
+@dataclass
+class _Cell:
+    """One kill: the project before, after the kill, after one rerun, and converged."""
+
+    before: dict[str, object]
+    after: dict[str, object]
+    rerun: CommandResult
+    rerun_state: dict[str, object]
+    converged: dict[str, object]
+    lockfile_after_kill: bool
+    journal_after_kill: bool
+
+
+def _cell(tmp_path: Path, apm_binary_path: Path, **faults: str) -> _Cell:
+    """Kill a first install with *faults*, then rerun it once; and an uninterrupted control."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    finished = control.install()
+    assert finished.returncode == 0, evidence(finished)
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before = _state(world)
+    _install_killed(world, **faults)
+    after = _state(world)
+    locked = (world.project / "apm.lock.yaml").is_file()
+    journaled = bool(_stores(world))
+    rerun = world.install()
+    return _Cell(before, after, rerun, _state(world), _state(control), locked, journaled)
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install(
+    tmp_path: Path, apm_binary_path: Path, side: str
+) -> None:
+    cell = _cell(tmp_path, apm_binary_path, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:{side}")
+    assert cell.lockfile_after_kill, "the lockfile must reach disk before the mark"
+    assert cell.after == cell.converged
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
+
+
+def test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    cell = _cell(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    assert cell.lockfile_after_kill
+    assert cell.after == cell.converged
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
+
+
+def test_a_failed_commit_mark_rolls_back_the_deploy_and_the_lockfile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A failure once the lockfile is on disk: the files, then the lockfile, go back."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    before = _state(world)
+    failed = _install_faulted(world, APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit")
+    assert failed.returncode == 1, (failed.stdout, failed.stderr)
+    assert "Some deployed files could not be restored" not in failed.stdout + failed.stderr
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _state(world) == before
+
+
+def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: the pre-#6383 order leaves deployed files with no lockfile."""
+    cell = _cell(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_MARK_BEFORE_LOCK="1",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before",
+    )
+    assert not cell.lockfile_after_kill
+    assert cell.after not in (cell.before, cell.converged)
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)  # replay still converges
+    assert cell.rerun_state == cell.converged
+
+
+# Commands that read the project without replaying an interrupted install.
+_READERS = (("compile",), ("install", "--dry-run", "--no-policy"))
+
+
+@pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
+def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
+    tmp_path: Path, apm_binary_path: Path, window: str
+) -> None:
+    """These windows cannot be atomic: apm.yml changes before resolve and deploy.
+
+    Every command that reads the project without replaying the record stops,
+    changes nothing and names the exact ``apm install <package>``; ``audit``
+    reports its own findings instead, with that advice as one line. An install
+    entry replays it (#5454): apm.yml goes back and the same retry is named.
+    That one rerun converges to what an uninterrupted add leaves.
+    """
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    assert world.write_package("delta") == delta
+    before = _state(world)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.{window}")
+    half = _state(world)
+    assert delta in (world.project / "apm.yml").read_text(encoding="utf-8")
+
+    for reader in _READERS:
+        stopped = world.apm(*reader)
+        output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+        assert stopped.returncode == 1, evidence(stopped)
+        assert f"Run 'apm install {delta}'" in output, evidence(stopped)
+        assert _state(world) == half, f"{reader} changed the half-applied project"
+    # audit reports what it finds, with its own exit code, plus one line of advice.
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, evidence(audit)
+    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
+
+    # An install entry replays the record instead (#5454): apm.yml back, the retry named.
+    restored = world.install()
+    output = " ".join(f"{restored.stdout} {restored.stderr}".split())
+    assert restored.returncode == 0, evidence(restored)
+    assert f"Run 'apm install {delta}'" in output, evidence(restored)
+    assert _state(world) == before
+
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged
+    world.assert_converges()
+
+
+def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A half-applied add keeps audit's own finding and exit code (QL B).
+
+    A guard: apm.yml declares what the lock lacks, so audit's ref check fails on
+    its own; the gate adds one line naming the retry and writes neither the
+    project nor the record. The bootstrap cell below is where the record is the
+    only problem.
+    """
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    delta = world.write_package("delta")
+    clean = world.apm("audit", "--ci", "--no-policy")
+    assert clean.returncode == 0, evidence(clean)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    half = _state(world)
+    journal = _records(world)
+    assert journal, "the kill left no install record"
+
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, evidence(audit)
+    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
+    kept = _records(world)
+    assert kept == journal, "audit wrote to the install record"
+
+
+def _killed_bootstrap(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
+    """A bootstrap ``apm install --target claude <pkg>`` killed after it wrote apm.yml.
+
+    Nothing is locked, so every audit check passes: the record is the only problem.
+    """
+    world = build_world(root, apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    _install_killed(
+        world, "--target", "claude", delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    assert "apm.yml" in _state(world) and _records(world), "no half-applied bootstrap"
+    return world, f"Run 'apm install --target claude {delta}'"
+
+
+@pytest.mark.parametrize(
+    "audit", [("audit", "--ci", "--no-policy"), ("audit",)], ids=["ci", "bare"]
+)
+def test_audit_fails_when_an_unfinished_bootstrap_is_the_only_problem(
+    tmp_path: Path, apm_binary_path: Path, audit: tuple[str, ...]
+) -> None:
+    """INT ruling on #6398: a dead record alone fails ``audit`` and ``audit --ci``.
+
+    audit exits 1, names the retry once and writes nothing.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half, journal = _state(world), _records(world)
+
+    result = world.apm(*audit)
+    reported = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert "failed" not in reported, evidence(result)
+    assert result.returncode == 1, evidence(result)
+    assert reported.count("[i] An interrupted") == 1, evidence(result)
+    assert reported.count(retry) == 1, evidence(result)
+    assert _state(world) == half, "audit changed the half-applied project"
+    assert _records(world) == journal, "audit wrote to the install record"
+
+
+def test_audit_strip_refuses_a_half_applied_project_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``audit --strip`` rewrites files: on an unfinished install it stops instead."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    notes = world.project / "notes.md"
+    notes.write_bytes("hidden\u200bmark\n".encode())
+    half, journal = _state(world), _records(world)
+
+    result = world.apm("audit", "--strip", "--file", str(notes))
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "audit --strip wrote to the half-applied project"
+    assert _records(world) == journal, "audit --strip wrote to the install record"
+
+
+def test_another_operation_holding_the_shared_locks_never_makes_a_dead_record_live(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Liveness is this record's owner, not the lifecycle locks every APM home shares.
+
+    A killed install's reader stops with the advice even while another operation
+    (any project) holds the lifecycle locks.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+    holder = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        stopped = world.apm("compile")
+    finally:
+        holder.communicate(input="", timeout=60)
+    output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+    assert stopped.returncode == 1, evidence(stopped)
+    assert retry in output, evidence(stopped)
+    assert _state(world) == half, "compile changed the half-applied project"
+
+
+def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Between the kill and recovery, the lockfile is rewritten in place keeping size,
+    mtime and inode. Recovery must not put the pre-install bytes back: it stops and
+    names the next step (QL R-O18 hardening, #6383)."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    skill = "alpha-skill-0/SKILL.md"
+    source = world.project / "packages" / "alpha" / ".apm" / "skills" / skill
+    source.write_text(source.read_text(encoding="ascii") + "updated body\n", encoding="ascii")
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE="apm_cli.deps.lockfile_write_authority:_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    deployed = world.project / ".claude" / "skills" / skill
+    written = deployed.read_bytes()
+    assert b"updated body" in written, "the kill came before the new bytes were deployed"
+
+    lock = world.project / "apm.lock.yaml"
+    held = os.stat(lock)
+    text = lock.read_text(encoding="utf-8")
+    at = text.index("sha256:") + len("sha256:")
+    flipped = text[:at] + ("0" if text[at] != "0" else "1") + text[at + 1 :]
+    with open(lock, "r+", encoding="utf-8", newline="") as handle:  # in place: same inode
+        handle.write(flipped)
+    os.utime(lock, ns=(held.st_atime_ns, held.st_mtime_ns))
+    rewritten = os.stat(lock)
+    assert (rewritten.st_ino, rewritten.st_size, rewritten.st_mtime_ns) == (
+        held.st_ino,
+        held.st_size,
+        held.st_mtime_ns,
+    )
+
+    recovery = world.install()
+    output = " ".join(f"{recovery.stdout} {recovery.stderr}".split())
+    assert recovery.returncode == 1, evidence(recovery)
+    assert "run the command again" in output, evidence(recovery)
+    assert deployed.read_bytes() == written, "recovery put the pre-install bytes back"
+    assert lock.read_text(encoding="utf-8") == flipped
+
+    # The user's decision: run the printed step, then the command again (I-hints).
+    step = re.search(r'run "(rm -r [^"]+)"', output)
+    assert step is not None, evidence(recovery)
+    removed = subprocess.run(step.group(1), shell=True, capture_output=True, text=True)
+    assert removed.returncode == 0, removed.stderr
+    again = world.install()
+    assert again.returncode == 0, evidence(again)
+    assert deployed.read_bytes() == written  # the package's new bytes stay deployed
+    assert lock.read_text(encoding="utf-8") != flipped, "the lockfile still holds the rewrite"
+    hashes = {
+        path: digest
+        for dep in yaml.safe_load(lock.read_text(encoding="utf-8"))["dependencies"]
+        for path, digest in (dep.get("deployed_file_hashes") or {}).items()
+    }
+    assert hashes[f".claude/skills/{skill}"] == compute_file_hash(deployed)  # vouches the bytes
+    world.assert_converges()  # a further install changes no bytes; audit --ci agrees
+
+
+# -- Review folds (#6398): exact commit evidence, ordered settles, durable abort --
+
+
+def _stores(world: FaultWorld, prefix: str = "deploy-") -> list[Path]:
+    """The deploy journal stores APM home holds for this world."""
+    snapshots = world.isolated.config_root / "install-snapshots"
+    return sorted(snapshots.glob(f"{prefix}*")) if snapshots.is_dir() else []
+
+
+def _records(world: FaultWorld) -> dict[str, bytes]:
+    """The install-record files APM home holds for this world, by name."""
+    return {path.name: path.read_bytes() for path in _stores(world, "manifest-")}
+
+
+def _drop_dependencies(world: FaultWorld) -> None:
+    manifest = world.project / "apm.yml"
+    head = manifest.read_text(encoding="ascii").split("dependencies:")[0]
+    manifest.write_text(head + "dependencies:\n  apm: []\n", encoding="ascii")
+
+
+def _change_skills(world: FaultWorld, *indexes: int) -> None:
+    for index in indexes:
+        source = world.project / "packages/alpha/.apm/skills" / f"alpha-skill-{index}/SKILL.md"
+        source.write_text(source.read_text(encoding="ascii") + "updated body\n", encoding="ascii")
+
+
+def _kept_and_named(result: CommandResult) -> None:
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "run the command again" in output, evidence(result)
+
+
+def test_a_kill_after_the_commit_intent_before_the_lockfile_write_rolls_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The intent names the lockfile about to be written; the write never happened."""
+    cell = _cell(tmp_path, apm_binary_path, APM_TEST_KILL_PHASE=f"{_DEPLOY}._note_intent:after")
+    assert not cell.lockfile_after_kill, "the kill came before the lockfile write"
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert "Restored" in cell.rerun.stdout + cell.rerun.stderr, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
+
+
+def test_a_kill_before_the_mark_of_a_removal_only_install_settles(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Removing the last dependency deletes files and rewrites the lockfile without them."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    assert control.install().returncode == 0
+    _drop_dependencies(control)
+    assert control.install().returncode == 0
+    converged = _state(control)
+
+    world = _world(tmp_path / "killed", apm_binary_path)
+    assert world.install().returncode == 0
+    _drop_dependencies(world)
+    _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
+    assert _state(world) == converged
+    rerun = world.install()
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged, "the one rerun changed bytes"
+    assert _stores(world) == []
+    audit = world.apm("audit", "--ci", "--no-policy")
+    assert audit.returncode == 0, evidence(audit)
+
+
+def test_a_changed_lockfile_claiming_part_of_a_journal_keeps_the_copies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """One journaled file is claimed with its bytes; another journaled file is not."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    _change_skills(world, 0, 1)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE="apm_cli.deps.lockfile_write_authority:_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    lock = world.project / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    for dep in data["dependencies"]:  # the bytes now deployed, claimed but for skill 1
+        dep["deployed_files"] = [p for p in dep["deployed_files"] if "alpha-skill-1" not in p]
+        dep["deployed_file_hashes"] = {
+            path: compute_file_hash(world.project / path)
+            for path in dep["deployed_file_hashes"]
+            if "alpha-skill-1" not in path
+        }
+    data["deployments"] = [
+        row for row in data["deployments"] if "alpha-skill-1" not in row["value"]
+    ]
+    for row in data["deployments"]:
+        if row["content_hash"]:
+            row["content_hash"] = compute_file_hash(world.project / row["value"])
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    deployed = _state(world)
+    assert b"updated body" in deployed[".claude/skills/alpha-skill-1/SKILL.md"]
+
+    _kept_and_named(world.install())
+    assert _state(world) == deployed, "recovery put pre-install bytes back"
+    assert _stores(world, "retained-"), "the pre-install copies were deleted"
+
+
+def test_a_lockfile_edited_after_a_kill_past_its_write_is_never_trusted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    _change_skills(world, 0)
+    _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
+    lock = world.project / "apm.lock.yaml"
+    lock.write_text(lock.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    edited = _state(world)
+
+    _kept_and_named(world.install())
+    assert _state(world) == edited
+    assert _stores(world, "retained-")
+
+
+def test_a_kill_in_the_rollback_of_a_failed_deploy_mark_still_replays_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Killed after the files went back, before the lockfile and apm.yml did (#6398)."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    delta = world.write_package("delta")
+    before = _state(world)
+    _install_killed(
+        world,
+        delta,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:after",
+    )
+    assert _stores(world, "manifest-"), "the manifest record must outlive the deploy mark"
+    replayed = world.install()
+    output = " ".join(f"{replayed.stdout} {replayed.stderr}".split())
+    assert replayed.returncode == 0, evidence(replayed)
+    assert f"Run 'apm install {delta}'" in output, evidence(replayed)
+    assert _state(world) == before
+    assert world.install(delta).returncode == 0
+    world.assert_converges()
+
+
+def test_a_kill_after_the_rollback_of_a_failed_commit_converges_on_one_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The files are back, the new lockfile is not yet: the journal still names that."""
+    cell = _cell(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:after",
+    )
+    assert cell.lockfile_after_kill
+    assert cell.journal_after_kill, "nothing left records that the install never finished"
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\r"], ids=["crlf", "cr"])
+def test_a_failed_commit_mark_puts_the_lockfile_back_byte_for_byte(
+    tmp_path: Path, apm_binary_path: Path, newline: bytes
+) -> None:
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    lock = world.project / "apm.lock.yaml"
+    prior = lock.read_bytes().replace(b"\n", newline)
+    lock.write_bytes(prior)
+    _change_skills(world, 0)
+    failed = _install_faulted(world, APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit")
+    assert failed.returncode == 1, (failed.stdout, failed.stderr)
+    assert lock.read_bytes() == prior
+
+
+def test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml(tmp_path: Path) -> None:
+    """``apm update`` rewrites apm.yml (a revision pin) and settles its record at the commit."""
+    world = SkillSelectionWorld.create(tmp_path / "w", driver.driver_command("engine"))
+    published = world.publish("pkg", skills=["alpha", "beta"])
+    old = published.commit
+    world.repositories.tag(published.repository, "v1.0.0", old, annotated=True)
+    new = world.republish(published, skills=["alpha", "beta"], revision="2")
+    world.repositories.tag(published.repository, "v2.0.0", new, annotated=True)
+    dependency = {"git": published.slug, "ref": old.sha}
+    project = world.project("app", dependencies=[dependency], targets=("claude", "copilot"))
+    root = str(world.isolated.root)
+    with world.serve() as env:
+        world.run(("install",), cwd=project, env=env)
+        before = _tree(project, root)
+        hook = os.pathsep.join(part for part in (str(_KILL_HOOK), env.get("PYTHONPATH")) if part)
+        faulted = {**env, "PYTHONPATH": hook, "APM_TEST_RAISE_PHASE": f"{_DEPLOY}.mark_commit"}
+        failed = world.run(("update", "--yes"), cwd=project, env=faulted, expect=None)
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        assert _tree(project, root) == before
+        rerun = world.run(("update", "--yes"), cwd=project, env=env, expect=None)
+        assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+        assert _tree(project, root) != before
+
+
+def test_a_reader_during_a_running_install_reads_as_it_always_did(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The record of an install still running (held at its commit point) stops no reader."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    delta = world.write_package("delta")
+    held = _held_at_commit(
+        world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
+    )
+    try:
+        assert _stores(world, "manifest-"), "the running install keeps a manifest record"
+        listed = world.apm("deps", "list")
+    finally:
+        os.killpg(held.pid, signal.SIGTERM)
+        held.communicate(timeout=120)
+    output = " ".join(f"{listed.stdout} {listed.stderr}".split())
+    assert listed.returncode == 0, evidence(listed)
+    assert "interrupted" not in output.lower(), evidence(listed)
+    assert "delta" in output, evidence(listed)
+
+
+@pytest.mark.parametrize(
+    "reader", [("deps", "why", "update"), ("deps", "info", "update")], ids=["why", "info"]
+)
+def test_a_reader_asking_about_a_package_named_update_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """Only the ``deps update`` subcommand replays the record; a reader whose package
+    argument is ``update`` reads the project, so an unfinished install stops it."""
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    delta = world.write_package("delta")
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    half = _state(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert f"Run 'apm install {delta}'" in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+def test_a_full_journal_filesystem_at_the_commit_mark_still_rolls_the_whole_add_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6398 review (ENOSPC): the commit mark fails, then the abort record fails too (the
+    journal filesystem is full). The rollback still runs from the in-memory record, so
+    apm.yml, the lockfile and the deployed files go back together; one rerun converges."""
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "full", apm_binary_path)
+    world.write_package("delta")
+    before = _state(world)
+    failed = _install_faulted(
+        world,
+        delta,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_FAIL_PHASE=f"{_DEPLOY}._note_abort",
+    )
+    assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+    assert _state(world) == before
+
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged

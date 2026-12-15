@@ -148,6 +148,10 @@ ACTIONABLE_POLICY_CASES = {
         "manifest",
         "require_explicit_includes",
     ): "manifest:\n  require_explicit_includes: true\n",
+    (
+        "manifest",
+        "require_explicit_targets",
+    ): "manifest:\n  require_explicit_targets: true\n",
     ("unmanaged_files", "action"): "unmanaged_files:\n  action: deny\n",
     (
         "unmanaged_files",

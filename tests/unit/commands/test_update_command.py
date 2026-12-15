@@ -1862,3 +1862,173 @@ def test_a_revision_pin_summary_still_reports_an_unsaved_pin_repair(changed: int
     output = " ".join(capsys.readouterr().out.split())
     assert "revision pin" in output, output
     assert "Could not save 1 marketplace ref pin repair" in output, output
+
+
+def test_json_update_reports_an_unexpected_failure_as_one_document(tmp_path, monkeypatch):
+    """#2070: an exception inside the flow still yields one update-failed document."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def boom(**_kwargs):
+        raise RuntimeError("exploded at https://u:tok@h.example/x")
+
+    with _patch("apm_cli.commands.update._run_dep_update", boom):
+        result = CliRunner().invoke(cli, ["update", "--yes", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
+    assert "tok" not in result.stdout
+
+
+def test_json_update_refuses_check_in_user_scope_too(tmp_path, monkeypatch):
+    """#2070: -g --check never applies in JSON output."""
+    import json
+
+    def never(**_kwargs):
+        raise AssertionError("the update flow must not run")
+
+    with _patch("apm_cli.commands.update._run_dep_update", never):
+        result = CliRunner().invoke(cli, ["update", "-g", "--check", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["errors"][0]["code"] == "self-update-forward-refused"
+
+
+def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeypatch):
+    """#2070: a ClickException refusal is a document; every prompt site sees non-interactive."""
+    import json
+    import os
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    seen = {}
+
+    def refuse(**_kwargs):
+        seen["non_interactive"] = os.environ.get("APM_NON_INTERACTIVE")
+        raise click.ClickException("unsupported host_type 'sekret-host-7f3a' in apm.lock.yaml")
+
+    with _patch("apm_cli.commands.update._run_dep_update", refuse):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["errors"][0]["code"] == "update-failed"
+    assert doc["errors"][0]["message"] == "apm update failed (ClickException)"
+    assert "sekret-host-7f3a" not in result.stdout
+    assert seen["non_interactive"] == "1"
+    assert "APM_NON_INTERACTIVE" not in os.environ
+
+
+@pytest.mark.parametrize("error", [click.ClickException, RuntimeError])
+def test_json_update_failure_outside_the_flow_never_echoes_exception_text(
+    tmp_path, monkeypatch, error
+):
+    """#2070: a failure before the flow runs names only its class in the JSON document."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def boom(*_args, **_kwargs):
+        raise error("lockfile value sekret-outer-7f3a")
+
+    with _patch("apm_cli.commands._update_json._resolve_scope", boom):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["errors"][0]["message"] == f"apm update failed ({error.__name__})"
+    assert "sekret-outer-7f3a" not in result.stdout
+
+
+_ERROR_DETAIL = (
+    "ghp_" + "Zq9" * 12,
+    "https://x-access-token:zqfake@github.com/acme/x.git",
+    "/home/Zq Alice Smith/Client Qx/zqtool",
+)
+
+
+@pytest.mark.parametrize("error", [click.ClickException, RuntimeError])
+@pytest.mark.parametrize(
+    "target",
+    ["apm_cli.commands.update._run_dep_update", "apm_cli.commands._update_json._resolve_scope"],
+    ids=["in-flow", "before-flow"],
+)
+def test_update_json_errors_use_the_shared_safe_formatter(tmp_path, monkeypatch, target, error):
+    """#2070: a handled ``apm update -f json`` error is printed to stderr by the shared
+    formatter (its class only), so none of the exception's own text reaches either stream."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise error("cannot use " + " and ".join(_ERROR_DETAIL))
+
+    with _patch(target, refuse):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["errors"][0]["message"].startswith("apm update failed")
+    assert f"[x] apm update failed ({error.__name__})" in result.stderr
+    for detail in (*_ERROR_DETAIL, "Zq9Zq9", "zqfake", "Smith", "Qx", "zqtool"):
+        assert detail not in result.stdout, result.stdout
+        assert detail not in result.stderr, result.stderr
+
+
+def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, monkeypatch):
+    """#2070: a contended lifecycle lock under -f json is one update-failed document.
+
+    The real waiting notice and busy error run; only the lock I/O times out.
+    """
+    import json
+
+    import filelock
+
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.chdir(project)
+
+    def held(self, *args, **kwargs):
+        raise filelock.Timeout(self.lock_file)
+
+    monkeypatch.setattr(filelock.FileLock, "acquire", held)
+    result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
+    assert doc["errors"][0]["message"] == "apm update failed (LifecycleBusyError)"
+    assert "[x] apm update failed (LifecycleBusyError)" in result.stderr
+    assert "waiting up to" in result.stderr
+
+
+def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path, monkeypatch):
+    """#2070: anything printed before the JSON run (inside the lock) goes to stderr."""
+    import json
+
+    from apm_cli.commands import update as update_module
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    discover = update_module.discover_project_manifest
+
+    def noisy_discover(*args, **kwargs):
+        print("stray notice")
+        return discover(*args, **kwargs)
+
+    monkeypatch.setattr(update_module, "discover_project_manifest", noisy_discover)
+    result = CliRunner().invoke(cli, ["update", "--dry-run", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["command"] == "update"
+    assert "stray notice" in result.stderr
