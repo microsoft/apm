@@ -226,7 +226,11 @@ def _marked_paths(
     from ...utils.paths import SpellingAliasIndex
 
     root = project_root if project_root is not None else Path.cwd()
-    merged = merged_surfaces(root)
+    merged, unnamed = _merge_owner_scan(os.fspath(root))
+    if unnamed:
+        # Fail closed: a runtime that cannot name its MCP config might own any
+        # file, so the current block stays exactly as it is (#6489).
+        return sorted(set(kept)), [_UNNAMED_OWNERS + ", ".join(unnamed)]
     # Another spelling of a merge target is the same file on a case- or
     # normalization-insensitive volume (.claude/Settings.json, #6489).
     spellings = SpellingAliasIndex(merged)
@@ -252,19 +256,22 @@ def merged_surfaces(project_root: Path) -> frozenset[str]:
     covered the day it registers. These files are never marked generated.
     *project_root* is already resolved; the set is built without a filesystem call.
     """
-    return _merged_surfaces(os.fspath(project_root))
+    return _merge_owner_scan(os.fspath(project_root))[0]
 
 
 @lru_cache(maxsize=8)
-def _merged_surfaces(inside: str) -> frozenset[str]:
+def _merge_owner_scan(inside: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The merged surfaces, and the MCP runtimes whose adapter could not name its file."""
     from ...factory import ClientFactory
     from ...integration.hook_integrator import project_merged_hook_configs
     from ...integration.lsp_integrator import LSPIntegrator
     from ...integration.targets import KNOWN_TARGETS
 
+    named = ClientFactory.project_config_paths(inside, legacy=False)
+    unnamed = tuple(sorted(runtime for runtime, paths in named.items() if paths is None))
     mcp = {
         posixpath.relpath(Path(path).as_posix(), Path(inside).as_posix())
-        for paths in ClientFactory.project_config_paths(inside, legacy=False).values()
+        for paths in named.values()
         for path in paths or ()
         if path.startswith(inside + os.sep)
     }
@@ -273,13 +280,14 @@ def _merged_surfaces(inside: str) -> frozenset[str]:
         for target in KNOWN_TARGETS.values()
         if getattr(target, "native_plugin_settings", None)
     }
-    return (
+    surfaces = (
         _APM_EDITED
         | project_merged_hook_configs()
         | LSPIntegrator.project_config_files()
         | mcp
         | plugin_settings
     )
+    return surfaces, unnamed
 
 
 def _block_values(text: str, target: Any) -> list[str]:
@@ -299,6 +307,26 @@ def _block_values(text: str, target: Any) -> list[str]:
                 continue
             values.append(path[len(base) + 1 :] if base else path)
     return values
+
+
+# An "unlisted" entry with this prefix names MCP runtimes, not a claimed directory.
+_UNNAMED_OWNERS = "\x00mcp:"
+
+
+def _unlisted_reason(entry: str) -> tuple[str, str, str]:
+    """(what was kept, why, next step) for one unlisted entry, for audit and the warning."""
+    if entry.startswith(_UNNAMED_OWNERS):
+        runtimes = entry[len(_UNNAMED_OWNERS) :]
+        return (
+            "the generated marking",
+            f"the MCP config of {runtimes} could not be named",
+            "Fix the MCP settings, such as MCP_REGISTRY_URL, then run the command again.",
+        )
+    return (
+        f"the generated marking under '{entry}'",
+        "the directory could not be listed",
+        "Fix its read permissions, then run the command again.",
+    )
 
 
 class _UnlistedClaim(OSError):
@@ -522,6 +550,9 @@ def marking_drift(project_root: Path) -> str | None:
         return f"not evaluated: apm.lock.yaml could not be read ({type(error).__name__})"
     paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
     if unlisted:
+        if unlisted[0].startswith(_UNNAMED_OWNERS):
+            _, why, _ = _unlisted_reason(unlisted[0])
+            return f"{GITATTRIBUTES_FILENAME} not fully evaluated: {why}"
         named = ", ".join(f"'{claim}'" for claim in unlisted)
         return f"{GITATTRIBUTES_FILENAME} not fully evaluated: could not list {named}"
     try:
@@ -566,11 +597,7 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
 
             _warn(
                 logger,
-                kept_note(
-                    f"the generated marking under '{claim}'",
-                    "the directory could not be listed",
-                    "Fix its read permissions, then run the command again.",
-                ),
+                kept_note(*_unlisted_reason(claim)),
             )
     outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
     if outcome is None:

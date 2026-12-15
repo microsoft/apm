@@ -359,14 +359,14 @@ def test_naming_merge_targets_adds_no_filesystem_call(
             ).peek_config_path()
 
     ClientFactory.project_config_paths(root, legacy=False)  # warm config caches
-    gitattributes._merged_surfaces.cache_clear()
+    gitattributes._merge_owner_scan.cache_clear()
     own = naming_cost(lambda: gitattributes.merged_surfaces(root))
     baseline = naming_cost(adapters_alone)
 
     assert own == baseline, (own, baseline)
     deeper = root / "a" / "b" / "c"
     deeper.mkdir(parents=True)
-    gitattributes._merged_surfaces.cache_clear()
+    gitattributes._merge_owner_scan.cache_clear()
     assert naming_cost(lambda: gitattributes.merged_surfaces(deeper)) == own
 
 
@@ -413,6 +413,30 @@ def test_another_spelling_of_a_merge_target_is_never_marked(tmp_path: Path) -> N
     # A case-sensitive volume holds two files; only there is Settings.json APM's own.
     assert ".claude/rules/r.md" in marked
     assert (".claude/Settings.json" in marked) is not insensitive
+
+
+def test_an_adapter_that_cannot_name_its_config_marks_nothing_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: an invalid MCP_REGISTRY_URL must not drop .vscode/mcp.json from the exclusions."""
+    from apm_cli.install.helpers.gitattributes import marking_drift, sync_generated_marking
+
+    monkeypatch.setenv("MCP_REGISTRY_URL", "not a url")
+    (tmp_path / ".git").mkdir()
+    _files(tmp_path, ".vscode/mcp.json", ".vscode/settings.json")
+    lock = _LOCK.replace(".claude/skills/a", ".vscode")
+    (tmp_path / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+
+    (tmp_path / ".gitattributes").write_bytes(b"*.md text\n")
+
+    assert deployed_paths(_lock(".vscode/"), tmp_path) == []
+    sync_generated_marking(tmp_path)
+
+    # Fail closed: nothing is marked and the file keeps its bytes; audit says why.
+    assert (tmp_path / ".gitattributes").read_bytes() == b"*.md text\n"
+    drift = marking_drift(tmp_path) or ""
+    assert drift.startswith(".gitattributes not fully evaluated: the MCP config of "), drift
+    assert "vscode" in drift and drift.endswith(" could not be named"), drift
 
 
 def test_merge_targets_from_the_hook_registry_are_never_marked(tmp_path: Path) -> None:

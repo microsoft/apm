@@ -105,6 +105,7 @@ EXPECTED_CALLERS = {
     "cache/checkout_verify.py",
     "install/deployable_source_plan.py",
     "install/diff_apply.py",
+    "install/helpers/gitattributes.py",
     "install/local_bundle_paths.py",
     "install/phases/local_content.py",
     "security/gate.py",
