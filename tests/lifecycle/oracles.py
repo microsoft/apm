@@ -519,7 +519,8 @@ def _scope_of(args: tuple[str, ...]) -> str:
     name, rest, parent, scoped = "apm", list(args), None, False
     try:
         while command is not None:
-            ctx = command.make_context(name, rest, parent=parent, resilient_parsing=True)
+            # make_context consumes its argument list; keep rest for _rejected_option.
+            ctx = command.make_context(name, list(rest), parent=parent, resilient_parsing=True)
             for param in command.params:
                 if _USER_SCOPE_OPTS & set(param.opts):
                     scoped = True
@@ -535,23 +536,34 @@ def _scope_of(args: tuple[str, ...]) -> str:
             command = click.Group.get_command(command, ctx, name)
             resolved = getattr(command, "resolved", None)
             command = resolved() if callable(resolved) else command
-    except click.ClickException:
-        return "user" if _asks_user_scope(args) else "project"
+    except click.ClickException as exc:
+        return "user" if _rejects_scope(exc) else "project"
     if scoped:
         return "project"
-    # A command with no scope option refuses one (``audit -g``: no such option): a
-    # refusal cell then exercised the user scope it was asked for.
-    return "user" if _asks_user_scope(args) else ""
+    # A command with no scope option refuses one (``audit -g``: no such option); a
+    # refusal cell then exercised the user scope it asked for. Only the option Click
+    # rejects counts, never a value it consumed (``pack --output -g``).
+    return "user" if _rejects_scope(_rejected_option(command, name, rest)) else ""
 
 
-def _asks_user_scope(args: tuple[str, ...]) -> bool:
-    """A user-scope token before ``--``: ``-g``, ``--global``, ``--user`` or a group like ``-gv``."""
-    asked = args[: args.index("--")] if "--" in args else args
-    return any(
-        token in _USER_SCOPE_OPTS
-        or (token.startswith("-") and not token.startswith("--") and "g" in token[1:])
-        for token in asked
-    )
+def _rejected_option(command, name: str, rest: list[str]):
+    """The usage error Click's parser raises for *rest*, without running any callback."""
+    import click
+
+    if command is None:
+        return None
+    try:
+        command.make_parser(click.Context(command, info_name=name)).parse_args(list(rest))
+    except click.UsageError as exc:
+        return exc
+    return None
+
+
+def _rejects_scope(exc) -> bool:
+    """The usage error is Click rejecting a user-scope option (``-g`` of ``-gv`` included)."""
+    import click
+
+    return isinstance(exc, click.NoSuchOption) and exc.option_name in _USER_SCOPE_OPTS
 
 
 def _observed_served(result: CommandResult | None) -> str:

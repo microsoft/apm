@@ -716,6 +716,8 @@ def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
         (("apm", "audit", "-gx"), "user"),
         (("apm", "audit", "--bogus"), "declared"),
         (("apm", "audit", "--ci", "--", "-g"), "declared"),
+        (("apm", "pack", "--output", "-g"), "declared"),  # -g consumed as a value
+        (("apm", "audit", "-vg"), "user"),
     ],
 )
 def test_observed_scope_follows_the_clis_own_option_parsing(argv, scope: str) -> None:
