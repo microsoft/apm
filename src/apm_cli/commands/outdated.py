@@ -562,7 +562,10 @@ def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=
         scope_hint = str(project_root) if global_ else "current directory"
         raise _OutdatedAbort("lockfile-not-found", f"No lockfile found in {scope_hint}")
 
-    run.locked = list(lockfile.dependencies.values())
+    # The project's own deployments are a synthetic self-entry, not a dependency;
+    # the lockfile owner decides membership, and lockfile order is kept.
+    packages = {id(dep) for dep in lockfile.get_package_dependencies()}
+    run.locked = [dep for dep in lockfile.dependencies.values() if id(dep) in packages]
     if not run.locked:
         return run
 
@@ -574,7 +577,8 @@ def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=
     _attach_tiered_resolver(downloader)
 
     # Filter to checkable deps (skip local + Artifactory)
-    for key, dep in lockfile.dependencies.items():
+    for dep in run.locked:
+        key = dep.get_unique_key()
         if dep.source == "local":
             cmd_logger.verbose_detail(f"Skipping local dep: {key}")
             run.skipped.append((dep, "local-source"))
@@ -707,6 +711,13 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
     with reserved_stdout():
         try:
             run = _run_checks(global_, verbose, parallel_checks, cmd_logger, show_progress=False)
+            # Projection is guarded too: a row it cannot render is a handled failure.
+            doc, exit_code = build_outdated_report(
+                scope=run.scope,
+                locked=run.locked,
+                skipped=run.skipped,
+                checked=list(zip(run.checkable, run.rows, strict=False)),
+            )
         except _OutdatedAbort as abort:
             doc = report(
                 COMMAND,
@@ -724,13 +735,6 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
-        else:
-            doc, exit_code = build_outdated_report(
-                scope=run.scope,
-                locked=run.locked,
-                skipped=run.skipped,
-                checked=list(zip(run.checkable, run.rows, strict=False)),
-            )
     emit(doc)
     if exit_code:
         sys.exit(exit_code)
