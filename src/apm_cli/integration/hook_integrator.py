@@ -1164,9 +1164,7 @@ class HookIntegrator(BaseIntegrator):
                 # Write rewritten JSON; byte-identical output is unchanged (#4184).
                 if keeps_stale_render(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     pass  # A frozen install keeps a provable retired render (#6382).
-                elif self.write_text_if_changed(
-                    target_path, json.dumps(rewritten, indent=2) + "\n"
-                ):
+                elif self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):  # fmt: skip
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
                     # Only a (re)write announces a skipped group; a no-op settles (#6061).

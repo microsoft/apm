@@ -107,12 +107,16 @@ def take_write_journal(lockfile_path: Path) -> WriteJournal | None:
 
 @contextmanager
 def frozen_capture(lockfile_path: Path) -> Iterator[WithheldWrites]:
-    """Withhold lockfile writes (req-lk-006) and journal what existed before."""
+    """Withhold lockfile writes (req-lk-006) and journal what existed before.
+
+    A file a retired renderer provably wrote is kept, not rewritten (#6382).
+    """
     from apm_cli.deps.lockfile import suppress_lockfile_writes
+    from apm_cli.install.retired_renders import frozen_scope
 
     captured = WithheldWrites()
     captured.journal = take_write_journal(lockfile_path)
-    with suppress_lockfile_writes() as withheld:
+    with suppress_lockfile_writes() as withheld, frozen_scope(lockfile_path):
         try:
             yield captured
         finally:
