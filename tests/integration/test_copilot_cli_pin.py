@@ -125,6 +125,7 @@ def test_runtime_setup_refuses_a_version_that_is_not_a_version(
     assert not record.exists()
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
 @pytest.mark.parametrize("version", ["npm:other-pkg", "file:../evil", "../path"])
 def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
