@@ -852,8 +852,10 @@ def _json_error_envelope(output_format: str):
             raise
         import json
 
+        from ..utils.json_output import with_schema_version
+
         error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
-        click.echo(json.dumps({"ok": False, "errors": [error]}, indent=2))
+        click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
         sys.exit(1)
 
 

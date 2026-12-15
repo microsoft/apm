@@ -425,7 +425,7 @@ def _owner_surfaces(root: Path) -> list[str]:
     for runtime in sorted(ClientFactory.supported_clients()):
         try:
             adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
-            paths = [adapter.get_config_path()]
+            paths = [adapter.peek_config_path()]  # names the file; never creates its directory
             legacy = getattr(adapter, "get_legacy_config_path", None)
             if callable(legacy):
                 paths.append(legacy())

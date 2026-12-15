@@ -29,6 +29,7 @@ from ..core.plugin_manifest import plugin_manifest_notes_once
 from ..core.target_detection import TargetParamType
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..install.locking import serialized_lifecycle_unless
+from ..utils.json_output import with_schema_version
 
 MARKETPLACE_DOCS_URL = (
     "https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#install-patterns"
@@ -82,6 +83,11 @@ Exit codes:
 """
 
 
+def _echo_pack_json(envelope: dict, indent: "int | None" = None) -> None:
+    """Print the one ``apm pack --json`` document on stdout."""
+    click.echo(json_mod.dumps(with_schema_version(envelope), indent=indent))
+
+
 def _emit_json_error_or_raise(
     ctx, json_output: bool, code: str, message: str, warnings: "list[str] | None" = None
 ):
@@ -89,11 +95,9 @@ def _emit_json_error_or_raise(
     if json_output:
         from ..marketplace.builder import BuildReport
 
-        click.echo(
-            json_mod.dumps(
-                BuildReport.failure_to_json_dict(
-                    errors=[{"code": code, "message": message}], warnings=warnings
-                )
+        _echo_pack_json(
+            BuildReport.failure_to_json_dict(
+                errors=[{"code": code, "message": message}], warnings=warnings
             )
         )
         ctx.exit(1)
@@ -443,14 +447,12 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         if json_output:
             from ..marketplace.builder import BuildReport
 
-            click.echo(
-                json_mod.dumps(
-                    BuildReport.failure_to_json_dict(
-                        errors=[{"code": "metadata_incomplete", "message": str(exc)}],
-                        warnings=[*authoring_warnings, *exc.metadata_enrichment.warnings],
-                        dry_run=effective_dry_run,
-                        metadata_enrichment=exc.metadata_enrichment,
-                    )
+            _echo_pack_json(
+                BuildReport.failure_to_json_dict(
+                    errors=[{"code": "metadata_incomplete", "message": str(exc)}],
+                    warnings=[*authoring_warnings, *exc.metadata_enrichment.warnings],
+                    dry_run=effective_dry_run,
+                    metadata_enrichment=exc.metadata_enrichment,
                 )
             )
         else:
@@ -680,7 +682,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         if gate_errors:
             envelope["errors"] = list(envelope["errors"]) + gate_errors
             envelope["ok"] = False
-        click.echo(json_mod.dumps(envelope, indent=2))
+        _echo_pack_json(envelope, indent=2)
         if version_gate_failed:
             ctx.exit(3)
         if drift_gate_failed:
