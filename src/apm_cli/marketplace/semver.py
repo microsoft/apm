@@ -29,6 +29,7 @@ __all__ = [
     "SemVer",
     "SemverRange",
     "compared_with_pin",
+    "literal_version_hint",
     "looks_like_range",
     "parse_range",
     "parse_semver",
@@ -344,6 +345,25 @@ def looks_like_range(spec: str) -> bool:
     these shapes and stays literal (#6702).
     """
     return bool(_RANGE_SHAPE_RE.search(spec.strip()))
+
+
+# Too short for a commit (APM reads 7 to 40 hex digits as one): only a tag or branch.
+_SHORT_BARE_NUMBER_RE = re.compile(r"^\d{1,6}$")
+
+
+def literal_version_hint(ref: str) -> str:
+    """The advice for a bare number no tag or branch is named (#6702), or ``""``.
+
+    ``2`` is a literal git ref, not a version; a remote without it gets the
+    range forms that select a version instead.
+    """
+    if not _SHORT_BARE_NUMBER_RE.match(ref or ""):
+        return ""
+    return (
+        f" '{ref}' is read as a literal git ref (a tag or branch), not a version. "
+        f"To select a version, use the range ^{ref} (>={ref}.0.0 <{int(ref) + 1}.0.0) "
+        f"or ={ref}.0.0."
+    )
 
 
 @functools.lru_cache(maxsize=512)

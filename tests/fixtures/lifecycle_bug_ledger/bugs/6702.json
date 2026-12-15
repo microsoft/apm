@@ -11,7 +11,7 @@
     "outcome.local_refusal_before_network",
     "outcome.status_matches_state"
   ],
-  "why_missed": "range cells used only three-part versions and no oracle parsed the documented examples through both resolve paths; pinning was judged on the first alternative only",
+  "why_missed": "range cells used only three-part versions and no oracle parsed the documented examples through both resolve paths; pinning was judged on the first alternative only; a bare-number pre-listing bypassed the egress guards the pin lookup uses",
   "negative_control": "revert src/apm_cli/marketplace/semver.py parse_range to three-part operands -> test_partial_range_reads_as_the_spec_table[^2.0-inside0-outside0] and test_marketplace_caret_two_part_resolves_reporter_tags fail",
   "regression_tests": [
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_partial_range_reads_as_the_spec_table",
@@ -26,6 +26,10 @@
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_partial_bound_never_admits_a_prerelease_it_does_not_name",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_stays_a_literal_ref_on_every_path",
     "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path",
-    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_matching_no_ref_names_the_literal_and_the_range_forms"
+    "tests/unit/marketplace/test_partial_semver_ranges.py::test_a_bare_number_names_the_literal_and_the_range_forms",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestMarketplaceRegisteredRefPropagation::test_a_bare_number_version_lists_no_remote",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_naming_no_ref_says_it_is_a_literal_ref",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_naming_a_tag_resolves_it",
+    "tests/integration/test_marketplace_tag_pattern_lifecycle.py::test_a_bare_number_version_keeps_a_clone_failure_message"
   ]
 }
