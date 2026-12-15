@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -127,6 +128,77 @@ def test_a_looping_shared_config_link_is_unverifiable_not_an_error(
     assert config.is_symlink()
 
 
+def _unusable(config: Path) -> list[str]:
+    return [
+        f"windsurf MCP config {config.as_posix()} cannot be read, so the 1 MCP server(s) "
+        "this project declares there cannot be verified"
+    ]
+
+
+def test_a_looping_shared_config_parent_is_unverifiable_not_absent(
+    home: Path, tmp_path: Path
+) -> None:
+    """The shared config's folder is a symlink to itself (#6472): ``lexists`` reads the
+    config as absent, but a path that cannot be walked is unverifiable, not missing."""
+    config = _wrote(tmp_path / "project", "windsurf")
+    folder = config.parent
+    folder.parent.mkdir(parents=True)
+    try:
+        folder.symlink_to(folder)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == _unusable(config)
+    assert folder.is_symlink()
+
+
+def test_a_shared_config_lstat_permission_error_is_unverifiable_not_absent(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lstat`` of the shared config fails with a permission error (an unreadable
+    folder, #6472): only a missing path is absent, so the config is unverifiable."""
+    config = _wrote(tmp_path / "project", "windsurf")
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"notes": {"url": "http://x/y"}}}))
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(config):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == _unusable(config)
+
+
+@pytest.mark.parametrize("loop", ["file", "folder"])
+def test_profile_entries_of_a_looping_config_path_are_unusable(
+    home: Path, tmp_path: Path, loop: str
+) -> None:
+    """Control (#6472): the shared config reader opens without following links, so a
+    looping file or folder is unusable (None), never an empty server table."""
+    from apm_cli.core.receipt_root import profile_mcp_entries
+
+    config = _wrote(tmp_path / "project", "windsurf")
+    link = config if loop == "file" else config.parent
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(link)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    client = ClientFactory.create_client("windsurf", project_root=tmp_path / "project")
+
+    assert profile_mcp_entries(client, config) is None
+    assert link.is_symlink() and os.readlink(link) == str(link)
+
+
 def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
     _wrote(tmp_path / "project", "windsurf")
     assert _check(tmp_path / "project", _lock(omitted=True), "windsurf") == ()
@@ -208,3 +280,33 @@ def test_a_dependency_server_is_read_from_the_prepared_replay_modules(
         f"{shared.as_posix()}"
     ]
     assert all(result.passed and result.warned for result in replayed)
+
+
+def test_native_plugin_roots_with_a_looping_scratch_modules_root_never_raise(
+    home: Path, tmp_path: Path
+) -> None:
+    """The scratch replay's ``apm_modules`` is a symlink to itself (#6472): rebinding
+    plugin roots to the live tree finds nothing to rebind instead of raising."""
+    from apm_cli.policy.ci_checks import _native_mcp_plugin_roots
+
+    project = tmp_path / "project"
+    project.mkdir()
+    dump_yaml({"name": "p", "version": "1.0.0", "targets": ["windsurf"]}, project / "apm.yml")
+    modules = tmp_path / "scratch" / "apm_modules"
+    modules.parent.mkdir()
+    try:
+        modules.symlink_to(modules)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+
+    roots = _native_mcp_plugin_roots(
+        project,
+        manifest,
+        LockFile(),
+        prepared_replay=SimpleNamespace(modules_root=modules),
+        no_policy=True,
+    )
+
+    assert dict(roots) == {}
+    assert modules.is_symlink() and os.readlink(modules) == str(modules)

@@ -1591,3 +1591,18 @@ def test_the_audit_path_never_builds_the_client_that_creates_vscode(
     vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
     assert vscode == [], vscode
     assert not (project / ".vscode").exists()
+
+
+def test_write_evidence_of_a_looping_project_root_is_empty_not_an_error(tmp_path: Path) -> None:
+    """A project root that is a symlink to itself makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13 (#6472): the store opens with no evidence."""
+    root = tmp_path / "loop"
+    try:
+        root.symlink_to(root)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    store = McpWriteReceipts.open(root, user_scope=False)
+
+    assert store.writes == {}
+    assert root.is_symlink()

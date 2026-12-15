@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -763,3 +764,61 @@ def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_pa
     assert audit.returncode == 0, output
     assert "shared-mcp-entries" not in output, output
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+
+
+_UNUSABLE_ROW = (
+    "[!] shared-mcp-entries 1 shared MCP config(s) cannot be read -- fix or remove the "
+    "unreadable shared MCP config, then run 'apm install' to write this project's MCP "
+    "entries to the shared user-wide config again"
+)
+
+
+def test_a_looping_shared_config_folder_is_unverifiable_not_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The folder holding the shared config is a symlink to itself (#6472): the config
+    cannot be walked, so audit reports it as unverifiable (exit 0), never as absent."""
+    projects = _projects(tmp_path, apm_binary_path)
+    folder = projects.shared.parent
+    shutil.rmtree(folder)
+    try:
+        folder.symlink_to(folder)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    root = projects.project("alpha")
+    project_before = ArtifactSnapshot.capture(root)
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [_UNUSABLE_ROW], output
+    assert "missing from" not in output, output
+    assert folder.is_symlink() and os.readlink(folder) == str(folder)
+    assert_unchanged(project_before, ArtifactSnapshot.capture(root))
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the current user",
+)
+def test_an_unreadable_shared_config_folder_is_unverifiable_not_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The folder holding the shared config cannot be read (#6472): ``lstat`` fails
+    with a permission error, which is unverifiable, not absent; audit exits 0."""
+    projects = _projects(tmp_path, apm_binary_path)
+    data = json.loads(projects.shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    folder = projects.shared.parent
+    folder.chmod(0)
+    try:
+        audit = _wide_audit(projects)
+    finally:
+        folder.chmod(0o755)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [_UNUSABLE_ROW], output
+    assert "missing from" not in output, output
