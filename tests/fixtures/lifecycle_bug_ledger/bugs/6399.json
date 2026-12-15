@@ -1,7 +1,8 @@
 {
   "issue": 6399,
+  "pr": 6523,
   "fixed_in": "Unreleased",
-  "summary": "An unchanged depth-2 local plugin that replayed its deploy kept the apm.lock.yaml owner of a skill that a depth-1 native skill package now deployed, so the lockfile named the shadowed package while the bytes were the winner's. The replay check counted contested skills only on the bundle and subskills routes; it now names every package's skills through the shallowest-wins owner, so a contested replay takes the full path and the winner owns the skill. The lifecycle engine missed it because its generator never composed a replayed local plugin with a shallower package claiming the same skill name, so the ownership oracle never ran on a contested replay. Negative control: an uncontested unchanged plugin still replays without planning.",
+  "summary": "An unchanged depth-2 local plugin that replayed its deploy kept the apm.lock.yaml owner of a skill that a depth-1 native skill package now deployed, so the lockfile named the shadowed package while the bytes were the winner's. The replay check counted contested skills only on the bundle and subskills routes; it now names every package's skills through the shallowest-wins owner, so a contested replay takes the full path and the winner owns the skill.",
   "failure_modes": [
     "ownership",
     "reference"
@@ -11,8 +12,8 @@
     "reference.depth_reuses_canonical_shallowest_node_identity"
   ],
   "regression_tests": [
-    "tests/integration/test_local_plugin_replay.py::test_a_shadowed_unchanged_plugin_never_keeps_the_skill_owner",
-    "tests/integration/test_local_plugin_replay.py::test_an_unchanged_plugin_replays_without_planning",
-    "tests/integration/test_local_plugin_replay.py::test_a_skill_directory_another_package_deploys_takes_the_full_path"
-  ]
+    "tests/integration/test_local_plugin_replay.py::test_a_shadowed_unchanged_plugin_never_keeps_the_skill_owner"
+  ],
+  "why_missed": "ownership.preserve_unowned and the shallowest-wins law were never checked on a contested replay because the lifecycle generator never composed a replayed local plugin with a shallower package claiming the same skill name.",
+  "negative_control": "tests/integration/test_local_plugin_replay.py::test_an_unchanged_plugin_replays_without_planning"
 }
