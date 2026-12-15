@@ -200,3 +200,34 @@ def test_a_dry_run_names_no_winner_change_and_writes_nothing(
     assert tree_bytes(consumer) == before, text
     real = world.apm(consumer, "install", "--no-policy")
     assert _notices(real.stdout) == [("review", "acme/beta", "acme/alpha")], output(real)
+
+
+def test_a_transitive_tie_goes_to_the_first_in_lockfile_order_and_never_flips(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL ruling A (req-pr-003): transitive deps are appended in lockfile order.
+
+    hub declares zeta, then alpha; both ship review at depth 2. The lock orders them
+    (depth, repo_url), so alpha writes every copy and zeta's folder is never written.
+    A first install announces no winner (#6300 record); a reinstall keeps the winner,
+    changes no byte and prints no notice, whatever the fetch order.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    zeta = _publish(world, "zeta", skill=True)
+    alpha = _publish(world, "alpha", skill=True)
+    hub = _publish(world, "hub", skill=False, deps=(("zeta", zeta), ("alpha", alpha)))
+    consumer = world.consumer(
+        "consumer", targets=_TARGETS, deps=({"git": remote_url("hub"), "ref": hub},)
+    )
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    text = output(installed)
+    assert installed.returncode == 0, text
+    _assert_winner(world, consumer, "alpha", "zeta", text)
+    assert _notices(installed.stdout) == [], text
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install", "--no-policy")
+    assert tree_bytes(consumer) == settled, output(again)
+    _assert_winner(world, consumer, "alpha", "zeta", output(again))
+    assert _notices(again.stdout) == [], output(again)

@@ -10,11 +10,14 @@
     "outcome.winner_change_announced_once"
   ],
   "regression_tests": [
-    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_the_first_declared_package_wins_an_equal_depth_collision",
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_a_transitive_tie_goes_to_the_first_in_lockfile_order_and_never_flips",
     "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_reordering_the_manifest_moves_the_winner_and_announces_it_once",
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_the_first_declared_package_wins_an_equal_depth_collision",
     "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_two_skills_changing_winner_are_announced_once_each",
-    "tests/unit/install/test_skill_winners.py::test_the_first_declared_claim_wins_an_equal_depth_tie"
+    "tests/unit/install/test_skill_winners.py::test_a_marketplace_declaration_keeps_its_rank_through_its_locked_coordinate",
+    "tests/unit/install/test_skill_winners.py::test_the_first_declared_claim_wins_an_equal_depth_tie",
+    "tests/unit/install/test_skill_winners.py::test_transitive_ties_follow_the_lockfile_order"
   ],
-  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner",
+  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages).",
   "negative_control": "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_an_unrelated_change_announces_no_winner and the first-install half of test_the_first_declared_package_wins_an_equal_depth_collision: an install that changes no winner prints no notice line"
 }
