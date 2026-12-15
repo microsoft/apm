@@ -29,6 +29,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from .mcp_required_marker import registry_field_is_required, registry_required_marker
 from .utils.console import _rich_warning
 
 
@@ -836,9 +837,7 @@ def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any])
         for argument in package.get(key) or ():
             if not isinstance(argument, Mapping):
                 continue
-            marker = argument.get(
-                "is_required", argument.get("isRequired", argument.get("required"))
-            )
+            marker = registry_required_marker(argument)
             variables = argument.get("variables")
             if marker is False or not isinstance(variables, Mapping):
                 continue
@@ -848,7 +847,7 @@ def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any])
                     and isinstance(data, Mapping)
                     and not runtime_vars.get(name)
                     and not data.get("value", data.get("default"))
-                    and data.get("isRequired", data.get("is_required", True)) is not False
+                    and registry_field_is_required(data)
                 ):
                     names.add(name)
     return sorted(names)

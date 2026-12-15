@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.token_manager import GitHubTokenManager
+from ..mcp_required_marker import registry_field_is_required
 from ..utils.console import _rich_info
 from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
 from .client import SimpleRegistryClient, is_default_mcp_registry_url
@@ -432,10 +433,7 @@ class MCPServerOperations:
                                                 continue
                                             collected_runtime_vars[var_name] = {
                                                 "description": var_info.get("description", ""),
-                                                "required": var_info.get(
-                                                    "is_required",
-                                                    var_info.get("isRequired", True),
-                                                ),
+                                                "required": registry_field_is_required(var_info),
                                                 "value": configured_value,
                                                 "secret": var_info.get(
                                                     "is_secret",
@@ -475,8 +473,6 @@ class MCPServerOperations:
         Returns:
             Dictionary mapping environment variable names to their values
         """
-        from ..adapters.client.base import registry_field_is_required
-
         # Only the built-in registry vouches for the GitHub MCP server's name.
         name_eligible = (
             token_eligible
@@ -571,7 +567,7 @@ class MCPServerOperations:
         for var_name in sorted(required_vars.keys()):
             var_info = required_vars[var_name]
             existing_value = os.getenv(var_name)
-            required = var_info.get("required", True) is not False
+            required = registry_field_is_required(var_info)
             default_value = var_info.get("value", "")
 
             if existing_value:
@@ -634,7 +630,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 # Check if already set in environment
@@ -688,7 +684,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 existing_value = os.getenv(var_name)

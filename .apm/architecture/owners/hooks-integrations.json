@@ -125,6 +125,13 @@
       "guards": ["hooks-integrations-mcp-env-reference-owner"]
     },
     {
+      "id": "mcp-required-marker",
+      "decision": "Whether an MCP registry field (environment variable, package or runtime argument, argument variable) is required, under every registry spelling in one precedence: isRequired, then is_required, then required; an explicit null is unspecified; install names a disagreement once per server (#6634)",
+      "owner": "mcp_required_marker.py (registry_required_marker, registry_field_is_required, required_marker_conflicts); consumers: registry/operations.py, mcp_env_reference.py, integration/mcp_integrator_install.py, adapters/client/base.py, copilot.py, vscode.py, gemini.py, _mcp_runtime_args.py",
+      "selectors": ["src/apm_cli/mcp_required_marker.py"],
+      "guards": ["hooks-integrations-mcp-required-marker"]
+    },
+    {
       "id": "mcp-passthrough-denylist",
       "decision": "MCP passthrough denylist and guarded passthrough merge (shared by install adapters and pack), and OpenCode enabled manifest intent",
       "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, merge_passthrough_extra, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",

@@ -2,7 +2,7 @@
   "issue": 6634,
   "pr": 6685,
   "fixed_in": "Unreleased",
-  "summary": "A registry environment variable marked optional with the v0.1 schema's camelCase isRequired: false was treated as required: install named it as not set and wrote a ${VAR} reference for it into the target MCP config.",
+  "summary": "A registry field marked optional with the v0.1 schema's camelCase isRequired: false was treated as required: install named the variable as not set and wrote a ${VAR} reference for it. Eight readers of the required marker each used their own spelling precedence.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,8 +10,13 @@
     "config.optional_registry_env_never_demanded"
   ],
   "regression_tests": [
-    "tests/integration/test_mcp_registry_optional_env_lifecycle.py::test_an_optional_registry_env_var_is_neither_demanded_nor_written"
+    "tests/integration/test_mcp_registry_optional_env_lifecycle.py::test_an_optional_registry_env_var_is_neither_demanded_nor_written",
+    "tests/integration/test_mcp_registry_optional_env_lifecycle.py::test_conflicting_spellings_follow_isRequired_and_are_named_once",
+    "tests/unit/test_mcp_required_marker.py::test_the_owner_reads_isRequired_then_is_required_then_required",
+    "tests/unit/test_mcp_required_marker.py::test_environment_variables_follow_the_owner",
+    "tests/unit/test_mcp_required_marker.py::test_runtime_variables_follow_the_owner",
+    "tests/unit/test_mcp_required_marker.py::test_launcher_argument_groups_follow_the_owner"
   ],
-  "why_missed": "Optional-variable cells declared only the snake_case is_required or required keys; the env-var decision (registry_field_is_required and collect_environment_variables) never read the v0.1 camelCase isRequired spelling that runtime-argument variables already honoured.",
-  "negative_control": "[snake_case-*] and [required-key-*] cells pass on main and with the fix; the required ACME_API_KEY is written in every cell; on main the [camelCase-*] cells fail at 'ACME_LOG_LEVEL not in output' (named in the not-set warning)."
+  "why_missed": "Optional-variable cells declared only the snake_case is_required or required keys, and no cell gave two spellings that disagree; the required marker was read in eight places (env collection, runtime variables, launcher argument groups, vscode and legacy value_hint arguments, gemini typed rendering, unset-variable checks), each with its own precedence, and the env-var readers never read isRequired.",
+  "negative_control": "[snake_case-*] and [required-key-*] lifecycle cells pass on main and with the fix, and the required ACME_API_KEY (isRequired: true) is written in every cell; on main the [camelCase-*] cells fail at 'ACME_LOG_LEVEL not in output', and 14 reader cells of tests/unit/test_mcp_required_marker.py fail with main's readers (one side of each disagreeing pair)."
 }

@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.integration._harness_output_kit import HarnessScene, describe, flat
+from tests.integration._harness_output_kit import HarnessScene, describe, flat, warning_segments
 
 pytestmark = [
     pytest.mark.integration,
@@ -90,3 +90,22 @@ def test_an_optional_registry_env_var_is_neither_demanded_nor_written(
     assert _REQUIRED in written, written
     lock = yaml.safe_dump(scene.lockfile(user=False))
     assert _OPTIONAL not in lock, lock
+
+
+def test_conflicting_spellings_follow_isRequired_and_are_named_once(scene: HarnessScene) -> None:
+    """QL ruling: isRequired decides; one [!] names the disagreement for the server."""
+    url = scene.start_registry(_document({"isRequired": False, "required": True}))
+    scene.write_manifest([{"name": _SERVER, "registry": url}], user=False)
+    for name in (_REQUIRED, _OPTIONAL, "APM_E2E_TESTS"):
+        scene.env.pop(name, None)
+    scene.env["CI"] = "true"
+
+    result = scene.run("install", "--target", "claude")
+
+    assert result.returncode == 0, describe(result)
+    written = scene.config_path("claude", user=False).read_text(encoding="utf-8")
+    assert _OPTIONAL not in written and _REQUIRED in written, written
+    named = [s for s in warning_segments(result) if _OPTIONAL in s]
+    assert len(named) == 1, describe(result)
+    assert f"MCP server '{_SERVER}' marks {_OPTIONAL} both required and optional" in named[0]
+    assert "isRequired decides" in named[0], named[0]

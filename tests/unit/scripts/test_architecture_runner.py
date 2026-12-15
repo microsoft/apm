@@ -835,6 +835,7 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_required_marker
 mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract

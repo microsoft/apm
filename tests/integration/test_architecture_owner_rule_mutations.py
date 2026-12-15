@@ -3125,6 +3125,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Kiro re-derives the remote transport from the raw legacy key.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-required-marker",
+        rule_id="mutation_writes.mcp_required_marker",
+        path="src/apm_cli/adapters/client/gemini.py",
+        old="    required = registry_required_marker(entry)\n",
+        new='    required = entry.get("is_required", entry.get("isRequired"))\n',
+        intent="Gemini re-reads two marker spellings in its own precedence instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-server-table-shape",
         rule_id="mutation_writes.mcp_server_table_shape",
         path="src/apm_cli/adapters/client/copilot.py",

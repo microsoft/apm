@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
 from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
+from ...mcp_required_marker import registry_field_is_required, registry_required_marker
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
@@ -202,16 +203,6 @@ class _MCPLauncherArgumentGroup:
 
     kind: str
     values: tuple[str, ...]
-
-
-def registry_field_is_required(field: dict[str, Any]) -> bool:
-    """Return True unless registry metadata explicitly marks a field optional.
-
-    Every registry spelling counts: ``required``, ``is_required`` and the v0.1
-    schema's camelCase ``isRequired`` (#6634).
-    """
-    marker = field.get("required", field.get("is_required", field.get("isRequired", True)))
-    return marker is not False
 
 
 def _translate_env_placeholder(value):
@@ -875,10 +866,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             if arg_type not in ("", "positional", "named"):
                 raise ValueError("MCP package argument type must be 'positional' or 'named'")
 
-            required_marker = entry.get(
-                "is_required",
-                entry.get("isRequired", entry.get("required")),
-            )
+            required_marker = registry_required_marker(entry)
             if required_marker is not None and not isinstance(required_marker, bool):
                 raise ValueError("MCP package argument required marker must be a boolean")
             required = True if required_marker is None else required_marker

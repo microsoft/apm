@@ -36,6 +36,7 @@ from apm_cli.integration.mcp_registry_hints import (
     CHOOSING_MCP_REGISTRY_DOCS_URL,  # noqa: F401 -- re-exported for tests
 )
 from apm_cli.integration.mcp_user_scope_runtimes import user_scope_runtime_labels
+from apm_cli.mcp_required_marker import required_marker_conflicts
 from apm_cli.runtime.utils import find_runtime_binary
 from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo, _rich_info
 from apm_cli.utils.yaml_io import load_yaml
@@ -140,6 +141,20 @@ def resolve_mcp_targets(**kwargs: Any) -> ResolvedMcpTargets:
     """
     runtimes = _resolve_target_runtimes(**kwargs)
     return ResolvedMcpTargets(None if runtimes is None else tuple(runtimes))
+
+
+def _warn_required_marker_conflicts(
+    servers: list[str], server_info_cache: dict[str, Any], logger: Any
+) -> None:
+    """One [!] per server whose registry fields disagree across required spellings (#6634)."""
+    for name in servers:
+        fields = required_marker_conflicts(server_info_cache.get(name))
+        if fields:
+            logger.warning(
+                f"MCP server '{name}' marks {', '.join(fields)} both required and optional "
+                "across isRequired, is_required and required; isRequired decides, then "
+                "is_required, then required."
+            )
 
 
 def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
@@ -292,6 +307,7 @@ def _install_registry_group(  # noqa: PLR0913
             server_info_cache = _overlaid_server_infos(
                 operations, servers_to_install, group_dep_map, known=known
             )
+            _warn_required_marker_conflicts(servers_to_install, server_info_cache, logger)
 
             # Collect env and runtime variables
             # Only a plain reference resolved through this default-registry group

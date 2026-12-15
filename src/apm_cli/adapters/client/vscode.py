@@ -824,9 +824,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
                     )
                 if value:
                     extracted.append(value)
-            elif argument.get("value_hint") and (
-                argument.get("is_required", False) or "is_required" not in argument
-            ):
+            elif argument.get("value_hint") and registry_field_is_required(argument):
                 extracted.append(argument["value_hint"])
         return extracted
 
@@ -965,8 +963,7 @@ class VSCodeClientAdapter(MCPClientAdapter):
             # v0.1 marks optional entries with ``isRequired``; only package-level
             # keys get camelCase-normalized, so accept either spelling here. An
             # explicit null means "unspecified", not "optional".
-            required = arg.get("is_required", arg.get("isRequired"))
-            required = True if required is None else bool(required)
+            required = registry_field_is_required(arg)
             if not required and "variables" not in arg:
                 continue
 
