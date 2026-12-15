@@ -26,7 +26,9 @@ catalog.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -59,6 +61,7 @@ SHELL_SCRIPT = ROOT / "scripts" / "lint-architecture-boundaries.sh"
 # the clean fixture's two back-to-back runs took 207-359 s together (median ~259 s)
 # across 10 green Integration runs on 2026-11-23 (e.g. 45277522250: 206.97 s,
 # 45277769531: 359.11 s), so one run reaches ~180 s at p95: about 2x that (#5179).
+# The clean fixture now makes one run, not two (#6630).
 _FULL_RUN_TIMEOUT = 360
 _DIAGNOSTIC_LINE = re.compile(r"^\S+:\d+:\d+: \S+ .+$")
 _METRICS_KEYS = (
@@ -95,12 +98,24 @@ class CleanShellRun(NamedTuple):
 
 @pytest.fixture(scope="module")
 def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
-    """Run the stable wrapper and the direct metrics CLI against the real repo.
+    """Run the stable wrapper once against the real repo and keep its metrics.
 
     The wrapper accepts no arguments and always lints its own repository. The
-    Python entrypoint keeps `--metrics-json` as an internal benchmark surface.
+    Python entrypoint keeps `--metrics-json` as an internal benchmark surface:
+    a `python3` shim first on PATH appends it to the wrapper's own `exec`, so
+    one full lint proves both contracts (a second full lint on a saturated
+    shard ran past its cap, #6630).
     """
     metrics_path = tmp_path_factory.mktemp("clean-shell-metrics") / "metrics.json"
+    shim_dir = tmp_path_factory.mktemp("python3-shim")
+    shim = shim_dir / "python3"
+    shim.write_text(
+        f'#!/usr/bin/env bash\nexec {shlex.quote(sys.executable)} "$@" '
+        f"--metrics-json {shlex.quote(str(metrics_path))}\n",
+        encoding="ascii",
+    )
+    shim.chmod(0o755)
+    env = {**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     inventory_before = build_inventory(ROOT).files
     result = subprocess.run(
         ["bash", str(SHELL_SCRIPT)],
@@ -109,22 +124,9 @@ def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
         text=True,
         check=False,
         timeout=_FULL_RUN_TIMEOUT,
+        env=env,
     )
-    metrics_result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "lint_architecture_boundaries.py"),
-            "--root",
-            str(ROOT),
-            "--metrics-json",
-            str(metrics_path),
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=_FULL_RUN_TIMEOUT,
-    )
+    metrics_result = result
     # Snapshot the tree right after the run: tests on other xdist workers keep
     # creating files, so a re-walk minutes later can drift from the linted tree.
     inventory_after = build_inventory(ROOT).files
