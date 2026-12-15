@@ -17,7 +17,7 @@ from apm_cli.core.remediation import (
     OUTSIDE_CONSTRAINT_RELEASE,
 )
 
-from ..core.json_envelope import ci_text_local_path
+from ..core.json_envelope import local_path_field
 from ..deps.lockfile import LockedDependency
 from ..deps.outdated_row import OutdatedRow
 from ..deps.revision_pins import (
@@ -319,6 +319,17 @@ def _source_basis(source: str) -> str:
     return next((basis for prefix, basis in _SOURCE_BASIS if source.startswith(prefix)), "")
 
 
+_REPLACEMENT_SOURCE = "replacement: "
+
+
+def _text_source(source: str) -> str:
+    """A row's source as the text table shows it: a local replacement path labelled."""
+    if not source.startswith(_REPLACEMENT_SOURCE):
+        return source
+    path = source[len(_REPLACEMENT_SOURCE) :]
+    return f"{_REPLACEMENT_SOURCE}{local_path_field(path, mode='text')}"
+
+
 def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_transports=None):
     """Compare selected bytes while keeping original ownership in the result."""
     if dep.replacement is not None and dep.is_local_source:
@@ -327,7 +338,8 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_tran
             current="local",
             latest="-",
             status="not-comparable",
-            source=f"replacement: {ci_text_local_path(dep.to_dependency_ref().local_path)}",
+            # The raw path: the JSON report and the text table each label it (#6518).
+            source=f"{_REPLACEMENT_SOURCE}{dep.to_dependency_ref().local_path}",
             basis="local",
         )
     row = _check_selected_dep(
@@ -778,7 +790,7 @@ def _render_text(rows, checkable, verbose, logger) -> None:
         if dep.replacement is not None:
             logger.verbose_detail(
                 f"Replacement: {dep.get_unique_key()} "
-                f"-> {ci_text_local_path(dependency_ref_from_locked(dep).to_display_reference())}"
+                f"-> {local_path_field(dependency_ref_from_locked(dep).to_display_reference(), mode='text')}"
             )
     if not has_outdated and not has_unknown and not has_outside_constraint and not has_replacements:
         logger.success("All dependencies are up-to-date")
@@ -786,7 +798,9 @@ def _render_text(rows, checkable, verbose, logger) -> None:
 
     show_wanted = any(row.wanted is not None for row in rows)
     sources = [
-        f"{row.source} (outside constraint)" if row.outside_constraint else row.source
+        f"{_text_source(row.source)} (outside constraint)"
+        if row.outside_constraint
+        else _text_source(row.source)
         for row in rows
     ]
     # Render the table

@@ -1433,10 +1433,15 @@ def test_outdated_verbose_skip_line_shows_no_local_dependency_path(tmp_path, mon
         assert segment not in result.output, result.output
 
 
-def test_outdated_json_shows_no_segment_of_a_replacement_path(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ci", ["", "true"], ids=["local", "ci"])
+def test_outdated_json_shows_no_segment_of_a_replacement_path(tmp_path, monkeypatch, ci):
     """#2070: a remote dependency replaced with a local path under a spaced home is
-    reported with ``replacement: [local-path]``; no path segment reaches the JSON."""
+    reported with ``replacement: [local-path]``; no path segment reaches the JSON.
+    #6518: in CI too, the JSON keeps the bare label (the text form adds the folder name)."""
     import json
+
+    monkeypatch.setenv("CI", ci)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.dependency.reference import DependencyReference

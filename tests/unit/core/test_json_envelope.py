@@ -148,9 +148,10 @@ def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
 ) -> None:
     """#6518: in CI only the label and, below HOME, the folder name are printed."""
     monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
     monkeypatch.setenv("CI", "true")
 
-    text = json_envelope.ci_text_local_path(path)
+    text = json_envelope.local_path_field(path, mode="text")
 
     assert text == shown
     for leak in ("Alice", "Smith", "Client-One", "/home", "~"):
@@ -159,9 +160,10 @@ def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
 
 def test_outside_ci_a_local_path_is_printed_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
     for name in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI", "JENKINS_URL"):
         monkeypatch.delenv(name, raising=False)
 
     path = "/home/Alice Smith/Client-One/basetool"
 
-    assert json_envelope.ci_text_local_path(path) == path
+    assert json_envelope.local_path_field(path, mode="text") == path

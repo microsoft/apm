@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from apm_cli.core.json_envelope import ci_text_local_path
+from apm_cli.core.json_envelope import local_path_field
 
 if TYPE_CHECKING:
     from apm_cli.deps.apm_resolver import APMDependencyResolver
@@ -46,5 +46,5 @@ def report_resolved_dependencies(
         if dependency.replacement is not None:
             ctx.logger.progress(
                 f"Replacement: {dependency.ownership_reference.to_display_reference()} "
-                f"-> {ci_text_local_path(dependency.source_reference.to_display_reference())}"
+                f"-> {local_path_field(dependency.source_reference.to_display_reference(), mode='text')}"
             )
