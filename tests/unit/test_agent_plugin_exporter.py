@@ -875,7 +875,7 @@ def test_agent_bundle_archive_preserves_mixed_case_source_checkout(
             return True
         return samefile(left, right)
 
-    monkeypatch.setattr("apm_cli.utils.path_security.os.path.samefile", samefile_with_casefold)
+    monkeypatch.setattr(os.path, "samefile", samefile_with_casefold)
 
     result = export_agent_plugin_bundle(project, tmp_path, archive=True)
 
