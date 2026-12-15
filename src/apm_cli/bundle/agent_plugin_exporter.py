@@ -177,6 +177,12 @@ def _archive_cleanup_is_disjoint_from_sources(
         resolved_project = resolve_path(project_root)
         if filesystem_containment(resolved_project, resolved_bundle) is not False:
             return False
+        skills_root = resolve_path(project_root / ".apm" / "skills")
+        if skills_root.is_dir() and (
+            filesystem_containment(skills_root, resolved_bundle) is not False
+            or filesystem_containment(resolved_bundle, skills_root) is not False
+        ):
+            return False
         for source in collected_sources:
             resolved_source = resolve_path(source)
             if filesystem_containment(resolved_source, resolved_bundle) is not False:
@@ -592,12 +598,14 @@ def export_agent_plugin_bundle(
             write_reproducible_archive(staged_bundle, staged_archive, archive_format)
             os.replace(staged_archive, archive_path)
             if bundle_dir.exists():
-                if _is_unchanged_agent_plugin_bundle(
-                    bundle_dir
-                ) and _archive_cleanup_is_disjoint_from_sources(
-                    bundle_dir,
-                    project_root,
-                    (source for source, _owner in file_map.values()),
+                if (
+                    bundle_dir.is_dir()
+                    and _is_unchanged_agent_plugin_bundle(bundle_dir)
+                    and _archive_cleanup_is_disjoint_from_sources(
+                        bundle_dir,
+                        project_root,
+                        (source for source, _owner in file_map.values()),
+                    )
                 ):
                     safe_rmtree(bundle_dir, output_dir)
                 else:

@@ -746,6 +746,47 @@ def test_agent_bundle_archive_keeps_edited_previous_directory_output(tmp_path: P
     assert str(directory) in result.warnings[0]
 
 
+def test_agent_bundle_archive_preserves_unselected_authored_skill(tmp_path: Path) -> None:
+    """Explicit includes cannot make archive cleanup delete an unselected skill."""
+    project = _write_agent_project(tmp_path / "project")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + "includes:\n  - .apm/skills/demo/SKILL.md\n",
+        encoding="utf-8",
+    )
+    output = project / ".apm" / "skills"
+    authored_skill = output / "agent-pack-1.2.3"
+    authored_skill.mkdir()
+    source_file = authored_skill / "SKILL.md"
+    source_file.write_text(
+        "---\nname: agent-pack-1.2.3\ndescription: Keep this skill\n---\n\nUser content.\n",
+        encoding="utf-8",
+    )
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert source_file.read_text(encoding="utf-8").endswith("User content.\n")
+    assert len(result.warnings) == 1
+    assert str(authored_skill) in result.warnings[0]
+
+
+def test_agent_bundle_archive_preserves_same_name_regular_file(tmp_path: Path) -> None:
+    """A same-name regular file does not fail cleanup after archive replacement."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    output.mkdir()
+    bundle_file = output / "agent-pack-1.2.3"
+    bundle_file.write_text("user file", encoding="utf-8")
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert bundle_file.read_text(encoding="utf-8") == "user file"
+    assert len(result.warnings) == 1
+    assert str(bundle_file) in result.warnings[0]
+
+
 def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
     tmp_path: Path, monkeypatch
 ) -> None:
