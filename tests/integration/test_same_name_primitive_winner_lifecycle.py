@@ -91,6 +91,10 @@ def _assert_one_stable_winner(world: MarketplacePackWorld, consumer: Path) -> tu
         assert sources == first, (attempt, first, sources, text)
         assert lock == first_lock, (attempt, text)
         assert tree == first_tree, (attempt, text)
+    # I3: audit's replay of the lock takes the same decision, so it reports no drift.
+    audit = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+    assert audit.returncode == 0, output(audit)
+    assert tree_bytes(consumer) == first_tree, output(audit)
     return winners.pop(), first_text
 
 
@@ -110,8 +114,11 @@ def test_equal_depth_same_name_primitives_keep_one_winner(
     first, second = ("alpha", "beta") if alpha_first else ("beta", "alpha")
     assert winner == first, text
     named = [line for line in text.splitlines() if "declared first" in line]
-    assert named and all(f"kept {first}'s" in line for line in named), text
-    assert all(second in line for line in named), text
+    assert named, text
+    for line in named:
+        kept = line.split("kept ", 1)[1].split("'s", 1)[0]
+        assert kept == first or kept.endswith(f"/{first}"), (line, text)
+        assert second in line, (line, text)
 
 
 def test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency(

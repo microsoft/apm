@@ -884,6 +884,33 @@ class BaseIntegrator:
         write_seam.record_after_write(path)
         return True
 
+    def _lost_same_name_claim(self, target_path: Path, rel_path: str, diagnostics) -> bool:
+        """Whether a package integrated earlier in this run claimed *target_path* (#6610).
+
+        The first package to claim a path keeps it (``same_name_winners``); the
+        project's own files are never claimed or skipped here.
+        """
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        gate = getattr(self, "_overwrite_gate", None)
+        scope = claim_scope(getattr(gate, "session", None))
+        if gate is None or scope is None or gate.owner == ".":
+            return False
+        winner = claim(scope, target_path, gate.owner)
+        if winner == gate.owner:
+            return False
+        message = lost_claim_message(
+            printable_ascii_text(rel_path),
+            printable_ascii_text(winner),
+            printable_ascii_text(gate.owner),
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        else:
+            _rich_warning(message)
+        return True
+
     def _check_adopt_or_skip(
         self,
         target_path: Path,
@@ -934,6 +961,8 @@ class BaseIntegrator:
             is ``True`` only when the existing file already matched the
             deployed content and has been silently adopted.
         """
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics):
+            return True, False
         identical = (
             self.is_content_identical_to_text(
                 target_path,

@@ -88,7 +88,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
-from apm_cli.install.skill_winners import project_declaration_order
+from apm_cli.install.skill_winners import project_declaration_order, ranked
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
 from apm_cli.utils.console import STATUS_SYMBOLS
 from apm_cli.utils.guards import _ReadOnlyProjectGuard
@@ -721,7 +721,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         manifest_root(config.project_root, user_scope=config.user_scope)
                     ),
                 )
-                for lock_dep, install_path, package_info, selection in prepared:
+                for lock_dep, install_path, package_info, selection in ranked(prepared, config):
                     dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
