@@ -1,7 +1,7 @@
 {
   "issue": 6091,
   "pr": 6091,
-  "fixed_in": "0.41.0",
+  "fixed_in": "0.40.3",
   "summary": "install --frozen and audit --ci gave different verdicts on a kept MCP entry.",
   "why_missed": "Oracle I3 compared them only for package files, not kept service entries.",
   "failure_modes": [

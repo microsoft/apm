@@ -1,7 +1,7 @@
 {
   "issue": 6283,
   "pr": 6283,
-  "fixed_in": "0.41.0",
+  "fixed_in": "0.40.3",
   "summary": "Copying a local package followed a Windows directory junction like a plain folder, reading outside the package.",
   "why_missed": "The link check tested names and symlinks, never name-surrogate reparse points.",
   "failure_modes": [

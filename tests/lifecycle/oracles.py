@@ -1111,7 +1111,12 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
     # A warning about one condition prints once per command, however many
     # targets or servers share it (#6368): any repeated [!] line is noise.
-    warnings = [line.strip() for line in lines if line.lstrip().startswith("[!]")]
+    warnings = [
+        line.strip()
+        for text in (result.stdout, result.stderr)
+        for line in text.splitlines()
+        if line.lstrip().startswith("[!]")
+    ]
     found.extend(
         Violation("I9", f"repeated warning: {line!r}")
         for line in dict.fromkeys(warnings)

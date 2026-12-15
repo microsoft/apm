@@ -1,7 +1,7 @@
 {
   "issue": 6175,
   "pr": 6175,
-  "fixed_in": "0.41.0",
+  "fixed_in": "0.40.3",
   "summary": "Uninstall that kept an edited MCP entry printed recovery steps that did not converge.",
   "why_missed": "No cell ran the printed remedy after the keep.",
   "failure_modes": [
