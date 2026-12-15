@@ -603,6 +603,7 @@ contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-mutating-command-owner
 contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
@@ -640,6 +641,7 @@ contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
+contracts-tooling-remediation-part-importers
 contracts-tooling-required-graph-routing
 contracts-tooling-source-replacements
 contracts-tooling-strip-charset

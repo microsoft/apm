@@ -428,13 +428,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         exactly what APM wrote (#5633). Nothing recorded proves nothing. Later
         writes keep their per-entry checks.
         """
-        from apm_cli.core import deployment_ledger
         from apm_cli.core.receipt_root import anchored_proof_file_ok, memoized_proof
 
         session = self._session
-        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or not _same_installation(
-            session, data
-        ):
+        if not _same_installation(session, data):
             return False
 
         def prove() -> bool:
