@@ -657,7 +657,7 @@ def _list_origin_once(downloader, dep_ref) -> None:
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
     """Return what to fetch for *ref* (see :func:`_admit_fetch_ref`), refusing a
     SHA-256 repository before any cache, bare or clone fetch (#6503)."""
-    from apm_cli.utils.git_env import refuse_unsupported_object_id
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
 
     admitted = _admit_fetch_ref(downloader, dep_ref, ref)
     refuse_unsupported_object_id(admitted)
