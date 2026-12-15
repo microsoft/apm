@@ -78,9 +78,14 @@ def termination_held() -> Iterator[None]:
 
 
 def close_durable_window() -> None:
-    """A write scope opens: a previous scope's commit does not cover this one."""
-    global _durable
+    """A write scope opens: a previous scope's commit and deferral do not cover this one.
+
+    A SIGTERM the previous scope deferred stays requested, so this scope's safe
+    points raise it before it publishes anything.
+    """
+    global _durable, _deferred
     _durable = False
+    _deferred = False
 
 
 def note_interrupt_handled() -> None:
