@@ -1185,7 +1185,8 @@ def _i10_no_removal_through_a_link(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
     del result, model
-    if before is None or after is None:
+    # A command's law: a scenario's own edit (it may remove its own link) is not judged.
+    if before is None or after is None or op.edit_only:
         return None
     found = removals_through_links(before.artifacts, after.artifacts)
     return [Violation("I10", f"{op.name} {message}") for message in found]
