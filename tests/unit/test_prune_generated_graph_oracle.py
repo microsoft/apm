@@ -12,6 +12,7 @@ import pytest
 
 from tests.integration.test_prune_generated_local_graphs import (
     _DRAWN_FIELDS,
+    _depth_only_diff,
     _drift,
     _Exempt,
     _promoted_subtree,
@@ -76,3 +77,53 @@ def test_promoted_subtree_mask_never_hides_a_row_outside_it() -> None:
         exempt.rows, exempt.rekeyed, exempt.beneath, parent_kept=exempt.parent_kept
     )
     assert _promoted_subtree(settled, unpromoted) == set()
+
+
+_MAIN_LOCK = b"""lockfile_version: '1'
+dependencies:
+- repo_url: _local/p2
+  name: p2
+  local_path: ./vendor/p2
+- repo_url: _local/p5-link
+  name: p5
+  depth: 3
+  resolved_by: _local/p2
+  declaring_parent: ./vendor/p2
+  local_path: ../p5-link
+  anchored_local_path: vendor/p5
+- repo_url: _local/p7
+  name: p7
+  depth: 2
+  resolved_by: _local/p2
+  declaring_parent: ./vendor/p2
+  local_path: ../p7
+  anchored_local_path: vendor/p7
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "accepted"),
+    [
+        pytest.param(b"  depth: 3\n", b"  depth: 2\n", True, id="corrects-the-wrong-depth"),
+        pytest.param(
+            b"  depth: 2\n  resolved_by: _local/p2\n  declaring_parent: ./vendor/p2\n  local_path: ../p7",
+            b"  depth: 3\n  resolved_by: _local/p2\n  declaring_parent: ./vendor/p2\n  local_path: ../p7",
+            False,
+            id="moves-a-consistent-depth",
+        ),
+        pytest.param(
+            b"  depth: 3\n  resolved_by: _local/p2",
+            b"  depth: 2\n  resolved_by: _local/p7",
+            False,
+            id="changes-a-parent",
+        ),
+    ],
+)
+def test_depth_only_diff_accepts_only_a_corrected_depth(
+    old: bytes, new: bytes, accepted: bool
+) -> None:
+    """#6421: prune's lock may differ from main's only in a depth main wrote wrong."""
+    fixed = _MAIN_LOCK.replace(old, new, 1)
+
+    assert fixed != _MAIN_LOCK
+    assert (_depth_only_diff(1, _MAIN_LOCK, fixed) is None) is accepted

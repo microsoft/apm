@@ -824,6 +824,131 @@ def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
     assert tally["lock_bytes"][1] == tally["lock_bytes"][0]
 
 
+_DEPTH_PASS = "apm_cli.commands.prune._depths_from_recorded_parents"
+
+
+def _row_blocks(lock_bytes: bytes) -> tuple[list[bytes], dict[str, list[bytes]]]:
+    """``(lines outside the dependency rows, each row's lines by name)``.
+
+    Rows are ordered by depth, so they are compared by name, not position.
+    """
+    blocks: dict[str, list[bytes]] = {}
+    outside: list[bytes] = []
+    current: list[bytes] | None = None
+    in_deps = False
+    for line in lock_bytes.splitlines():
+        if not line.startswith((b" ", b"-")):
+            in_deps, current = line.startswith(b"dependencies:"), None
+            outside.append(line)
+            continue
+        if in_deps and line.startswith(b"- "):
+            current = []
+            blocks[f"#{len(blocks)}"] = current
+        if in_deps and current is not None:
+            current.append(line)
+        else:
+            outside.append(line)
+    named = {}
+    for lines in blocks.values():
+        name = next(
+            (
+                ln.split(b":", 1)[1].strip().decode()
+                for ln in lines
+                if ln.strip().startswith(b"name:")
+            ),
+            None,
+        )
+        named[name] = lines
+    return outside, named
+
+
+def _depth_only_diff(seed: int, main_lock: bytes, fixed_lock: bytes) -> str | None:
+    """Why *fixed_lock* differs from *main_lock* beyond a corrected depth, or None (#6421).
+
+    Outside the dependency rows the bytes match; each row's lines match except
+    its ``depth`` value, which may move only on a row main wrote inconsistently
+    with its declaring parent or on a row recorded beneath one. Rows are ordered
+    by depth, so a corrected row may also change position.
+    """
+    (main_outside, main_rows), (fixed_outside, fixed_rows) = (
+        _row_blocks(main_lock),
+        _row_blocks(fixed_lock),
+    )
+    if main_outside != fixed_outside:
+        return f"seed {seed}: prune changed lock lines outside the dependency rows"
+    if set(main_rows) != set(fixed_rows):
+        return f"seed {seed}: prune wrote rows {sorted(fixed_rows)}, main {sorted(main_rows)}"
+    moved = set()
+    for name, lines in main_rows.items():
+        other = fixed_rows[name]
+        if len(lines) != len(other):
+            return f"seed {seed}: prune changed the lines of {name}"
+        changed = [(x, y) for x, y in zip(lines, other, strict=True) if x != y]
+        if any(
+            not (x.strip().startswith(b"depth:") and y.strip().startswith(b"depth:"))
+            for x, y in changed
+        ):
+            return f"seed {seed}: prune changed more than {name}'s depth: {changed[:2]}"
+        if changed:
+            moved.add(name)
+    main_dicts = _rows_of(main_lock)
+    wrong = {line.split(" at depth", 1)[0] for line in _depth_breaks(main_dicts)}
+    by_key = {_row_key(row): row.get("name") for row in main_dicts}
+    beneath = set(wrong)
+    grew = True
+    while grew:
+        grew = False
+        for row in main_dicts:
+            if (
+                row.get("name") not in beneath
+                and by_key.get(row.get("declaring_parent")) in beneath
+            ):
+                beneath.add(row.get("name"))
+                grew = True
+    if not wrong <= moved or not moved <= beneath:
+        return f"seed {seed}: prune moved the depth of {sorted(moved)}; main was wrong on {sorted(wrong)}"
+    return None
+
+
+def _rows_of(lock_bytes: bytes) -> list[dict]:
+    return list((yaml.safe_load(lock_bytes) or {}).get("dependencies") or [])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("chunk", range(200 // _CHUNK))
+def test_prune_changes_only_the_depth_main_wrote_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    """#6421: on the 200 fixed seeds, prune's lock differs from main's only in wrong depths.
+
+    Main's prune is this prune without the depth pass, so a row main already
+    wrote consistently comes out byte-identical.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    failures, compared = [], 0
+    for seed in range(chunk * _CHUNK, (chunk + 1) * _CHUNK):
+        locks = []
+        for label, depth_pass in (("main", False), ("fixed", True)):
+            root = tmp_path / f"{label}-{seed}"
+            root.mkdir()
+            tally: dict = {}
+            with monkeypatch.context() as patched:
+                if not depth_pass:
+                    patched.setattr(_DEPTH_PASS, lambda lockfile: None)
+                verdict, _ = _check_seed(seed, root, tally=tally)
+            locks.append(None if verdict == "skipped" else tally["prune_lock"][1])
+        monkeypatch.chdir(tmp_path)
+        if None in locks:
+            continue
+        compared += 1
+        if broken := _depth_only_diff(seed, *locks):
+            failures.append(broken)
+
+    assert not failures, "\n".join(failures)
+    assert compared * 4 >= _CHUNK * 3, compared
+
+
 def _diamond(project: Path, order: tuple[str, str]) -> None:
     """Root declares a; a declares both *order* parents; each declares d."""
     vendor = project / "vendor"
