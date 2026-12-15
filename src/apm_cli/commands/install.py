@@ -143,6 +143,7 @@ from apm_cli.install.transaction import (
     journaled_local_bundle,
     replay_before_install_entry,
 )
+from apm_cli.install.transcript_rows import start_install_transcript
 
 # Re-export validation leaf helpers so that existing test patches like
 # @patch("apm_cli.commands.install._validate_package_exists") keep working.
@@ -1768,11 +1769,7 @@ def _install_apm_packages(ctx, outcome):
     """
     logger = ctx.logger
 
-    logger.resolution_start(
-        to_install_count=len(ctx.only_packages or []) if ctx.packages else 0,
-        lockfile_count=0,  # Refined later inside _install_apm_dependencies
-        update_count=len(outcome.updated_packages) if outcome is not None else 0,
-    )
+    start_install_transcript(ctx, outcome)
 
     try:
         apm_package = APMPackage.from_apm_yml(
