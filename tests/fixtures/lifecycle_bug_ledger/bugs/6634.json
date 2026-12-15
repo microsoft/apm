@@ -1,0 +1,16 @@
+{
+  "issue": 6634,
+  "fixed_in": "Unreleased",
+  "summary": "A registry environment variable marked optional with the v0.1 schema's camelCase isRequired: false was treated as required: install named it as not set and wrote a ${VAR} reference for it into the target MCP config.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "config.optional_registry_env_never_demanded"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_optional_env_lifecycle.py::test_an_optional_registry_env_var_is_neither_demanded_nor_written"
+  ],
+  "why_missed": "Optional-variable cells declared only the snake_case is_required or required keys; the env-var decision (registry_field_is_required and collect_environment_variables) never read the v0.1 camelCase isRequired spelling that runtime-argument variables already honoured.",
+  "negative_control": "[snake_case-*] and [required-key-*] cells pass on main and with the fix; the required ACME_API_KEY is written in every cell; on main the [camelCase-*] cells fail at 'ACME_LOG_LEVEL not in output' (named in the not-set warning)."
+}
