@@ -357,6 +357,9 @@ class KnownOutputCell:
     applies: Callable[[tuple[str, ...], str], bool]
     message: str
     output: str = ""
+    # Owned by the family I9 law in tests/lifecycle/oracles.py only: a repeat
+    # split across stdout and stderr, which the per-stream global hook never sees.
+    family_only: bool = False
 
     def covers(self, args: tuple[str, ...], scenario_id: str, stdout: str) -> bool:
         return self.applies(args, scenario_id) and (
@@ -386,7 +389,18 @@ def _scenario_runs(command: str, *ids: str) -> Callable[[tuple[str, ...], str], 
 
 # Product defects the oracle observes on main; each one names its issue and
 # is keyed by the surface family (command, flags, output shape) it occurs in.
-KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = ()
+KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = (
+    # audit drift summary printed twice; fix: PGM direct PR.
+    KnownOutputCell(
+        id="audit-drift-summary-twice",
+        law="I9",
+        issue="#6552",
+        applies=_runs("audit"),
+        message=r"repeated warning: '\[!\] Drift detected: \d+ file\(s\)'",
+        output=r"^\s*\[!\] Drift detected: \d+ file\(s\)\s*$",
+        family_only=True,
+    ),
+)
 
 _EXPECTED_VIOLATIONS: ContextVar[frozenset[str]] = ContextVar(
     "apm_expected_output_violations", default=frozenset()
@@ -643,6 +657,8 @@ def check_cli_output(
     cell_stdout = _without_echoed_non_ascii(result.stdout, str(getattr(result, "cwd", "")))
     problems: list[str] = []
     for cell in KNOWN_OUTPUT_CELLS if known_cells is None else known_cells:
+        if cell.family_only:
+            continue
         if cell.law in expected or not cell.covers(args, scenario_id, cell_stdout):
             continue
         owned = [v for v in violations if v.law == cell.law and re.search(cell.message, v.message)]
