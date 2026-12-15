@@ -692,8 +692,8 @@ def _matched_without_write(
     A shared-file peer that wrote it this run makes *runtime* configured too;
     otherwise an entry APM does not manage is adopted, never claimed (#6408).
     """
+    from apm_cli.install.mcp.adopted_entries import note_mcp_adoption
     from apm_cli.install.mcp.ownership import NativeMcpConnectionState, peer_wrote_shared_entry
-    from apm_cli.install.mcp.write_receipts import note_mcp_adoption
 
     if peer_wrote_shared_entry(runtime, name, written_connections, user_scope=user_scope):
         successful_runtimes.append(runtime)

@@ -31,12 +31,6 @@ config waits until that profile is selected.
 
 A refused deselection's leftover is retired on these records too (#4864,
 :mod:`apm_cli.install.mcp.unowned_writes`).
-
-An identical entry a project install finds already present in a shared
-user-wide config is recorded apart, as adopted (#6408): it is never a write,
-so it gives no authority to remove or retire the entry, and it only lets
-``apm audit --ci`` warn when the entry later goes missing. An adoption is
-dropped once its entry is absent, or once this project writes the entry itself.
 """
 
 from __future__ import annotations
@@ -53,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
+from apm_cli.install.mcp.adopted_entries import AdoptedMcpEntries, adoption_journal
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
 from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
@@ -66,11 +61,6 @@ _VERSION = 1
 # (runtime, server name, fingerprint, requested info) of each entry the current install wrote.
 _Write = tuple[str, str, str | None, dict | None]
 _journal: ContextVar[list[_Write] | None] = ContextVar("apm_mcp_write_journal", default=None)
-# (runtime, server name, requested info) of each identical entry the current install adopted.
-_Adoption = tuple[str, str, dict | None]
-_adoptions: ContextVar[list[_Adoption] | None] = ContextVar(
-    "apm_mcp_adoption_journal", default=None
-)
 
 
 def _ident(write: McpWrite) -> tuple[str, str, str]:
@@ -168,16 +158,6 @@ def note_mcp_write(
         journal.append((runtime, name, content_hash, requested_info))
 
 
-def note_mcp_adoption(runtime: str, name: str, requested_info: dict | None = None) -> None:
-    """Record that the current install found *name*'s identical entry and wrote nothing (#6408).
-
-    No-op outside a journal; only a shared user-wide config keeps the record.
-    """
-    adoptions = _adoptions.get()
-    if adoptions is not None:
-        adoptions.append((runtime, name, requested_info))
-
-
 @contextmanager
 def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> Iterator[None]:
     """Collect the MCP entries written inside the block and record them on exit.
@@ -185,20 +165,19 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
     Writes made before a failure are recorded too: they are APM's entries.
     """
     token = _journal.set([])
-    adopted_token = _adoptions.set([])
+    adoptions = adoption_journal()
     try:
         yield
     finally:
         writes = _journal.get() or []
-        adoptions = _adoptions.get() or []
         _journal.reset(token)
-        _adoptions.reset(adopted_token)
+        adoptions.close()
         try:
             store = McpWriteReceipts.open_for_install(
                 project_root, user_scope=user_scope, logger=logger
             )
             store.record(writes)
-            store.adopt(adoptions)
+            store.adopt(adoptions.entries)
             store.forget_absent()
             store.save()
         except (OSError, ValueError) as exc:
@@ -210,7 +189,7 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
-class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
+class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
     """The MCP write evidence of one installation (project root, scope)."""
 
     def __init__(self, session: Any, project_root: Path, *, user_scope: bool) -> None:
@@ -219,7 +198,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         self.user_scope = user_scope
         self.path: Path = session.mcp_state_path
         self.writes: dict[tuple[str, str, str], McpWrite] = {}
-        # Identical shared entries this project adopted: never writes (#6408).
         self.adopted: dict[tuple[str, str, str], McpWrite] = {}
         self._existed = self.path.exists()
         self._dirty = False
@@ -250,9 +228,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 for write in _parse_writes(data):
                     write = replace(write, config=store._spelled(write.config))
                     store.writes[_ident(write)] = write
-                for adoption in _parse_writes(data, "adopted"):
-                    adoption = replace(adoption, config=store._spelled(adoption.config))
-                    store.adopted[_ident(adoption)] = adoption
+                store.load_adopted(_parse_writes(data, "adopted"))
             except RecreatedRootError as exc:
                 raise McpRecreatedRootError(
                     f"Invalid MCP write evidence at {store.path}: {exc}. {exc.remedy}"
@@ -388,33 +364,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             self.writes[_ident(write)] = write
             self.adopted.pop(_ident(write), None)  # now this project's own write
             self._dirty = True
-
-    def adopt(self, adoptions: Iterable[_Adoption]) -> None:
-        """Record identical entries this install found in a shared user-wide config (#6408).
-
-        Only a located entry in a config outside the project root counts, and
-        never one this project's records already show it wrote.
-        """
-        from apm_cli.install.mcp.ownership import _native_config_key
-
-        for runtime, name, requested_info in adoptions:
-            client = self._client(runtime)
-            config = self._config(runtime)
-            if self.user_scope or client is None or config is None or self._inside(config):
-                continue
-            key = _native_config_key(client, name, requested_info=requested_info)
-            adoption = McpWrite(runtime, name, config, key, None)
-            if key not in (self._existing(runtime) or {}) or _ident(adoption) in self.writes:
-                continue
-            if self.adopted.get(_ident(adoption)) != adoption:
-                self.adopted[_ident(adoption)] = adoption
-                self._dirty = True
-
-    def _inside(self, config: str) -> bool:
-        try:
-            return Path(config).resolve().is_relative_to(self.project_root.resolve())
-        except OSError:
-            return True
 
     def forget_absent(self) -> None:
         """Drop records whose entry is no longer in its config: nothing remains to prove."""
@@ -667,8 +616,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         mkdir(self.path.parent, mode=0o700, parents=True, exist_ok=True)
         data = self._session.binding()
         data["writes"] = [self.writes[ident].row() for ident in sorted(self.writes)]
-        if self.adopted:
-            data["adopted"] = [_adoption_row(self.adopted[i]) for i in sorted(self.adopted)]
+        self.dump_adopted(data)
         # Machine-local evidence, not a user-editable MCP config.
         text = json.dumps(data, sort_keys=True, indent=2)  # architecture-authority-exempt: evidence
         atomic_write_text(
@@ -921,24 +869,11 @@ def _unbound(session: Any, data: Any, path: Path) -> ValueError:
 
 
 def _parse_writes(data: Any, table: str = "writes") -> list[McpWrite]:
-    """The *table* records of evidence *data*; raises on any malformed record.
-
-    ``adopted`` is optional: evidence written before #6408 has none.
-    """
+    """The *table* records of evidence *data* (``adopted`` optional); raises if malformed."""
     rows = data["writes"] if table == "writes" else data.get(table, [])
     if not isinstance(rows, list):
         raise TypeError(f"{table} must be a list")
     return [McpWrite.from_row(row) for row in rows]
-
-
-def _adoption_row(adoption: McpWrite) -> dict[str, Any]:
-    """An adopted entry's record: where it is, never a fingerprint of APM's write."""
-    return {
-        "runtime": adoption.runtime,
-        "name": adoption.name,
-        "config": adoption.config,
-        "key": adoption.key,
-    }
 
 
 def _supersede_other_installation(project_root: Path, *, user_scope: bool) -> Path | None:
