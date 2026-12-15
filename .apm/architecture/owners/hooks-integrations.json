@@ -111,7 +111,7 @@
     {
       "id": "mcp-env-prompt",
       "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset",
-      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py",
+      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict)",
       "selectors": ["src/apm_cli/utils/env_prompt.py"],
       "guards": ["hooks-integrations-mcp-env-prompt-owner"]
     },

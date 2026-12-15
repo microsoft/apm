@@ -6509,6 +6509,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        exc.show(file=sys.stdout)\n",
         intent="An apm update --format json failure prints the raw exception to stdout through click.",
     ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/deployment_plan.py",
+        old="        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()\n",
+        new="        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()\n",
+        intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
