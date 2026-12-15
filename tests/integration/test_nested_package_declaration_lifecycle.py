@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._dependency_graph_world import NO_POLICY, World, remote, write_package
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
@@ -77,3 +78,36 @@ def test_repository_depending_on_its_own_subdirectory_still_installs(
     assert world.modules() == {"test/mono", "test/mono/packages/x"}
     assert world.locked()["test/mono/packages/x"]["resolved_by"] == "test/mono"
     world.cross_check(present={"test/mono"})
+
+
+def _with_pre_install_marker(world: World, marker: Path) -> None:
+    """Add a trusted project ``pre-install`` script that writes *marker*."""
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["lifecycle"] = {
+        "pre-install": [{"type": "command", "bash": f"echo ran > '{marker.as_posix()}'"}]
+    }
+    dump_yaml(manifest, world.project / "apm.yml")
+    world.apm("lifecycle", "trust")
+
+
+@pytest.mark.parametrize(
+    ("declared", "code"),
+    [
+        pytest.param(["test/mono", "test/mono/packages/x"], 1, id="refused"),
+        pytest.param(["test/mono"], 0, id="valid-control"),
+    ],
+)
+def test_nested_declarations_refuse_before_any_pre_install_script(
+    tmp_path: Path, apm_binary_path: Path, declared: list[str], code: int
+) -> None:
+    """#6448: a refusal decided from apm.yml alone fires before the pre-install script."""
+    world = _world(tmp_path, apm_binary_path, root_deps=[])
+    marker = tmp_path / "pre-install.ran"
+    world.manifest(declared)
+    _with_pre_install_marker(world, marker)
+
+    result = world.apm("install", NO_POLICY, expect=code)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert (_REJECTED in output) is (code == 1), output
+    assert marker.exists() is (code == 0), output
