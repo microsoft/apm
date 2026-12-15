@@ -607,3 +607,39 @@ def test_a_source_declared_in_another_unicode_normalization(tmp_path: Path) -> N
     nfd, nfc = "./.claude/skills/cafe\u0301", ".claude/skills/caf\u00e9/SKILL.md"
     root = _project(tmp_path, nfd)
     assert protected_source(root, nfc)
+
+
+def test_an_absolute_alias_with_a_missing_parent_fails_closed(tmp_path: Path) -> None:
+    """A locked entry spelled as an absolute link alias whose resolved_by parent is
+    missing cannot be canonicalized: its lexical alias does not name the physical
+    folder, so cleanup fails closed instead of deleting the source behind the link."""
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(root / ".claude" / "skills" / "review")
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": alias.as_posix()}),
+            resolved_commit=None,
+            depth=2,
+            resolved_by="acme/missing-parent",
+        )
+    )
+    lock.save(get_lockfile_path(root))
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
