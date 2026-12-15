@@ -386,11 +386,17 @@ def test_a_commit_failing_on_its_second_lockfile_puts_the_first_back(
         request_termination()
 
 
-def test_an_unpublished_lockfile_is_restored_once_and_never_again_by_the_abort(
+def test_the_abort_restores_once_and_a_failed_retry_ends_restored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One owner undoes a publish: the restore writes the first lockfile back exactly once
-    and forgets it as replaced, so the abort path never writes it again (#6383, #6457)."""
+    """One owner undoes a publish: the abort's put-back never rewrites a restored lockfile.
+
+    Each attempt publishes the first lockfile and restores it once (2 writes); the abort's
+    put-back then finds nothing to restore. The scope-exit retry is ONE fresh all-or-none
+    attempt (#6457): it fails on the second lockfile again, so the first gets 4 writes in
+    all and every lockfile in the batch ends as it was: the first with its prior bytes,
+    the second still absent (#6383).
+    """
     first, second = _two_locks(tmp_path)
     replace, writes = os.replace, []
 
@@ -414,7 +420,9 @@ def test_an_unpublished_lockfile_is_restored_once_and_never_again_by_the_abort(
     assert after_restore == (DOC_A.encode("utf-8"), 2), writes  # its publish, one restore
     assert forgotten == ((False, None), False)
     assert writes.count(first) == 4, writes  # the retry's publish, then its one restore
-    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert writes.count(second) == 2, writes  # the flush, then exactly one retry
+    assert first.read_bytes() == DOC_A.encode("utf-8")  # its prior bytes
+    assert not second.exists()  # it had none: never published, nothing left behind
 
 
 def test_a_sigterm_between_two_lockfiles_restores_the_first(

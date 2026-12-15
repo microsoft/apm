@@ -611,7 +611,9 @@ def _unpublish(
 
     Each restoration is attempted; one that fails is noted on *error*, which stays the
     error the command reports. The one owner of undoing a publish: it also forgets each
-    key as replaced, so the abort path never writes a restored lockfile again (#6383).
+    key as replaced. The abort's put-back never rewrites a restored lockfile; a scope-exit
+    retry is one fresh all-or-none attempt that ends with either the whole new batch
+    published or every lockfile restored (#6383).
     """
     for key, before in reversed(published):
         replaced.pop(key, None)
