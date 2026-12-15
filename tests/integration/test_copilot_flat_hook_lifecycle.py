@@ -284,7 +284,8 @@ def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
     said = " ".join((frozen.stdout + frozen.stderr).split())
     assert (
         "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
-        "writes; run 'apm install --no-frozen' to adopt the new rendering, then commit the result"
+        "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root DIR "
+        "or --global if specified), then commit the result"
     ) in said, said
     assert "aside" not in said, said
     assert "were still deployed" not in said, said

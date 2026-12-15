@@ -1527,7 +1527,7 @@ FROZEN_VCS_METADATA_DEPLOYED = _entry(
 FROZEN_RENDERING_CHANGED = _entry(
     "frozen-rendering-changed",
     "apm install --no-frozen",
-    "adopt the new rendering",
+    f"adopt the new rendering ({_KEEP_SCOPE})",
     then="commit the result",
 )
 FROZEN_LOCKFILE_WITHHELD = _entry(
