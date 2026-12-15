@@ -26,6 +26,7 @@ steps:
       ADO_APM_PAT: e04-ado-token-222
     run: [apm install dev.azure.com/lifecycle/lifecycle/e-ado-skill#v1.0.0]
     exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .agents/skills/e-ado-skill/SKILL.md]
     key_lines: ["[+] dev.azure.com/lifecycle/lifecycle/e-ado-skill#v1.0.0", "e-ado-skill #v1.0.0"]
     forbidden_lines: [e04-ado-token-222, Traceback]
   - n: 3
@@ -35,6 +36,7 @@ steps:
       GITLAB_APM_PAT: e04-gitlab-token-333
     run: ["apm install https://gitlab.com/lifecycle/group/e-gitlab-skill.git#v1.0.0"]
     exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .agents/skills/e-gitlab-skill/SKILL.md]
     key_lines: ["[+] gitlab.com/lifecycle/group/e-gitlab-skill#v1.0.0", "lifecycle/group/e-gitlab-skill #v1.0.0"]
     forbidden_lines: [e04-gitlab-token-333, Traceback]
   - n: 4

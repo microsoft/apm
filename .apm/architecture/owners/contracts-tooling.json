@@ -4,12 +4,17 @@
     {
       "id": "remediation-advice",
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
-      "owner": "core/remediation.py (Remediation catalog and renderers); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
-      "selectors": ["src/apm_cli/core/remediation.py", "src/apm_cli/policy/allowlist_remedy.py"],
+      "owner": "core/remediation.py (Remediation catalog and renderers; its install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
+      "selectors": [
+        "src/apm_cli/core/remediation.py",
+        "src/apm_cli/core/remediation_install_policy.py",
+        "src/apm_cli/policy/allowlist_remedy.py"
+      ],
       "guards": [
         "contracts-tooling-kept-note-owner",
         "contracts-tooling-remediation-advice",
-        "contracts-tooling-remediation-drift-kinds"
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers"
       ]
     },
     {
@@ -80,7 +85,7 @@
         "src/apm_cli/install/phases/lockfile_rekey.py",
         "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -293,6 +298,13 @@
       "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
       "selectors": ["tests/lifecycle/journeys/effective.py"],
       "guards": ["contracts-tests-journey-oracle-owner"]
+    },
+    {
+      "id": "mutating-command-set",
+      "decision": "Whether an APM command line may change durable state (manifest, lock, deployed files, stores): for the I-laws (operation_for), the journey runner and the journey O6/O9 predicate",
+      "owner": "tests/lifecycle/oracles.py (mutates, MUTATING_COMMANDS)",
+      "selectors": ["tests/lifecycle/oracles.py"],
+      "guards": ["contracts-tests-mutating-command-owner"]
     }
   ]
 }
