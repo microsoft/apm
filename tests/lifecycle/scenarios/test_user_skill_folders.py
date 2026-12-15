@@ -367,3 +367,36 @@ def test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder(
     assert "Remove it yourself if it is APM's." in said, output
     # The kept copy keeps its lock claim until the user removes the link (I1).
     assert f"{_SKILL_FOLDER}/SKILL.md" in _lock_text(world), output
+
+
+@pytest.mark.parametrize("link", ["folder", "parent"])
+def test_removing_the_dependency_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    """#6453: orphan cleanup keeps a linked legacy folder too (the dependency left apm.yml)."""
+    world = lifecycle_world
+    spec = _user(world, _ALL)
+    earlier = _install(world, spec, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    moved = _SKILL_FOLDER if link == "folder" else _LEGACY_ROOT
+    linked = world.home / moved
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    folder = elsewhere if link == "folder" else elsewhere / "p-skill"
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    manifest = world.apm_home / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": []}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    tree = _home(world)
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
+    assert not (world.home / _SHARED).exists(), output
