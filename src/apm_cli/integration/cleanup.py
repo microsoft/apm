@@ -67,6 +67,17 @@ from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
 from .cleanup_kept_links import keep_rejected_path
+from .cleanup_link_outcomes import (
+    _dir_link_outcome,
+    _linked_outcome,
+    _name_released_links,
+    _tracks_below,
+    name_refused_link_once,
+    refused_link,
+    removal_refusal_text,
+)
+from .cleanup_link_outcomes import refused_link_names as refused_link_names
+from .disproved_claims import DisprovedClaims, drop_disproved_claim
 from .skill_layout import proves_untracked_skill_member
 
 if TYPE_CHECKING:
@@ -108,7 +119,7 @@ REJECTED_DIRECTORY = "it is a directory entry, and APM only deletes individual f
 REJECTED_REPLACED = "it was replaced or moved since APM checked it"
 
 
-class DeploymentEvidence:
+class DeploymentEvidence(DisprovedClaims):
     """Proof that APM deployed the bytes a lockfile-driven deletion removes (#3701).
 
     Deletion is authorized by a local deployment receipt whose hash matches
@@ -608,11 +619,7 @@ class DeploymentEvidence:
         """
         from apm_cli.utils.content_hash import compute_file_hash
 
-        recorded = {
-            _hash_envelope(value)
-            for key in self._equivalent_keys(self._key(claim))
-            for value in self._recorded_hashes.get(key, frozenset())
-        }
+        recorded = self._recorded_envelopes(claim)
         if not self._receipts_readable or len(recorded) != 1:
             return False
         try:
@@ -874,6 +881,9 @@ class CleanupResult:
     """Files kept because no deployment evidence proves APM wrote them (#3701);
     also listed in ``skipped_unmanaged``. Callers name them to the user."""
 
+    disproved: list[str] = field(default_factory=list)
+    """Files kept on disk whose lock claim the evidence disproves: not retained (#5865)."""
+
     linked_out: list[str] = field(default_factory=list)
     """Deployed directories the user replaced with a link -g follows (B-LS2); also in
     ``released`` once their files went through it, else in ``failed``."""
@@ -1008,6 +1018,7 @@ def _safe_remove_skill_directory(
     # True while every blocking entry is user content: nothing APM-owned remains, so release.
     user_content_only = True
     linked_members = False
+    disproved = set(result.disproved)  # fixed for this walk; a set keeps it linear
 
     for child in skill_dir.rglob("*"):
         relative_child = child.relative_to(skill_dir)
@@ -1035,10 +1046,10 @@ def _safe_remove_skill_directory(
             if not proves_untracked_skill_member(evidence, child_rel, child):
                 blocking.append(child_rel)  # Never tracked by APM, nor rendered: user content.
                 continue
-        # Tracked but still present: deletion needs the member's own evidence.
-        elif evidence.verdict(child_rel, child) != AUTHORIZED:
+        # Tracked but present: deletion needs evidence; a disproved one is user content (#5865).
+        elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:
             blocking.append(child_rel)
-            user_content_only = False
+            user_content_only = user_content_only and child_rel in disproved
             continue
         proven.append((child_rel, child))
 
@@ -1049,13 +1060,15 @@ def _safe_remove_skill_directory(
             )
         result.released.append(rel_path)
         return
-    if blocking and evidence.lockfile_consent:
-        # Consent decides per file (#4295): proven members go, the rest stay named.
-        _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
+    if blocking and (evidence.lockfile_consent or (user_content_only and not failed_path_retained)):
+        # Consent decides per file (#4295); a release first removes APM's proven files (#5865).
+        user_content_only &= _remove_proven_members(
+            skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate
+        )
     if blocking:
         # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9);
         # an unproven file is named once with its remedy too (R137b).
-        named = {*edited, *result.unproven}
+        named = {*edited, *result.unproven, *result.disproved}
         unnamed = [path for path in blocking if path not in named]
         cap = len(unnamed) if evidence.lockfile_consent else 5
         preview = unnamed[:cap]
@@ -1813,175 +1826,9 @@ def _stale_content_outcome(
         verdict = UNREADABLE
     if verdict == AUTHORIZED:
         return None
+    if verdict == UNPROVEN and evidence.drops(stale_path, stale_target):
+        return lambda: drop_disproved_claim(result, diagnostics, stale_path, dep_key)
     return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
-
-
-_LINK_REFUSAL = "Refusing deployment through a symlinked path component: "
-
-
-def refused_link(exc: BaseException) -> str | None:
-    """The symlinked component a link refusal names, relative to its root, else None."""
-    link = getattr(exc, "link_rel", None) or getattr(exc, "link", None)
-    if isinstance(link, str) and link:
-        return link
-    text = str(exc)
-    if not text.startswith(_LINK_REFUSAL):
-        return None
-    named = text[len(_LINK_REFUSAL) :].split(". ", 1)[0].rstrip(".")
-    return named or None
-
-
-def removal_refusal_text(exc: BaseException) -> str:
-    """A link refusal raised during cleanup, worded for a removal (no double period)."""
-    text = str(exc).strip()
-    return text.replace("Refusing deployment through", "Refusing to remove through", 1)
-
-
-def refused_link_names() -> frozenset[str]:
-    """The links this command already named as refused (cleanup.name_refused_link_once)."""
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    named = invocation_memo("cleanup-refused-links")
-    return frozenset(named or ())
-
-
-def name_refused_link_once(link_rel: str | None) -> bool:
-    """Whether a refusal naming the link *link_rel* is the first in this command."""
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    named = invocation_memo("cleanup-refused-links") if link_rel else None
-    if named is None:
-        return True
-    key = link_rel.rstrip("/")
-    first = key not in named
-    named[key] = True
-    return first
-
-
-def _followed_user_dir_link(stale_target: Path) -> bool:
-    """Whether a -g deployed path already known to be a link is a user-owned dir link.
-
-    Callers reach this only after their own lstat saw a link, so ordinary paths
-    pay no extra filesystem call.
-
-    Its APM files were removed through it like any followed link (#5578); the link
-    itself is the user's, so it stays and is never reported as a skipped file (B-LS2).
-    """
-    from apm_cli.utils.path_security import followed_user_link
-
-    try:
-        return stale_target.is_dir() and followed_user_link(stale_target)
-    except OSError:
-        return False
-
-
-def _tracks_below(rel: str, tracked) -> bool:
-    """Whether APM recorded a file below *rel* (a deployed directory, not a file)."""
-    prefix = rel.replace("\\", "/").rstrip("/") + "/"
-    return any(path.replace("\\", "/").startswith(prefix) for path in tracked)
-
-
-def _dir_link_outcome(
-    target: Path, rel: str, recorded_hashes, result: CleanupResult, diagnostics, dep_key: str
-) -> Callable[[], None] | None:
-    """The outcome of a stale path already known to be a link to a deployed directory."""
-    if _tracks_below(rel, recorded_hashes) or target.is_dir():
-        return _linked_outcome(target, rel, result, diagnostics, dep_key)
-    return None
-
-
-def _linked_outcome(
-    target: Path, rel: str, result: CleanupResult, diagnostics, dep_key: str
-) -> Callable[[], None]:
-    """A deployed directory now a link: -g follows a user-owned one, else it is refused.
-
-    The target is already known to be a link, so no extra filesystem call is paid
-    on ordinary paths (R198). A refusal leaves APM files behind: named once, failed.
-    """
-    if result.user_scope and _followed_user_dir_link(target):
-        return lambda: _release_followed_link(result, diagnostics, rel, dep_key)
-    return lambda: _refuse_linked_dir(result, diagnostics, rel, dep_key)
-
-
-def _refuse_linked_dir(result: CleanupResult, diagnostics, rel: str, dep_key: str) -> None:
-    """Fail a deployed directory replaced by a link APM does not remove through; name it once."""
-    key = rel.rstrip("/")
-    result.failed.append(rel)
-    if not name_refused_link_once(key):
-        return
-    diagnostics.warn(
-        f"Refusing to remove through a symlinked path component: {key}. "
-        "Replace the link with a real directory, or delete it, then retry.",
-        package=dep_key,
-    )
-
-
-def _release_followed_link(
-    result: CleanupResult, diagnostics, stale_path: str, dep_key: str
-) -> None:
-    """Keep the user's linked directory; it is named after its files' outcome is known."""
-    result.linked_out.append(stale_path)
-
-
-def _name_released_link_once(key: str) -> bool:
-    """Whether this command has not yet named the kept user-linked directory *key*."""
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    named = invocation_memo("cleanup-released-links")
-    if named is None:
-        return True
-    first = key not in named
-    named[key] = True
-    return first
-
-
-def _pinned_links_removed_through(result: CleanupResult) -> list[str]:
-    """HOME-relative user links below a harness root that a -g delete went through.
-
-    Read from the preflight pins already held for this command, so naming them
-    costs no filesystem call (R198); a harness root itself is never named.
-    """
-    from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.utils import path_security
-
-    pins = invocation_memo("preflight-link-pins") or {}
-    roots = set(path_security._USER_LINK_ROOTS.get() or ())
-    home = os.path.abspath(Path.home())
-    deleted = [os.path.abspath(target) for target in result.deleted_targets]
-    links = []
-    for link in pins:
-        if link in roots or not link.startswith(home + os.sep):
-            continue
-        if any(path.startswith(link + os.sep) for path in deleted):
-            links.append(os.path.relpath(link, home).replace(os.sep, "/"))
-    return links
-
-
-def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> None:
-    """Name each kept user-linked directory once, unless a delete through it was refused.
-
-    A refused link is already named once (:func:`name_refused_link_once`) and nothing
-    went through it, so no "Kept" line contradicts that refusal (B-LS2).
-    """
-    refused = refused_link_names()
-    if result.user_scope:
-        result.linked_out.extend(_pinned_links_removed_through(result))
-    for stale_path in result.linked_out:
-        key = stale_path.rstrip("/")
-        if any(key == link or key.endswith(f"/{link}") or link.endswith(key) for link in refused):
-            result.failed.append(stale_path)
-            continue
-        result.released.append(stale_path)
-        if not _name_released_link_once(key):
-            continue
-        diagnostics.warn(
-            kept_note(
-                key,
-                "it is a link you own; APM removed only its own files through it",
-                KEPT_DELETE_MANUALLY,
-            ),
-            package=dep_key,
-        )
 
 
 def _keep_replaced_by_link(
