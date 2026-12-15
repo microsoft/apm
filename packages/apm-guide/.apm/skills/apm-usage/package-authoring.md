@@ -329,8 +329,8 @@ documented Claude alias (for example `errorOccurred`, `subagentStart`, or
 the install for that package before `.claude/settings.json` changes; limit
 the package to targets that support it. PascalCase names absent from the
 table pass to Claude unchanged. Gemini CLI gets its own event names (`BeforeTool`,
-`AfterTool`, `BeforeAgent` for prompt submit, `PreCompress` for compaction,
-`SessionStart`, `SessionEnd`); any other event is skipped with one warning.
+`AfterTool`, `BeforeAgent` for prompt submit, `AfterAgent` for `Stop`, `PreCompress`
+for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with one warning.
 For Copilot, names absent from the table are
 preserved; an unmapped name whose casing conflicts with the target convention
 emits an install warning. Equivalent spellings of one binding are written

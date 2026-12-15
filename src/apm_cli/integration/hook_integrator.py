@@ -262,7 +262,8 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
         "sessionStart": "SessionStart",
         "sessionEnd": "SessionEnd",
-        "Stop": "SessionEnd",
+        # Claude's Stop fires per agent turn, as AfterAgent does; SessionEnd fires once.
+        "Stop": "AfterAgent",
     },
     "kiro": {
         # Portable and legacy spellings -> Kiro v1 PascalCase triggers.
