@@ -134,3 +134,65 @@ def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypa
 
     assert len(tries) == _PROBE_TRIES, "the probe was not retried"
     assert advice is not None and str(record) in advice
+
+
+def _orphaned_store(tmp_path, monkeypatch):
+    """A deploy journal whose install died before its lockfile: the store stays, its owner is gone."""
+    from apm_cli.install import journal_modes
+    from apm_cli.install.transaction import InstallTransaction
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    project = tmp_path / "project"
+    agents = project / ".github" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "a.md").write_bytes(b"v1\n")
+    transaction = InstallTransaction(
+        manifest_path=project / "apm.yml",
+        apm_modules_dir=project / "apm_modules",
+        validation=None,
+        logger=None,
+        acquire_lock=False,
+    )
+    transaction.journal_deploy_writes()
+    write_seam.write_text_lf(agents / "a.md", "v2\n")
+    [store] = (tmp_path / "home" / "install-snapshots").glob("deploy-*")
+    journal_modes.release_store_owner(store)  # the install died: its owner lock is gone
+    return project, store
+
+
+def test_a_dead_owners_uncommitted_deploy_store_stops_the_reader(tmp_path, monkeypatch) -> None:
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, project, stops=True)
+
+    assert advice is not None and "An interrupted install left deployed files" in advice
+    assert store.is_dir()
+
+
+def test_a_deploy_store_committed_during_the_owner_check_stops_no_reader(
+    tmp_path, monkeypatch
+) -> None:
+    """#6467 review: the install commits and removes its store between the collection
+    and the owner check; the evidence is read once more, so a clean project reads as one."""
+    import os
+    import shutil
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+    real_open = os.open
+
+    def committing_open(path, *args, **kwargs):
+        if str(path).endswith("journal.owner") and store.exists():
+            shutil.rmtree(store)  # the install committed and removed its store
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", committing_open)
+
+    assert unfinished_install_advice(InstallScope.PROJECT, project, stops=True) is None
+    assert not store.exists()

@@ -62,19 +62,17 @@ def unfinished_install_advice(
     if not deploys:
         return None
 
-    def stores() -> list[Path]:
-        return unfinished_deploy(
-            get_apm_home() / "install-snapshots",
-            _deploy_root_of(modules),
-            workspace,
-            lambda: _committed_lockfile(workspace),
-        )
+    snapshots, deploy_root = get_apm_home() / "install-snapshots", _deploy_root_of(modules)
 
-    # A store counts only once its owner is dead; then the evidence is read once more,
-    # since an install that just committed removes its store (#6502's re-read, deploy side).
-    if any(not record_owner_alive(store_owner(store)) for store in stores()) and any(
-        not record_owner_alive(store_owner(store)) for store in stores()
-    ):
+    def committed():
+        return _committed_lockfile(workspace)
+
+    stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+    if any(not record_owner_alive(store_owner(store)) for store in stores):
+        # Its owner is dead: read the evidence once more, since an install that just
+        # committed removes its store (#6502's re-read, deploy side).
+        stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+    if any(not record_owner_alive(store_owner(store)) for store in stores):
         return (
             "An interrupted install left deployed files its lockfile does not "
             f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
