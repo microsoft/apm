@@ -22,9 +22,6 @@ while [[ $# -gt 0 ]]; do
             VANILLA_MODE=true
             shift
             ;;
-        -*)
-            shift
-            ;;
         *)
             COPILOT_VERSION="$1"
             shift

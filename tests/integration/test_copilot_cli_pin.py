@@ -48,6 +48,8 @@ def test_the_pinned_version_is_accepted() -> None:
         "GitHub Copilot CLI 1.0.127.",
         "GitHub Copilot CLI 1.0.1220",
         "GitHub Copilot CLI 11.0.122",
+        "GitHub Copilot CLI 1.0.122-rc.1",
+        "GitHub Copilot CLI 1.0.122.1",
         "GitHub Copilot CLI: no platform package found. Reinstall with "
         "`npm install -g @github/copilot` to fetch the package for your platform.",
         "",
@@ -113,7 +115,14 @@ def test_runtime_setup_installs_the_requested_copilot_version(
 
 @pytest.mark.parametrize(
     "version",
-    ["npm:other-pkg", "file:../evil", "git+https://example.com/x.git", "../path", "1.0.122;id"],
+    [
+        "npm:other-pkg",
+        "file:../evil",
+        "git+https://example.com/x.git",
+        "../path",
+        "1.0.122;id",
+        "-1",
+    ],
 )
 def test_runtime_setup_refuses_a_version_that_is_not_a_version(
     tmp_path: Path, version: str
