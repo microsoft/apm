@@ -107,6 +107,7 @@ EXPECTED_CALLERS = {
     "install/diff_apply.py",
     "install/local_bundle_paths.py",
     "install/phases/local_content.py",
+    "personal/plan.py",
     "security/gate.py",
     "utils/archive.py",
     "utils/content_hash.py",

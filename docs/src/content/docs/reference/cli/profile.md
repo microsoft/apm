@@ -70,6 +70,12 @@ naming every problem, when:
 Skills only: a skill's top-level `bin/` and a `.git` at the skill root are
 never deployed, and each is named in the output.
 
+A package is applied whole: every skill it installs by default goes to every
+skill target of this checkout. A dependency's `skills:` or `targets:`
+selection in a personal package's `apm.yml` is not honored yet (see #6490).
+Credentials in a source URL are never stored: `save` strips them, so use
+`apm auth` for private hosts.
+
 APM never writes ignore rules. Ignore the destinations yourself, for example
 in `.git/info/exclude` or your global excludes file:
 

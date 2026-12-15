@@ -1,13 +1,12 @@
 """apm list never claims an applied personal skill is intact when it could not read it.
 
 An OSError injected at the os boundary (``os.scandir`` for a subfolder,
-``open`` for a recorded file) makes the folder ``unverifiable``; ``apm list``
+``os.open`` for a recorded file) makes the folder ``unverifiable``; ``apm list``
 still renders the inventory and exits 0 (#6358, #6402).
 """
 
 from __future__ import annotations
 
-import builtins
 import json
 import os
 from pathlib import Path
@@ -103,14 +102,14 @@ def test_an_unreadable_recorded_file_is_unverifiable(
 ) -> None:
     project = _applied_project(tmp_path)
     blocked = os.path.realpath(project / _SKILL / "SKILL.md")
-    real_open = builtins.open
+    real_open = os.open
 
-    def guarded_open(file, *args, **kwargs):
-        if isinstance(file, (str, os.PathLike)) and os.path.realpath(os.fspath(file)) == blocked:
-            raise PermissionError(13, "Permission denied", os.fspath(file))
-        return real_open(file, *args, **kwargs)
+    def guarded_open(path, flags, *args, **kwargs):
+        if os.path.realpath(os.fspath(path)) == blocked:
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_open)
     result = _list(project, monkeypatch)
     assert result.exit_code == 0
     assert "Traceback" not in result.stdout + result.stderr

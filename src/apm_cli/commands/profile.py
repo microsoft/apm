@@ -48,9 +48,12 @@ def _refuse_record_problem(checkout, record) -> None:
 
 
 def _checkout():
-    from ..personal.store import find_checkout
+    from ..personal.store import ProfileError, find_checkout
 
-    checkout = find_checkout(Path.cwd())
+    try:
+        checkout = find_checkout(Path.cwd())
+    except ProfileError as exc:
+        _fail(str(exc))
     if checkout is None:
         _fail(_NOT_A_CHECKOUT)
     return checkout

@@ -59,10 +59,13 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
 
 def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
     """The personal items of the project at *cwd* and the profiles applied to it."""
-    from ..personal.store import find_checkout, read_record
+    from ..personal.store import ProfileError, find_checkout, read_record
 
     project = Path(os.path.abspath(cwd))
-    checkout = find_checkout(project)
+    try:
+        checkout = find_checkout(project)
+    except ProfileError:
+        return None, []  # an untrusted checkout marker attributes nothing
     if checkout is None:
         return None, []
     record = read_record(checkout)

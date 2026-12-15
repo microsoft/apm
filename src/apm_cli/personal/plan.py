@@ -129,7 +129,14 @@ def _parse(source: str, base: Path | None, ref=None) -> _Package:
         try:
             ref = DependencyReference.parse(source)
         except ValueError as exc:
-            raise ProfileError(f"Invalid package source '{source}': {exc}") from exc
+            from ..utils.credential_rendering import redact_source_echo
+
+            raise ProfileError(
+                redact_source_echo(f"Invalid package source '{source}': {exc}", source)
+            ) from exc
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    source = redact_url_userinfo(source)  # the label is shown and recorded
     root = None
     if ref.is_local:
         local = Path(os.path.expanduser(ref.local_path or source))
@@ -208,6 +215,17 @@ class _Policy:
         return None
 
 
+def _content_type_denials(policy: _Policy, packages: list[_Package]) -> list[str]:
+    """Blocking ``manifest.content_types`` findings, from the check install runs."""
+    from ..policy.content_types_check import check_content_types
+
+    if policy.policy is None or policy.policy.enforcement != "block":
+        return []
+    roots = {pkg.source: (pkg.root,) for pkg in packages if pkg.root is not None}
+    check = check_content_types(roots, policy.policy.manifest)
+    return [] if check.passed else [f"blocked by project policy: {d}" for d in check.details]
+
+
 def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     from ..deps.github_downloader import GitHubPackageDownloader
 
@@ -215,7 +233,9 @@ def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     try:
         GitHubPackageDownloader().download_package(pkg.ref, target)
     except Exception as exc:
-        raise ProfileError(f"Cannot fetch {pkg.source}: {exc}") from exc
+        from ..utils.credential_rendering import redact_secrets
+
+        raise ProfileError(redact_secrets(f"Cannot fetch {pkg.source}: {exc}")) from exc
     return target
 
 
@@ -277,7 +297,7 @@ def _walk_tree(
         if _seen_before(pkg, key, seen, refs, problems):
             continue
         if pkg.root is None and not pkg.ref.reference:
-            problems.append(f"{source}: not pinned; add '#<tag or commit>' to the source")
+            problems.append(f"{pkg.source}: not pinned; add '#<tag or commit>' to the source")
         seen[key] = pkg
         if len(seen) > MAX_PACKAGES:
             raise ProfileError(f"The selection has more than {MAX_PACKAGES} packages.")
@@ -293,13 +313,15 @@ def _walk_tree(
                 staging.append(Path(tempfile.mkdtemp(prefix="apm-personal-")))
             pkg.root = _fetch(pkg, staging[0], len(order))
         if not pkg.root.is_dir():
-            problems.append(f"{source}: no such package folder ({pkg.root})")
+            problems.append(f"{pkg.source}: no such package folder ({pkg.root})")
             continue
         children = _children(pkg.root)
         local = [_label(dep) for dep in children if dep.is_local]
         if remote and local:
             # A fetched package never reaches into this machine's folders.
-            problems.append(f"{source}: a remote package declares local path dependencies {local}")
+            problems.append(
+                f"{pkg.source}: a remote package declares local path dependencies {local}"
+            )
             continue
         queue.extend((_label(dep), pkg.root, dep) for dep in children)
     return order
@@ -368,11 +390,28 @@ def _source_files(
             skipped.add("bin")
             notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
         dirnames[:] = [d for d in dirnames if d not in skipped]
-        files.extend(here / f for f in filenames if f not in skipped)
+        for entry in filenames:
+            if entry in skipped:
+                continue
+            if not _regular(here / entry):
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': {rel} is not a regular file")
+                continue
+            files.append(here / entry)
     for error in errors:
         problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
     _scan(name, folder, files, problems)
     return sorted(files)
+
+
+def _regular(path: Path) -> bool:
+    """Whether *path* is a regular file (a FIFO, socket or device never is)."""
+    import stat
+
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 _GIT_CONTROL_FILES = frozenset({".gitignore", ".gitattributes", ".gitmodules"})
@@ -612,6 +651,9 @@ def _fill(
     policy: _Policy,
 ) -> None:
     project = plan.checkout.project
+    if problems:
+        return
+    problems.extend(_content_type_denials(policy, packages))
     if problems:
         return
     bin_skips: dict[Path, str | None] = {}

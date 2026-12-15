@@ -18,6 +18,7 @@ checkouts A (main worktree) and B (`git worktree add`).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -904,3 +905,99 @@ def test_an_authored_skill_bin_folder_follows_the_executables_policy(
     assert (deployed / "SKILL.md").is_file()
     assert not (deployed / "bin").exists()
     assert [p for p in deployed.rglob("*") if p.is_file() and p.stat().st_mode & 0o111] == []
+
+
+# -- self threat sweep of #6358 ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [".claude/skills/my-a", ".claude/skills/my-a/", ".claude/skills/MY-A/SKILL.MD"],
+)
+def test_reset_keeps_files_the_team_claims_by_folder_or_case_variant(
+    lifecycle_world: World, claim: str
+) -> None:
+    """A team claim on the folder, or in another letter case, keeps the personal copy."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    lock_path = a.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    dep["deployed_files"] = sorted({*(dep.get("deployed_files") or []), claim})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    reset = _run(_offline(a), "profile", "reset", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert "also claimed by the team install" in reset.stdout
+
+
+def test_a_source_credential_is_never_stored_or_listed(lifecycle_world: World) -> None:
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    slug = _publish_root_skill(a, "my-cred", "CRED")
+    secret = "s3cr3t-token-6358"
+    saved = _run(a, "profile", "save", "cred", f"https://alice:{secret}@github.com/{slug}#v1.0.0")
+    applied = _run(a, "profile", "apply", "cred")
+    listed = _run(_offline(a), "list", "--format", "json")
+    stored = (a.apm_home / "profiles" / "cred.yml").read_bytes()
+    record = b"".join(_personal_state(a, a.project).values())
+    assert (a.project / ".claude/skills/my-cred/SKILL.md").is_file()
+    for text in (saved.stdout, applied.stdout, listed.stdout):
+        assert secret not in text
+    assert secret.encode() not in stored and secret.encode() not in record
+
+
+def test_a_fifo_in_a_skill_refuses_without_waiting(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    (pkg / ".apm" / "skills" / "my-a" / "refs").mkdir()
+    os.mkfifo(pkg / ".apm" / "skills" / "my-a" / "refs" / "pipe")
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "refs/pipe is not a regular file" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_linked_git_marker_never_reaches_another_checkout(lifecycle_world: World) -> None:
+    """A checkout whose .git is a link to B's Git directory cannot touch B's record."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(b, "profile", "save", "mine-a", str(pkg))
+    _run(b, "profile", "apply", "mine-a")
+    record_b = _personal_state(b, b.project)
+    c_root = a.root / "checkout-c"
+    shutil.copytree(a.project, c_root, ignore=shutil.ignore_patterns(".git"))
+    (c_root / ".git").symlink_to(_git_dir(b, b.project), target_is_directory=True)
+    c = replace(a, project=c_root)
+    before = _tree(c_root)
+    refused = _run(c, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "is a link; it is not followed" in refused.stdout + refused.stderr
+    assert _personal_state(b, b.project) == record_b
+    assert _tree(c_root) == before
+
+
+def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) -> None:
+    """Every policy gate install applies also applies to apply: content_types blocks."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    org = "ct-personal"
+    tree = a.root / "policy-src-ct-personal"
+    tree.mkdir()
+    document = {
+        "name": "ct",
+        "version": "1.0",
+        "enforcement": "block",
+        "manifest": {"content_types": {"allow": ["instruction"]}},
+    }
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    a.services.publish(f"{org}/.github", tree, tag=None)
+    _git(a, a.project, "remote", "set-url", "origin", f"https://github.com/{org}/consumer.git")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "manifest.content_types allows only: instruction" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}

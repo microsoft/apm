@@ -77,14 +77,33 @@ def claimed_by_team(project: Path) -> set[str]:
     return set(recorded_deployed_paths(lock))
 
 
-def _removable(project: Path, rel: str, applied: AppliedProfile, claimed: set[str]) -> str | None:
+def claim_keys(claims: set[str]) -> set[str]:
+    """Caseless keys of claimed paths, file and folder claims alike (trailing ``/`` dropped)."""
+    from ..utils.paths import spelling_key
+
+    return {spelling_key(claim.rstrip("/")) for claim in claims if claim.rstrip("/")}
+
+
+def is_claimed(rel: str, keys: set[str]) -> bool:
+    """Whether *rel* or any folder above it is claimed, in any letter case.
+
+    Caseless on every volume: on a case-sensitive one a case-variant claim
+    only keeps a file that could have been removed, never the reverse.
+    """
+    from ..utils.paths import spelling_key
+
+    parts = rel.split("/")
+    return any(spelling_key("/".join(parts[:end])) in keys for end in range(1, len(parts) + 1))
+
+
+def _removable(project: Path, rel: str, applied: AppliedProfile, keys: set[str]) -> str | None:
     """None when *rel* may be removed, else the reason it is kept."""
     from ..utils.path_security import has_symlink_component
 
     path = project / rel
     if has_symlink_component(project, path):
         return _LINKED
-    if rel in claimed:
+    if is_claimed(rel, keys):
         return _CLAIMED
     if not path.is_file():
         return "no longer the file this profile wrote"
@@ -117,6 +136,7 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
         if written == 1 and os.environ.get(_FAULT_ENV) == "kill":
             os._exit(1)
     kept: list[tuple[str, str]] = []
+    keys = claim_keys(claimed | others)
     tops = {d for s in previous.skills.values() for d in s.dirs} if previous else set()
     spellings = SpellingAliasIndex(plan.files())
     for rel in stale:
@@ -128,17 +148,19 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
             # planned live file; adopt the planned spelling, never remove it.
             os.replace(project / rel, project / alias)
             continue
-        reason = _removable(project, rel, previous, claimed | others)
+        reason = _removable(project, rel, previous, keys)
         if reason is not None:
             kept.append((rel, reason))
             continue
         (project / rel).unlink()
-        _prune_empty(project, (project / rel).parent, tops)
+        _prune_empty(project, (project / rel).parent, tops, keys)
     _journal(plan, record, STATE_APPLIED, {})
     return [d for s in plan.skills for d in s.dirs], kept
 
 
-def _prune_empty(project: Path, folder: Path, tops: set[str]) -> None:
+def _prune_empty(
+    project: Path, folder: Path, tops: set[str], keys: frozenset | set = frozenset()
+) -> None:
     """Remove *folder* and its empty parents up to (and including) its skill folder."""
     from ..utils.path_security import has_symlink_component
 
@@ -154,6 +176,8 @@ def _prune_empty(project: Path, folder: Path, tops: set[str]) -> None:
         return
     current = folder
     while True:
+        if is_claimed(current.relative_to(project).as_posix(), set(keys)):
+            return  # a folder the team (or another profile) claims stays
         try:
             current.rmdir()
         except OSError:
@@ -177,24 +201,25 @@ def _reset_one(
 
     applied = record.profiles.pop(name)
     others = {rel for other in record.profiles.values() for rel in other.paths()}
+    keys = claim_keys(claimed | others)
     folders: set[str] = {d for s in applied.skills.values() for d in s.dirs}
     for rel in applied.paths():
         if not os.path.lexists(project / rel):
             continue
-        reason = _removable(project, rel, applied, claimed | others)
+        reason = _removable(project, rel, applied, keys)
         if reason is not None:
             result.kept.append((rel, reason))
             continue
         (project / rel).unlink()
         result.removed.append(rel)
-        _prune_empty(project, (project / rel).parent, folders)
+        _prune_empty(project, (project / rel).parent, folders, keys)
     for rel_dir in sorted(folders):
         folder = project / rel_dir
         if has_symlink_component(project, folder) or not folder.is_dir():
             if os.path.lexists(folder):
                 result.kept.append((rel_dir, _LINKED))
             continue
-        _prune_empty(project, folder, folders)
+        _prune_empty(project, folder, folders, keys)
         if folder.exists() and not any(k.startswith(rel_dir + "/") for k, _r in result.kept):
             result.kept.append((rel_dir, "holds files this profile did not write"))
     result.profiles.append(name)

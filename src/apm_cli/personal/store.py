@@ -65,11 +65,14 @@ class SavedProfile:
 def save_profile(name: str, sources: tuple[str, ...]) -> Path:
     """Write the saved selection *name*; returns its path."""
     from ..utils.atomic_io import atomic_write_text
+    from ..utils.credential_rendering import redact_url_userinfo
     from ..utils.yaml_io import yaml_to_str
 
     path = profile_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"name": name, "packages": [{"source": source} for source in sources]}
+    # Credentials are never stored: a URL's userinfo is stripped on write.
+    clean = [redact_url_userinfo(source) for source in sources]
+    body = {"name": name, "packages": [{"source": source} for source in clean]}
     atomic_write_text(path, yaml_to_str(body))
     return path
 
@@ -123,36 +126,73 @@ def _norm(path: Path) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
+def _linked_marker(path: Path) -> bool:
+    """Whether *path* exists as a link (any name-surrogate reparse point included)."""
+    from ..utils.path_security import is_link_stat
+
+    try:
+        return is_link_stat(os.lstat(path))
+    except FileNotFoundError:
+        return False
+
+
+def _read_small(path: Path, limit: int = 1 << 16) -> str:
+    """Text of a regular file, never blocking on a FIFO or following a link."""
+    from ..utils.path_security import open_regular_file
+
+    with open_regular_file(path) as handle:
+        return handle.read(limit).decode("utf-8", errors="replace")
+
+
+def _linked_worktree(candidate: Path, marker: Path) -> Path:
+    """The Git directory a ``.git`` file names, proven to point back at *marker*."""
+    try:
+        text = _read_small(marker)
+    except OSError as exc:
+        raise ProfileError(f"The checkout marker {marker} cannot be read ({exc}).") from exc
+    line = next((ln for ln in text.splitlines() if ln.startswith("gitdir:")), "")
+    target = Path(line[len("gitdir:") :].strip()) if line else None
+    if target is None or not str(target):
+        raise ProfileError(f"The checkout marker {marker} names no Git directory.")
+    if not target.is_absolute():
+        target = candidate / target
+    if _linked_marker(target) or not target.is_dir():
+        raise ProfileError(f"The Git directory {target} of this checkout is a link or missing.")
+    try:
+        back = Path(_read_small(target / "gitdir").strip())
+    except OSError:
+        back = None
+    if back is None or _norm(back) != _norm(marker):
+        raise ProfileError(f"The Git directory {target} does not belong to this checkout.")
+    return Path(os.path.realpath(target))
+
+
 def find_checkout(project: Path) -> Checkout | None:
     """The checkout holding *project*, read from ``.git`` without running Git.
 
     A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
-    (``gitdir: <path>``) points a linked worktree at its own one.
+    (``gitdir: <path>``) points a linked worktree at its own one, which must
+    point back at it. A ``.git`` that is a link is refused before anything is
+    resolved, so no checkout can reach another checkout's record.
     """
     project = Path(os.path.realpath(project))
     for candidate in (project, *project.parents):
         marker = candidate / ".git"
+        if _linked_marker(marker):
+            raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
         if marker.is_dir():
             return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
-        if marker.is_file():
-            try:
-                text = marker.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return None
-            for line in text.splitlines():
-                if line.startswith("gitdir:"):
-                    target = Path(line[len("gitdir:") :].strip())
-                    if not target.is_absolute():
-                        target = candidate / target
-                    if target.is_dir():
-                        return Checkout(project=project, git_dir=Path(os.path.realpath(target)))
-            return None
+        if os.path.lexists(marker):
+            return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
     return None
 
 
 def file_digest(path: Path) -> str:
+    """sha256 of a regular file; a FIFO, device, folder or final link raises OSError."""
+    from ..utils.path_security import open_regular_file
+
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open_regular_file(path) as handle:
         for chunk in iter(lambda: handle.read(1 << 16), b""):
             digest.update(chunk)
     return "sha256:" + digest.hexdigest()
@@ -228,12 +268,12 @@ def read_record(checkout: Checkout) -> Record:
     path = checkout.record_path
     if _record_linked(checkout):
         return Record(problem="linked")
-    if not path.is_file():
+    if not os.path.lexists(path):
         return Record()
     try:
         if path.stat().st_size > _MAX_RECORD_BYTES:
             raise ValueError("too large")
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_small(path, _MAX_RECORD_BYTES + 1))
         if data.get("schema") != RECORD_SCHEMA:
             raise ValueError("schema")
         if data.get("project") != _norm(checkout.project) or data.get("git_dir") != _norm(
