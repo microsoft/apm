@@ -14,4 +14,5 @@ $ apm uninstall acme/live-kit
 [*] Updated apm.yml
 [i] Instructions removed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
 [*] Uninstall complete: removed 1 package
+[i] Updated generated-file marking in .gitattributes
 --- stderr

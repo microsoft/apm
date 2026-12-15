@@ -144,6 +144,38 @@ project the token cannot read, so give the CI token read access to every `apm-po
 project in the group path. For other hosts, pass the source explicitly; see
 [Enforce a policy discovery cannot reach](#enforce-a-policy-discovery-cannot-reach).
 
+## Select a policy source instead of discovery
+
+When the git remote cannot lead APM to the policy (for example you clone over SSH
+from a host that serves no HTTPS, and the policy lives on another host), set
+`APM_POLICY_SOURCE` to a local file or an `https://` URL. Project `apm install`,
+`apm update`, `apm audit --ci` and `apm policy status` then use that source instead of
+discovery, and make no policy request derived from the git remote.
+
+```bash frame="terminal"
+export APM_POLICY_SOURCE=https://gitlab.example.com/group/apm-policy/-/raw/main/apm-policy.yml
+apm install
+```
+
+- **Replaces discovery.** Unset, discovery works as before. Same-host `extends:` parents
+  of the selected policy still apply; `extends: org` is refused, because it needs discovery.
+- **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
+  mismatch, stops install, update and audit before anything is written, whatever
+  `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
+  cached copy. A fresh cached copy is used without a request.
+- **Pinned.** `policy.hash` in `apm.yml` pins the selected source's bytes.
+- **Named.** Every command names the active source. Owner/repo sources are not
+  accepted here; use `--policy` for those.
+- **No borrowed credentials.** APM sends only credentials written in the URL itself,
+  never ones from `.netrc` or other hosts.
+
+With a source selected, `install --policy` and `update --policy` still add a tighter
+policy on top of it, `audit --ci --policy-add` layers on it, and
+`audit --ci --policy <source>` still replaces it for that audit and names both sources. `apm policy status --policy-source` overrides it for that one
+inspection only. `APM_POLICY_DISABLE=1` still disables enforcement and says so, while
+`--no-policy` is refused: unset `APM_POLICY_SOURCE` or use `APM_POLICY_DISABLE=1`.
+User-scope (`-g`) commands ignore `APM_POLICY_SOURCE`.
+
 ## Enforce a policy discovery cannot reach
 
 `apm install --policy <source>` and `apm update --policy <source>` enforce a policy
@@ -221,7 +253,9 @@ line per finding, then `Blocked by org policy at <source> (<check>)`. `apm audit
 shows the same check as an `[x]` row followed by its details. Then:
 
 1. **Which policy ruled?** Run `apm policy status`. `Outcome`, `Source`, `Enforcement`
-   and `Extends chain` answer it. Add `--no-cache` if an admin changed the policy in the
+   and `Extends chain` answer it. In `apm audit --ci --format json`, each violating check's
+   `policy_attribution` names the rule and its authors' positions in `policy.chain`
+   (see [`apm audit`](../../reference/cli/audit/)). Add `--no-cache` if an admin changed the policy in the
    last hour (the default cache TTL is 3600 seconds).
 2. **Wrong policy or none?** Check `git remote -v`: discovery follows the owner of
    `origin` (or of the only remote). Test another source with `--policy-source <owner>/.github`.

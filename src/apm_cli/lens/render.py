@@ -1351,16 +1351,9 @@ def _context_json(inv: Inventory) -> dict:
 
 
 def envelope(*, ok: bool, apm_version: str | None = None) -> dict:
-    if apm_version is None:
-        from ..version import get_version
+    from ..core.json_envelope import envelope as _envelope
 
-        apm_version = get_version()
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "command": "list",
-        "apm_version": apm_version,
-        "ok": ok,
-    }
+    return _envelope("list", ok=ok, schema_version=SCHEMA_VERSION, apm_version=apm_version)
 
 
 def json(inv: Inventory, *, apm_version: str | None = None) -> dict:

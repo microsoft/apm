@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -147,6 +148,48 @@ def test_an_unchanged_re_pass_replays_the_recorded_output_and_writes_nothing(tmp
     assert _out(hit, world) == _out(recorded, world)
     assert world.state() == before
     assert {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()} == files
+
+
+def test_a_recording_run_never_moves_the_git_checkout_cache_roots_ctime(tmp_path) -> None:
+    """T-current (#5384): every cache open chmodded checkouts_v1, moving its ctime, so under
+    load the recording run saw the root it listed change within the racy grain and its
+    replay missed. Opening the cache now leaves an owner-only root untouched."""
+    world = _recorded(tmp_path / "w")
+    cache = (
+        Path(world.env["APM_CACHE_DIR"])
+        if "APM_CACHE_DIR" in world.env
+        else world.isolated.cache_root
+    )
+    root = cache / "git" / "checkouts_v1"
+    assert root.is_dir()
+    before = root.stat().st_ctime_ns
+
+    world.install(kill=True)
+
+    assert root.stat().st_ctime_ns == before
+    assert _trace(world.install()) == ["hit"]
+
+
+def test_a_permission_change_before_any_read_still_records_and_replays(tmp_path) -> None:
+    """#5384 record: opening the cache no longer chmods an unchanged root, so this cell
+    keeps the read set's permission-change path exercised. A source file's mode changes
+    (no content change) before the run reads it; the run falls through, still writes the
+    local re-pass record, and the next unchanged run replays it."""
+    world = _recorded(tmp_path / "w")
+    source = world.plugins[0] / ".claude-plugin" / "plugin.json"
+    content = source.read_bytes()
+    source.chmod(0o600)
+    time.sleep(0.1)  # past the same-device tick lag: the change precedes the run
+
+    seeded = world.install()
+
+    assert seeded.returncode == 0, seeded.stdout[-2000:] + seeded.stderr[-2000:]
+    trace = _trace(seeded)
+    assert any(t.startswith("miss") for t in trace), seeded.stderr[-2000:]
+    assert any(t.startswith("recorded") for t in trace), seeded.stderr[-2000:]
+    assert source.read_bytes() == content
+    assert stat.S_IMODE(source.stat().st_mode) == 0o600
+    assert _trace(world.install()) == ["hit"]
 
 
 def _edit_source(w: _World) -> None:
@@ -565,6 +608,102 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
     assert "hit" not in _trace(third), _trace(third)
     deployed = world.skills / "np00-s0" / "SKILL.md"
     assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
+
+
+# A sitecustomize for the recording run: the run itself makes a no-op chmod on an
+# input (the git checkout cache root) right after the read set starts noting, before
+# any read of it, as the cache used to on every open (#5384 record 7713055761).
+_IN_RUN_NOOP_CHMOD = """
+import importlib.abc, importlib.util, os, stat, sys
+
+FLAG, TARGET = os.environ["REPASS_CHMOD_FLAG"], os.environ["REPASS_CHMOD_PATH"]
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        real = module.start
+
+        def start(*args, **kwargs):
+            # The flag goes before the read set starts: the hook's own I/O is not the run's.
+            armed = os.path.exists(FLAG)
+            if armed:
+                os.unlink(FLAG)
+            reads = real(*args, **kwargs)
+            if reads is not None and armed:
+                os.chmod(TARGET, stat.S_IMODE(os.stat(TARGET).st_mode))
+                verdict = "seen" if TARGET in reads.chmodded else "unseen"
+                sys.__stderr__.write("REPASS_CHMOD " + verdict + "\\n")
+            return reads
+
+        module.start = start
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "apm_cli.install.read_set":
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, _Finder())
+"""
+
+
+def test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays(tmp_path) -> None:
+    """#5384 record: opening the cache no longer chmods an unchanged root, so this cell
+    drives the read set's in-run permission-change path itself. The recording run makes
+    a no-op chmod on checkouts_v1 while its read set is noting, before any read of it;
+    the read set sees it, the run still writes the record, and the next run replays it.
+
+    Every run drives the source entry point: the chmod is injected through a
+    sitecustomize, which a frozen binary never imports."""
+    import sys
+
+    _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
+    world = _World(tmp_path / "w")
+    cache = (
+        Path(world.env["APM_CACHE_DIR"])
+        if "APM_CACHE_DIR" in world.env
+        else world.isolated.cache_root
+    )
+    root = cache / "git" / "checkouts_v1"
+    flag, site = tmp_path / "flag", tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_IN_RUN_NOOP_CHMOD, encoding="utf-8")
+    world.env = {
+        **world.env,
+        "PYTHONPATH": str(site),
+        "REPASS_CHMOD_FLAG": str(flag),
+        "REPASS_CHMOD_PATH": os.path.normpath(str(root)),
+    }
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    assert root.is_dir()
+    mode = stat.S_IMODE(root.stat().st_mode)
+    flag.write_text("x", encoding="utf-8")
+
+    recording = world.install()
+
+    assert recording.returncode == 0, recording.stderr[-1500:]
+    assert not flag.exists()
+    assert "REPASS_CHMOD seen" in recording.stderr.splitlines(), recording.stderr[-1500:]
+    assert any(t.startswith("recorded") for t in _trace(recording)), recording.stderr[-1500:]
+    assert stat.S_IMODE(root.stat().st_mode) == mode
+    assert _trace(world.install()) == ["hit"]
 
 
 def test_an_explicit_claude_target_never_replays_a_new_claude_root(tmp_path) -> None:
