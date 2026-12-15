@@ -445,3 +445,158 @@ def test_a_duplicate_inside_one_run_is_still_void(tmp_path: Path) -> None:
     assert any(
         "duplicate pair labels (run-1/perf-bench-shard-1/00)" in r for r in rows[0]["reasons"]
     )
+
+
+# -- the budget judge: PASS / FAIL / INCONCLUSIVE against T (#6279) -------------
+
+_KEY = "tree-10/install-cold/30"
+_BUDGET = {"population": "pypi", "gated": {_KEY: 0.05}, "reported": []}
+
+
+def _judge(p50, band, *, n=15, void=False, budget=_BUDGET, instrument="VALID", prior=None):
+    row = {
+        "fixture": "tree-10",
+        "journey": "install-cold",
+        "rtt_ms": 30,
+        "paired_new_over_base": p50,
+        "paired_band": band,
+        "paired_n": n,
+    }
+    engaged_row = {
+        "fixture": "tree-10",
+        "journey": "install-cold",
+        "rtt_ms": 30,
+        "verdict": "VOID" if void else "VALID",
+        "reasons": ["new: no samples"] if void else [],
+    }
+    return release_engagement.judge([row], [engaged_row], budget, instrument, "pypi", prior)
+
+
+@pytest.mark.parametrize(
+    ("p50", "band", "verdict", "rerun"),
+    [
+        (1.05, (1.0, 1.06), "PASS", False),
+        (1.0501, (1.0, 1.06), "FAIL", False),
+        (1.05, (1.0, 1.0601), "INCONCLUSIVE", True),
+        (1.2, (1.0, 1.3), "FAIL", False),
+    ],
+)
+def test_the_first_attempt_judges_p50_and_band_against_t(p50, band, verdict, rerun) -> None:
+    result = _judge(p50, band)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["attempt"] == 1 and result["rerun"] is rerun
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "verdict"),
+    [
+        ({"void": True}, "VOID"),
+        ({"instrument": "VOID"}, "VOID"),
+        ({"instrument": "UNCONTROLLED"}, "VOID"),
+        ({"budget": {"population": "pypi", "gated": {}, "reported": []}}, "INCONCLUSIVE"),
+        (
+            {"budget": {"population": "binary", "gated": {_KEY: 0.05}, "reported": []}},
+            "INCONCLUSIVE",
+        ),
+        ({"budget": {"population": "pypi", "gated": {_KEY: 0.16}, "reported": []}}, "REPORTED"),
+        ({"budget": {"population": "pypi", "gated": {}, "reported": [_KEY]}}, "REPORTED"),
+    ],
+)
+def test_a_void_cell_or_a_missing_t_is_never_pass_nor_rerun(kwargs, verdict) -> None:
+    result = _judge(1.0, (0.99, 1.01), **kwargs)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["rerun"] is False
+
+
+@pytest.mark.parametrize(
+    ("first", "p50", "n", "verdict"),
+    [
+        ((1.05, (1.0, 1.07)), 1.05, 30, "PASS"),
+        ((1.05, (1.0, 1.07)), 1.0501, 30, "FAIL"),
+        ((1.05, (1.0, 1.07)), 1.0, 29, "VOID"),
+        ((1.0, (0.99, 1.01)), 1.3, 30, "PASS"),
+        ((1.2, (1.1, 1.3)), 1.0, 30, "FAIL"),
+    ],
+)
+def test_the_one_rerun_is_final_on_p50_and_never_reopens_a_settled_cell(
+    first, p50, n, verdict
+) -> None:
+    prior = _judge(*first)
+
+    result = _judge(p50, (0.5, 2.0), n=n, prior=prior)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["attempt"] == 2 and result["rerun"] is False
+
+
+@pytest.mark.parametrize(
+    ("prior", "budget"),
+    [
+        (lambda: _judge(1.05, (1.0, 1.07), prior=_judge(1.05, (1.0, 1.07))), _BUDGET),
+        (lambda: _judge(1.0, (0.99, 1.01)), _BUDGET),
+        (
+            lambda: _judge(1.05, (1.0, 1.07)),
+            {"population": "pypi", "gated": {_KEY: 0.2}, "reported": []},
+        ),
+    ],
+    ids=["second-rerun", "nothing-inconclusive", "changed-t"],
+)
+def test_a_rerun_is_refused_unless_it_is_the_one_rerun_of_an_inconclusive_run(
+    prior, budget
+) -> None:
+    with pytest.raises(release_engagement.BudgetError):
+        release_engagement.check_rerun(prior(), budget)
+
+
+def _bench_root(root: Path, new_cpu: float | list[float], pairs: int = 15) -> None:
+    for pair in range(pairs):
+        for side in ("base", "new"):
+            ratio = new_cpu[pair % len(new_cpu)] if isinstance(new_cpu, list) else new_cpu
+            cpu = ratio if side == "new" else 1.0
+            results = [
+                {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": cpu if journey == "install-cold" else 1.0,
+                    "samples": [{"replay": "attested"}],
+                }
+                for journey in ("install-cold", "copy-14-plugins")
+            ]
+            run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+
+
+def _report(root: Path, budget: dict, prior: Path | None = None, pairs: int = 15) -> int:
+    (root / "T.json").write_text(json.dumps(budget), encoding="utf-8")
+    argv = ["report", str(root), "--release", "--population", "binary", "--shards", "1"]
+    argv += ["--pairs", str(pairs), "--control", "copy-14-plugins"]
+    argv += ["--budget", str(root / "T.json"), "--json", str(root / "out.json")]
+    return ci_bench.main(argv + (["--prior", str(prior)] if prior else []))
+
+
+def test_the_budget_report_exits_on_its_verdict(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.05}, "reported": []}
+    passing, failing = tmp_path / "pass", tmp_path / "fail"
+    _bench_root(passing, 1.04)
+    _bench_root(failing, 1.06)
+
+    assert _report(passing, budget) == 0
+    assert _report(failing, budget) == 1
+    verdicts = json.loads((failing / "out.json").read_text(encoding="utf-8"))
+    assert [c["verdict"] for c in verdicts["meta"]["budget"]["cells"]] == ["FAIL"]
+
+
+def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.02}, "reported": []}
+    first, second, third = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    _bench_root(first, [0.9, 1.0, 1.1])  # p50 1.0, band upper 1.1 > 1.03
+    _bench_root(second, 1.0, pairs=30)
+    _bench_root(third, 1.0, pairs=30)
+
+    assert _report(first, budget) == 3
+    assert _report(second, budget, first / "out.json", pairs=30) == 0
+    assert _report(third, budget, second / "out.json", pairs=30) == 2

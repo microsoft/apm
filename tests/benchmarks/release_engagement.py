@@ -1,4 +1,4 @@
-"""The release budget's VOID rules (#6279): proof that the shipped entrypoint ran.
+"""The release budget (#6279): VOID unless the shipped entrypoint ran, then the judge.
 
 Every timed sample of a release cell must carry the verdict-record trace, which
 only ``apm_cli.entrypoint`` prints, with the outcome its journey must produce:
@@ -172,4 +172,178 @@ def render(rows: list[dict], population: str) -> list[str]:
         )
     if not rows:
         lines.append("| - | no release cell in this run | - | - | - | - | VOID |")
+    return lines
+
+
+# -- the budget judge (#6279; scripts/perf/release-budget-6279-spec.md, step 3) ------
+
+# A cell whose A/A noise needs a looser bar than this is reported, never gated.
+T_CAP = 0.15
+# PASS needs the 95% band's upper end within 1+T plus this slack.
+BAND_SLACK = 0.01
+
+
+class BudgetError(ValueError):
+    """A budget file or a rerun that the judging rule refuses."""
+
+
+def cell_key(fixture: str, journey: str, rtt_ms: float) -> str:
+    return f"{fixture}/{journey}/{rtt_ms:g}"
+
+
+def load_budget(path: Path) -> dict:
+    """``{"population", "gated": {cell: T}, "reported": [cell]}``; T is a fraction (0.05)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    gated = data.get("gated", {})
+    reported = data.get("reported", [])
+    if not isinstance(gated, dict) or not isinstance(reported, list):
+        raise BudgetError(f"{path}: 'gated' must map cells to T and 'reported' list cells")
+    bad = [k for k, t in gated.items() if not isinstance(t, (int, float)) or t < 0]
+    if bad:
+        raise BudgetError(f"{path}: T must be a number >= 0 (cells: {', '.join(bad)})")
+    return {
+        "population": data.get("population"),
+        "gated": {k: float(t) for k, t in sorted(gated.items())},
+        "reported": sorted(reported),
+    }
+
+
+def check_rerun(prior: dict | None, budget: dict) -> None:
+    """Exactly one rerun, of an attempt-1 report with a rerunnable cell, under the same T."""
+    if prior is None:
+        return
+    if prior.get("attempt") != 1:
+        raise BudgetError(f"only one rerun: the prior report is attempt {prior.get('attempt')}")
+    if not prior.get("rerun"):
+        raise BudgetError("no cell of the prior report is INCONCLUSIVE: a rerun is refused")
+    if prior.get("thresholds") != budget:
+        raise BudgetError("the rerun must use the prior report's T file unchanged")
+
+
+def _first_verdict(row: dict, t: float) -> tuple[str, str, bool]:
+    p50, band = row.get("paired_new_over_base"), row.get("paired_band")
+    bar, upper_bar = round(1 + t, 4), round(1 + t + BAND_SLACK, 4)
+    if p50 is None or not band:
+        return "VOID", "no paired ratio", False
+    if p50 > bar:
+        return "FAIL", f"p50 {p50:.4f} > {bar:.4f}", False
+    if band[1] <= upper_bar:
+        return "PASS", "", False
+    return "INCONCLUSIVE", f"band upper {band[1]:.4f} > {upper_bar:.4f}: rerun once", True
+
+
+def _rerun_verdict(row: dict, t: float, earlier: dict) -> tuple[str, str, bool]:
+    if not earlier.get("rerunnable"):
+        return earlier["verdict"], f"attempt 1 is final ({earlier['verdict']})", False
+    p50, need = row.get("paired_new_over_base"), 2 * earlier["pairs"]
+    if p50 is None or row.get("paired_n", 0) < need:
+        return "VOID", f"rerun has {row.get('paired_n', 0)} pairs < {need}", False
+    bar = round(1 + t, 4)
+    if p50 > bar:
+        return "FAIL", f"rerun p50 {p50:.4f} > {bar:.4f} (final)", False
+    return "PASS", f"rerun p50 {p50:.4f} <= {bar:.4f} (final)", False
+
+
+def _cell_verdict(
+    key: str, engaged_row: dict, row: dict, context: dict, earlier: dict | None
+) -> tuple[str, str, bool]:
+    budget = context["budget"]
+    t = budget["gated"].get(key)
+    if engaged_row["verdict"] == "VOID":
+        return "VOID", "; ".join(engaged_row["reasons"]), False
+    if context["instrument"] != "VALID":
+        return "VOID", f"instrument {context['instrument']}", False
+    if budget["population"] not in (None, context["population"]):
+        return "INCONCLUSIVE", f"T is for population {budget['population']}", False
+    if key in budget["reported"] or (t is not None and t > T_CAP):
+        return "REPORTED", "reported, not gated", False
+    if t is None:
+        return "INCONCLUSIVE", "no T for this cell", False
+    if context["attempt"] == 1:
+        return _first_verdict(row, t)
+    if earlier is None:
+        return "VOID", "cell absent from attempt 1", False
+    return _rerun_verdict(row, t, earlier)
+
+
+def judge(
+    rows: list[dict],
+    engagement: list[dict],
+    budget: dict,
+    instrument: str,
+    population: str,
+    prior: dict | None = None,
+) -> dict:
+    """Per release cell: PASS, FAIL, INCONCLUSIVE, REPORTED or VOID against its T.
+
+    *rows* are ``ci_bench.summarize`` rows (the paired ABAB CPU ratio p50 and its
+    95% band), *engagement* is ``evaluate``'s table, and *prior* the attempt-1
+    result when this report is its one rerun.
+    """
+    by_cell = {(r["fixture"], r["journey"], r["rtt_ms"]): r for r in rows}
+    earlier = {c["cell"]: c for c in prior["cells"]} if prior else {}
+    context = {
+        "budget": budget,
+        "instrument": instrument,
+        "population": population,
+        "attempt": 2 if prior else 1,
+    }
+    cells = []
+    for engaged_row in engagement:
+        cell = (engaged_row["fixture"], engaged_row["journey"], engaged_row["rtt_ms"])
+        key = cell_key(*cell)
+        row = by_cell.get(cell, {})
+        verdict, reason, rerunnable = _cell_verdict(
+            key, engaged_row, row, context, earlier.get(key)
+        )
+        cells.append(
+            {
+                "cell": key,
+                "t": budget["gated"].get(key),
+                "p50": row.get("paired_new_over_base"),
+                "band": row.get("paired_band"),
+                "pairs": row.get("paired_n", 0),
+                "verdict": verdict,
+                "reason": reason,
+                "rerunnable": rerunnable,
+            }
+        )
+    return {
+        "attempt": context["attempt"],
+        "thresholds": budget,
+        "cells": cells,
+        "rerun": any(c["rerunnable"] for c in cells),
+    }
+
+
+def budget_exit(result: dict) -> int:
+    """0 every cell PASS or REPORTED; 3 one rerun is due; 1 otherwise."""
+    verdicts = {c["verdict"] for c in result["cells"]}
+    if not verdicts or verdicts & {"FAIL", "VOID"}:
+        return 1
+    if result["rerun"]:
+        return 3
+    return 0 if verdicts <= {"PASS", "REPORTED"} else 1
+
+
+def render_budget(result: dict) -> list[str]:
+    lines = [
+        "",
+        f"### Release budget (#6279; attempt {result['attempt']})",
+        "",
+        "PASS: paired CPU p50 <= 1+T and its 95% band upper <= 1+T+1%. FAIL: p50 > 1+T "
+        "(final). Otherwise INCONCLUSIVE: one whole-matrix rerun at twice the pairs, "
+        "whose p50 is final. VOID and a missing T are never PASS.",
+        "",
+        "| cell | T | paired new/base p50 | 95% band | pairs | verdict |",
+        "|---|---|---|---|---|---|",
+    ]
+    for c in result["cells"]:
+        t = "-" if c["t"] is None else f"{c['t']:.1%}"
+        p50 = "-" if c["p50"] is None else f"{c['p50']:.3f}"
+        band = "-" if not c["band"] else f"[{c['band'][0]:.3f}, {c['band'][1]:.3f}]"
+        why = f" ({c['reason']})" if c["reason"] else ""
+        lines.append(f"| {c['cell']} | {t} | {p50} | {band} | {c['pairs']} | {c['verdict']}{why} |")
+    if result["rerun"]:
+        lines += ["", "**INCONCLUSIVE: rerun the whole matrix once, with `--prior` this JSON.**"]
     return lines

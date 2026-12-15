@@ -674,7 +674,11 @@ def report(args: argparse.Namespace) -> int:
     meta["work_counts"] = work_counts(Path(args.root))
     meta["timers"] = timers(Path(args.root))
     release_void = False
+    budget_code = 0
     text = render(rows, meta)
+    if getattr(args, "budget", None) and not getattr(args, "release", False):
+        print("[x] --budget judges release cells: add --release", file=sys.stderr)
+        return 2
     if getattr(args, "release", False):
         population = getattr(args, "population", "sha")
         expected = (
@@ -688,13 +692,37 @@ def report(args: argparse.Namespace) -> int:
         meta["release"] = {"population": population, "cells": cells}
         text += "\n".join(release_engagement.render(cells, population)) + "\n"
         release_void = not cells or any(c["verdict"] == "VOID" for c in cells)
+        if getattr(args, "budget", None):
+            try:
+                meta["budget"] = _judge_budget(args, rows, cells, meta, population)
+            except (release_engagement.BudgetError, OSError, ValueError, KeyError) as exc:
+                print(f"[x] budget: {exc}", file=sys.stderr)
+                return 2
+            text += "\n".join(release_engagement.render_budget(meta["budget"])) + "\n"
+            budget_code = release_engagement.budget_exit(meta["budget"])
     print(text, end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
     void = meta["instrument"]["verdict"] == "VOID" or release_void
-    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else 0
+    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else budget_code
+
+
+def _judge_budget(
+    args: argparse.Namespace, rows: list[dict], cells: list[dict], meta: dict, population: str
+) -> dict:
+    """The #6279 budget verdicts; ``--prior`` makes this report attempt 1's one rerun."""
+    budget = release_engagement.load_budget(Path(args.budget))
+    prior = None
+    if getattr(args, "prior", None):
+        prior = json.loads(Path(args.prior).read_text(encoding="utf-8"))["meta"].get("budget")
+        if prior is None:
+            raise release_engagement.BudgetError(f"{args.prior} carries no budget verdicts")
+    release_engagement.check_rerun(prior, budget)
+    return release_engagement.judge(
+        rows, cells, budget, meta["instrument"]["verdict"], population, prior
+    )
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:
@@ -764,6 +792,16 @@ def main(argv: list[str] | None = None) -> int:
         help="judge the release cells' entrypoint proof (#6279); a VOID cell fails the report",
     )
     rep.add_argument("--population", choices=release_engagement.POPULATIONS, default="sha")
+    rep.add_argument(
+        "--budget",
+        default=None,
+        help="T file: judge each release cell PASS/FAIL/INCONCLUSIVE (#6279); exit 3 = rerun once",
+    )
+    rep.add_argument(
+        "--prior",
+        default=None,
+        help="the INCONCLUSIVE attempt-1 report JSON: this report is its one rerun",
+    )
     args = parser.parse_args(argv)
     return abab(args) if args.command == "abab" else report(args)
 
