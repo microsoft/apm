@@ -8,6 +8,8 @@ NET=loopback-registry; TGT parametrized over every MCP-capable shipped target.
 
 from __future__ import annotations
 
+import re
+import shlex
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -30,12 +32,17 @@ _VALUE_TARGETS = {"antigravity", "claude", "codex", "copilot", "hermes", "windsu
 # A project file that cannot reference the environment skips the server instead
 # (#5911): one [!] line names it and nothing is written for it.
 _SKIPPED_CELLS = {("antigravity", False)}
-_SKIP_LINE = (
-    f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
-    "environment, and this project file cannot reference environment variables; nothing was "
-    "written for it. Install it at user scope with 'apm install -g', or add it in "
-    "Antigravity's own settings."
-)
+
+
+def _skip_line(registry: str) -> str:
+    return (
+        f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
+        "environment, and this project file cannot reference environment variables; nothing "
+        f"was written for it. To install it at user scope, run 'apm install -g --mcp {_SERVER} "
+        f"--target antigravity --registry {registry}'; or add it in Antigravity's own settings."
+    )
+
+
 _CELLS = [
     *(
         pytest.param(target, False, id=f"{target}-project")
@@ -109,7 +116,8 @@ def _files_holding(roots: tuple[Path, ...], needle: str) -> list[str]:
 def test_a_dependency_registry_server_gets_no_token_in_ci(
     scene: HarnessScene, target: str, user: bool
 ) -> None:
-    dep = _dependency(scene, scene.start_registry(_registry_document()))
+    registry = scene.start_registry(_registry_document())
+    dep = _dependency(scene, registry)
     scene.write_manifest([], user=user, dependencies={"apm": [dep.as_posix()]})
     for marker in ("ACME_API_KEY", "GITHUB_APM_PAT", "GH_TOKEN", "APM_E2E_TESTS"):
         scene.env.pop(marker, None)
@@ -123,13 +131,36 @@ def test_a_dependency_registry_server_gets_no_token_in_ci(
     named = [s for s in warning_segments(result) if "ACME_API_KEY" in s]
     if (target, user) in _SKIPPED_CELLS:
         output = " ".join(f"{result.stdout}\n{result.stderr}".split())
-        assert output.count(_SKIP_LINE) == 1, describe(result)
+        assert output.count(_skip_line(registry)) == 1, describe(result)
         assert named == [], describe(result)
         config = scene.project / ".agents" / "mcp_config.json"
         written = config.read_text(encoding="utf-8") if config.is_file() else ""
         assert _SERVER not in written, written
         return
     assert len(named) == (1 if target in _VALUE_TARGETS else 0), describe(result)
+
+
+def test_the_printed_user_scope_remedy_installs_the_skipped_server(scene: HarnessScene) -> None:
+    """The skip line's user-scope command, run exactly as printed where it prints (no
+    user manifest), installs the server the project file could not hold (#6673)."""
+    dep = _dependency(scene, scene.start_registry(_registry_document()))
+    scene.write_manifest([], user=False, dependencies={"apm": [dep.as_posix()]})
+    for marker in ("ACME_API_KEY", "GITHUB_APM_PAT", "GH_TOKEN", "APM_E2E_TESTS"):
+        scene.env.pop(marker, None)
+    scene.env.update({"CI": "true", "GITHUB_TOKEN": _SENTINEL, "MCP_REGISTRY_ALLOW_HTTP": "1"})
+    skipped = scene.install("antigravity", user=False)
+    output = " ".join(f"{skipped.stdout}\n{skipped.stderr}".split())
+    assert skipped.returncode == 0, describe(skipped)
+    [printed] = re.findall(r"To install it at user scope, run '([^']+)'", output)
+    assert not (scene.isolated.config_root / "apm.yml").exists()
+
+    remedy = scene.run(*shlex.split(printed)[1:])
+
+    assert printed.split()[0] == "apm", printed
+    assert remedy.returncode == 0, describe(remedy)
+    installed = [key for key in scene.servers("antigravity", user=True) if key.endswith("acme")]
+    assert installed, describe(remedy)
+    assert _files_holding((scene.project, scene.home), _SENTINEL) == []
 
 
 def test_an_unset_variable_is_named_in_printable_ascii(scene: HarnessScene) -> None:

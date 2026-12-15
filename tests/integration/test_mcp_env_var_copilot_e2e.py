@@ -947,8 +947,8 @@ class TestMcpEnvVarHeadersCursor:
             flat = " ".join(output.split())
             assert flat.count(f"Skipping MCP server '{document['name']}' for codex") == 1, flat
             assert (
-                f"install it at user scope with 'apm install -g --mcp {document['name']} "
-                "--target codex'"
+                f"to install it at user scope, run 'apm install -g --mcp {document['name']} "
+                f"--target codex --registry {registry.url.rstrip('/')}'"
             ) in flat, flat
         elif scenario == "escaped":
             assert 'esc"aped' not in text and "secret-5822" in text, text

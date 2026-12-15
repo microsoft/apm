@@ -171,7 +171,7 @@ def _notice(target: str, label: str, config: str) -> str:
         f"or read from the environment, and {label} expands no reference in a project file's "
         f"args; nothing was written for it, and any entry APM wrote for it in {config} is "
         "removed. Declare the server in apm.yml with 'registry: false' and the argument as a "
-        f"literal, or install it at user scope with 'apm install -g --mcp {_SERVER} "
+        f"literal, or, to install it at user scope, run 'apm install -g --mcp {_SERVER} "
         f"--target {target}'."
     )
 
@@ -224,7 +224,7 @@ def test_the_printed_user_scope_remedy_installs_the_skipped_server(
     skipped = _install(scene, _REQUIRED, target, user=False)
     output = " ".join(f"{skipped.stdout}\n{skipped.stderr}".split())
     assert skipped.returncode == 0, describe(skipped)
-    [printed] = re.findall(r"install it at user scope with '([^']+)'", output)
+    [printed] = re.findall(r"to install it at user scope, run '([^']+)'", output)
 
     remedy = scene.run(*shlex.split(printed)[1:])
 

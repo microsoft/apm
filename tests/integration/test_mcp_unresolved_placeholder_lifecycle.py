@@ -126,7 +126,7 @@ def test_a_declared_variable_left_unset_is_written_empty(
             output = " ".join(f"{result.stdout} {result.stderr}".split())
             assert output.count(f"Skipping MCP server '{_SERVER}' for codex") == 1, output
             assert (
-                f"install it at user scope with 'apm install -g --mcp {_SERVER} --target codex'"
+                f"to install it at user scope, run 'apm install -g --mcp {_SERVER} --target codex'"
             ) in output, output
             assert scene.servers(target, user=user) == {}
             return
