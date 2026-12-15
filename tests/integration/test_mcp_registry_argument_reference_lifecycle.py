@@ -431,6 +431,169 @@ def test_a_server_never_fills_a_template_from_another_servers_value(
     assert _files_holding(scene.home, _MARK) == []
 
 
+# Each apm.yml-authored server entry as the previous release wrote it (QL driver on
+# main, FOO set). No registry server declares FOO, so no runtime value is collected.
+_AUTHORED_ARGS = {"dollar": "--key=${FOO}", "template": "--key={FOO}"}
+_AUTHORED_ENTRIES_ON_MAIN = {
+    ("claude", False, "dollar"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("claude", False, "template"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("claude", True, "dollar"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("claude", True, "template"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("codex", False, "template"): {
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+        "env": {},
+    },
+    ("codex", True, "dollar"): {
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=zz-marker-41"],
+        "env": {},
+    },
+    ("codex", True, "template"): {
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+        "env": {},
+    },
+    ("copilot", False, "dollar"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("copilot", False, "template"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("copilot", True, "dollar"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("copilot", True, "template"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("cursor", False, "dollar"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${env:FOO}"],
+    },
+    ("cursor", False, "template"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("cursor", True, "dollar"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${env:FOO}"],
+    },
+    ("cursor", True, "template"): {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("gemini", False, "dollar"): {"command": "npx", "args": ["-y", "pkg", "--key=${FOO}"]},
+    ("gemini", False, "template"): {"command": "npx", "args": ["-y", "pkg", "--key={FOO}"]},
+    ("gemini", True, "dollar"): {"command": "npx", "args": ["-y", "pkg", "--key=${FOO}"]},
+    ("gemini", True, "template"): {"command": "npx", "args": ["-y", "pkg", "--key={FOO}"]},
+    ("kiro", False, "dollar"): {"command": "npx", "args": ["-y", "pkg", "--key=${FOO}"]},
+    ("kiro", False, "template"): {"command": "npx", "args": ["-y", "pkg", "--key={FOO}"]},
+    ("kiro", True, "dollar"): {"command": "npx", "args": ["-y", "pkg", "--key=${FOO}"]},
+    ("kiro", True, "template"): {"command": "npx", "args": ["-y", "pkg", "--key={FOO}"]},
+    ("opencode", False, "dollar"): {
+        "type": "local",
+        "enabled": True,
+        "command": ["npx", "-y", "pkg", "--key={env:FOO}"],
+    },
+    ("opencode", False, "template"): {
+        "type": "local",
+        "enabled": True,
+        "command": ["npx", "-y", "pkg", "--key={FOO}"],
+    },
+    ("opencode", True, "dollar"): {
+        "type": "local",
+        "enabled": True,
+        "command": ["npx", "-y", "pkg", "--key={env:FOO}"],
+    },
+    ("opencode", True, "template"): {
+        "type": "local",
+        "enabled": True,
+        "command": ["npx", "-y", "pkg", "--key={FOO}"],
+    },
+    ("windsurf", False, "dollar"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("windsurf", False, "template"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+    ("windsurf", True, "dollar"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key=${FOO}"],
+    },
+    ("windsurf", True, "template"): {
+        "type": "local",
+        "tools": ["*"],
+        "id": "",
+        "command": "npx",
+        "args": ["-y", "pkg", "--key={FOO}"],
+    },
+}
+
+
+@pytest.mark.parametrize(("target", "user", "kind"), sorted(_AUTHORED_ENTRIES_ON_MAIN))
+def test_a_server_authored_in_apm_yml_renders_as_before(
+    scene: HarnessScene, target: str, user: bool, kind: str
+) -> None:
+    """Control: an apm.yml server receives no runtime value and keeps main's bytes."""
+    server = {
+        "name": "argsrv",
+        "registry": False,
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "pkg", _AUTHORED_ARGS[kind]],
+    }
+    scene.write_manifest([server], user=user)
+
+    result = scene.install(target, user=user)
+
+    assert result.returncode == 0, describe(result)
+    expected = _AUTHORED_ENTRIES_ON_MAIN[(target, user, kind)]
+    assert scene.servers(target, user=user) == {"argsrv": expected}
+
+
 def _two_servers(scene: HarnessScene, *, user: bool) -> None:
     declared = {"type": "named", "name": "--key", "value": "{FOO}", "variables": {"FOO": {}}}
     servers = [
