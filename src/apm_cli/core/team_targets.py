@@ -84,7 +84,11 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
             n for n in added if n in current
         ]
 
-    return _write(project_root, update)
+    result = _write(project_root, update)
+    from apm_cli.install.harness_overlay import promote_personal
+
+    promote_personal(project_root, added)  # R6: a promoted harness leaves the overlay
+    return result
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:

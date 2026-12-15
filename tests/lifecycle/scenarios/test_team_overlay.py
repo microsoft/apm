@@ -236,3 +236,23 @@ def test_promoting_a_personal_harness_retires_its_receipt_and_exclude_lines(
     assert not [p for p, e in files.items() if e["harness"] == "cursor"], (files, args)
     assert not _exclude_block(bob), args
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
+
+
+def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    quiet = bob.apm("install")
+    assert "Found " not in quiet.stdout, _args(bob, quiet)  # control: nothing new
+    (bob.home / ".codex").mkdir()
+
+    later = bob.apm("install")
+    again = bob.apm("install")
+
+    args = (_args(bob, later), _args(bob, again))
+    hints = [line for line in later.stdout.splitlines() if "Found codex" in line]
+    assert len(hints) == 1 and "apm targets add codex --local" in hints[0], args
+    assert "Found codex" not in again.stdout, args
+    assert not (bob.project / ".codex").exists(), args

@@ -94,7 +94,8 @@ class PersonalPlan:
     withheld: tuple[Withheld, ...] = field(default_factory=tuple)
 
 
-def _git(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+    """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
     from apm_cli.cache.cached_repo import inert_git_args
     from apm_cli.utils.git_env import get_git_executable
 
@@ -111,7 +112,7 @@ def _git(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] |
 
 def git_dir(project_root: Path) -> Path | None:
     """This worktree's own git dir, or ``None`` outside git."""
-    done = _git(project_root, "rev-parse", "--absolute-git-dir")
+    done = git_run(project_root, "rev-parse", "--absolute-git-dir")
     if done is None or done.returncode != 0:
         return None
     return Path(done.stdout.decode("utf-8").strip())
@@ -122,7 +123,9 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
-    done = _git(project_root, "ls-files", "-z", "--full-name", "--", *wanted)
+    # Paths relative to the project, not the repository root: a project in a
+    # monorepo subfolder compares like for like.
+    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
     if done is None or done.returncode != 0:
         return frozenset()
     listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
@@ -133,7 +136,7 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
-def _state_dir(project_root: Path) -> Path:
+def clone_state_dir(project_root: Path) -> Path:
     """This clone's personal state: in its own git dir (it moves with the clone),
     else under APM_HOME keyed by the project's real path."""
     own = git_dir(project_root)
@@ -147,7 +150,7 @@ def _state_dir(project_root: Path) -> Path:
 
 def choice_path(project_root: Path) -> Path:
     """Where this clone's personal choice is saved: per worktree, never in the project."""
-    return _state_dir(project_root) / _CHOICE_FILE
+    return clone_state_dir(project_root) / _CHOICE_FILE
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
@@ -277,19 +280,33 @@ def detected_choice(
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
+_HINTED_FILE = "personal-hinted.json"
+
+
 def new_harness_hints(
-    saved: Iterable[str], team: Iterable[str], detected: PersonalChoice
+    project_root: Path, saved: Iterable[str], team: Iterable[str], detected: PersonalChoice
 ) -> list[str]:
     """One line per harness found here that is neither saved for this clone nor the team's.
 
-    The saved choice is never changed silently; the line says how to add it.
+    Each harness is named once per clone (recorded in the clone's state dir);
+    it is never deployed until the developer adds it.
     """
-    known = {*saved, *team}
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    path = clone_state_dir(project_root) / _HINTED_FILE
+    try:
+        hinted = set(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        hinted = set()
+    known = {*saved, *team, *hinted}
+    new = [name for name in detected.harnesses if name not in known]
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps(sorted(hinted | set(new))) + "\n")
     return [
         f"Found {name} ({detected.source}); to deploy to it too, run: "
         f"apm targets add {name} --local"
-        for name in detected.harnesses
-        if name not in known
+        for name in new
     ]
 
 
@@ -402,7 +419,7 @@ _PATTERN_SPECIALS = frozenset("*?[\\")
 
 
 def _rev_parse(project_root: Path, *flags: str) -> Path | None:
-    done = _git(project_root, "rev-parse", *flags)
+    done = git_run(project_root, "rev-parse", *flags)
     if done is None or done.returncode != 0:
         return None
     text = done.stdout.decode("utf-8").strip()
@@ -530,7 +547,7 @@ class RetireResult:
 
 
 def receipt_path(project_root: Path) -> Path:
-    return _state_dir(project_root) / _RECEIPT_FILE
+    return clone_state_dir(project_root) / _RECEIPT_FILE
 
 
 def _root_identity(project_root: Path) -> list[int]:
@@ -811,7 +828,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))
     if saved is not None and ctx.logger:
-        hints = new_harness_hints(saved, split.team, detected_choice(ctx.project_root))
+        hints = new_harness_hints(
+            ctx.project_root, saved, split.team, detected_choice(ctx.project_root)
+        )
         for hint in hints:
             ctx.logger.info(hint)
     if not personal.harnesses:
