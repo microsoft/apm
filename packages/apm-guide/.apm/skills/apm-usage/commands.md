@@ -472,9 +472,14 @@ When replacing a declaration with `--mcp NAME`, `--force` permits changing
 For registry MCP runtime variables, `apm install` prompts once for a required
 non-secret default and accepts an override; secret defaults remain hidden.
 Non-secret values resolve every matching `{variable}` launcher reference.
+At project scope, a variable whose value comes from the environment is written
+as the harness's reference, as a secret is; Codex CLI and Pi skip the server
+with one warning (they expand no reference in `args`): declare it with
+`registry: false` and a literal argument, or install with `-g`.
 An optional variable left unset is written as an empty value, never as its
 `{variable}` template.
-A missing required value declines that target configuration. With no terminal
+A missing required value declines that target configuration, except at project
+scope where the harness's reference is written with one warning. With no terminal
 on stdin, or when `CI`, `GITHUB_ACTIONS`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`
 or `APM_E2E_TESTS` is set, `apm install` never prompts for registry variables;
 a target that writes literal values names the unset required ones in a warning.
