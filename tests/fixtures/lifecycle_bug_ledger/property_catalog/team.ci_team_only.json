@@ -1,0 +1,7 @@
+{
+  "id": "team.ci_team_only",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "A CI command writes only into the team targets' folders and never changes the team lockfile.",
+  "forward": "#5955"
+}

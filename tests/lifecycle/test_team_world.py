@@ -51,7 +51,9 @@ def test_developers_share_one_remote_with_their_own_homes(tmp_path: Path) -> Non
 
 def test_team_lock_stable_negative_control() -> None:
     oracles.team_lock_stable(b"lock", b"lock", who="bob", args="install")
-    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  bob changed apm\.lock\.yaml"):
+    with pytest.raises(
+        AssertionError, match=r"team\.lock_team_stable:\n  bob changed apm\.lock\.yaml"
+    ):
         oracles.team_lock_stable(b"lock", b"lock2", who="bob", args="install")
 
 
@@ -62,7 +64,7 @@ def test_team_locks_agree_negative_control(tmp_path: Path) -> None:
     bob.write("apm.lock.yaml", "a\n")
     oracles.team_locks_agree([ana, bob], args="pull")
     bob.write("apm.lock.yaml", "b\n")
-    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  lockfiles differ"):
+    with pytest.raises(AssertionError, match=r"team\.lock_team_stable:\n  lockfiles differ"):
         oracles.team_locks_agree([ana, bob], args="pull")
 
 
@@ -71,14 +73,14 @@ def test_no_personal_files_negative_control(tmp_path: Path) -> None:
     bob.write(".claude/skills/review/SKILL.md", "team\n")
     oracles.no_personal_files(bob, ["cursor"], args="install")
     bob.write(".cursor/rules/review.mdc", "personal\n")
-    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.cursor/"):
+    with pytest.raises(AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? \.cursor/"):
         oracles.no_personal_files(bob, ["cursor"], args="install")
 
 
 def test_selection_names_source_negative_control() -> None:
     named = _result(stdout="[i] Targets: claude, cursor (apm.yml + personal)")
     oracles.selection_names_source(named, ["claude", "cursor"], args="install")
-    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  harness 'cursor'"):
+    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  harness 'cursor'"):
         oracles.selection_names_source(_result(stdout="claude"), ["cursor"], args="install")
 
 
@@ -87,7 +89,9 @@ def test_ci_team_only_negative_control() -> None:
     oracles.ci_team_only(
         before, {**before, ".claude/skills/r/SKILL.md": "2"}, ["claude"], args="ci"
     )
-    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.cursor/rules/r\.mdc"):
+    with pytest.raises(
+        AssertionError, match=r"team\.ci_team_only:\n  CI wrote \.cursor/rules/r\.mdc"
+    ):
         oracles.ci_team_only(before, {**before, ".cursor/rules/r.mdc": "2"}, ["claude"], args="ci")
 
 
@@ -100,7 +104,9 @@ def test_no_foreign_harness_writes_negative_control() -> None:
         team=["claude"],
         args="install",
     )
-    with pytest.raises(AssertionError, match=r"harness\.no_foreign_writes:\n  wrote \.windsurf/"):
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote \.windsurf/"
+    ):
         oracles.no_foreign_harness_writes(
             before, {".windsurf/rules/r.md": "1"}, own=["cursor"], team=["claude"], args="install"
         )
@@ -114,13 +120,15 @@ def test_no_cross_dev_deletes_negative_control(tmp_path: Path) -> None:
     bob = world.dev("bob")
     oracles.no_cross_dev_deletes(bob, args="install")
     (bob.project / "shared.md").unlink()
-    with pytest.raises(AssertionError, match=r"git\.no_cross_dev_deletes:\n  bob:  D shared\.md"):
+    with pytest.raises(AssertionError, match=r"team\.no_cross_dev_deletes:\n  bob:  D shared\.md"):
         oracles.no_cross_dev_deletes(bob, args="install")
 
 
 def test_harness_receives_negative_control(tmp_path: Path) -> None:
     bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
-    with pytest.raises(AssertionError, match=r"harness\.receives:\n  bob's cursor has no review"):
+    with pytest.raises(
+        AssertionError, match=r"team\.harness_receives:\n  bob's cursor has no review"
+    ):
         oracles.harness_receives(bob, "cursor", ["review"], args="install")
     bob.write(".agents/skills/review/SKILL.md", "skill\n")
     oracles.harness_receives(bob, "cursor", ["review"], args="install")

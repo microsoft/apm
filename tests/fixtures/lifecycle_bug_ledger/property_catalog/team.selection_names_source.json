@@ -1,0 +1,7 @@
+{
+  "id": "team.selection_names_source",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "Every install names each harness it deploys to and where that selection came from.",
+  "forward": "#5955"
+}

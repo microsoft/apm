@@ -1,0 +1,7 @@
+{
+  "id": "team.no_foreign_harness_writes",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "A developer's command writes into a harness folder only for that developer's own harnesses or the team's targets.",
+  "forward": "#5955"
+}
