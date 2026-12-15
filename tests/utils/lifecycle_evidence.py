@@ -561,6 +561,18 @@ def _logical_lines(text: str) -> list[str]:
     return lines
 
 
+_UNCAUGHT_LOOP = "Error: Symlink loop from "
+
+
+def stops_on_symlink_loop(text: str) -> bool:
+    """Whether *text* ends a command on pathlib's raw loop error (links.loop_fails_closed).
+
+    A loop must fail closed with a finding or a refusal; the top-level ``Error:``
+    line carrying pathlib's own wording means it escaped instead (#6472).
+    """
+    return any(line.startswith(_UNCAUGHT_LOOP) for line in text.splitlines())
+
+
 def _noise_violations(stream: str, text: str) -> list[OutputViolation]:
     """One I9 violation per distinct duplicated line (one per cause), plus tracebacks."""
     found: list[OutputViolation] = []
@@ -633,6 +645,9 @@ def output_violations(
         found.append(
             OutputViolation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
         )
+    for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+        if stops_on_symlink_loop(text):
+            found.append(OutputViolation("I8", f"{stream} has an uncaught symlink loop error"))
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if stream == "stderr" and _diagnostic_run(args, env):
             # A verbose or debug run asked for Python logging records; they are

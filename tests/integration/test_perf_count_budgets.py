@@ -55,6 +55,7 @@ from tests.fixtures.perf.count_budgets import (
     JOURNAL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
+    NATIVE_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -541,6 +542,18 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
         shutil.rmtree(work, ignore_errors=True)
 
 
+@pytest.fixture(scope="module")
+def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """The same plugin on claude + copilot, a native plugin, installed again (#6361)."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_noop_journey(
+            work, list(apm_engine_command), "install-noop-native-plugin", ("claude", "copilot")
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
     """One Claude-format git plugin ``kit`` and a consumer of it on *targets*."""
     recipe = TreeRecipe(name="plugin-1", packages=1, owner="perf-plugin", targets=targets)
@@ -573,6 +586,10 @@ def _run_plugin_noop_journey(
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
+        if "claude" in targets:
+            # Claude registers a project marketplace only for a checkout it trusts.
+            trusted = {"projects": {str(project.resolve()): {"hasTrustDialogAccepted": True}}}
+            (world.isolated.home / ".claude.json").write_text(json.dumps(trusted), "utf-8")
         # trace only writes the fast path's one decision line to stderr.
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
         first, _ = run_counted(
@@ -587,6 +604,12 @@ def _run_plugin_noop_journey(
         )
         replayed = _NOOP_REPLAY in result.stderr
         return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
+def test_native_journey_stays_within_its_count_budget(journey: str, native_runs) -> None:
+    """#6361: a repeat install of a native plugin project replays within its budget."""
+    _assert_within_budget(journey, *native_runs[journey])
 
 
 @pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)

@@ -105,6 +105,7 @@ from apm_cli.integration.cleanup_support import (
 from apm_cli.integration.cleanup_support import (
     uninstall_evidence_remedies as uninstall_evidence_remedies,
 )
+from apm_cli.integration.protected_sources import protected_source, release_sources, source_receipts
 
 AUTHORIZED = "authorized"
 
@@ -1036,11 +1037,11 @@ def _safe_remove_skill_directory(
             continue
         if is_python_bytecode_cache_path(relative_child):
             continue
-        if child.is_dir():
-            continue
         if protected(child_rel):
-            # A surviving dependency still deploys it: never this removal's to delete.
+            # A survivor deploys it or it is a declared source (even an empty folder): it stays.
             shared.append(child_rel)
+            continue
+        if child.is_dir():
             continue
         if child_rel not in recorded_hashes and child_rel not in all_stale:
             if not proves_untracked_skill_member(evidence, child_rel, child):
@@ -1417,8 +1418,8 @@ def remove_stale_deployed_files(
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """
-    stale_paths = list(stale_paths)
     result = CleanupResult(user_scope=user_scope)
+    stale_paths = release_sources(stale_paths, project_root, evidence, result, diagnostics)
     # Callers may key hashes with native Windows separators; lookups are POSIX.
     recorded_hashes = {
         path.replace("\\", "/"): content_hash
@@ -1435,7 +1436,7 @@ def remove_stale_deployed_files(
     # either empty (safe rmdir) or contains only verified APM-tracked
     # files (safe rmtree).
     _deferred_dirs: list[tuple[str, Path]] = []
-    absent_targets: list[Path] = []
+    absent_targets: list[Path] = source_receipts(project_root, result)  # released sources
     live_paths = list(live_paths)
     live_index = SpellingAliasIndex(live_paths)
     live_set = frozenset(path.replace("\\", "/").rstrip("/") for path in live_paths)
@@ -1452,7 +1453,7 @@ def remove_stale_deployed_files(
 
     def protected(rel_path: str) -> bool:
         live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
-        return live or other(rel_path)  # a survivor's claim, any spelling; the other scope's
+        return live or other(rel_path) or protected_source(project_root, rel_path, user_scope)
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).
