@@ -1242,9 +1242,10 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             locator = record.locator
             if locator.target in service_targets and locator.runtime:
-                service_targets[locator.target].setdefault(locator.runtime, []).append(
-                    locator.value
-                )
+                if not _deployment_legacy.is_pending_mcp(lockfile, locator):  # #4864
+                    service_targets[locator.target].setdefault(locator.runtime, []).append(
+                        locator.value
+                    )
                 continue
             path = DeploymentLedgerCodec.legacy_value(locator)
             for owner in record.owners:

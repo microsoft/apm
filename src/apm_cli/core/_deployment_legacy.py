@@ -93,6 +93,7 @@ def rebuild_from_legacy(
                 content_hash=content_hash,
             )
             records[preserved.locator.key] = preserved
+        _carry_pending_mcp_rows(lockfile, prior_ledger, records)
         lockfile.deployment_ledger = DeploymentLedger(records=records)
     surviving_paths = prior_bundle_paths.intersection(lockfile.local_deployed_files)
     codec._mark_local_bundle_paths(
@@ -128,7 +129,13 @@ def apply_mcp_native_hashes(
             continue
         supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
         new_hash = supplied if _is_mcp_entry_hash(supplied) else None
-        if new_hash != record.content_hash:
+        pending = lockfile._pending_mcp_retirements.get(locator.runtime, set())
+        if new_hash is None and locator.value in pending:
+            # A pending retirement exists only through its fingerprint (#4864).
+            pending.discard(locator.value)
+            del records[key]
+            changed = True
+        elif new_hash != record.content_hash:
             records[key] = DeploymentRecord(
                 locator=locator,
                 owners=record.owners,
@@ -138,3 +145,48 @@ def apply_mcp_native_hashes(
             changed = True
     if changed:
         lockfile.deployment_ledger = DeploymentLedger(records=records)
+
+
+def pending_mcp_rows(lockfile: LockFile) -> dict[str, set[str]]:
+    """MCP rows the lock records outside ``mcp_target_servers``: pending retirements.
+
+    A refused deselection keeps the runtime's fingerprint as its claim (#4864);
+    an earlier reader ignores such a row.
+    """
+    pending: dict[str, set[str]] = {}
+    if not lockfile._mcp_target_servers_present:
+        return pending
+    for record in lockfile.deployment_ledger.records.values():
+        locator = record.locator
+        if (
+            locator.kind is LocatorKind.URI
+            and locator.target == "mcp"
+            and locator.runtime is not None
+            and record.content_hash is not None
+            and locator.value not in (lockfile.mcp_target_servers.get(locator.runtime) or ())
+        ):
+            pending.setdefault(locator.runtime, set()).add(locator.value)
+    return pending
+
+
+def _carry_pending_mcp_rows(
+    lockfile: LockFile, prior: DeploymentLedger, records: dict[str, DeploymentRecord]
+) -> None:
+    """Keep each marked pending MCP row a rebuild from the claim views would drop."""
+    for key, record in prior.records.items():
+        locator = record.locator
+        if (
+            key not in records
+            and locator.kind is LocatorKind.URI
+            and locator.target == "mcp"
+            and record.content_hash is not None
+            and locator.value in lockfile._pending_mcp_retirements.get(locator.runtime or "", ())
+        ):
+            records[key] = record
+
+
+def is_pending_mcp(lockfile: LockFile, locator: DeploymentLocator) -> bool:
+    """Whether *locator* is a marked pending MCP retirement, never a claim of its runtime."""
+    return locator.target == "mcp" and locator.value in lockfile._pending_mcp_retirements.get(
+        locator.runtime or "", ()
+    )
