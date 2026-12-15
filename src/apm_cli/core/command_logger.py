@@ -674,6 +674,9 @@ class InstallLogger(CommandLogger):
         when downloads are dispatched to a worker pool. A ``--dry-run``
         preview keeps it verbose-only so it lists only what it would install.
         """
+        from .json_envelope import ci_text_local_path
+
+        dep_name = ci_text_local_path(dep_name)
         if self.dry_run:
             self.verbose_detail(f"Resolving {dep_name}...")
             return
@@ -697,10 +700,12 @@ class InstallLogger(CommandLogger):
             cached: Whether this was a cache hit.
             ref_suffix: DEPRECATED — legacy callers still pass this.
         """
+        from .json_envelope import ci_text_local_path
+
         if ref and dep_name.endswith(f"#{ref}"):
             # The header appends the ref itself; never print it twice.
             dep_name = dep_name[: -len(ref) - 1]
-        msg = f"  [+] {dep_name}"
+        msg = f"  [+] {ci_text_local_path(dep_name)}"
         if ref_suffix:
             # Legacy path — pass-through until all callers are migrated
             msg += f" ({ref_suffix})"

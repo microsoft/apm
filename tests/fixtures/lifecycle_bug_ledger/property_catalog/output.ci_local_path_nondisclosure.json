@@ -1,0 +1,6 @@
+{
+  "id": "output.ci_local_path_nondisclosure",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "In CI, human-readable output never prints the absolute path of a local dependency or local replacement source; it shows the same label the JSON output uses."
+}

@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     OUTSIDE_CONSTRAINT_RELEASE,
 )
 
+from ..core.json_envelope import ci_text_local_path
 from ..deps.lockfile import LockedDependency
 from ..deps.outdated_row import OutdatedRow
 from ..deps.revision_pins import (
@@ -326,7 +327,7 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_tran
             current="local",
             latest="-",
             status="not-comparable",
-            source=f"replacement: {dep.to_dependency_ref().local_path}",
+            source=f"replacement: {ci_text_local_path(dep.to_dependency_ref().local_path)}",
             basis="local",
         )
     row = _check_selected_dep(
@@ -777,7 +778,7 @@ def _render_text(rows, checkable, verbose, logger) -> None:
         if dep.replacement is not None:
             logger.verbose_detail(
                 f"Replacement: {dep.get_unique_key()} "
-                f"-> {dependency_ref_from_locked(dep).to_display_reference()}"
+                f"-> {ci_text_local_path(dependency_ref_from_locked(dep).to_display_reference())}"
             )
     if not has_outdated and not has_unknown and not has_outside_constraint and not has_replacements:
         logger.success("All dependencies are up-to-date")
@@ -790,6 +791,8 @@ def _render_text(rows, checkable, verbose, logger) -> None:
     ]
     # Render the table
     try:
+        from rich.markup import escape
+
         from apm_cli.utils.console import new_table
 
         from ._helpers import _get_console
@@ -837,7 +840,8 @@ def _render_text(rows, checkable, verbose, logger) -> None:
                 *([row.wanted or "-"] if show_wanted else []),
                 row.latest,
                 f"[{style}]{row.status}[/{style}]",
-                source,
+                # Plain text, never markup: "[local-path]" would read as a style tag.
+                escape(source),
             )
 
             if verbose and row.extra_tags:
