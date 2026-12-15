@@ -67,7 +67,7 @@ class Scenario:
 class Control:
     id: str
     oracle: str
-    seed: str  # an escaped bug of SEED_CORPUS, or "design" for a design-doc control
+    seed: str  # an escaped bug of SEED_CORPUS, or "design[-<variant>]" for a design-doc control
     fault: str
     clean: Scenario
     faulted: Scenario
@@ -82,6 +82,8 @@ _INSTALL = "apm install"
 _SAMPLE = "apm install microsoft/apm-sample-package#v1.0.0"
 _SAMPLE_DOCS = {"page": "consumer/install-packages.md", "commands": [_SAMPLE]}
 _FROZEN = "apm install --frozen"
+# The --help after `--` belongs to the MCP server; APM's own output is still checked.
+_FORWARDED_HELP = "apm install --mcp demo -- server --help"
 _INSTALLED = "[+] acme/skills #v1.0.0\n[*] Installed 1 APM dependency.\n"
 _LOCK_OK = "dependencies:\n- repo_url: acme/skills\n  local_path: ../sibling\n"
 
@@ -129,6 +131,8 @@ def _control(
     return Control(f"{oracle}:{seed}", oracle, seed, fault, clean, faulted_scenario, survivor)
 
 
+# A prose line holding the project path (N4 unwraps such lines for transcripts).
+_AGENT_CONFIG = "Agent config for <PROJECT> is up to date.\n"
 _AUDIT = "apm audit --ci"
 _AUDIT_RED = "[x] lockfile-exists: apm.lock.yaml is missing. Run 'apm install' to create it.\n"
 _AUDIT_GREEN = "[+] All 6 checks passed.\n"
@@ -175,6 +179,14 @@ CONTROLS: tuple[Control, ...] = (
         _golden("J01", 4),
         outputs=_golden("J01", 4, edit=("Updated apm.yml", "Wrote apm.yml")).outputs,
     ),
+    # #5510 wave 2: O1 derived on every golden command step, not only hand-listed ones.
+    _control(
+        "O1",
+        "design",
+        "one word changed in the golden of a derived (not hand-listed) O1 step",
+        _golden("J07", 6),
+        outputs=_golden("J07", 6, edit=("Checking for updates", "Checking for update")).outputs,
+    ),
     _control(
         "O2",
         "#5484",
@@ -198,6 +210,20 @@ CONTROLS: tuple[Control, ...] = (
         "a diagnostic is printed twice",
         Scenario(_step(), (Scripted(0, _INSTALLED),)),
         outputs=(Scripted(0, _INSTALLED + "[*] Installed 1 APM dependency.\n"),),
+    ),
+    _control(
+        "O4",
+        "design-forwarded-help",
+        "a diagnostic is printed twice by an install that forwards --help to its MCP server",
+        Scenario(_step(run=(_FORWARDED_HELP,)), (Scripted(0, _INSTALLED),)),
+        outputs=(Scripted(0, _INSTALLED + "[*] Installed 1 APM dependency.\n"),),
+    ),
+    _control(
+        "O4",
+        "design-wrapped",
+        "a prose line naming a path is printed twice around another prose line",
+        Scenario(_step(), (Scripted(0, _INSTALLED + _AGENT_CONFIG),)),
+        outputs=(Scripted(0, _INSTALLED + _AGENT_CONFIG + "Harnesses: claude\n" + _AGENT_CONFIG),),
     ),
     # #5453: the unmanaged-files gate misses the MCP config an install writes.
     _control(
@@ -240,6 +266,15 @@ CONTROLS: tuple[Control, ...] = (
             writes={".claude/skills/x/SKILL.md": "---\nname: x\n---\n"},
         ),
         outputs=(Scripted(0, _INSTALLED),),
+    ),
+    # #5487: a failed install leaves apm.yml changed. Its error names apm.yml, and
+    # apm.yml is in the command's generic write set; neither excuses a failing step.
+    _control(
+        "O6",
+        "#5487",
+        "a refused install leaves apm.yml changed while its error names apm.yml",
+        Scenario(_step(run=(_FROZEN,), exit=1), (Scripted(1, "", _OUT_OF_SYNC),)),
+        writes={"apm.yml": "name: p\ndependencies:\n  apm: [acme/skills]\n"},
     ),
     _control(
         "O7",
