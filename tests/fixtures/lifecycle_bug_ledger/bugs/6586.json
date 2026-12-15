@@ -1,0 +1,55 @@
+{
+  "issue": 6586,
+  "pr": 6639,
+  "fixed_in": "Unreleased",
+  "summary": "The apm update report disagreed with what it did: a removed ref kept the old ref as its target or was observed unknown at the same commit, a ref-only change between refs that mask alike was observed unknown, and a restored transitive copy (including a child shared with the project or under a subdirectory parent) was reported as not restored. Each claim now matches the lock entry written and the copies restored.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the update report cells never removed a locked ref, changed between refs that mask alike, or restored a transitive dependency's copy, shared or under a subdirectory parent",
+  "cases": [
+    {
+      "case": "removed ref",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_removing_a_locked_ref_reports_the_lock_entry_it_writes"
+    },
+    {
+      "case": "masked refs",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_ref_only_update_between_masked_refs_is_observed_applied"
+    },
+    {
+      "case": "restored transitive",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_transitive_copy"
+    },
+    {
+      "case": "removed ref, same commit",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_removing_a_locked_ref_at_the_same_commit_is_observed_applied"
+    },
+    {
+      "case": "restored child shared with the project",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_child_also_declared_at_the_root"
+    },
+    {
+      "case": "restored child of a subdirectory parent",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child"
+    },
+    {
+      "case": "restored parent beside an intact child",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_parent_beside_an_intact_child"
+    }
+  ],
+  "regression_tests": [
+    "tests/integration/test_update_machine_output_lifecycle.py::test_removing_a_locked_ref_reports_the_lock_entry_it_writes",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_ref_only_update_between_masked_refs_is_observed_applied",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_transitive_copy",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_removing_a_locked_ref_at_the_same_commit_is_observed_applied",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_child_also_declared_at_the_root",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_parent_beside_an_intact_child",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_an_unpinned_dependency_locked_without_a_ref_stays_unchanged",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_an_unchanged_named_update_with_intact_copies_reports_no_restore"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/_update_report.py lock_rows compares display_ref(dep.resolved_ref) again -> tests/integration/test_update_machine_output_lifecycle.py::test_a_ref_only_update_between_masked_refs_is_observed_applied fails on 'assert change[\"observed\"] == \"applied\"'"
+}
