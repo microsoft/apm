@@ -14,6 +14,7 @@ import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
+from pathlib import PurePath
 
 import click
 
@@ -75,6 +76,26 @@ def report(
     if errors:
         doc["errors"] = errors
     return doc
+
+
+def source_free_message(prefix: str, exc: BaseException) -> str:
+    """*prefix* with the exception class and, when known, file name and line only.
+
+    The one way a handled ``--format json`` failure names its exception:
+    exception text (a parser excerpt, a URL, a value) is never repeated, since
+    it may hold MCP environment values or credentials.
+    """
+    where = ""
+    seen: BaseException | None = exc
+    while seen is not None and not where:
+        mark = getattr(seen, "problem_mark", None) or getattr(seen, "context_mark", None)
+        if mark is not None and getattr(mark, "line", None) is not None:
+            raw = str(getattr(mark, "name", "") or "")
+            # A mark from parsed text is named "<unicode string>"; the file is apm.yml.
+            name = "apm.yml" if not raw or raw.startswith("<") else PurePath(raw).name
+            where = f" at {name}:{mark.line + 1}"
+        seen = seen.__cause__ or seen.__context__
+    return f"{prefix} ({type(exc).__name__}{where})"
 
 
 def safe_text(value: object) -> str | None:

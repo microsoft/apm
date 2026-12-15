@@ -64,7 +64,8 @@
       "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py"],
       "guards": [
         "registry-delegation-console-construction",
-        "registry-delegation-console-streams"
+        "registry-delegation-console-streams",
+        "registry-delegation-json-error-source-free"
       ]
     },
     {

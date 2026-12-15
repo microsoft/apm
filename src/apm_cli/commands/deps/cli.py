@@ -867,7 +867,13 @@ def list_packages(global_, show_all, insecure_only, output_format="text"):
 
 def _list_packages_json(global_, show_all, insecure_only, logger) -> None:
     """Emit one ``deps list`` JSON document covering the selected scopes."""
-    from ...core.json_envelope import emit, error_entry, report, reserved_stdout
+    from ...core.json_envelope import (
+        emit,
+        error_entry,
+        report,
+        reserved_stdout,
+        source_free_message,
+    )
     from ...core.scope import InstallScope, get_apm_dir
     from ...deps.lockfile_generator import warn_for_project
     from ._json_report import COMMAND, SCHEMA_VERSION, build_deps_list_report, scope_entry
@@ -896,7 +902,11 @@ def _list_packages_json(global_, show_all, insecure_only, logger) -> None:
             doc = report(
                 COMMAND,
                 ok=False,
-                errors=[error_entry("deps-list-failed", f"Error listing dependencies: {e}")],
+                errors=[
+                    error_entry(
+                        "deps-list-failed", source_free_message("Error listing dependencies", e)
+                    )
+                ],
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
