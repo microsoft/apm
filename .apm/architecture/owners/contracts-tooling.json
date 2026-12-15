@@ -13,7 +13,8 @@
       "guards": [
         "contracts-tooling-kept-note-owner",
         "contracts-tooling-remediation-advice",
-        "contracts-tooling-remediation-drift-kinds"
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers"
       ]
     },
     {

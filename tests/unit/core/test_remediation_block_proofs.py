@@ -179,29 +179,6 @@ def _formats_kept_line(node) -> bool:
 _OWNER_PARTS = ("core/remediation.py", "core/remediation_install_policy.py")
 
 
-def test_only_the_owner_imports_its_catalog_part() -> None:
-    """The W4 part is loaded only by core/remediation.py (importing it first is circular)."""
-    import ast
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
-    importers = []
-    for path in sorted(src.rglob("*.py")):
-        relative = path.relative_to(src).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            module = node.module or "" if isinstance(node, ast.ImportFrom) else ""
-            names = (
-                [alias.name for alias in node.names]
-                if isinstance(node, (ast.Import, ast.ImportFrom))
-                else []
-            )
-            if "remediation_install_policy" in module or any(
-                name.endswith("remediation_install_policy") for name in names
-            ):
-                importers.append(relative)
-    assert importers == ["core/remediation.py"], importers
-
-
 def test_only_the_remediation_owner_formats_kept_lines() -> None:
     import ast
     from pathlib import Path
