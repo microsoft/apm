@@ -763,6 +763,10 @@ PROFILE_TEAM_INSTALL = _entry(
 PROFILE_RESET_FIRST = _entry(
     "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
 )
+# apm profile apply (#5757): a destination changed after planning checked it.
+PROFILE_APPLY_AGAIN = _entry(
+    "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"
+)
 # A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
 HOME_MANIFEST_NEW_PROJECT = _entry(
     "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"

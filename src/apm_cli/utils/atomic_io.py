@@ -152,6 +152,72 @@ def atomic_copy(
     return destination
 
 
+def entry_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """What makes a directory entry the one a caller judged: device, inode, size, times."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def lstat_identity(path: Path) -> tuple[int, int, int, int, int] | None:
+    """:func:`entry_identity` of *path* itself (a link is not followed); None when absent."""
+    try:
+        return entry_identity(os.lstat(path))
+    except FileNotFoundError:
+        return None
+
+
+def _identity_at(name: str, folder_fd: int) -> tuple[int, int, int, int, int] | None:
+    try:
+        return entry_identity(os.stat(name, dir_fd=folder_fd, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
+def atomic_copy_if_unchanged(source: Path, destination: Path, expect: tuple | None) -> bool:
+    """Copy *source* over *destination* only while it is still the entry *expect* names.
+
+    *expect* is the destination's :func:`lstat_identity` when the caller decided
+    to write it (None: absent). Where the platform allows, the destination's
+    folder is opened without following a link, and the staging file is created,
+    checked and renamed through that descriptor, so a folder or file swapped for
+    a link after the decision is never written through. The entry is re-checked
+    before staging and again right before the rename; on a mismatch nothing is
+    published and False is returned. Elsewhere (Windows) the re-check runs on
+    the path, then :func:`atomic_copy`. The source's mode and times are kept.
+    """
+    nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory) or os.rename not in os.supports_dir_fd:
+        if lstat_identity(destination) != expect:
+            return False
+        atomic_copy(source, destination)
+        return True
+    folder_fd = os.open(destination.parent, os.O_RDONLY | directory | nofollow)
+    try:
+        name = destination.name
+        if _identity_at(name, folder_fd) != expect:
+            return False
+        source_stat = os.stat(source)
+        tmp_name = f"{STAGING_PREFIX}{secrets.token_hex(4)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=folder_fd)
+        try:
+            try:
+                _stage_copy(source, fd)
+                _stage_metadata(fd, tmp_name, stat.S_IMODE(source_stat.st_mode), source_stat)
+            finally:
+                os.close(fd)
+            if _identity_at(name, folder_fd) != expect:
+                os.unlink(tmp_name, dir_fd=folder_fd)
+                return False
+            os.replace(tmp_name, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=folder_fd)
+            raise
+    finally:
+        os.close(folder_fd)
+    return True
+
+
 def _stage_copy(source: Path, fd: int) -> None:
     """Copy *source*'s bytes into the open staging descriptor *fd*."""
     with open(source, "rb") as reader:
