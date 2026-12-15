@@ -2858,6 +2858,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm compile persists the lockfile without opening its writer scope.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-native-lifecycle-evidence",
         rule_id="contracts-tooling-native-lifecycle-evidence",
         path="scripts/check_lifecycle_evidence.py",
