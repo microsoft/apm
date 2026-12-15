@@ -428,3 +428,104 @@ def test_the_skill_preflight_reads_the_decisions_listing_without_listing_again(
     assert passed
     assert memoized_skill_sources(integrator, info) is decided
     assert calls == []
+
+
+def _locked(repo_url: str, depth: int = 1, *deployed: str, **fields):
+    from apm_cli.deps.lockfile import LockedDependency
+
+    return LockedDependency(repo_url=repo_url, depth=depth, deployed_files=list(deployed), **fields)
+
+
+def _lock(*rows):
+    from apm_cli.deps.lockfile import LockFile
+
+    lock = LockFile()
+    for row in rows:
+        lock.dependencies[row.get_unique_key()] = row
+    return lock
+
+
+def test_a_marketplace_declaration_keeps_its_rank_through_its_locked_coordinate() -> None:
+    """#6662 review: a first-declared marketplace package keeps rank 0 under its Git key."""
+    from apm_cli.install.skill_winners import declaration_order
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    market = DependencyReference(
+        repo_url="_marketplace/acme-market/beta",
+        is_marketplace=True,
+        marketplace_name="acme-market",
+        marketplace_plugin_name="beta",
+    )
+    alpha = DependencyReference.parse("acme/alpha")
+    beta_row = _locked("acme/beta", discovered_via="acme-market", marketplace_plugin_name="beta")
+    lock = _lock(beta_row, _locked("acme/alpha"))
+
+    order = declaration_order([market, alpha], lockfile=lock)
+
+    assert order[beta_row.get_unique_key()] == 0
+    assert order[alpha.get_unique_key()] == 1
+
+
+def test_transitive_ties_follow_the_lockfile_order() -> None:
+    """#6662 review: equal-depth transitive claims rank by the lock's (depth, repo_url)."""
+    from apm_cli.install.skill_winners import declaration_order
+
+    a = _locked("_local/a", 2, source="local", local_path="./vendor/z/a")
+    z = _locked("_local/z", 2, source="local", local_path="./vendor/a/z")
+    order = declaration_order([], lockfile=_lock(z, a))
+    claims = [
+        replace(_claim(row.get_unique_key(), 2, "review"), order=order[row.get_unique_key()])
+        for row in (z, a)
+    ]
+
+    assert order[a.get_unique_key()] < order[z.get_unique_key()]
+    assert select_skill_winners(claims).winner_of("review") is None
+    assert select_skill_winners(claims).tied["review"][0] == a.get_unique_key()
+
+
+class _Diagnostics:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def warn(self, message: str) -> None:
+        self.lines.append(message)
+
+
+def _tied(winner: str, *others: str):
+    from apm_cli.install.skill_winners import SkillWinners
+
+    return SkillWinners(winners={"review": winner}, tied={"review": (winner, *others)})
+
+
+def test_a_member_of_another_skill_is_no_prior_owner() -> None:
+    """#6662 review: beta's .agents/skills/docs/review is not the review skill."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    lock = _lock(
+        _locked("acme/alpha", 1, ".agents/skills/review/"),
+        _locked("acme/beta", 1, ".agents/skills/docs/review/"),
+    )
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(_tied("acme/alpha", "acme/beta"), lock, diagnostics)
+
+    assert diagnostics.lines == []
+
+
+def test_a_departed_prior_owner_is_still_named_once() -> None:
+    """#6662 review: gamma owned review and left; the tied winner names it once."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    lock = _lock(
+        _locked("acme/gamma", 1, ".agents/skills/review/"),
+        _locked("acme/alpha", 1),
+        _locked("acme/beta", 1),
+    )
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(_tied("acme/alpha", "acme/beta"), lock, diagnostics)
+
+    assert diagnostics.lines == [
+        "Skill 'review' now deploys from 'acme/alpha' (declared first at the same depth), "
+        "replacing 'acme/gamma'"
+    ]
