@@ -180,12 +180,16 @@ _ALIASES: dict[str, tuple[str, _Setup]] = {
     "trailing-slash": ("project", _trailing_slash),
 }
 _POSIX_LINKS = {"symlink", "chained-symlink"}
+_WINDOWS_ALIASES = {"junction", "case"}
 
 
 def _alias_params() -> list:
     params = []
     for name in _ALIASES:
         marks = []
+        if name in _WINDOWS_ALIASES:
+            # The Windows Compatibility Gate runs these at PR time on NTFS (case-insensitive).
+            marks.append(pytest.mark.windows_compat)
         if name == "junction":
             marks.append(pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only"))
         if name in _POSIX_LINKS:
