@@ -409,6 +409,7 @@ def test_gemini_declared_names_are_read_once_per_run(tmp_path: Path, monkeypatch
     result, _ = _integrate(tmp_path, managed_files=set())
 
     assert result.files_integrated == 3
+    assert sorted(p.name for p in agents.iterdir()) == ["a.md", "b.md", "c.md", "u1.md", "u2.md"]
     assert sorted(n for n in reads if n.startswith("u")) == ["u1.md", "u2.md"]
 
 
