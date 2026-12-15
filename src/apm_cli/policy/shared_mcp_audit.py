@@ -202,6 +202,7 @@ def check_shared_mcp_entries(
                 name=CHECK_NAME,
                 passed=True,
                 warned=True,
+                advisory=True,
                 message=(f"{len(unusable)} shared MCP config(s) cannot be read -- {fix.clause()}"),
                 remediations=(fix,),
                 details=[detail for _, detail in unusable],
@@ -214,6 +215,7 @@ def check_shared_mcp_entries(
                 name=CHECK_NAME,
                 passed=True,
                 warned=True,
+                advisory=True,
                 message=(
                     f"{len(missing)} MCP entr(ies) this project declares are missing from a "
                     f"shared user-wide config -- {fix.clause()}"

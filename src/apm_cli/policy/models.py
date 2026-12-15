@@ -137,6 +137,9 @@ class CheckResult:
     # still names its subjects (#3994). JSON adds ``"warned": true`` and counts it
     # in ``summary.warned`` (#6305); ``passed`` keeps its gate meaning.
     warned: bool = False
+    # A check that only ever warns, by design and under any policy (shared-mcp-entries):
+    # the footer calls it advisory, never "fails once the policy switches to block" (#6473).
+    advisory: bool = False
     # Structured advice that clears this failure, first one primary; serialized
     # by ``apm audit --format json`` as ``remediation`` and ``remediations``.
     remediations: tuple[Remediation, ...] = ()

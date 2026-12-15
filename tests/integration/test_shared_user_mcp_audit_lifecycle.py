@@ -872,3 +872,22 @@ def test_the_remedy_keeps_a_claimed_mcp_only_runtime_selected(
     clean = run("audit", "--ci", "--no-policy", "--no-fail-fast")
     assert clean.returncode == 0, clean.stdout + clean.stderr
     assert "shared-mcp-entries" not in clean.stdout + clean.stderr
+
+
+def test_an_advisory_shared_warning_is_never_told_it_fails_under_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """shared-mcp-entries only ever warns, under any policy (#6473): the footer calls
+    it advisory and never says it fails once the policy switches to block."""
+    projects = _projects(tmp_path, apm_binary_path)
+    _drop_entry(projects.shared, "mcpServers", "notes")
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert [line.strip() for line in output.splitlines() if "check(s) passed" in line] == [
+        "16 check(s) passed; 1 advisory check reports findings that never fail the run."
+    ], output
+    assert "switches to block" not in output, output
+    assert "notes" not in projects.servers()

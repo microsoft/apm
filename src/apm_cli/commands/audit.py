@@ -521,15 +521,29 @@ def _preview_strip(
 
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
-    """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    warned = sum(1 for check in ci_result.checks if check.warned)
+    """Summarize a passing run; warn-mode violations are not a clean pass (#3994).
+
+    Only a policy warning fails once the policy switches to block; an advisory
+    check never fails the run, so the footer words the two apart (#6473).
+    """
+    warned = [check for check in ci_result.checks if check.warned]
+    policy = sum(1 for check in warned if not check.advisory)
+    advisory = len(warned) - policy
     if not warned:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
         return
-    _rich_warning(
-        f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
-        "'enforcement: warn' and fail once the policy switches to block."
-    )
+    lead = f"{total} check(s) passed"
+    if policy:
+        _rich_warning(
+            f"{lead}; {policy} {'reports' if policy == 1 else 'report'} violations under "
+            "'enforcement: warn' and fail once the policy switches to block."
+        )
+    if advisory:
+        clause = (
+            f"{advisory} advisory {'check reports' if advisory == 1 else 'checks report'} "
+            "findings that never fail the run."
+        )
+        _rich_warning(clause if policy else f"{lead}; {clause}")
 
 
 def _ci_report_format(cfg: _AuditConfig) -> str:
