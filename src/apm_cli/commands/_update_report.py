@@ -218,12 +218,9 @@ def build_update_report(
         "outcome": _outcome(exit_code=exit_code, dry_run=dry_run, state=state, changes=changes),
         "plan": {"available": plan is not None, "changes": changes, "unchanged": unchanged},
         "observed": {**counts, "attempted": attempted},
-        # Restoration is reported only once the run that performed it succeeded.
+        # Only a successful run that had missing or stale copies to restore (#6441).
         "cache_restored": bool(
-            not exit_code
-            and state is not None
-            and state.cache_rehydration_requested
-            and state.proceeded
+            not exit_code and state is not None and state.cache_restore_required and state.proceeded
         ),
     }
     errors = []

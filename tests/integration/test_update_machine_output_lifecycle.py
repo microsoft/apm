@@ -146,7 +146,59 @@ def test_json_update_previews_refuses_applies_and_converges(
     assert doc["data"]["outcome"] == "no-changes" and doc["data"]["plan"]["changes"] == []
     assert (project.root / "apm.lock.yaml").read_bytes() == converged_bytes
 
+    # A missing module copy is restored, and only then reported as restored (#6441).
+    import shutil
+
+    shutil.rmtree(project.root / "apm_modules" / "apm-fixture-org" / "moving-pkg")
+    restored = apm("update", "--yes", "-f", "json")
+    assert restored.returncode == 0, _evidence(restored)
+    assert _document(restored)["data"]["cache_restored"] is True
+    assert (project.root / "apm_modules" / "apm-fixture-org" / "moving-pkg").is_dir()
+
     # Text stays the default.
     text = apm("update", "--dry-run")
     assert text.returncode == 0, _evidence(text)
     assert not text.stdout.lstrip().startswith("{")
+
+
+def test_json_update_reconciling_approvals_restores_no_cache(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6441: an approval-only reconciliation with intact copies reports cache_restored false."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    hooky = isolated.work_root / "hooky"
+    hooks = hooky / ".apm" / "hooks"
+    (hooks / "scripts").mkdir(parents=True)
+    dump_yaml({"name": "hooky", "version": "1.0.0"}, hooky / "apm.yml")
+    command = {"type": "command", "command": "bash ./scripts/guard.sh"}
+    document = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+    (hooks / "guard.json").write_text(json.dumps(document) + "\n", encoding="ascii")
+    (hooks / "scripts" / "guard.sh").write_text("#!/bin/bash\necho guard\n", encoding="ascii")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    manifest = {
+        "name": "consumer",
+        "version": "0.1.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": ["../hooky"]},
+        "executables": {},
+    }
+    dump_yaml(manifest, project / "apm.yml")
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project, env=env, scenario_id=" ".join(args))
+
+    assert apm("install", "--no-policy").returncode == 0
+    assert apm("approve", "../hooky").returncode == 0
+
+    reconciled = apm("update", "--yes", "-f", "json")
+
+    assert reconciled.returncode == 0, _evidence(reconciled)
+    data = _document(reconciled)["data"]
+    assert data["cache_restored"] is False
+    lock = load_yaml(project / "apm.lock.yaml")
+    (row,) = lock["dependencies"]
+    assert row["exec_status"] == "deployed"  # the reconciliation itself ran
