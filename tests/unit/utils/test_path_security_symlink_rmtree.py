@@ -13,7 +13,7 @@ import pytest
 from apm_cli.utils.path_security import PathTraversalError, safe_rmtree
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
     pytest.mark.promise("P-OWN-rmtree-link-safety"),
     pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows"),
 ]
