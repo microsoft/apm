@@ -435,12 +435,29 @@ def _prune_empty_parents(project_root: Path, folder: Path) -> None:
         current = current.parent
 
 
-def retire_uninstalled(project_root: Path, surviving: Iterable[str]) -> RetireResult:
-    """Retire the personal files of packages no longer installed (uninstall removes
-    what install deployed, personal outputs included); edited ones are kept."""
-    alive = {*surviving, "."}
+def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
+    """Retire the personal files of packages *lockfile* no longer installs (uninstall
+    removes what install deployed, personal outputs included); returns one kept
+    note per edited file left in place."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.remediation import kept_note
+
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    alive = {".", *(o for r in ledger.records.values() for o in r.owners)}
+    for key, dep in lockfile.dependencies.items():
+        alive |= {
+            n for n in (key, getattr(dep, "repo_url", None), getattr(dep, "local_path", None)) if n
+        }
     receipt = load_receipt(project_root)
     keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
     if keep == set(receipt):
-        return RetireResult()
-    return retire_personal(project_root, keep)
+        return []
+    result = retire_personal(project_root, keep)
+    return [
+        kept_note(
+            f"your edited personal file {path}",
+            "APM did not write its bytes",
+            "Delete it yourself if you no longer need it.",
+        )
+        for path in result.kept_edited
+    ]
