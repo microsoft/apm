@@ -70,13 +70,12 @@ def _section_84(spec: str) -> str:
     return _between(spec, "### 8.4 Target detection signals", "### 8.5 ")
 
 
-def _canonical_block() -> list[str]:
+def _canonical_block(draft: str) -> list[str]:
     """Tokens of the Section 4.2.1 canonical-set block as proposed amendment 0.1.87 reads.
 
     OpenAPM v0.1 keeps its bytes (#6299), so the block the catalog must match
     is the one the editor's draft proposes.
     """
-    draft = EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
     head = draft.index("### 0.1.87 ")
     section = draft[head : draft.find("\n## ", head)]
     block = re.search(r"```\n(.*?)\n```", section, re.DOTALL)
@@ -155,7 +154,7 @@ def _check_catalog_census() -> None:
 def test_section_421_block_names_exactly_the_stable_targets() -> None:
     """The 4.2.1 block minus one `all` equals the stable catalog and the matrix rows."""
     _check_catalog_census()
-    tokens = _canonical_block()
+    tokens = _canonical_block(EDITORS_DRAFT_PATH.read_text(encoding="utf-8"))
     assert tokens.count("all") == 1, f"4.2.1 block must name `all` exactly once: {tokens}"
     names = [token for token in tokens if token != "all"]
     assert len(names) == len(set(names)), f"4.2.1 block repeats a target: {names}"
@@ -170,7 +169,7 @@ def test_section_421_block_names_exactly_the_stable_targets() -> None:
 
 def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None:
     """Aliases, `intellij` and the experimental targets are not canonical names."""
-    tokens = set(_canonical_block())
+    tokens = set(_canonical_block(EDITORS_DRAFT_PATH.read_text(encoding="utf-8")))
     assert tokens.isdisjoint(_ALIASES), sorted(tokens & _ALIASES)
     assert tokens.isdisjoint(_MCP_ONLY), sorted(tokens & _MCP_ONLY)
     assert tokens.isdisjoint(_GATED), sorted(tokens & _GATED)
