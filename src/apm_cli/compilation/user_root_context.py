@@ -400,13 +400,18 @@ def declared_compile_targets(source_root: Path) -> list[str] | None:
     ``yaml.YAMLError``, ``InvalidManifestError``, ``TargetResolutionError``)
     instead of reading as "nothing declared".
     """
+    return compile_target_declaration(source_root)[0]
+
+
+def compile_target_declaration(source_root: Path) -> tuple[list[str] | None, str | None]:
+    """:func:`declared_compile_targets` and the key that declares them (``target``/``targets``)."""
     from ..core.scope import manifest_file
     from ..models.manifest_targets import read_manifest_target_declaration
 
     declaration = read_manifest_target_declaration(manifest_file(source_root))
     if declaration is None or declaration.spelling is None:
-        return None
-    return declaration.restriction(strict=True) or None
+        return None, None
+    return declaration.restriction(strict=True) or None, declaration.spelling
 
 
 def _write_pending(
