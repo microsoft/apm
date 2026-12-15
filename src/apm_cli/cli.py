@@ -618,23 +618,44 @@ _PROJECT_STATE_READERS = frozenset(
 )
 
 
-def _journal_present(snapshots) -> bool:
-    """Whether an install record or deploy journal exists: one scandir (#6383).
-
-    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
-    owner lock file (``*.owner``) nor the copies a failed restore retained.
-    """
+def _snapshot_names(snapshots) -> list[str]:
+    """The entry names of the install-snapshots folder: one scandir (#6383)."""
     try:
         with os.scandir(snapshots) as entries:
-            return any(_is_journal(e.name) for e in entries)
+            return [entry.name for entry in entries]
     except OSError:
-        return False
+        return []
 
 
-def _is_journal(name: str) -> bool:
+def _is_journal(snapshots, name: str) -> bool:
+    """A ``manifest-*.json`` record or a ``deploy-*`` journal store counts: never an
+    owner lock file (``*.owner``) nor the copies a failed restore retained (#6470).
+    """
     if name.startswith("manifest-"):
         return name.endswith(".json")
-    return name.startswith("deploy-") and not name.endswith(".owner")
+    if not name.startswith("deploy-"):
+        return False
+    from apm_cli.install.retained_stores import is_journal_store
+
+    return is_journal_store(os.path.join(snapshots, name))
+
+
+def _name_retained_stores(ctx: click.Context, raw_args: list[str], snapshots, names) -> None:
+    """Name the stores a failed restore retained, once per command (#6470)."""
+    if not any(name.startswith(("deploy-", "retained-")) for name in names):
+        return
+    from apm_cli.install.retained_stores import retained_notice, retained_stores
+
+    stores = retained_stores(snapshots)
+    if not stores:
+        return
+    invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
+    path = invocation.path
+    if invocation.help or not path or (path[0] == "policy" and path[1:2] != ("explain",)):
+        return
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(retained_notice(stores))
 
 
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
@@ -670,8 +691,14 @@ class _Invocation(NamedTuple):
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
     from apm_cli.core.scope import get_apm_home
 
-    if not _journal_present(get_apm_home() / "install-snapshots"):
+    snapshots = get_apm_home() / "install-snapshots"
+    names = _snapshot_names(snapshots)
+    if not names:
         return  # no journal anywhere: parse, import and read nothing (imports.list budget)
+    if not locked:
+        _name_retained_stores(ctx, raw_args, snapshots, names)
+    if not any(_is_journal(snapshots, name) for name in names):
+        return
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
     if stops is None or (locked and not stops):

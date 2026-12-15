@@ -182,7 +182,9 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
 
     apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
     store_parent = get_apm_home() / "install-snapshots"
-    stores = list(store_parent.glob("deploy-*"))
+    from apm_cli.install.retained_stores import is_journal_store
+
+    stores = [store for store in store_parent.glob("deploy-*") if is_journal_store(store)]
     # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
     # short, the lockfile goes back first: the manifest record is bound to it (#6398).
     aborted = any(os.path.lexists(store / PRIOR_LOCK) for store in stores)

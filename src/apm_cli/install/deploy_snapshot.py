@@ -59,10 +59,12 @@ from apm_cli.utils.path_security import (
 )
 from apm_cli.utils.realpath_win import release_held
 
+from .retained_stores import RETAINED_MARKER as _RETAINED_MARKER
+from .retained_stores import RETAINED_PREFIX as _RETAINED_PREFIX
+from .retained_stores import STORE_PREFIX as _STORE_PREFIX
+from .retained_stores import is_retained
+
 _Kind = Literal["absent", "file", "dir", "symlink"]
-_STORE_PREFIX = "deploy-"
-_RETAINED_PREFIX = "retained-"
-_RETAINED_MARKER = "RETAINED"
 _MANIFEST = "journal.jsonl"
 _FORMAT = "apm-deploy-journal"
 _VERSION = 2  # 2 records modes (#5111); version 1 readers refuse it
@@ -933,7 +935,7 @@ def has_abandoned_journals(store_parent: Path, root: Any = None, workspace: Any 
     with contextlib.suppress(OSError):
         return any(
             store.is_dir()
-            and not os.path.lexists(store / _RETAINED_MARKER)
+            and not is_retained(store)
             and (root is None or _replays_for(store, root, workspace))  # else any (#5064)
             for store in store_parent.glob(f"{_STORE_PREFIX}*")
         )
@@ -977,8 +979,8 @@ def replay_abandoned_journals(
         stores = sorted(store_parent.glob(f"{_STORE_PREFIX}*"))
     restored, kept, retained = 0, [], []
     for store in stores:
-        if not store.is_dir() or store.is_symlink() or os.path.lexists(store / _RETAINED_MARKER):
-            continue
+        if not store.is_dir() or store.is_symlink() or is_retained(store):
+            continue  # a retained store is never replayed; the CLI names it (#6470)
         if not os.path.lexists(store / _MANIFEST):
             # An in-memory journal (a fast apply, or an older APM) recorded
             # nothing replay can prove: reclaim it, as every install did before.

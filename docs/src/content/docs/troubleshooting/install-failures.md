@@ -410,6 +410,16 @@ apm cache clean
 apm install
 ```
 
+### Kept pre-install copies
+
+When an interrupted install cannot be restored, APM keeps the pre-install copies under `~/.apm/install-snapshots/retained-*`. Every later command that reads project state, including `apm install`, prints one warning naming that directory:
+
+```text
+[!] Pre-install copies from an install that could not be restored are kept at <path>. APM never replays or removes them. Review them against your deployed files, then run "rm -r <path>".
+```
+
+The command otherwise runs as usual and keeps its exit code. Compare the copies with your deployed files, restore anything you need by hand, then delete the directory with the printed command (`Remove-Item -Recurse -LiteralPath` on Windows). The warning stops once the directory is gone.
+
 ### Windows file locks and incomplete recovery
 
 `WinError 5` (access denied) or `WinError 32` (sharing violation) during
