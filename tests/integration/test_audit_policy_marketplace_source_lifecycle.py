@@ -78,14 +78,14 @@ class _World:
         added = self.run("marketplace", "add", str(self.catalog), "--name", _CATALOG)
         assert added.returncode == 0, _output(added)
 
-    def policy(self, name: str, allow: str) -> Path:
+    def policy(self, name: str, rule: str, pattern: str) -> Path:
         path = self.root / f"{name}.yml"
         dump_yaml(
             {
                 "name": "acme-policy",
                 "version": "1.0.0",
                 "enforcement": "block",
-                "dependencies": {"allow": [allow]},
+                "dependencies": {rule: [pattern]},
             },
             path,
         )
@@ -99,7 +99,7 @@ def test_audit_ci_admits_the_verified_source_install_admitted(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _World(tmp_path, apm_binary_path)
-    allowed = world.policy("allowed", f"{_HOST}/acme/**")
+    allowed = world.policy("allowed", "allow", f"{_HOST}/acme/**")
     installed = world.run("install", "--parallel-downloads", "0", "--policy", str(allowed))
     assert installed.returncode == 0, _output(installed)
 
@@ -111,22 +111,30 @@ def test_audit_ci_admits_the_verified_source_install_admitted(
     assert "_marketplace/" not in output, output
 
 
-def test_install_and_audit_ci_both_refuse_an_excluded_verified_source(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize(
+    ("rule", "pattern", "reason"),
+    [
+        ("allow", f"{_HOST}/other/**", "not in allowed sources"),
+        ("deny", f"{_HOST}/acme/**", "denied by pattern"),
+    ],
+    ids=["allow-excludes", "deny"],
+)
+def test_install_and_audit_ci_both_refuse_a_disallowed_verified_source(
+    tmp_path: Path, apm_binary_path: Path, rule: str, pattern: str, reason: str
 ) -> None:
-    """Negative control: a source outside the allow list is refused by both, each
-    naming the verified source."""
+    """Negative control: a verified source the allow list excludes, or a deny names, is
+    refused by both, each naming the verified source."""
     world = _World(tmp_path, apm_binary_path)
-    allowed = world.policy("allowed", f"{_HOST}/acme/**")
+    allowed = world.policy("allowed", "allow", f"{_HOST}/acme/**")
     installed = world.run("install", "--parallel-downloads", "0", "--policy", str(allowed))
     assert installed.returncode == 0, _output(installed)
-    excluded = world.policy("excluded", f"{_HOST}/other/**")
+    refusing = world.policy("refusing", rule, pattern)
 
-    refused = world.run("install", "--parallel-downloads", "0", "--policy", str(excluded))
-    audit = world.run("audit", "--ci", "--policy", str(excluded))
+    refused = world.run("install", "--parallel-downloads", "0", "--policy", str(refusing))
+    audit = world.run("audit", "--ci", "--policy", str(refusing))
 
     for result in (refused, audit):
         output = _output(result)
         assert result.returncode == 1, output
-        assert _SOURCE in output and "not in allowed sources" in output, output
+        assert _SOURCE in output and reason in output, output
         assert "_marketplace/" not in output, output
