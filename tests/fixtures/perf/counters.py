@@ -56,12 +56,13 @@ def counted_env(
 
 def read_spawn_log(path: Path | None) -> dict:
     """The counters summed over every process that wrote *path*; the log is removed."""
-    counters: dict = {table: {} for table in _TABLES} | {"modules": 0}
+    counters: dict = {table: {} for table in _TABLES} | {"modules": 0, "written": []}
     if path is None or not path.is_file():
         return counters
     for line in path.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
         counters["modules"] = max(counters["modules"], record["modules"])
+        counters["written"].extend(record.get("written", ()))
         for table in _TABLES:
             for name, count in record.get(table, {}).items():
                 counters[table][name] = counters[table].get(name, 0) + count

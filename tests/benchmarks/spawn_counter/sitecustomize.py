@@ -35,6 +35,7 @@ if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
@@ -125,6 +126,8 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _written:
+            record["written"] = _written
         if _calls:
             record["calls"] = _calls
         with open(_LOG, "a", encoding="utf-8") as handle:
@@ -272,6 +275,8 @@ if _LOG:
             )
             if writing:
                 _bump(_fs, "files_written")
+                with _bump_lock:
+                    _written.append(str(path))
                 return
             _bump(_fs, "open_reads")
             if os.path.basename(str(path)) == "apm.lock.yaml":

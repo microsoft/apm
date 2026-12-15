@@ -264,7 +264,13 @@ def _run_journal_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             )
             declared = all(a in (project / "apm.yml").read_text(encoding="utf-8") for a in args)
             locked = (project / "apm.lock.yaml").is_file() and declared
-            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+            observed = flatten(counts, world.traffic().as_dict())
+            runs[journey] = (result, locked, observed, counts["written"])
+        # Then a no-op install of the converged project: what it writes, path by path.
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "noop.jsonl", journal=True
+        )
+        runs["noop"] = (result, counts["written"], project)
     return runs
 
 
@@ -602,6 +608,20 @@ def test_journal_journey_stays_within_its_count_budget(journey: str, journal_run
     _assert_within_budget(journey, *journal_runs[journey])
 
 
+def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
+    """QL (#6467): an install that changes nothing writes no project file; the deploy
+    journal's owner lock lives in APM home, never in the project tree."""
+    result, written, project = journal_runs["noop"]
+    assert result.returncode == 0, result.stderr[-3000:]
+    root = project.resolve()
+    inside = [
+        path
+        for path in written
+        if not path.isdigit() and (root / path).resolve().is_relative_to(root)
+    ]
+    assert inside == [], inside
+
+
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
 def test_claude_journey_stays_within_its_count_budget(journey: str, claude_runs) -> None:
     """#6263: a converged claude re-install of a local package, without and with hooks."""
@@ -625,7 +645,9 @@ def test_journey_stays_within_its_count_budget(journey: str, journey_runs) -> No
     _assert_within_budget(journey, *journey_runs[journey])
 
 
-def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str, int]) -> None:
+def _assert_within_budget(
+    journey: str, result, locked: bool, observed: dict[str, int], written: list[str] = ()
+) -> None:
     output = f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}"
     assert result.returncode == 0, f"{journey} exited {result.returncode}:\n{output}"
     assert locked, f"{journey} left no apm.lock.yaml (or deployed too few skills):\n{output}"
@@ -636,6 +658,8 @@ def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str
     over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
+    if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
+        over = [*over, "files written:", *sorted(written)]
     assert not over, "count budget exceeded:\n" + "\n".join(over)
 
 
