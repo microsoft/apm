@@ -231,7 +231,8 @@ def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
     other = dict(_SAMPLES[("copilot", "hooks")], payload={"hooks": {}, "description": "other"})
     deployed = tmp_path / "live" / rel
     deployed.parent.mkdir(parents=True)
-    deployed.write_text(RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]))
+    # Bytes, not write_text: the raw sha256 below must equal the LF-normalized lock hash on Windows.
+    deployed.write_bytes(RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode())
     lock = LockFile.from_yaml(
         "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
         f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
