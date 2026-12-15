@@ -2,6 +2,7 @@
 # Installs @github/copilot with MCP configuration support
 
 param(
+    [string]$Version,
     [switch]$Vanilla
 )
 
@@ -12,6 +13,7 @@ $ErrorActionPreference = "Stop"
 
 # Configuration
 $CopilotPackage = "@github/copilot"
+if ($Version) { $CopilotPackage = "$CopilotPackage@$Version" }
 $NodeMinVersion = 22
 $NpmMinVersion = 10
 

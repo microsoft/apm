@@ -217,9 +217,20 @@ setup_binary_for_testing() {
 setup_runtimes() {
     log_info "=== Setting up runtimes for integration tests ==="
     
+    # CI pins the Copilot CLI (.github/scripts/ci/copilot-cli-version): npm
+    # "latest" can ship without a usable platform package. Auto-update stays off
+    # and cached builds are cleared, or the CLI re-execs the newest build cached
+    # under ~/.copilot/pkg instead of the pin (github/copilot-cli#4534).
+    local copilot_pin
+    copilot_pin=$(tr -d '[:space:]' < .github/scripts/ci/copilot-cli-version)
+    export COPILOT_AUTO_UPDATE=false
+    if [[ -n "${CI:-}" ]]; then
+        rm -rf "$HOME/.copilot/pkg"
+    fi
+
     # Set up GitHub Copilot CLI runtime (recommended default)
-    log_info "Setting up GitHub Copilot CLI runtime..."
-    if ! ./apm runtime setup copilot; then
+    log_info "Setting up GitHub Copilot CLI runtime ${copilot_pin}..."
+    if ! ./apm runtime setup copilot --version "$copilot_pin"; then
         log_error "Failed to set up GitHub Copilot CLI runtime"
         exit 1
     fi
@@ -246,26 +257,16 @@ setup_runtimes() {
     # Verify runtimes are available
     log_info "Verifying runtime installations..."
     
-    # Check GitHub Copilot CLI. CI pins the version in
-    # .github/scripts/ci/copilot-cli-version: npm "latest" can ship without a
-    # usable platform package, which would turn every Copilot cell red. An
-    # unusable binary fails here, before any test runs.
-    local copilot_pin
-    copilot_pin=$(tr -d '[:space:]' < .github/scripts/ci/copilot-cli-version)
-    log_info "Pinning GitHub Copilot CLI to @github/copilot@${copilot_pin}..."
-    if ! npm install -g "@github/copilot@${copilot_pin}" --no-fund --no-audit; then
-        log_error "Failed to install @github/copilot@${copilot_pin}"
-        exit 1
-    fi
+    # Check GitHub Copilot CLI: a binary that is unusable or not the pinned
+    # version fails here, before any test runs.
     if ! command -v copilot >/dev/null 2>&1; then
         log_error "GitHub Copilot CLI not found in PATH after setup"
         exit 1
     fi
     local copilot_version
     if ! copilot_version=$(copilot --version 2>&1) \
-        || ! grep -qE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$copilot_version" \
-        || grep -qi 'no platform package' <<<"$copilot_version"; then
-        log_error "GitHub Copilot CLI is unusable: $copilot_version"
+        || ! .github/scripts/ci/check_copilot_cli_version.sh "$copilot_pin" "$copilot_version"; then
+        log_error "GitHub Copilot CLI is unusable or not the pinned ${copilot_pin}: $copilot_version"
         exit 1
     fi
     log_success "GitHub Copilot CLI ready: $copilot_version"
