@@ -1380,6 +1380,20 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle trust",
+      "command": "apm lifecycle trust",
+      "placeholders": [],
+      "step": "P04:7",
+      "outcome": "apm lifecycle trust run after the script ends records apm.yml in $APM_HOME/scripts-trust.json"
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_untrust | apm lifecycle untrust",
+      "command": "apm lifecycle untrust",
+      "placeholders": [],
+      "step": "P04:8",
+      "outcome": "apm lifecycle untrust run after the script ends removes apm.yml from $APM_HOME/scripts-trust.json"
+    },
+    {
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_validate | apm lifecycle init",
       "command": "apm lifecycle init",
       "placeholders": []

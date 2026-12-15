@@ -2168,6 +2168,47 @@ journeys:
     oracles:
     - O6
     - I4
+  - n: 6
+    cmd: apm lifecycle trust; apm install
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 7
+    cmd: apm lifecycle trust
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O8a
+  - n: 8
+    cmd: apm lifecycle untrust
+    argv:
+    - - apm
+      - lifecycle
+      - untrust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O8a
 - id: E01
   persona: enterprise
   title: Org policy rollout and CI policy gate

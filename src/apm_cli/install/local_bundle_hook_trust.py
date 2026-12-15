@@ -899,7 +899,8 @@ def reconcile_scope_bundle_hooks(
     lock_dir = get_apm_dir(scope)
     from .local_bundle_markdown_hooks import preflight_bundle_markdown_records
 
-    # Every Markdown hook record is read before the first retirement (#5254).
+    # Every Markdown hook record is read before the first retirement (#5254), once per
+    # command: an explicit bundle install runs this re-check, never a second pass (#6469).
     preflight_bundle_markdown_records(root, targets, scope=scope, logger=logger)
     hooks = retire_unadmitted_bundle_hooks(
         root,

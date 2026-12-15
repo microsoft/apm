@@ -720,6 +720,7 @@ install-deployment-sealed-registry-probe
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
+install-deployment-lifecycle-lock-holder-marker
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
@@ -770,6 +771,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
