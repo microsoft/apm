@@ -102,3 +102,39 @@ def rebuild_from_legacy(
             path: scope for path, scope in (bundle_scopes or {}).items() if path in surviving_paths
         },
     )
+
+
+def apply_mcp_native_hashes(
+    lockfile: LockFile,
+    native_hashes: dict[str, dict[str, str]],
+) -> None:
+    """Replace MCP URI content hashes from an authoritative map.
+
+    Coordinates present in *native_hashes* receive the supplied hash
+    (validated — malformed envelopes are rejected, stored as ``None``).
+    Coordinates absent from the map receive ``None``.
+    """
+    from apm_cli.core.deployment_ledger import _is_mcp_entry_hash
+
+    records = dict(lockfile.deployment_ledger.records)
+    changed = False
+    for key, record in list(records.items()):
+        locator = record.locator
+        if (
+            locator.kind is not LocatorKind.URI
+            or locator.target != "mcp"
+            or locator.runtime is None
+        ):
+            continue
+        supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
+        new_hash = supplied if _is_mcp_entry_hash(supplied) else None
+        if new_hash != record.content_hash:
+            records[key] = DeploymentRecord(
+                locator=locator,
+                owners=record.owners,
+                active_owner=record.active_owner,
+                content_hash=new_hash,
+            )
+            changed = True
+    if changed:
+        lockfile.deployment_ledger = DeploymentLedger(records=records)
