@@ -95,3 +95,41 @@ def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypa
 
     assert unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True) is None
     assert not record.exists()
+
+
+def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypatch) -> None:
+    """#6398 review (Windows): msvcrt has no shared lock, so a probe refused on every
+    retry cannot tell an owner from a slow reader: the reader reports the unfinished
+    install instead of reading the project as clean."""
+    import errno
+    import os
+    import sys
+    import types
+
+    from apm_cli.cli import _unfinished_advice
+    from apm_cli.install.locking import _PROBE_TRIES
+
+    workspace, record = _unreadable_record(tmp_path, monkeypatch)
+    record.with_name(record.name + ".owner").write_bytes(b"")
+    real_name, real_open, tries = os.name, os.open, []
+
+    def owner_open(path, *args, **kwargs):
+        if str(path).endswith(".owner"):
+            os.name = "nt"  # only the owner probe runs as on Windows
+        return real_open(path, *args, **kwargs)
+
+    def refused(fd, mode, nbytes):
+        tries.append(mode)
+        if len(tries) == _PROBE_TRIES:
+            os.name = real_name
+        raise OSError(errno.EACCES, "locked by another process")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, locking=refused))
+    monkeypatch.setattr(os, "open", owner_open)
+    try:
+        advice = _unfinished_advice(workspace, stops=True)
+    finally:
+        os.name = real_name
+
+    assert len(tries) == _PROBE_TRIES, "the probe was not retried"
+    assert advice is not None and str(record) in advice
