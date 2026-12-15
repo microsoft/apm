@@ -1,5 +1,6 @@
 {
   "issue": 6431,
+  "pr": 6450,
   "fixed_in": "Unreleased",
   "summary": "When Claude Code's per-home marketplace entry names another checkout of the project, apm install and apm audit say which checkout name-resolved sessions load: [i] for identical plugins, [!] with a runnable remedy when they differ; APM never edits that entry.",
   "failure_modes": [
@@ -15,7 +16,8 @@
     "tests/integration/test_claude_known_marketplace_lifecycle.py::test_two_clones_of_one_project_never_overwrite_each_other",
     "tests/integration/test_claude_known_marketplace_lifecycle.py::test_an_entry_of_the_same_name_naming_another_directory_is_kept",
     "tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy",
-    "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins",
-    "tests/unit/test_claude_marketplaces_registry.py::test_after_the_remedy_an_install_here_registers_this_checkout"
-  ]
+    "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins"
+  ],
+  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load.",
+  "negative_control": "mutation: src/apm_cli/native_plugins/claude_marketplaces.py:408 insert 'return None' in shared_marketplace_report -> tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy 'assert len(logger.warnings) == 1' fails (no warning)"
 }
