@@ -1065,7 +1065,7 @@ def _i7_failure_preserves_state(
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
-    if not _FAILURE_ANNOUNCEMENT.search(result.stdout + result.stderr):
+    if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
@@ -1211,6 +1211,23 @@ _FAILURE_ANNOUNCEMENT = re.compile(
     r"\[x\]|\berror\b|\bfail|\bdenied\b|\bnot found\b|\babort|\bcannot\b|\binvalid\b|\brefus",
     re.I,
 )
+# I7 and O5: 'apm audit' exits 2 on warning-only findings (reference/cli/audit.md, Exit
+# codes) and says so in its summary line; only that command and exit qualify.
+_AUDIT_WARNING_EXIT = re.compile(r"^\[!\] \d+ warning\(s\) in \d+ file\(s\)", re.M)
+
+
+def audit_warning_exit(command: str, returncode: int, output: str) -> bool:
+    """An 'apm audit' that exits 2 and announces its warning-only findings (I7, O5)."""
+    return command == "audit" and returncode == 2 and bool(_AUDIT_WARNING_EXIT.search(output))
+
+
+def _announced(op: Operation, result: CommandResult) -> bool:
+    """Whether a failed command says why it failed (I7)."""
+    output = result.stdout + result.stderr
+    command = op.command or op.name.split("-", 1)[0]
+    return bool(_FAILURE_ANNOUNCEMENT.search(output)) or audit_warning_exit(
+        command, result.returncode, output
+    )
 
 
 def _i8_exit_code(
@@ -1272,12 +1289,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1341,12 +1359,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
