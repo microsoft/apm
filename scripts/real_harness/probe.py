@@ -1341,9 +1341,7 @@ class HooksCell(Cell):
         sig["c2_guard_fired_on_bash"] = "apm preToolUse bash" in first
         sig["c2_command_blocked"] = not sentinel.exists()
         view = "Use the view tool to read README.md, then reply with its first word only."
-        second = self.session("view", view).splitlines()
-        sig["c2_view_used"] = "user postToolUse view" in second
-        sig["c2_guard_silent_on_view"] = not any(" preToolUse " in f"{x} " for x in second)
+        sig.update(self.view_signals(self.session("view", view)))
         removed = self.run(
             "apm-uninstall",
             [os.environ.get("APM_BIN", "apm"), "uninstall", str(plugin)],
@@ -1358,14 +1356,32 @@ class HooksCell(Cell):
         sig["c5_nothing_of_apm_fires"] = not any(x.startswith("apm ") for x in lines)
         sig["c5_user_hook_fires"] = lines.count("user sessionStart -") == 1
         sig["c5_command_runs"] = after_sentinel.exists()
+        output = "".join(v for k, v in self.evidence.items() if k.endswith("_tail"))
+        return self.finish_hooks(*self.session_verdict(sig, output), sig)
+
+    @staticmethod
+    def view_signals(marker: str) -> dict:
+        """C2's view half: only an OBSERVED view call makes a silent guard evidence.
+
+        The user's APM-free postToolUse observer logs every tool Copilot really
+        ran; a reply that merely names README's first word proves nothing.
+        """
+        lines = marker.splitlines()
+        return {
+            "c2_view_used": "user postToolUse view" in lines,
+            "c2_guard_silent_on_view": not any(" preToolUse " in f"{x} " for x in lines),
+        }
+
+    @staticmethod
+    def session_verdict(sig: dict, output: str) -> tuple[str, str]:
+        """LOADS only when every C1, C2 and C5 signal holds."""
         failed = [k for k, v in sig.items() if not v]
         if not failed:
-            return self.finish_hooks("LOADS", "C1, C2 and C5 hold", sig)
-        output = "".join(v for k, v in self.evidence.items() if k.endswith("_tail"))
+            return "LOADS", "C1, C2 and C5 hold"
         auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
         if auth:
-            return self.finish_hooks("BLOCKED", f"harness auth failed ({auth})", sig)
-        return self.finish_hooks("PARTIAL", "missing: " + ", ".join(failed), sig)
+            return "BLOCKED", f"harness auth failed ({auth})"
+        return "PARTIAL", "missing: " + ", ".join(failed)
 
     def finish_hooks(self, verdict: str, reason: str, sig: dict) -> dict:
         result = {

@@ -185,3 +185,21 @@ def test_the_hooks_cell_checks_the_rendered_file_without_a_model(
     _rendered_hooks(cell, hooks)
 
     assert cell.rendered()["render_ok"] is ok
+
+
+@pytest.mark.parametrize(
+    ("marker", "verdict"),
+    [
+        # The model replied "consumer" but Copilot never ran view: no evidence.
+        ("user sessionStart -\n", "PARTIAL"),
+        ("user sessionStart -\nuser postToolUse view\n", "LOADS"),
+        # The guard fired on view: its matcher was widened.
+        ("user postToolUse view\napm preToolUse view\n", "PARTIAL"),
+    ],
+    ids=["no-view-call", "view-observed", "guard-fired-on-view"],
+)
+def test_a_silent_guard_counts_only_after_an_observed_view_call(marker: str, verdict: str) -> None:
+    sig = {"c1_session_start_once": True, "c2_guard_fired_on_bash": True}
+    sig.update(probe.HooksCell.view_signals(marker))
+
+    assert probe.HooksCell.session_verdict(sig, "consumer")[0] == verdict
