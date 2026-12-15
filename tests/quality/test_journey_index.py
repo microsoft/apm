@@ -249,10 +249,10 @@ def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones()
     help_step = {"n": 2, "argv": [["apm", "install", "--help"]], "oracles": []}
     shell = {"n": 3, "argv": [["git", "add", "."]], "oracles": []}
     manual = {"n": 4, "argv": [], "oracles": ["O13"]}
-    assert effective.effective_oracles(journey, install) == {"O3", "O4", "O5", "O7"}
-    assert effective.pending_oracles(journey, install) == {"O1", "O6", "O9"}
-    assert effective.pending_oracles(journey, help_step) == {"O1"}
-    assert effective.effective_oracles(journey, shell) == {"O5"}
+    assert effective.effective_oracles(journey, install) == {"O1", "O3", "O4", "O5", "O7"}
+    assert effective.pending_oracles(journey, install) == {"O6", "O9"}
+    assert effective.pending_oracles(journey, help_step) == frozenset()
+    assert effective.effective_oracles(journey, shell) == {"O1", "O5"}
     assert effective.effective_oracles(journey, manual) == {"O13"}
     assert effective.pending_oracles({"id": "J98"}, manual) == frozenset()
     listed = {**install, "oracles": ["O6"]}
@@ -262,13 +262,12 @@ def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones()
     consumer = {"n": 5, "kind": "apm", "cmd": "consumer: apm install you/skills#v1.0.0"}
     git_only = {"n": 6, "kind": "shell", "cmd": "git add . && git commit -m 'deps'"}
     wrapped = {"n": 7, "kind": "shell", "cmd": "GITHUB_HOST=h apm install o/p && apm audit --ci"}
-    assert effective.effective_oracles(journey, consumer) == {"O3", "O4", "O5"}
-    assert effective.pending_oracles(journey, consumer) == {"O1", "O6", "O9"}
-    assert effective.effective_oracles(journey, git_only) == {"O5"}
-    assert effective.effective_oracles(journey, wrapped) == {"O3", "O4", "O5"}
-    # O1 covers every command of a golden journey, a plain process included.
-    assert effective.pending_oracles(journey, shell) == {"O1"}
-    assert effective.pending_oracles(journey, git_only) == {"O1"}
+    assert effective.effective_oracles(journey, consumer) == {"O1", "O3", "O4", "O5"}
+    assert effective.pending_oracles(journey, consumer) == {"O6", "O9"}
+    assert effective.effective_oracles(journey, git_only) == {"O1", "O5"}
+    assert effective.effective_oracles(journey, wrapped) == {"O1", "O3", "O4", "O5"}
+    # O1 (derived, wave 2) covers every command of a golden journey, a plain process included.
+    assert "O1" not in effective.effective_oracles({"id": "J98"}, shell)
     assert effective.pending_oracles({"id": "J98"}, shell) == frozenset()
 
 

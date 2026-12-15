@@ -33,3 +33,20 @@ def test_a_wrap_around_a_masked_path_does_not_depend_on_the_path_length() -> Non
     kept = "[i] Wrote <PROJECT>/apm.yml\n[+] done\n  |-- <PROJECT>/x\n"
     assert norm.unwrap_at_paths(kept, paths) == kept
     assert norm.normalize_text("(cached, fetched 11s ago)", {}) == "(cached, fetched <AGE> ago)"
+
+
+def test_the_volatile_masks_keep_a_real_content_change_visible() -> None:
+    """N3/N4 mask only the volatile field: a changed word, version table or unit still differs."""
+    paths = {"<PROJECT>": "/tmp/p/project", "<TWINS>": "/tmp/t"}
+
+    def golden(text: str) -> str:
+        return norm.unwrap_at_paths(norm.normalize_text(text, paths), paths)
+
+    base = "Harness: claude, in\n/tmp/p/project\n(project scope)\n"
+    assert golden(base) != golden(base.replace("project scope", "user scope"))
+    assert golden("To file:///tmp/t/a.git\n") != golden("To file:///tmp/t/b.git\n")
+    assert golden("[i] Current version: 1.2.3\n") == golden("[i] Current version: 9.9.9\n")
+    assert golden("[i] Current version: 1.2.3\n") != golden("[i] Latest version: 1.2.3\n")
+    assert golden("| Version | 1.0.0 |\n") != golden("| Version | 2.0.0 |\n")
+    assert golden("(cached, fetched 6s ago)") == golden("(cached, fetched 40s ago)")
+    assert golden("(cached, fetched 6s ago)") != golden("(fresh, fetched 6s ago)")
