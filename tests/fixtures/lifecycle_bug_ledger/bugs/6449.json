@@ -1,5 +1,6 @@
 {
   "issue": 6449,
+  "pr": 6640,
   "fixed_in": "Unreleased",
   "summary": "apm audit --ci at user scope with COPILOT_HOME outside HOME reports an untouched Copilot hook file an older APM rendered (one locked hash matches and bytes equal a retired render of the same locked inputs) as a warned stale-render check, not failing drift; an edited file stays drift.",
   "failure_modes": [
