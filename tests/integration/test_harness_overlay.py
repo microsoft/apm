@@ -85,7 +85,7 @@ def test_a_tracked_project_folder_is_the_teams_signal_never_a_personal_one(
     choice = overlay.personal_choice(project, env={}, home=home)
 
     assert choice == PersonalChoice(("cursor",), overlay.SOURCE_UNTRACKED)
-    assert not overlay.choice_path(project).exists()  # probing saves nothing
+    assert not overlay.state_path(project).exists()  # probing saves nothing
 
 
 def test_the_saved_choice_lives_in_this_worktrees_git_dir(tmp_path: Path, home: Path) -> None:
@@ -93,7 +93,7 @@ def test_the_saved_choice_lives_in_this_worktrees_git_dir(tmp_path: Path, home: 
 
     path = overlay.save_choice(project, ["cursor", "cursor"])
 
-    assert path == (project / ".git" / "apm" / "personal-harness.json")
+    assert path == (project / ".git" / "apm" / "harness-overlay.json")
     assert overlay.read_saved_choice(project) == ("cursor",)
     assert (
         subprocess.run(
@@ -274,7 +274,7 @@ def test_adding_a_local_harness_saves_it_for_this_clone_only(tmp_path: Path, hom
     harnesses, unchanged = overlay.add_personal_target(project, ["cursor", "codex"])
 
     assert harnesses == ["codex", "cursor"] and unchanged == ["codex"]
-    assert overlay.choice_path(project).is_file()
+    assert overlay.state_path(project).is_file()
     assert overlay.read_saved_choice(project) == ("codex", "cursor")
 
 
@@ -344,7 +344,7 @@ def test_outside_git_there_is_no_personal_state_and_no_home_write(
     project = tmp_path / "plain"
     project.mkdir()
 
-    assert overlay.clone_state_dir(project) is None
+    assert overlay.state_path(project) is None
     assert overlay.read_saved_choice(project) is None
     assert overlay.save_receipt(project, {}) is None
     with pytest.raises(ValueError, match="git checkout"):

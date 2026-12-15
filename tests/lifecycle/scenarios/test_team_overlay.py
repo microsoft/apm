@@ -232,8 +232,9 @@ def test_promoting_a_personal_harness_retires_its_receipt_and_exclude_lines(
 
     args = (_args(bob, add), _args(bob, result))
     assert add.returncode == 0 and result.returncode == 0, args
-    receipt = bob.project / ".git" / "apm" / "personal-receipt.json"
-    files = json.loads(receipt.read_text(encoding="utf-8"))["files"] if receipt.is_file() else {}
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    saved = json.loads(state.read_text(encoding="utf-8")) if state.is_file() else {}
+    files = saved.get("receipt", {}).get("files", {})
     assert not [p for p, e in files.items() if e["harness"] == "cursor"], (files, args)
     assert not _exclude_block(bob), args
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
@@ -310,6 +311,9 @@ def test_a_dry_run_with_a_home_harness_spawns_and_writes_nothing(tmp_path: Path)
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert "BUG" not in result.stdout + result.stderr, args
+    # The preview tells the truth: the home harness is listed as this developer's.
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert any("codex yours, installed in your home folder" in line for line in selection), args
     assert bob.snapshot() == before, args
     git_after = sorted(
         p.relative_to(bob.project).as_posix() for p in (bob.project / ".git").rglob("*")

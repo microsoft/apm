@@ -38,6 +38,7 @@ SOURCE_CONFIG = "your apm config default"
 SOURCE_SESSION = "running inside"
 SOURCE_HOME = "installed in your home folder"
 SOURCE_UNTRACKED = "untracked project folder"
+NOT_CHECKED_IN_DRY_RUN = "Untracked harness folders in the project are not checked in a dry run."
 
 # Environment markers a harness sets in the sessions it starts.
 _SESSION_MARKERS: Mapping[str, tuple[str, ...]] = {
@@ -46,7 +47,7 @@ _SESSION_MARKERS: Mapping[str, tuple[str, ...]] = {
 }
 # Folders that are never one harness's own: shared skill roots and the GitHub folder.
 _NOT_A_HARNESS_DIR = frozenset({".agents", ".github"})
-_CHOICE_FILE = "personal-harness.json"
+_STATE_FILE = "harness-overlay.json"
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -136,32 +137,50 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
-def clone_state_dir(project_root: Path) -> Path | None:
-    """This clone's personal state, in its own git dir (it moves with the clone).
+def state_path(project_root: Path, *, create: bool = False) -> Path | None:
+    """This clone's one overlay state file, in its own git dir (it moves with the clone).
 
-    Outside git there is no personal state at all: no saved choice, no receipt
-    and no write under APM_HOME (#5955, I5).
+    It holds the saved choice, the once-per-clone hints and the receipt. Outside
+    git there is no personal state at all: no file and no write under APM_HOME
+    (#5955, I5).
     """
     own = git_dir(project_root)
-    return None if own is None else own / "apm"
+    if own is None:
+        return None
+    folder = own / "apm"
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder / _STATE_FILE
 
 
-def choice_path(project_root: Path) -> Path | None:
-    """Where this clone's personal choice is saved: per worktree, never in the project."""
-    state = clone_state_dir(project_root)
-    return None if state is None else state / _CHOICE_FILE
+def _read_state(project_root: Path) -> dict:
+    path = state_path(project_root)
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(project_root: Path, key: str, value: object) -> Path | None:
+    """Set one section of the state file, keeping the others; ``None`` outside git."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    state = _read_state(project_root)
+    path = state_path(project_root, create=True)
+    if path is None:
+        return None
+    state["version"] = 1
+    state[key] = value
+    atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+    return path
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
     """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
-    path = choice_path(project_root)
-    if path is None:
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    harnesses = data.get("harnesses") if isinstance(data, dict) else None
+    harnesses = _read_state(project_root).get("choice")
     if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
         return None
     return tuple(dict.fromkeys(harnesses))
@@ -169,16 +188,11 @@ def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
 
 def save_choice(project_root: Path, harnesses: Iterable[str]) -> Path:
     """Persist this clone's personal harnesses; returns the file written."""
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    path = choice_path(project_root)
+    path = _write_state(project_root, "choice", sorted(dict.fromkeys(harnesses)))
     if path is None:
         raise ValueError(
             "Personal harnesses are saved per git checkout; this project is not in one."
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"harnesses": sorted(dict.fromkeys(harnesses))}
-    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
     return path
 
 
@@ -232,6 +246,7 @@ def personal_choice(
     *,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
+    probe_untracked: bool = True,
 ) -> PersonalChoice:
     """Find this developer's harnesses, first source that names any wins.
 
@@ -244,7 +259,7 @@ def personal_choice(
     configured = configured_default()
     if configured:
         return PersonalChoice(configured, SOURCE_CONFIG)
-    return detected_choice(project_root, env=env, home=home)
+    return detected_choice(project_root, env=env, home=home, probe_untracked=probe_untracked)
 
 
 def _installed_in_home(name: str, home: Path | None) -> bool:
@@ -263,11 +278,13 @@ def detected_choice(
     *,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
+    probe_untracked: bool = True,
 ) -> PersonalChoice:
     """Harnesses found on this machine: the session the command runs in, harness
     folders in the home folder, then untracked harness folders in the project.
 
-    A tracked project folder is the team's signal and never counts.
+    A tracked project folder is the team's signal and never counts. Without
+    *probe_untracked* (a dry run spawns no git) project folders are not read.
     """
     env = os.environ if env is None else env
     names = _known_harnesses()
@@ -286,33 +303,20 @@ def detected_choice(
         for name in names
         if (folder := _project_dir(name)) is not None and (project_root / folder).is_dir()
     }
+    if not probe_untracked:
+        return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
     tracked = tracked_paths(project_root, present.values())
     untracked = tuple(name for name, folder in present.items() if folder not in tracked)
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
-_HINTED_FILE = "personal-hinted.json"
-
-
 def _read_hinted(project_root: Path) -> set[str]:
-    state = clone_state_dir(project_root)
-    if state is None:
-        return set()
-    try:
-        return set(json.loads((state / _HINTED_FILE).read_text("utf-8")))
-    except (OSError, ValueError, TypeError):
-        return set()
+    names = _read_state(project_root).get("hinted")
+    return set(names) if isinstance(names, list) else set()
 
 
 def _write_hinted(project_root: Path, names: set[str]) -> None:
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    state = clone_state_dir(project_root)
-    if state is None:
-        return
-    path = state / _HINTED_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(sorted(names)) + "\n")
+    _write_state(project_root, "hinted", sorted(names))
 
 
 def new_harness_hints(
@@ -556,7 +560,6 @@ def withheld_lines(plan: PersonalPlan) -> list[str]:
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
 
-_RECEIPT_FILE = "personal-receipt.json"
 WITHHELD_EDITED = "the file there is not one APM wrote for you"
 
 
@@ -570,11 +573,6 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
-
-
-def receipt_path(project_root: Path) -> Path | None:
-    state = clone_state_dir(project_root)
-    return None if state is None else state / _RECEIPT_FILE
 
 
 def _root_identity(project_root: Path) -> list[int]:
@@ -595,11 +593,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     A receipt recorded for another directory (a new project at a moved
     clone's old path) is ignored, so it can never delete that project's files.
     """
-    path = receipt_path(project_root)
-    if path is None:
-        return {}
+    data = _read_state(project_root).get("receipt")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("root_identity") != _root_identity(project_root):
             return {}
         files = data["files"]
@@ -613,14 +608,7 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
 
 def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
     """Record the personal files and keep the exclude block in step with them."""
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    path = receipt_path(project_root)
-    if path is None:
-        return None
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "version": 1,
         "root": project_root.resolve().as_posix(),
         "root_identity": _root_identity(project_root),
         "files": {
@@ -628,8 +616,9 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
             for name, entry in sorted(files.items())
         },
     }
-    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
-    sync_exclude(project_root, files)
+    path = _write_state(project_root, "receipt", payload)
+    if path is not None:
+        sync_exclude(project_root, files)
     return path
 
 
@@ -856,13 +845,13 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     from apm_cli.integration.write_seam import is_previewing
 
     split = _run_split(ctx)
-    # A dry-run preview spawns no process and writes nothing, so the overlay's
-    # git probes and per-clone saves stay out of it.
-    if user_scope or split is None or _mode(split) == "legacy" or is_previewing():
+    if user_scope or split is None or _mode(split) == "legacy":
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     if git_dir(ctx.project_root) is None:
         return ()
+    if is_previewing():
+        return _preview_personal(ctx, split)
     promote_personal(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))
@@ -882,6 +871,18 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
+    return personal.harnesses
+
+
+def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
+    """What the install would deploy as personal, read-only: a dry run spawns no
+    process and writes nothing (no save, hint, promotion or tracked-file probe)."""
+    choice = personal_choice(ctx.project_root, probe_untracked=False)
+    if choice.source == NOT_CHECKED_IN_DRY_RUN and ctx.logger:
+        ctx.logger.info(NOT_CHECKED_IN_DRY_RUN)
+    personal = personal_targets(split, choice)
+    ctx.personal_targets = personal.harnesses
+    ctx.personal_source = personal.source if personal.harnesses else ""
     return personal.harnesses
 
 

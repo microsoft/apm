@@ -22,7 +22,7 @@ from scripts.architecture_linter.models import Violation
 
 GUARD_HARNESS_OVERLAY = "install-deployment-harness-overlay-owner"
 _OWNER = "src/apm_cli/install/harness_overlay.py"
-_STATE_FILES = frozenset({"'personal-receipt.json'", "'personal-harness.json'"})
+_STATE_FILES = frozenset({"'harness-overlay.json'"})
 
 
 def _exclude_scopes(facts) -> dict[str, int]:
@@ -80,8 +80,7 @@ def check_harness_overlay_owner(provider: FactsProvider) -> tuple[Violation, ...
             violation(
                 GUARD_HARNESS_OVERLAY,
                 _OWNER,
-                "the personal harness owner must name info/exclude, personal-receipt.json "
-                "and personal-harness.json",
+                "the personal harness owner must name info/exclude and harness-overlay.json",
                 line=1,
             )
         )
