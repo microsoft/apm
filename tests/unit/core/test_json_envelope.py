@@ -127,3 +127,41 @@ def test_safe_text_redacts_canonical_local_keys(raw: str, leak: str) -> None:
     shown = json_envelope.safe_text(raw)
     assert leak not in shown
     assert shown.startswith("local:")
+
+
+_HOME = "/home/Alice Smith"
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/home/Alice Smith/Client-One/basetool", "[local-path] basetool"),
+        ("~/Client-One/basetool/", "[local-path] basetool"),
+        (_HOME, "[local-path]"),
+        ("~", "[local-path]"),
+        ("/home", "[local-path]"),
+        ("/", "[local-path]"),
+    ],
+)
+def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
+    monkeypatch: pytest.MonkeyPatch, path: str, shown: str
+) -> None:
+    """#6518: in CI only the label and, below HOME, the folder name are printed."""
+    monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("CI", "true")
+
+    text = json_envelope.ci_text_local_path(path)
+
+    assert text == shown
+    for leak in ("Alice", "Smith", "Client-One", "/home", "~"):
+        assert leak not in text
+
+
+def test_outside_ci_a_local_path_is_printed_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", _HOME)
+    for name in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI", "JENKINS_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+    path = "/home/Alice Smith/Client-One/basetool"
+
+    assert json_envelope.ci_text_local_path(path) == path

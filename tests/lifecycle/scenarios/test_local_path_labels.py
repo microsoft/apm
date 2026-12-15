@@ -65,7 +65,9 @@ def _in_ci(world: World) -> World:
 def _leaks(world: World, path: str, text: str) -> list[str]:
     """Every spelling of the replacement folder that would expose the user's layout."""
     absolute = str(world.home / "Client One" / "basetool")
-    return [shape for shape in (absolute, path, str(world.home)) if shape in text]
+    # The full path, any parent folder and the home folder (the user's name).
+    shapes = (absolute, path, str(world.home), "Client One", world.home.name + "/")
+    return [shape for shape in shapes if shape in text]
 
 
 @pytest.mark.parametrize("spelling", _SPELLINGS)
@@ -84,7 +86,7 @@ def test_ci_text_output_shows_a_local_replacement_as_a_local_path_label(
 
     text = result.stdout + result.stderr
     assert _leaks(world, path, text) == [], text
-    assert _PLACEHOLDER in text, text
+    assert f"{_PLACEHOLDER} basetool" in text, text
 
 
 @pytest.mark.parametrize("spelling", _SPELLINGS)
