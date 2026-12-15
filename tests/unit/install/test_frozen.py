@@ -7,6 +7,7 @@ The no-rewrite half (req-lk-006) is issue #2379.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -912,6 +913,11 @@ class TestResolveFrozen:
         assert resolve_frozen(None, intent, False, root, environ={"CI": "true"}) is False
 
 
+def _printed_restore(tip: str) -> str:
+    """The command the frozen restore tip prints, exactly as printed."""
+    return tip.split("then run '", 1)[1].rsplit("' to restore the locked content", 1)[0]
+
+
 @pytest.mark.parametrize(
     ("user_scope", "root", "argv"),
     [
@@ -924,7 +930,6 @@ class TestResolveFrozen:
 def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, argv):
     """RA-020: the printed restore names --no-frozen in the invocation's scope, so run as
     printed it restores the deployment the frozen install judged (-g or --root DIR)."""
-    import re
     import shlex
 
     from apm_cli.install.local_edits import frozen_deployed_tip
@@ -937,7 +942,34 @@ def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, arg
         root=Path(root) if root else None,
     )
 
-    printed = re.search(r"then run '([^']+)' to restore the locked content", tip)
-    assert printed is not None, tip
-    assert shlex.split(printed.group(1)) == argv
+    assert shlex.split(_printed_restore(tip)) == argv
     assert tip.endswith("then commit the result")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the printed word through a POSIX shell")
+@pytest.mark.parametrize(
+    "root", ['/tmp/out"dir', "/tmp/$NAME", "/tmp/{profile}"], ids=["quote", "dollar", "braces"]
+)
+def test_a_root_path_prints_one_literal_word_that_runs_as_printed(tmp_path: Path, root: str):
+    """A --root path is one literal shell word (shlex.quote), bound through a placeholder:
+    a double quote, $NAME or {braces} neither breaks the command nor expands (RA-020)."""
+    import subprocess
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    tip = frozen_deployed_tip([object()], [], repair="Tip: repair.", root=Path(root))
+    command = _printed_restore(tip)
+    assert command.startswith("apm install --no-frozen --root "), tip
+    word = command[len("apm install --no-frozen --root ") :]
+
+    echoed = subprocess.run(
+        ["bash", "-c", f"printf '%s' {word}"],
+        cwd=tmp_path,
+        env={"PATH": os.environ.get("PATH", ""), "NAME": "expanded"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert echoed.stdout == root
+    assert list(tmp_path.iterdir()) == []
