@@ -34,6 +34,10 @@
     {
       "case": "restored child of a subdirectory parent",
       "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child"
+    },
+    {
+      "case": "restored parent beside an intact child",
+      "regression_test": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_parent_beside_an_intact_child"
     }
   ],
   "regression_tests": [
@@ -43,6 +47,7 @@
     "tests/integration/test_update_machine_output_lifecycle.py::test_removing_a_locked_ref_at_the_same_commit_is_observed_applied",
     "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_child_also_declared_at_the_root",
     "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_parent_beside_an_intact_child",
     "tests/integration/test_update_machine_output_lifecycle.py::test_an_unpinned_dependency_locked_without_a_ref_stays_unchanged",
     "tests/integration/test_update_machine_output_lifecycle.py::test_an_unchanged_named_update_with_intact_copies_reports_no_restore"
   ],

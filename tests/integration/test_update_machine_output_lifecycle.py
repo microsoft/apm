@@ -295,17 +295,25 @@ def test_a_named_update_reports_no_restore_for_an_unselected_stale_copy(
 
 
 def _report_world(
-    tmp_path: Path, apm_binary_path: Path, *, child: bool = False, parent_path: str | None = None
+    tmp_path: Path,
+    apm_binary_path: Path,
+    *,
+    child: bool = False,
+    parent_path: str | None = None,
+    other: bool = False,
 ):
     """moving-pkg (optionally depending on child-pkg) behind local Git rewrites.
 
-    With *parent_path*, moving-pkg lives in that subdirectory of its repository.
+    With *parent_path*, moving-pkg lives in that subdirectory of its repository;
+    with *other*, an unrelated other-pkg is served too.
     """
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
     packages = LocalPackageFactory(isolated.package_root)
     repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
     child_dep = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
     plan = [("child-pkg", ()), ("moving-pkg", (child_dep,))] if child else [("moving-pkg", ())]
+    if other:
+        plan.append(("other-pkg", ()))
     made = {}
     for name, deps in plan:
         source = packages.create(name, version="1.0.0", dependencies=deps)
@@ -448,8 +456,8 @@ def test_a_named_update_reports_a_restored_transitive_copy(
 _CHILD = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
 
 
-def _stale_child(root: Path) -> Path:
-    stale = root / "apm_modules" / "apm-fixture-org" / "child-pkg" / "apm.yml"
+def _stale_child(root: Path, name: str = "child-pkg") -> Path:
+    stale = root / "apm_modules" / "apm-fixture-org" / name / "apm.yml"
     stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
     return stale
 
@@ -487,6 +495,28 @@ def test_a_named_update_of_a_subdirectory_parent_reports_its_restored_child(
 
     assert result.returncode == 0, _evidence(result)
     assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_a_named_update_reports_a_restored_parent_beside_an_intact_child(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: the named parent's copy is missing, its child is intact and an
+    unrelated copy is stale: the parent is restored and reported, the unrelated
+    copy stays as found."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True, other=True)
+    other = {"git": "https://github.com/apm-fixture-org/other-pkg.git", "ref": "main"}
+    _declare(root, "main", other)
+    assert apm("install").returncode == 0
+    parent = root / "apm_modules" / "apm-fixture-org" / "moving-pkg"
+    shutil.rmtree(parent)
+    unrelated = _stale_child(root, "other-pkg")
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert (parent / "apm.yml").is_file()
+    assert "# edited" in unrelated.read_text(encoding="utf-8")
     assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
 
 

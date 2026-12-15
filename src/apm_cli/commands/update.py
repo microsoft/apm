@@ -290,7 +290,7 @@ def _selected_copies_need_restore(
     missing: frozenset[str],
     contradicting: frozenset[str],
 ) -> bool:
-    """Whether the copies this run installs needed restoring before it ran.
+    """Whether any copy this run installs was missing or stale before it ran.
 
     *selected_keys* is install's effective selection (a named update's resolved
     subtree, with subdirectory parents and shared children); *missing* and
@@ -302,7 +302,7 @@ def _selected_copies_need_restore(
         return True
     locked = lockfile.dependencies if lockfile is not None else {}
     selected = frozenset(key for key in selected_keys if key != "." and key in locked)
-    return bool(selected & contradicting) or (bool(selected) and selected <= missing)
+    return bool(selected & (missing | contradicting))
 
 
 def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
