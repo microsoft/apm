@@ -1082,3 +1082,58 @@ def test_a_group_writable_apm_home_defers_replay_until_chmod_then_restores(
     assert replayed.returncode == 0, _evidence(replayed)
     assert _tree_state(chain.project) == before, _evidence(replayed)
     assert _stores(chain) == [], _evidence(replayed)
+
+
+def _store_bytes(store: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(store).as_posix(): path.read_bytes()
+        for path in sorted(store.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["retained-name", "marker-only"])
+def test_a_retained_store_is_named_once_per_command_and_never_touched(
+    tmp_path: Path, apm_binary_path: Path, renamed: bool
+) -> None:
+    """Every journal reader treats a retained store alike, every run (#6470).
+
+    A failed restore keeps its pre-install copies, renamed ``retained-*`` (or,
+    when the rename failed, still ``deploy-*`` with the RETAINED marker). No
+    command replays, moves or removes it; each names it once with the next step.
+    """
+    chain, _before = _killed_world(tmp_path, apm_binary_path, _SCAN)
+    store = _abandoned(chain)
+    (store / _JOURNAL).write_text("{not json", encoding="utf-8")
+    _SCAN.cure(chain)
+    _assert_kept_and_reported(chain, _SCAN, store, store.name.removeprefix("deploy-"))
+    (retained,) = [s for s in _stores(chain) if s.name.startswith("retained-")]
+    if not renamed:
+        retained = retained.rename(retained.with_name(store.name))
+    kept = _store_bytes(retained)
+    named = f"are kept at {retained}"
+
+    for args in (("install", *_SCAN.args), ("list",)) * 2:
+        result = chain.run(*args)
+
+        assert result.returncode == 0, _evidence(result)
+        assert _text(result).count(named) == 1, _evidence(result)
+        assert "APM never replays or removes them" in _text(result), _evidence(result)
+        assert f"rm -r {retained}" in _text(result), _evidence(result)
+        assert _text(result).isascii(), _evidence(result)
+        assert _store_bytes(retained) == kept
+    assert [s for s in _stores(chain) if s.name.endswith(store.name.removeprefix("deploy-"))] == [
+        retained
+    ]
+
+
+def test_no_retained_store_prints_no_retained_notice(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Control: without a retained store the notice never appears (#6470)."""
+    chain = _SCAN.world(tmp_path, apm_binary_path)
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+
+    for args in (("install", *_SCAN.args), ("list",)):
+        result = chain.run(*args)
+
+        assert result.returncode == 0, _evidence(result)
+        assert "APM never replays or removes them" not in _text(result), _evidence(result)
