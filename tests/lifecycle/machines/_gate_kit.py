@@ -41,6 +41,7 @@ from tests.lifecycle.oracles import (
     partition_expected,
     strict_misses,
 )
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.unit.copilot_plugins._builders import write_agent_plugin
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -221,7 +222,7 @@ class GateWorld:
         env = isolated.subprocess_env()
         env["APM_NON_INTERACTIVE"] = "1"
         # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.
-        env["COLUMNS"] = "400"
+        env["COLUMNS"] = str(WORLD_COLUMNS)
         sources = isolated.package_root
         packages = {
             "hook": _hook_package(sources / "hook-kit"),
