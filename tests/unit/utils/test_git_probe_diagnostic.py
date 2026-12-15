@@ -162,14 +162,31 @@ def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) ->
     assert redact_git_diagnostic(text) == expected
 
 
-def test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password() -> None:
-    """A password with '@' and a space looks like a trailing email; redaction wins."""
-    message = redact_git_diagnostic(
-        "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com"
-    )
-
-    assert "pw" not in message
-    assert message.startswith("fatal: https://***@")
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        (
+            "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com",
+            "fatal: https://***@git.example.com:8443 rejected credentials for alice@example.com",
+        ),
+        (
+            "fatal: https://user:s3cr3t w0rd@example.com rejected, ask bob@example.org",
+            "fatal: https://***@example.com rejected, ask bob@example.org",
+        ),
+        (
+            "fatal: https://user:s3cr3t@more.w0rd x@example.com/o/r failed",
+            "fatal: https://***@example.com/o/r failed",
+        ),
+        (
+            "fatal: https://user:s3cr3t@more w0rd@example.com failed",
+            "fatal: https://***@example.com failed",
+        ),
+    ),
+    ids=("trailing-email", "spaced-password-trailing-email", "path-after-last-at", "bare-word"),
+)
+def test_diagnostic_keeps_the_host_before_a_trailing_email(text: str, expected: str) -> None:
+    """The userinfo ends at the host only when a later '@' reads as an email."""
+    assert redact_git_diagnostic(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -214,6 +231,20 @@ def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
 
     assert time.monotonic() - started < 0.5
     assert message == text
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ("https://u:p@h.x a@b.c ", "https://u:p@h.x a@", "https://u:p@h:1 a@b/ ", "a@b.c "),
+    ids=("trailing-emails", "dangling-at", "path-after-at", "emails-only"),
+)
+def test_diagnostic_redaction_stays_linear_on_repeated_urls_and_emails(unit: str) -> None:
+    text = "fatal: https://u:p@h.x " + unit * (210_000 // len(unit))
+
+    started = time.monotonic()
+    redact_git_diagnostic(text)
+
+    assert time.monotonic() - started < 0.5
 
 
 @pytest.mark.parametrize(
