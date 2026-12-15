@@ -10,6 +10,9 @@ reported only where they exist.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -114,3 +117,44 @@ def kept_mcp_entries(
         details=[entry.detail() for entry in claimed_kept] + details,
     )
     return (check,)
+
+
+def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., CheckResult]:
+    """config-consistency reads the lockfile's pending-retirement MCP rows (#4864).
+
+    Each pending row (a refused deselection's fingerprint, kept outside
+    ``mcp_target_servers``) is one informational note and never fails the check;
+    any other MCP row outside the claims fails it.
+    """
+
+    @functools.wraps(check)
+    def checked(manifest: Any, lock: LockFile, **kwargs: Any) -> CheckResult:
+        from ..core._deployment_legacy import pending_mcp_rows
+
+        result = check(manifest, lock, **kwargs)
+        notes = tuple(
+            f"MCP server {name!a} ({runtime}): pending retirement -- apm.lock.yaml keeps the "
+            "fingerprint APM last wrote there; the next complete 'apm install' removes the "
+            "entry if it still matches, otherwise keeps and reports it"
+            for runtime, names in sorted(pending_mcp_rows(lock).items())
+            for name in sorted(names)
+        )
+        strays = [
+            f"MCP server {name!a} ({runtime}): apm.lock.yaml records a deployment that no "
+            "claim and no pending retirement covers"
+            for runtime, names in sorted(pending_mcp_rows(lock, fingerprinted=False).items())
+            for name in sorted(names)
+        ]
+        if strays:
+            result = replace(
+                result,
+                passed=False,
+                message=result.message
+                if not result.passed
+                else f"{len(strays)} MCP config inconsistenc(ies) -- run 'apm install' to "
+                "rewrite apm.lock.yaml",
+                details=[*result.details, *strays],
+            )
+        return replace(result, notes=(*result.notes, *notes)) if notes else result
+
+    return checked

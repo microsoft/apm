@@ -1373,6 +1373,76 @@ def test_a_refused_deselection_retires_on_a_machine_without_its_write_receipt(
     assert scenario.path("codex").read_bytes() == codex_before
 
 
+@pytest.mark.parametrize("state", ["restored", "edited"])
+def test_audit_and_frozen_report_a_pending_retirement_without_a_write_receipt(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    state: str,
+) -> None:
+    """#4864: on a machine with no write receipt, audit reads the lock's pending row as one
+    informational note and passes, install --frozen changes nothing, and the lock row
+    stays byte-identical. An edited entry is kept by the next install with one warning."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    if state == "restored":
+        scenario.edit("claude", "notes", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    lock_path = scenario.root / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+    claude_before = scenario.path("claude").read_bytes()
+    note = (
+        "MCP server 'notes' (claude): pending retirement -- apm.lock.yaml keeps the "
+        "fingerprint APM last wrote there"
+    )
+
+    audit = scenario.audit("--no-fail-fast")
+    frozen = scenario.install("--frozen")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode == 0, reported
+    assert reported.count(note) == 1, reported
+    _success(frozen)
+    assert lock_path.read_bytes() == lock_before
+    assert scenario.path("claude").read_bytes() == claude_before
+    if state == "restored":
+        return
+    kept = scenario.install()
+    output = " ".join((kept.stdout + kept.stderr).split())
+    _success(kept)
+    assert output.count("Kept MCP server 'notes'") == 1, output
+    assert scenario.path("claude").read_bytes() == claude_before
+    assert lock_path.read_bytes() == lock_before
+
+
+def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """Negative control for the pending note: a claude row with no fingerprint outside
+    the claims is no pending retirement, and config-consistency fails on it."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    lock_path = scenario.root / "apm.lock.yaml"
+    document = load_yaml(lock_path)
+    for row in document["deployments"]:
+        if row.get("runtime") == "claude":
+            row.pop("content_hash")
+    dump_yaml(document, lock_path)
+
+    audit = scenario.audit("--no-fail-fast")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode == 1, reported
+    assert "(claude): pending retirement --" not in reported, reported
+    assert (
+        "MCP server 'notes' (claude): apm.lock.yaml records a deployment that no claim "
+        "and no pending retirement covers"
+    ) in reported, reported
+
+
 def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,

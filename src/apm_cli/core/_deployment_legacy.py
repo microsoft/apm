@@ -147,11 +147,13 @@ def apply_mcp_native_hashes(
         lockfile.deployment_ledger = DeploymentLedger(records=records)
 
 
-def pending_mcp_rows(lockfile: LockFile) -> dict[str, set[str]]:
+def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[str, set[str]]:
     """MCP rows the lock records outside ``mcp_target_servers``: pending retirements.
 
     A refused deselection keeps the runtime's fingerprint as its claim (#4864);
-    an earlier reader ignores such a row.
+    an earlier reader ignores such a row. ``fingerprinted=False`` returns the
+    other rows outside the claims instead: they carry no fingerprint, so nothing
+    explains them.
     """
     pending: dict[str, set[str]] = {}
     if not lockfile._mcp_target_servers_present:
@@ -162,7 +164,7 @@ def pending_mcp_rows(lockfile: LockFile) -> dict[str, set[str]]:
             locator.kind is LocatorKind.URI
             and locator.target == "mcp"
             and locator.runtime is not None
-            and record.content_hash is not None
+            and (record.content_hash is not None) is fingerprinted
             and locator.value not in (lockfile.mcp_target_servers.get(locator.runtime) or ())
         ):
             pending.setdefault(locator.runtime, set()).add(locator.value)
