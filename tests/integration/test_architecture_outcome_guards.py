@@ -564,7 +564,11 @@ def test_failed_install_does_not_fire_post_install_hook(
     )
 
     assert result.disposition is InstallDisposition.FAILED
-    assert [call.args[0] for call in runner.fire.call_args_list] == ["pre-install"]
+    # pre-install goes through the runner's deferrable entry point (#6425); a
+    # plain install is not deferrable. post-install never fires.
+    runner.fire_pre_install.assert_called_once()
+    assert runner.fire_pre_install.call_args.kwargs == {"deferrable": False}
+    assert runner.fire.call_args_list == []
 
 
 def test_cancelled_install_skips_mcp_and_lsp(
