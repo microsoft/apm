@@ -310,3 +310,88 @@ def test_policy_status_reports_an_unknown_major(lifecycle_world) -> None:
     report = json.loads(result.stdout)
     assert report["outcome"] == "unsupported_schema", report
     assert "major 0" in report["error"], report
+
+
+# -- #6638 slice (record 7748858145): required minor, nested unknown keys ----------
+
+
+def _selected_file(world, name: str, document: dict) -> None:
+    """Select a local policy file: no network is involved in reading it."""
+    path = world.root / name
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(path)
+
+
+def _required(document: dict, schema: str) -> dict:
+    return {"$schema": schema, "schema_required": True, **document}
+
+
+def test_a_required_newer_minor_refuses_offline(lifecycle_world) -> None:
+    """A policy that requires schema 0.9 is refused by a 0.1 reader, from a local file."""
+    world = lifecycle_world
+    spec = _package(world)
+    _selected_file(world, "required.yml", _required(_PERMISSIVE, LATER_MINOR))
+    world.services.proxy.clear()
+    before = _state(world)
+
+    result = driver.run(world, ["install", spec])
+
+    _assert_ascii(result)
+    assert result.returncode == 1, _text(result)
+    assert _deployed(world) == [], _text(result)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+    text = _text(result)
+    assert "policy 'pin' requires OpenAPM policy schema 0.9; this apm reads 0.1." in text, text
+    assert "Upgrade apm to a release that reads schema 0.9." in text, text
+    assert world.services.egress_log() == [], world.services.egress_log()
+    report = _status_json(world)
+    assert report["outcome"] == "unsupported_schema", report
+
+
+def test_a_nested_unknown_key_warns_once_and_still_enforces(lifecycle_world) -> None:
+    world = lifecycle_world
+    spec = _package(world)
+    document = {**_RESTRICTIVE, "mcp": {"zz_unknown": True}}
+    result, before = _install(world, "policy-pin-nested", document, spec)
+    assert result.returncode == 1, _text(result)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+    report = _status_json(world)
+    assert report["warnings"] == ["Unknown policy key: 'mcp.zz_unknown'"], report
+
+
+def test_a_nested_vendor_key_stays_silent(lifecycle_world) -> None:
+    world = lifecycle_world
+    _serve_policy(world, "policy-pin-vendor", {**_PERMISSIVE, "mcp": {"x-acme-owner": "sec"}})
+    report = _status_json(world)
+    assert report["outcome"] == "found", report
+    assert report["warnings"] == [], report
+
+
+def test_a_required_policy_refuses_a_nested_unknown_key(lifecycle_world) -> None:
+    world = lifecycle_world
+    spec = _package(world)
+    document = _required({**_PERMISSIVE, "mcp": {"zz_unknown": True}}, KNOWN)
+    result, before = _install(world, "policy-pin-required-nested", document, spec)
+    assert result.returncode == 1, _text(result)
+    assert _deployed(world) == [], _text(result)
+    assert _state(world) == before, "a refused install changed apm.yml or the lock"
+    assert "'mcp.zz_unknown'" in _text(result), _text(result)
+
+
+def test_a_required_known_minor_deploys_exactly_as_unpinned(lifecycle_world) -> None:
+    """Control: marking the known minor required changes nothing for a clean policy."""
+    world = lifecycle_world
+    spec = _package(world)
+    result, _ = _install(world, "policy-pin-required-ok", _required(_PERMISSIVE, KNOWN), spec)
+    assert result.returncode == 0, _text(result)
+    assert any(path.endswith(".instructions.md") for path in _deployed(world)), _text(result)
+    assert "schema" not in _text(result).lower(), _text(result)
+
+
+def test_a_user_scope_install_ignores_a_required_newer_minor(lifecycle_world) -> None:
+    """``-g`` ignores APM_POLICY_SOURCE, so a required-minor selection never applies there."""
+    world = lifecycle_world
+    _selected_file(world, "required.yml", _required(_PERMISSIVE, LATER_MINOR))
+    result = driver.run(world, ["install", world.packages["p-skill"].spec], scope="user")
+    assert result.returncode == 0, _text(result)
+    assert "requires OpenAPM policy schema" not in _text(result), _text(result)

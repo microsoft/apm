@@ -245,3 +245,133 @@ def test_a_known_pin_announces_nothing(
     route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
     out = capsys.readouterr()
     assert "newer than this apm" not in out.out + out.err
+
+
+# -- #6638 slice (record 7748858145): required minor and nested unknown keys ------
+
+_NESTED_BLOCKS = [
+    "cache",
+    "dependencies",
+    "mcp",
+    "mcp.transport",
+    "compilation",
+    "compilation.target",
+    "compilation.strategy",
+    "manifest",
+    "manifest.content_types",
+    "unmanaged_files",
+    "registry_source",
+    "marketplace",
+    "security",
+    "security.audit",
+    "security.integrity",
+    "bin_deploy",
+    "executables",
+    "security.audit.scanners.trivy",
+]
+
+
+def _nest(path: str, leaf: dict) -> dict:
+    node: dict = leaf
+    for part in reversed(path.split(".")):
+        node = {part: node}
+    return node
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    merged = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _yaml(document: dict) -> str:
+    return json.dumps(document)
+
+
+_PLAIN = {"name": "strict", "dependencies": {"deny": ["evil/*"]}}
+
+
+@pytest.mark.parametrize("block", _NESTED_BLOCKS)
+def test_an_unknown_nested_key_warns_once(block: str) -> None:
+    document = _merge(_PLAIN, _nest(block, {"zz_unknown": 1}))
+    _policy, warnings = load_policy(_yaml(document))
+    named = [w for w in warnings if f"{block}.zz_unknown" in w]
+    assert named == [f"Unknown policy key: '{block}.zz_unknown'"], warnings
+
+
+@pytest.mark.parametrize("block", ["mcp", "security.audit", "security.audit.scanners.trivy"])
+def test_a_nested_vendor_key_stays_silent(block: str) -> None:
+    document = _merge(_PLAIN, _nest(block, {"x-acme-owner": "sec"}))
+    _policy, warnings = load_policy(_yaml(document))
+    assert not [w for w in warnings if "x-acme-owner" in w], warnings
+
+
+def test_a_policy_without_unknown_keys_gains_no_warning() -> None:
+    """Control: the canonical cache document and a plain policy stay warning-free."""
+    policy, warnings = load_policy(_yaml(_PLAIN))
+    assert warnings == []
+    _cached, cached_warnings = load_policy(_serialize_policy(policy))
+    assert cached_warnings == []
+
+
+def _required(schema: str, extra: dict | None = None) -> str:
+    return _yaml(_merge({"$schema": schema, "schema_required": True, **_PLAIN}, extra or {}))
+
+
+def test_a_required_known_minor_loads_exactly_as_unpinned() -> None:
+    policy, warnings = load_policy(_required(KNOWN))
+    base, base_warnings = load_policy(_yaml(_PLAIN))
+    assert policy == base
+    assert warnings == base_warnings
+    assert policy_schema_pin(policy) == KNOWN
+
+
+def test_a_required_newer_minor_refuses_naming_the_minor_and_the_upgrade() -> None:
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        load_policy(_required(f"{_SCHEMAS}policy-v0.9.schema.json"))
+    message = str(caught.value)
+    assert "policy 'strict' requires OpenAPM policy schema 0.9" in message, message
+    assert "this apm reads 0.1" in message, message
+    assert "Upgrade apm to a release that reads schema 0.9." in message, message
+    assert " -- " not in message, message
+
+
+def test_an_unrequired_newer_minor_still_loads_with_its_notice() -> None:
+    document = _yaml({"$schema": f"{_SCHEMAS}policy-v0.9.schema.json", **_PLAIN})
+    policy, warnings = load_policy(document)
+    assert policy == load_policy(_yaml(_PLAIN))[0]
+    assert len(warnings) == 1 and "0.9" in warnings[0], warnings
+
+
+@pytest.mark.parametrize("block", [*_NESTED_BLOCKS, ""])
+def test_a_required_policy_refuses_an_unknown_key(block: str) -> None:
+    extra = _nest(block, {"zz_unknown": 1}) if block else {"zz_unknown": 1}
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        load_policy(_required(KNOWN, extra))
+    key = f"{block}.zz_unknown" if block else "zz_unknown"
+    assert f"'{key}'" in str(caught.value), str(caught.value)
+
+
+def test_a_required_policy_keeps_vendor_keys_silent() -> None:
+    extra = {"x-top": 1, "mcp": {"x-nested": 1}}
+    policy, warnings = load_policy(_required(KNOWN, extra))
+    assert warnings == []
+    assert policy == load_policy(_yaml(_PLAIN))[0]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_schema_required_without_schema_is_invalid(value: bool) -> None:
+    with pytest.raises(PolicyValidationError) as caught:
+        load_policy(_yaml({"schema_required": value, **_PLAIN}))
+    assert "schema_required" in str(caught.value)
+    assert not isinstance(caught.value, UnsupportedPolicySchemaError)
+
+
+def test_schema_required_must_be_a_boolean() -> None:
+    with pytest.raises(PolicyValidationError) as caught:
+        load_policy(_yaml({"$schema": KNOWN, "schema_required": "yes", **_PLAIN}))
+    assert "schema_required must be a boolean" in str(caught.value)
