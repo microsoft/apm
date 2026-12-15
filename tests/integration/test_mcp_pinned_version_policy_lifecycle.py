@@ -233,3 +233,21 @@ def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
     child, check = project.audit("pinned-version-child-off")
     assert check["passed"] is False, child.stdout
     assert sorted(check["details"]) == sorted(_EXPECTED)
+
+
+def test_the_docs_say_the_key_judges_the_declared_string_and_is_not_a_fetch_pin() -> None:
+    """Install fetches a registry server by name, so the reference page and the spec row
+    must not let a reader take the key for a fetch pin (#6590, spec-guardian oci-blk-r1-1)."""
+    docs = Path(__file__).resolve().parents[2] / "docs" / "src" / "content" / "docs"
+    reference = (docs / "reference" / "policy-schema.md").read_text(encoding="utf-8")
+    spec = (docs / "specs" / "openapm-v0.1.md").read_text(encoding="utf-8")
+    reference_row = next(
+        line for line in reference.splitlines() if line.startswith("| `require_pinned_version`")
+    )
+    spec_row = next(
+        line for line in spec.splitlines() if line.startswith("| `require_pinned_version`")
+    )
+
+    assert "declared version string only and is not a fetch pin" in reference_row
+    assert "declared version string only" in spec_row
+    assert "so it is not a fetch pin" in spec_row
