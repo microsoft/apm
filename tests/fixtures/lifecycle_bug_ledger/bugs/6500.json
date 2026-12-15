@@ -1,0 +1,24 @@
+{
+  "issue": 6500,
+  "pr": 6507,
+  "fixed_in": "Unreleased",
+  "summary": "apm profile reset judged each personal copy once and deleted it later by path, so a file saved, or a parent folder swapped for a link, between the check and the delete could lose a user edit or redirect the delete outside the checkout; an unlistable folder counted as already gone and dropped its records. Reset now re-checks each file's identity right before the delete, unlinks through a parent opened without following links, keeps and reports anything changed or unconfirmed, and exits non-zero so a rerun retries.",
+  "why_missed": "the reset oracles assumed a static filesystem between preflight and delete, and read any lexists False as absence",
+  "failure_modes": [
+    "cleanup",
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_keeps_a_file_saved_after_the_preflight_read_it",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_never_deletes_through_a_parent_swapped_after_the_preflight",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_keeps_records_it_cannot_confirm_are_gone",
+    "tests/integration/test_profile_apply_data_safety.py::test_reset_preflight_keeps_an_unreadable_file_and_finishes",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_honors_a_dot_slash_team_claim"
+  ],
+  "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_reset_removes_every_member_when_nothing_changed_after_the_preflight"
+}

@@ -271,6 +271,11 @@ def _unlink_in_parent(path: Path, judged: tuple | None) -> bool | None:
     the entry no longer matches; None where descriptors are unavailable and
     the caller's re-checks were the guard (plain unlink).
     """
+    # Residual window: O_NOFOLLOW covers only the parent itself. Folders above
+    # it are link-checked by the caller just before this open, so a race needs
+    # a concurrent writer with access to the checkout's own ancestor folders.
+    # Windows fallback (no dir_fd): the caller's re-lstat identity check plus
+    # link-free parents, then a plain unlink.
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory = getattr(os, "O_DIRECTORY", 0)
     if not (nofollow and directory) or os.unlink not in os.supports_dir_fd:

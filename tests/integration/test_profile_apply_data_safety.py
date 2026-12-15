@@ -442,6 +442,46 @@ def test_reset_never_deletes_through_a_parent_swapped_after_the_preflight(
     assert _git_dir_record(project).exists()
 
 
+def test_reset_removes_every_member_when_nothing_changed_after_the_preflight(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Negative control for the two cells above: the same hook point, no change.
+
+    The hook fires where those cells edit a file or swap a parent, but only
+    writes outside the checkout, so every identity re-check holds: reset
+    removes all three members through ``dir_fd`` and drops the record.
+    """
+    project, source = applied
+    members = _three_members(project, source)
+    last = os.path.realpath(members[2])
+    real_open = os.open
+    real_unlink = os.unlink
+    fired: list[bool] = []
+    removed: list[str] = []
+
+    def idle_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.path.realpath(os.fspath(path)) == last and not fired:
+            fired.append(True)
+            (tmp_path / "unrelated.txt").write_text("elsewhere\n", encoding="ascii")
+        return fd
+
+    def counting_unlink(path, *args, **kwargs):
+        removed.append(_unlink_target(path, kwargs))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", idle_open)
+    monkeypatch.setattr(os, "unlink", counting_unlink)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code == 0, result.stdout
+    assert fired == [True]
+    assert "Kept" not in result.stdout
+    assert not any(m.exists() for m in members)
+    wanted = sorted(os.path.realpath(m) for m in members)
+    assert sorted(r for r in removed if r in wanted) == wanted
+    assert not _git_dir_record(project).exists()
+
+
 def test_reset_keeps_records_it_cannot_confirm_are_gone(
     applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
