@@ -173,3 +173,35 @@ def test_an_unreadable_legacy_file_keeps_and_names_its_folder(tmp_path: Path) ->
     assert allowed == []
     assert kept == {".config/opencode/skills/demo": "APM could not read it (Permission denied)"}
     assert unreadable.read_text(encoding="utf-8") == "# demo\n"
+
+
+def test_a_linked_legacy_folder_is_walked_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6453 cost: the cleanup phase and the migration both ask about one folder; it is
+    judged by one lstat walk and named once per command."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install import skill_path_migration
+
+    elsewhere = tmp_path / "dotfiles" / "demo"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+    folder = tmp_path / ".config" / "opencode" / "skills" / "demo"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    calls: list[str] = []
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: calls.append(str(p)) or real(p, *a, **k))
+
+    with invocation_scope():
+        first = skill_path_migration.linked_user_legacy_folders(tmp_path, [_LEGACY])
+        walked = len(calls)
+        second = skill_path_migration.linked_user_legacy_folders(tmp_path, [_LEGACY])
+
+    reason = f"it is a link to {elsewhere}"
+    assert first == second == {".config/opencode/skills/demo": reason}
+    assert 0 < walked <= len(folder.relative_to(tmp_path).parts)
+    assert len(calls) == walked, "the second caller walked the folder again"
+    said = " ".join(capsys.readouterr().out.split())
+    assert said.count(f"Kept {folder}: {reason}.") == 1
+    assert (elsewhere / "SKILL.md").read_text(encoding="utf-8") == "# demo\n"

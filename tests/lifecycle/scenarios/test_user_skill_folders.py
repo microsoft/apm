@@ -354,3 +354,5 @@ def test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder(
     assert said.count(kept) == 1, output
     assert said.count(f"Kept {world.home / _SKILL_FOLDER}") == 1, output
     assert "Remove it yourself if it is APM's." in said, output
+    # The kept copy keeps its lock claim until the user removes the link (I1).
+    assert f"{_SKILL_FOLDER}/SKILL.md" in _lock_text(world), output
