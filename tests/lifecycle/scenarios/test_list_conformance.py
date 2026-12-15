@@ -340,7 +340,9 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
 # A personal profile applied in this checkout is listed from the checkout's
 # record (<git-dir>/apm/personal-skills.json). An open probe, a sitecustomize
 # audit hook loaded by the real CLI entry, names every open, listdir and scandir
-# under the saved definitions (<APM_HOME>/profiles) and under the record's folder:
+# of the saved definitions' folder (<APM_HOME>/profiles) and of the record's folder,
+# or anything under them; a descriptor-relative open or enumeration is resolved
+# against the real directory of its descriptor, whatever ancestor it names:
 # the record's open is the probe's positive control, so a probe that never
 # loaded can never pass.
 
@@ -361,29 +363,67 @@ if _PROBE_LOG:
     )
     _PROBE_SEEN = []
 
-    def _probe(event, args):
-        if event not in ("open", "os.listdir", "os.scandir") or not args:
-            return
-        path = args[0]
+    def _probe_fd_dir(fd):
+        # The real directory of an open descriptor (Linux /proc, macOS F_GETPATH).
+        try:
+            return _probe_os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            pass
+        try:
+            import fcntl
+
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            return _probe_os.fsdecode(raw.split(bytes(1), 1)[0])
+        except (AttributeError, ImportError, OSError):
+            return None
+
+    def _probe_note(full):
+        if any(full == root or full.startswith(root + _probe_os.sep) for root in _PROBE_WATCH):
+            _PROBE_SEEN.append(full)
+
+    def _probe_text(path):
         if isinstance(path, _probe_os.PathLike):
             path = _probe_os.fspath(path)
         if isinstance(path, bytes):
             path = _probe_os.fsdecode(path)
-        if isinstance(path, str) and path:
-            full = _probe_os.path.abspath(path)
-            if any(full == root or full.startswith(root + _probe_os.sep) for root in _PROBE_WATCH):
-                _PROBE_SEEN.append(full)
+        return path if isinstance(path, str) and path else None
+
+    def _probe(event, args):
+        if event not in ("open", "os.listdir", "os.scandir") or not args:
+            return
+        if isinstance(args[0], int) and event != "open":
+            folder = _probe_fd_dir(args[0])  # an enumeration through a descriptor
+            if folder:
+                _probe_note(folder)
+            return
+        path = _probe_text(args[0])
+        if path:
+            _probe_note(_probe_os.path.abspath(path))
+
+    # The open audit event omits dir_fd: a descriptor-relative open is also noted
+    # against the real directory of its descriptor, whatever ancestor it names.
+    _probe_os_open = _probe_os.open
+
+    def _probe_open(path, flags, mode=0o777, *, dir_fd=None):
+        text = _probe_text(path)
+        if dir_fd is not None and text and not _probe_os.path.isabs(text):
+            folder = _probe_fd_dir(dir_fd)
+            if folder:
+                _probe_note(_probe_os.path.normpath(_probe_os.path.join(folder, text)))
+        return _probe_os_open(path, flags, mode, dir_fd=dir_fd)
 
     def _probe_flush():
         with open(_PROBE_LOG, "w", encoding="utf-8") as handle:
             handle.write("\\n".join(_PROBE_SEEN))
 
+    _probe_os.open = _probe_open
     _probe_sys.addaudithook(_probe)
     _probe_atexit.register(_probe_flush)
 """
 # The seeded fault of list-12-reads-profiles-yml (tests/lifecycle/mutations/list.yaml):
 # the personal layer also reads the saved definitions. {read} is one way to read them:
-# the owner's loader, an enumeration of the folder, or a read relative to its fd.
+# the owner's loader, an enumeration of the folder, or a read relative to the fd of
+# the folder or of an ancestor.
 _READS_DEFINITION = """
 import os as _fault_os
 
@@ -414,6 +454,18 @@ _FAULT_READS = {
         '_fault_os.close(_fault_os.open(name.split(":", 1)[1] + ".yml", _fault_os.O_RDONLY, '
         "dir_fd=fd)); _fault_os.close(fd)"
     ),
+    "ancestor-dir-fd": (
+        "fd = _fault_os.open(profiles_dir().parent, _fault_os.O_RDONLY); "
+        '_fault_os.close(_fault_os.open("profiles/" + name.split(":", 1)[1] + ".yml", '
+        "_fault_os.O_RDONLY, dir_fd=fd)); _fault_os.close(fd)"
+    ),
+}
+# What the probe must see under <APM_HOME>/profiles for each fault form.
+_FAULT_SEEN = {
+    "loader": ("definition",),
+    "enumeration": ("folder",),
+    "dir-fd": ("folder", "definition"),
+    "ancestor-dir-fd": ("definition",),
 }
 
 
@@ -571,5 +623,7 @@ def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World
     assert list_oracle.json_view(faulty, "@items") == expected
     assert list_oracle.document(faulty) == list_oracle.document(clean)
     profiles = _profiles_dir(scene)
-    seen = profiles / f"{_PROFILE}.yml" if read == "loader" else profiles
-    assert faulty_opens["profiles"] == [os.path.realpath(seen)]
+    paths = {"folder": profiles, "definition": profiles / f"{_PROFILE}.yml"}
+    assert faulty_opens["profiles"] == sorted(
+        os.path.realpath(paths[kind]) for kind in _FAULT_SEEN[read]
+    )
