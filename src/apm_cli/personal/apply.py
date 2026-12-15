@@ -212,17 +212,28 @@ def _reset_decisions(
         rel for other, a in record.profiles.items() if other not in names for rel in a.paths()
     }
     keys = claim_keys(claimed | others)
-    return [
-        (
-            name,
-            [
-                (rel, _removable(project, rel, record.profiles[name], keys))
-                for rel in record.profiles[name].paths()
-                if os.path.lexists(project / rel)
-            ],
-        )
-        for name in names
-    ]
+    judged: dict[str, str | None] = {}  # one decision per path across the profiles
+    decisions = []
+    for name in names:
+        verdicts = []
+        for rel in record.profiles[name].paths():
+            if rel not in judged and os.path.lexists(project / rel):
+                judged[rel] = _removable(project, rel, record.profiles[name], keys)
+            if rel in judged:
+                verdicts.append((rel, judged[rel]))
+        decisions.append((name, verdicts))
+    return decisions
+
+
+def _remove(project: Path, rel: str) -> str | None:
+    """Unlink one judged file once; a file already gone has reached the goal."""
+    try:
+        (project / rel).unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"could not be removed ({exc.strerror or exc})"
+    return None
 
 
 def _reset_one(
@@ -232,6 +243,7 @@ def _reset_one(
     record: Record,
     keys: set[str],
     result: ResetResult,
+    done: dict[str, str | None],
 ) -> None:
     from ..utils.path_security import has_symlink_component
 
@@ -239,18 +251,19 @@ def _reset_one(
     folders: set[str] = {d for s in applied.skills.values() for d in s.dirs}
     retry: list[str] = []
     for rel, reason in verdicts:
-        if reason is None:
-            try:
-                (project / rel).unlink()
-            except OSError as exc:
-                reason = f"could not be removed ({exc.strerror or exc})"
-        if reason is not None:
-            result.kept.append((rel, reason))
-            if reason in _RETRY or reason.startswith("could not be removed"):
+        first = rel not in done
+        if first:
+            done[rel] = _remove(project, rel) if reason is None else reason
+        outcome = done[rel]
+        if outcome is not None:
+            if first:
+                result.kept.append((rel, outcome))
+            if outcome in _RETRY or outcome.startswith("could not be removed"):
                 retry.append(rel)
             continue
-        result.removed.append(rel)
-        _prune_empty(project, (project / rel).parent, folders, keys)
+        if first:
+            result.removed.append(rel)
+            _prune_empty(project, (project / rel).parent, folders, keys)
     for rel_dir in sorted(folders):
         folder = project / rel_dir
         if has_symlink_component(project, folder) or not folder.is_dir():
@@ -287,8 +300,9 @@ def reset_profiles(checkout: Checkout, record: Record, names: list[str]) -> Rese
         rel for other, a in record.profiles.items() if other not in names for rel in a.paths()
     }
     keys = claim_keys(claimed | others)
+    done: dict[str, str | None] = {}
     for name, verdicts in decisions:
-        _reset_one(checkout.project, name, verdicts, record, keys, result)
+        _reset_one(checkout.project, name, verdicts, record, keys, result, done)
     write_record(checkout, record)
     return result
 

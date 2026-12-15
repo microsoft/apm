@@ -282,6 +282,34 @@ def test_reset_continues_past_a_failed_delete_and_a_rerun_finishes(
     assert not _git_dir_record(project).exists()
 
 
+def test_resetting_two_profiles_that_share_a_file_unlinks_it_once(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One decision and one unlink per path across the profiles reset together."""
+    import json
+
+    project, _source = applied
+    record = _git_dir_record(project)
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["profiles"]["mine-b"] = json.loads(json.dumps(data["profiles"]["mine-a"]))
+    record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    shared = os.path.realpath(project / _DEST / "SKILL.md")
+    unlinks: list[str] = []
+    real_unlink = os.unlink
+
+    def counting_unlink(path, *args, **kwargs):
+        unlinks.append(os.path.realpath(os.fspath(path)))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", counting_unlink)
+    result = _apm("profile", "reset")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "incomplete" not in result.stdout + result.stderr
+    assert not (project / _DEST / "SKILL.md").exists()
+    assert unlinks.count(shared) == 1
+    assert not record.exists()
+
+
 def test_a_ci_list_opens_no_personal_record(
     applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
