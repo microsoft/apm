@@ -34,7 +34,7 @@ Deprecated surfaces still work. Each row names the replacement, the release that
 | Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v0.43.0 or later (not before 2027-02-17) | Warning |
 | `compilation.target` in `apm.yml` | None (ignored); delete it | v0.37.0 | not scheduled | Warning |
 | `all` in `apm.yml` `targets:` | Omit the field | unknown | not scheduled | Warning |
-| Context files (`*.context.md`, `*.memory.md`) | Move their text into a skill's `references/` folder | v0.40.3 | v0.41.0 | Warning |
+| Context files (`*.context.md`, `*.memory.md`) | Keep files linked from instructions; for skill-only content, use `references/` | v0.40.3 | not scheduled | Warning |
 | `apm compile --target all` | `apm compile --all` | unknown | not scheduled | Warning |
 | `allowExecutables:` in `apm.yml` | `executables.allow` (migrated by `apm approve`/`apm deny`) | v0.22.0 | not scheduled | Warning |
 | `bin_deploy:` in `apm-policy.yml` | `executables` (`deny_all`/`deny`) | v0.22.0 | not scheduled | Warning |

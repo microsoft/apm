@@ -28,6 +28,7 @@ Concurrency:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -401,6 +402,46 @@ def _variant_key(sparse_paths: list[str] | None) -> str:
     return f"sparse-{digest}"
 
 
+def _ensure_private_dir(path: Path) -> None:
+    """Create *path* owner-only (0o700), or repair a mode that was loosened.
+
+    An existing directory that already has the mode is left untouched: an
+    unconditional chmod moved its ctime on every cache open, so every run looked
+    like it had changed the cache root (T-current, #5384). A link at *path*
+    keeps today's behaviour: the chmod follows it, as on Windows, where there is
+    no POSIX mode to compare. cost: one mkdir attempt and one lstat; a chmod and a
+    second lstat only when the mode is wrong.
+    """
+    try:
+        os.mkdir(path, 0o700)
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        if not os.path.isdir(path):  # as Path.mkdir(exist_ok=True) refused it
+            raise FileExistsError(f"{path} exists and is not a directory")
+        os.chmod(str(path), 0o700)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise FileExistsError(f"{path} exists and is not a directory")
+    if os.name == "nt":  # no POSIX modes to compare: today's chmod, unchanged
+        os.chmod(str(path), 0o700)
+        return
+    if os.geteuid() not in (0, info.st_uid):  # euid 0 is exempt, as chmod is
+        # The chmod every open used to run raised EPERM here: another user's root,
+        # whose owner could loosen it after this check, is never used.
+        raise PermissionError(f"{path} is owned by another user")
+    if stat.S_IMODE(info.st_mode) == 0o700:
+        return
+    os.chmod(str(path), 0o700)
+    if stat.S_IMODE(os.lstat(path).st_mode) != 0o700:
+        raise PermissionError(f"{path} could not be made owner-only (0o700)")
+
+
 class GitCache:
     """Content-addressable git cache with integrity verification.
 
@@ -423,11 +464,9 @@ class GitCache:
             # A reader (apm audit --ci) never creates, evicts or records entries.
             return
 
-        # Ensure bucket directories exist
-        self._db_root.mkdir(parents=True, exist_ok=True)
-        self._checkouts_root.mkdir(parents=True, exist_ok=True)
-        os.chmod(str(self._db_root), 0o700)
-        os.chmod(str(self._checkouts_root), 0o700)
+        # Ensure bucket directories exist, owner-only
+        _ensure_private_dir(self._db_root)
+        _ensure_private_dir(self._checkouts_root)
 
         # Clean up any stale incomplete operations from previous crashes
         cleanup_incomplete(self._db_root)

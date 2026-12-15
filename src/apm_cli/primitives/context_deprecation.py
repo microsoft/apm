@@ -3,7 +3,7 @@
 Discovery notes every ``*.context.md`` and ``*.memory.md`` file it finds, from
 any package and any number of discovery passes. The first note of a command
 schedules one warning for all of them when that command ends. Context files
-keep working unchanged until their removal in v0.41.0.
+keep working unchanged.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ _SCHEDULED = "apm.context-deprecation-scheduled"
 # (``audit`` replays an install in scratch space) records nothing.
 _WARNING_COMMANDS = frozenset({"compile", "install"})
 # The warning's words for one file and for several.
-_ONE = {"files": "file", "are": "is", "they": "It", "work": "works", "their": "its"}
-_MANY = {"files": "files", "are": "are", "they": "They", "work": "work", "their": "their"}
+_ONE = {"files": "file", "are": "is", "they": "It", "work": "works"}
+_MANY = {"files": "files", "are": "are", "they": "They", "work": "work"}
 
 
 def note_context_files(paths: Iterable[Path], *, dependency: str | None = None) -> None:
