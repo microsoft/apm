@@ -99,7 +99,9 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
         total = len(getattr(dep, "deployed_file_hashes", None) or {})
         count = written.get(key, 0)
         if count == 0:
-            out.append(PackageOutcome(key, dep, False, ("  |-- (files unchanged)",)))
+            # A native plugin's integration prints no body line (#6361).
+            body = () if getattr(dep, "native_plugin", None) else ("  |-- (files unchanged)",)
+            out.append(PackageOutcome(key, dep, False, body))
             continue
         if count != total:
             raise Decline("partial package diff")
@@ -151,6 +153,8 @@ def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
 
     records: dict[str, dict] = {}
     for key, dep in lock.dependencies.items():
+        if getattr(dep, "native_plugin", None) is not None:
+            continue  # deploys no files; native_replay verified its root against the lock
         record = deploy.package_record(
             dep.repo_url,
             dep.resolved_commit,
@@ -544,37 +548,22 @@ def _refuse_lifecycle_scripts(project_root: Path) -> None:
         raise Decline("lifecycle scripts")
 
 
-def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
-    """Native plugin registration and retirement run only in the full install's
-    last phases (install/pipeline.py: codex_plugins, claude_plugins), which APPLY omits.
-    """
-    from apm_cli.codex_plugins.ledger import ledger_path_for
-    from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.native_plugins.record import lock_native_plugins
-
-    if lock_native_plugins(lock):
-        raise Decline("native plugin")
-    if os.path.lexists(ledger_path_for(project_root / APM_MODULES_DIR)):
-        # Codex registrations APM owns: the full run refreshes or retires them.
-        raise Decline("codex native registrations")
-    from apm_cli.native_plugins.claude_marketplaces import project_release_pending
-
-    if project_release_pending(project_root):
-        # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
-        raise Decline("claude marketplace registration")
-
-
 def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None:
     """Native admission (claude_plugins/admission.py) re-decides a plugin package on
     every full run while a target can load it natively: it may register, park or retire
     it. An Agent Plugin always declines; a Claude-format plugin with no such target among
     the recorded targets and the ones the install would choose now deploys loose, like
-    any package, and keeps the fast path (#6332).
+    any package, and keeps the fast path (#6332). A row the lock records as a native
+    plugin is judged by install/native_replay.py instead (#6361).
     """
     from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.scopes import plugin_harnesses
 
-    kinds = {getattr(dep, "package_type", None) for dep in lock.dependencies.values()}
+    kinds = {
+        getattr(dep, "package_type", None)
+        for dep in lock.dependencies.values()
+        if getattr(dep, "native_plugin", None) is None  # native rows: install/native_replay.py
+    }
     if PackageType.AGENT_PLUGIN.value in kinds:
         raise Decline("plugin package")
     if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
@@ -808,7 +797,6 @@ def try_apply(
             raise Decline("locked marketplace root")  # resolve names a stale root (#5669)
         if (project_root / ".apm").exists():
             raise Decline("root project primitives")
-        _refuse_native_plugins(project_root, lock)
         _refuse_legacy_skill_layout(project_root, lock)
         from apm_cli.core.experimental import is_enabled
 
@@ -832,6 +820,12 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
+        from apm_cli.install import native_replay
+
+        if reason := native_replay.refusal(
+            project_root, lock, targets, getattr(fetch, "policy", None)
+        ):
+            raise Decline(reason)  # the native plugin phases are not settled (#6361)
         chosen = _refuse_target_switch(project_root, targets)
         _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
@@ -977,7 +971,11 @@ def _render(
         targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
-        installed=sum(1 for o in outcomes if o.files_written or o.key in fetched),
+        installed=len(
+            {o.key for o in outcomes if o.files_written or o.key in fetched}
+            # The full run's claude_plugins phase counts each native plugin it settles (#6376).
+            | {k for k, d in lock.dependencies.items() if getattr(d, "native_plugin", None)}
+        ),
         frozen_disposition=frozen_disposition,
         fetched=fetched,
     )

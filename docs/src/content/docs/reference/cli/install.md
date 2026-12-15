@@ -267,6 +267,16 @@ still cleans up its managed files, subject to the usual user-edit protections.
   cannot restore itself: the next `apm install` in that project (including
   `--mcp` and local-bundle installs) restores every file first and prints `Restored N deployed path(s) left by an interrupted
   install.` It restores only bytes that `apm.lock.yaml` records for the path.
+  A process killed after `apm.lock.yaml` was written keeps the install: the
+  next install recognizes that lockfile and restores nothing. If the lockfile
+  changed in any other way since the kill, the install stops, restores nothing
+  and names the next step. A killed
+  `apm install <package>` that changed `apm.yml` before anything was locked
+  stops every other command that reads the project (`apm compile`, `apm list`,
+  a `--dry-run`, ...) with exit 1 and the `apm install <package>` to rerun;
+  `apm audit` reports its findings plus that advice and exits non-zero
+  (`apm audit --strip` stops without writing). The next install puts `apm.yml`
+  back first. An install that is still running never stops a reader.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote
