@@ -63,8 +63,8 @@ def _tree(root: Path) -> dict[str, tuple]:
     A file is its bytes, a link its target, and a directory its mtime_ns, so
     creating and then removing an entry anywhere in the tree is caught too.
     One exception: every install resolves through a scratch directory it creates
-    and removes under ``apm_modules/`` (``.apm-resolution-staging``), which moves
-    that one directory's mtime; its listing and every entry below it still count.
+    and removes under ``apm_modules/`` (``.apm-resolution-staging``, #6390), which
+    moves that one directory's mtime; its listing and every entry below it still count.
     """
     tree: dict[str, tuple] = {".": ("dir", root.stat().st_mtime_ns)}
     for path in sorted(root.rglob("*")):
