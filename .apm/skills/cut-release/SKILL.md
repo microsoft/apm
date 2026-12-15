@@ -270,6 +270,9 @@ will claim CI is green; that claim must hold.
 6. Echo the PR URL.
 7. Surface the post-merge step explicitly: "Post-merge: tag
    `vX.Y.Z` to trigger the release workflow." Do NOT tag.
+   Add: "After the release publishes, its release-proof job attaches
+   `release-proof.json`; a red release-proof is a proof gap, not a
+   failed release -- never re-tag for it."
 
 ### Phase 7 -- update plan and exit
 

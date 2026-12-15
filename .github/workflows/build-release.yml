@@ -1543,3 +1543,90 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           verbose: true
+
+  # Release proof (#5752): after the release is created, the real-harness lane runs
+  # against this tag's own release binary (candidate.py: the published asset,
+  # verified against its .sha256) and writes release-proof.json. Non-gating: no job
+  # needs it, so it never blocks or fails publishing; a red proof is a proof gap,
+  # not a failed release (never re-tag for it). No secrets are passed: the
+  # main-gated Copilot session job never runs on a tag, so its session cells are
+  # BLOCKED here. The copilot-requests ceiling below only lets the called workflow
+  # load (its probe-copilot job declares it); every job that runs here holds
+  # contents: read.
+  release-proof:
+    name: Release proof (real harness)
+    needs: [create-release]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    permissions:
+      contents: read
+      copilot-requests: write
+    uses: ./.github/workflows/real-harness.yml
+    with:
+      candidate: ${{ github.ref_name }}
+
+  # The only write in the proof path: attach the verified record to this release.
+  # No harness, no candidate and no pull request code run here: it checks out the
+  # tag's own scripts/real_harness (sparse, no credentials), downloads the record
+  # by exact name from this run, refuses it unless it passes proof.py verify (schema
+  # with unknown keys rejected, size cap, ASCII, any token hit fails, candidate and
+  # ref equal this tag), then uploads that one asset name.
+  release-proof-attach:
+    name: Attach release-proof.json
+    needs: [create-release, release-proof]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/real_harness
+
+      - name: Download release-proof.json from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-proof
+          path: ${{ runner.temp }}/proof
+
+      - name: Verify the record proves this release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/real_harness/proof.py verify "$RUNNER_TEMP/proof/release-proof.json" --tag "$TAG"
+
+      - name: Attach release-proof.json to the release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP/proof/release-proof.json" --clobber --repo "$GITHUB_REPOSITORY"
+
+  # A red proof stays visible after publishing: one comment on the real-harness epic.
+  release-proof-report:
+    name: Report a red release proof
+    needs: [create-release, release-proof, release-proof-attach]
+    if: >-
+      ${{ !cancelled() && needs.create-release.result == 'success' &&
+      (needs.release-proof.result != 'success' || needs.release-proof-attach.result != 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on #5197
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROOF: ${{ needs.release-proof.result }}
+          ATTACH: ${{ needs.release-proof-attach.result }}
+        run: |
+          {
+            echo "release-proof for $TAG is red (proof: $PROOF, attach: $ATTACH): $RUN_URL"
+            echo
+            echo "A red release-proof is a proof gap, not a failed release; never re-tag for it."
+          } > "$RUNNER_TEMP/body.md"
+          echo "release-proof red for $TAG: $RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+          gh issue comment 5197 --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"

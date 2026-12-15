@@ -9,12 +9,17 @@ against the release's own published ``.sha256`` asset, then extracted.
 
 Usage::
 
-    candidate.py CANDIDATE DEST   # prints the binary path, or nothing for main
+    candidate.py CANDIDATE DEST [RECORD]   # prints the binary path, or nothing for main
+
+With RECORD, the resolved candidate (selector, asset, verified sha256, source)
+is written there as JSON for the run's release-proof record (#5752).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import sys
 import tarfile
@@ -44,10 +49,30 @@ def _fetch(url: str) -> bytes:
         return response.read()
 
 
-def resolve(candidate: str, dest: Path) -> Path | None:
+def describe(tag: str, digest: str | None) -> dict[str, str | None]:
+    """The candidate as a release-proof record names it."""
+    if tag == "main":
+        return {
+            "selector": "main",
+            "asset": None,
+            "sha256": None,
+            "source": f"built from {os.environ.get('GITHUB_SHA', 'this checkout')}",
+        }
+    return {
+        "selector": tag,
+        "asset": ASSET,
+        "sha256": digest,
+        "source": f"https://github.com/{REPOSITORY}/releases/tag/{tag}",
+    }
+
+
+def resolve(candidate: str, dest: Path, record: Path | None = None) -> Path | None:
     """The verified, extracted release binary for a tag; ``None`` for ``main``."""
     tag = validate(candidate)
     if tag == "main":
+        if record is not None:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(describe(tag, None)) + "\n", encoding="utf-8")
         return None
     base = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{ASSET}"
     payload = _fetch(base)
@@ -63,15 +88,18 @@ def resolve(candidate: str, dest: Path) -> Path | None:
     binary = dest / ASSET.removesuffix(".tar.gz") / "apm"
     if not binary.is_file():
         raise CandidateError(f"{tag} {ASSET} holds no apm binary at {binary.relative_to(dest)}")
+    if record is not None:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(describe(tag, digest)) + "\n", encoding="utf-8")
     return binary
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: candidate.py CANDIDATE DEST", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: candidate.py CANDIDATE DEST [RECORD]", file=sys.stderr)
         return 2
     try:
-        binary = resolve(argv[0], Path(argv[1]))
+        binary = resolve(argv[0], Path(argv[1]), Path(argv[2]) if len(argv) == 3 else None)
     except CandidateError as exc:
         print(f"[x] {exc}", file=sys.stderr)
         return 1

@@ -29,6 +29,7 @@ artifact expiry is reported ``expired``; the record's verdicts stay as recorded.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import json
 import os
@@ -105,6 +106,30 @@ def load_cells(evidence_dirs: list[Path]) -> tuple[dict[str, dict], list[dict]]:
     return cells, runs
 
 
+def run_candidate(evidence_dirs: list[Path], selector: str) -> dict:
+    """The candidate every job recorded (``candidate.py``); jobs must agree with *selector*."""
+    seen = {
+        path.read_text(encoding="utf-8")
+        for root in evidence_dirs
+        for path in root.rglob("candidate.json")
+    }
+    records = [json.loads(text) for text in sorted(seen)]
+    if len(records) > 1:
+        raise SystemExit(f"[x] the jobs tested different candidates: {records}")
+    if records and records[0].get("selector") != selector:
+        raise SystemExit(f"[x] jobs tested {records[0].get('selector')!r}, not {selector!r}")
+    return (
+        records[0]
+        if records
+        else {
+            "selector": selector,
+            "asset": None,
+            "sha256": None,
+            "source": "no job recorded its candidate",
+        }
+    )
+
+
 def build(
     evidence_dirs: list[Path],
     expected: dict[str, dict],
@@ -169,6 +194,80 @@ def build(
     }
 
 
+RECORD_KEYS = frozenset(
+    {
+        "schema", "lane", "generated_at", "run", "candidate", "evidence_logs",
+        "harnesses", "runs", "counts", "cells", "lanes",
+    }
+)  # fmt: skip
+CELL_KEYS = frozenset(
+    {
+        "cell", "harness", "harness_version", "format", "scope", "conditions",
+        "verdict", "expected", "evidence", "reported", "packed_plugins",
+    }
+)  # fmt: skip
+CANDIDATE_KEYS = frozenset({"selector", "asset", "sha256", "source"})
+EVIDENCE = frozenset(
+    {
+        "full-load", "listing-only", "partial", "not-loaded", "refused",
+        "blocked", "unobserved", "skipped", "error", "missing",
+    }
+)  # fmt: skip
+MAX_BYTES = 2_000_000
+
+
+def _needles(token: str) -> list[bytes]:
+    """The token and its base64 forms at every byte alignment (as ``probe.scan``)."""
+    if not token:
+        return []
+    needles = [token.encode()]
+    for text in (token, f"x-access-token:{token}"):
+        for offset, lead in ((0, 0), (1, 2), (2, 3)):
+            data = b"\0" * offset + text.encode()
+            needles.append(base64.b64encode(data)[: (len(data) // 3) * 4][lead:])
+    return needles
+
+
+def verify(raw: bytes, *, tag: str, tokens: list[str], max_bytes: int = MAX_BYTES) -> list[str]:
+    """Why a downloaded release-proof record may not be attached to *tag* (empty: it may).
+
+    Strict: the schema with unknown keys rejected, a size cap, ASCII only, any
+    token hit (raw or base64) is a failure and never redacted, and the record
+    must prove this release: its candidate is *tag*, run from the tag ref.
+    """
+    if len(raw) > max_bytes:
+        return [f"record is {len(raw)} bytes, over the {max_bytes} cap"]
+    if any(byte > 0x7E or (byte < 0x20 and byte not in (0x0A, 0x0D, 0x09)) for byte in raw):
+        return ["record is not printable ASCII"]
+    flat = raw.replace(b"\n", b"").replace(b"\r", b"")
+    if any(n in raw or n in flat for token in tokens for n in _needles(token)):
+        return ["record contains a token"]
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        return [f"record is not JSON: {exc}"]
+    problems = []
+    if not isinstance(record, dict) or set(record) != RECORD_KEYS:
+        keys = sorted(set(record) ^ RECORD_KEYS) if isinstance(record, dict) else "not an object"
+        return [f"record keys differ from {SCHEMA}: {keys}"]
+    if record["schema"] != SCHEMA:
+        problems.append(f"schema {record['schema']!r} is not {SCHEMA}")
+    candidate = record["candidate"]
+    if not isinstance(candidate, dict) or set(candidate) != CANDIDATE_KEYS:
+        problems.append("candidate keys differ from the schema")
+    elif candidate["selector"] != tag:
+        problems.append(f"candidate {candidate['selector']!r} is not the release tag {tag!r}")
+    if (record.get("run") or {}).get("ref") != f"refs/tags/{tag}":
+        problems.append(f"run ref {(record.get('run') or {}).get('ref')!r} is not refs/tags/{tag}")
+    for cell in record["cells"]:
+        unknown = set(cell) - CELL_KEYS
+        if unknown:
+            problems.append(f"{cell.get('cell')}: unknown keys {sorted(unknown)}")
+        if cell.get("evidence") not in EVIDENCE:
+            problems.append(f"{cell.get('cell')}: evidence {cell.get('evidence')!r} is unknown")
+    return problems
+
+
 def status(record: dict, now: dt.datetime | None = None) -> dict:
     """Read a kept record: are its evidence logs expired, and what did it load?"""
     now = now or dt.datetime.now(dt.UTC)
@@ -194,29 +293,27 @@ def main(argv: list[str]) -> int:
     make.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
     make.add_argument("--harness", action="append", required=True)
     make.add_argument("--candidate", required=True, help="main or a vX.Y.Z release tag")
-    make.add_argument("--candidate-asset")
-    make.add_argument("--candidate-sha256")
     make.add_argument("--lane2", type=Path)
     make.add_argument("--lane3", type=Path)
     make.add_argument("--out", type=Path, required=True)
     show = sub.add_parser("status", help="read a kept release-proof.json")
     show.add_argument("record", type=Path)
+    check = sub.add_parser("verify", help="refuse a record that may not be attached")
+    check.add_argument("record", type=Path)
+    check.add_argument("--tag", required=True)
     args = parser.parse_args(argv)
+    if args.command == "verify":
+        tokens = [os.environ.get(name, "") for name in ("GH_TOKEN", "COPILOT_TOKEN")]
+        problems = verify(args.record.read_bytes(), tag=args.tag, tokens=[t for t in tokens if t])
+        for problem in problems:
+            print(f"[x] {problem}")
+        return 1 if problems else 0
     if args.command == "status":
         record = json.loads(args.record.read_text(encoding="utf-8"))
         print(json.dumps(status(record), indent=2))
         return 0
     expected = json.loads(args.expected.read_text(encoding="utf-8"))["cells"]
-    candidate = {
-        "selector": args.candidate,
-        "asset": args.candidate_asset,
-        "sha256": args.candidate_sha256,
-        "source": (
-            f"https://github.com/microsoft/apm/releases/tag/{args.candidate}"
-            if args.candidate != "main"
-            else f"built from {os.environ.get('GITHUB_SHA', 'this checkout')}"
-        ),
-    }
+    candidate = run_candidate(args.evidence, args.candidate)
     record = build(
         args.evidence,
         expected,

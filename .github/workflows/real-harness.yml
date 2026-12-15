@@ -25,10 +25,20 @@
 # journey needs a session token, so off the main-gated job it is BLOCKED.
 #
 # Candidate: `main` (the APM built from this SHA) everywhere. A dispatch on
-# main may name a microsoft/apm release tag vX.Y.Z instead; candidate.py checks
-# the input against a strict pattern before any download, fetches that
-# release's Linux binary and verifies it against the release's own .sha256
-# asset before it runs. No URL or artifact input exists.
+# main may name a microsoft/apm release tag vX.Y.Z instead, and so may the
+# release workflow's release-proof call from that tag's own run (build-release.yml,
+# #5752); candidate.py checks the input against a strict pattern before any
+# download, fetches that release's Linux binary and verifies it against the
+# release's own .sha256 asset before it runs. No URL or artifact input exists.
+#
+# Release proof (#5752): the `proof` job folds every job's evidence into
+# release-proof.json (scripts/real_harness/proof.py): the candidate's verified
+# digest, the run, and per cell the harness version, format, scope, trust and
+# policy conditions, what the harness reported and an evidence state. It is
+# uploaded with 90-day retention; the release workflow attaches the tag run's
+# record to the release. Every job declares its own permissions: harness jobs
+# hold contents: read only, except the main-gated probe-copilot (#6326), which
+# never runs on a tag.
 #
 # APM starts only through tests/utils/apm_launcher.py (apm_command): the probe
 # runs the checked `apm` console script of the venv named by APM_TEST_VENV,
@@ -68,6 +78,13 @@ on:
         description: "APM under test: main, or a microsoft/apm release tag vX.Y.Z (dispatch on main only)"
         type: string
         default: main
+  # build-release.yml's release-proof job: the tag run proves its own release (#5752).
+  workflow_call:
+    inputs:
+      candidate:
+        description: "The release tag vX.Y.Z of the calling tag run"
+        type: string
+        required: true
   pull_request:
     paths:
       - scripts/real_harness/**
@@ -107,6 +124,8 @@ jobs:
     name: plan pins from targets.json
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       probe: ${{ steps.plan.outputs.probe }}
       copilot: ${{ steps.plan.outputs.copilot }}
@@ -129,6 +148,8 @@ jobs:
     needs: plan
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -160,21 +181,25 @@ jobs:
 
       - name: Build apm from this SHA, or fetch the release candidate
         env:
-          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || 'main' }}
+          CANDIDATE: ${{ inputs.candidate || 'main' }}
         run: |
           if [ "$CANDIDATE" = main ]; then
             uv sync --frozen
             echo "APM_TEST_VENV=$PWD/.venv" >> "$GITHUB_ENV"
             .venv/bin/apm --version
+            python3 scripts/real_harness/candidate.py main "$RUNNER_TEMP/candidate" \
+              "$RUNNER_TEMP/rh/candidate.json"
             exit 0
           fi
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::a release candidate runs only on a dispatch of main"
+          # A dispatch of main, or the release workflow's call from that tag's own run.
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != "refs/tags/$CANDIDATE" ]; then
+            echo "::error::a release candidate runs only on a dispatch of main or from its own tag run"
             exit 1
           fi
           # Refuses anything but vX.Y.Z before any download; verifies the
           # published .sha256 before the binary ever runs.
-          BINARY=$(python3 scripts/real_harness/candidate.py "$CANDIDATE" "$RUNNER_TEMP/candidate")
+          BINARY=$(python3 scripts/real_harness/candidate.py "$CANDIDATE" "$RUNNER_TEMP/candidate" \
+            "$RUNNER_TEMP/rh/candidate.json")
           echo "APM_BINARY_PATH=$BINARY" >> "$GITHUB_ENV"
           "$BINARY" --version
 
@@ -317,6 +342,7 @@ jobs:
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
           if [ -f cells.json ]; then cp cells.json "$RUNNER_TEMP/evidence/"; fi
+          if [ -f candidate.json ]; then cp candidate.json "$RUNNER_TEMP/evidence/"; fi
           if ! python3 "$GITHUB_WORKSPACE/scripts/real_harness/probe.py" scan "$RUNNER_TEMP/evidence"; then
             rm -rf "$RUNNER_TEMP/evidence"
             echo "::error::The Copilot token appears in the evidence; nothing is uploaded."
@@ -340,6 +366,8 @@ jobs:
     if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     timeout-minutes: 75
     strategy: &copilot-pins
       fail-fast: false
@@ -365,3 +393,46 @@ jobs:
     strategy: *copilot-pins
     env: *probe-env
     steps: *probe-steps
+
+  # release-proof.json (#5752): one record of this run, kept 90 days, and attached
+  # to the release by build-release.yml when the tag run proves its own release.
+  # Reads the job evidence only; runs no harness and no candidate.
+  proof:
+    name: release-proof record
+    needs: [plan, probe, probe-copilot-list, probe-copilot]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the job evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: real-harness-*
+          path: ${{ runner.temp }}/evidence
+
+      - name: Write release-proof.json
+        env:
+          CANDIDATE: ${{ inputs.candidate || 'main' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          set -- $(python3 -c "import json; print(' '.join('--harness ' + h for h in json.load(open('scripts/real_harness/targets.json'))['targets']))")
+          python3 scripts/real_harness/proof.py build "$RUNNER_TEMP/evidence" "$@" \
+            --candidate "$CANDIDATE" --out "$RUNNER_TEMP/proof/release-proof.json"
+          {
+            echo "### release-proof.json"
+            python3 scripts/real_harness/proof.py status "$RUNNER_TEMP/proof/release-proof.json" \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print('candidate:', d['candidate']['selector'], d['candidate']['sha256']); print('not full-load:', len(d['not_full_load']), 'full-load:', len(d['full_load']))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release-proof.json
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-proof
+          path: ${{ runner.temp }}/proof/release-proof.json
+          retention-days: 90
