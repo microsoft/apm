@@ -366,7 +366,7 @@ never enough, since one commit can edit a file and its lock hash together.
 `apm audit --ci` prints one warning per stale file,
 `<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
 in a `stale-render` check that passes with `"warned": true`, so a stale file
-alone does not fail the gate (SARIF, like other warned checks, omits it).
+alone does not fail the gate (SARIF omits it, even with `--sarif-include-warnings`).
 `apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
 a missing lock entry, or a shape no retired renderer produces stay failing
 drift.

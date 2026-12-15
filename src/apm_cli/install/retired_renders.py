@@ -364,4 +364,6 @@ def stale_check(paths: list[str]) -> Any:
         message=f"{len(paths)} file(s) rendered by an older apm",
         details=[stale_line(path) for path in paths],
         remediations=(_refresh(),),
+        # A stale render is valid output: never a SARIF result, even opted in (#6532).
+        sarif_reportable=False,
     )

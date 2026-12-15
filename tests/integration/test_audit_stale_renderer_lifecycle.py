@@ -306,6 +306,12 @@ def test_text_json_and_sarif_agree_on_a_stale_file(tmp_path: Path, apm_binary_pa
     # SARIF reports failed checks only: no drift error for the stale file, as text and JSON.
     assert sarif["runs"][0]["results"] == []
     assert sarif["runs"][0]["tool"]["driver"]["rules"] == []
+    # Opting in to warn-mode checks (#6532) still makes a stale file no SARIF result.
+    flagged = json.loads(
+        world.run(*_AUDIT, "--format", "sarif", "--sarif-include-warnings", expected=0).stdout
+    )
+    assert flagged["runs"][0]["results"] == []
+    assert flagged["runs"][0]["tool"]["driver"]["rules"] == []
 
 
 def test_retired_renders_run_only_for_a_drifted_file(
