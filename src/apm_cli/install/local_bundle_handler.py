@@ -33,6 +33,7 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
+from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
@@ -398,7 +399,7 @@ def install_local_bundle(  # noqa: PLR0913
             _kept_legacy = (
                 []
                 if legacy_skill_paths
-                else _migrate_legacy_skills(
+                else migrate_bundle_legacy_skills(
                     lockfile,
                     project_root,
                     migration_evidence,
@@ -453,87 +454,6 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
-
-
-def _migrate_legacy_skills(
-    lockfile,
-    project_root: Path,
-    migration_evidence,
-    migration_diagnostics,
-    logger,
-    *,
-    user_scope: bool,
-) -> list[str]:
-    """Auto-migrate legacy per-client skill paths (#737); return the kept ones (#4360).
-
-    After deploying new .agents/skills/ files, detect and clean up any legacy
-    paths (e.g. .github/skills/, or ~/.config/opencode/skills/ at user scope,
-    #6254) still recorded in the lockfile from a previous --legacy-skill-paths
-    install, through the scope's legacy roots.
-    """
-    from ..integration.skill_layout import legacy_skill_roots
-    from ..utils.console import _rich_error, _rich_info
-    from .skill_path_migration import (
-        COLLISION_DETAIL_TEMPLATE,
-        COLLISION_HEADER_TEMPLATE,
-        COLLISION_HINT,
-        MIGRATION_SUMMARY_TEMPLATE,
-    )
-    from .skill_path_migration import (
-        check_collisions as _check_coll,
-    )
-    from .skill_path_migration import (
-        detect_legacy_skill_deployments as _detect_legacy,
-    )
-    from .skill_path_migration import (
-        execute_migration as _exec_mig,
-    )
-
-    _plans = _detect_legacy(lockfile, project_root, legacy_skill_roots(user_scope=user_scope))
-    if _plans:
-        _colls = _check_coll(_plans, project_root)
-        if _colls:
-            # H2: collision is an error.
-            _rich_error(
-                COLLISION_HEADER_TEMPLATE.format(count=len(_colls)),
-                symbol="error",
-            )
-            # M2: enumerate each collision (parity with pipeline).
-            for _plan in _plans:
-                for _cd in _colls:
-                    if _plan.dst_path in _cd:
-                        _rich_error(
-                            COLLISION_DETAIL_TEMPLATE.format(
-                                dst_path=_plan.dst_path,
-                                src_path=_plan.src_path,
-                                dep_name=_plan.dep_name,
-                            ),
-                            symbol="error",
-                        )
-                        break
-            _rich_info(COLLISION_HINT, symbol="info")
-            # A legacy copy unlike this bundle's render may hold edits (#4360).
-            return [
-                _plan.src_path
-                for _plan in _plans
-                if any(_plan.dst_path in _cd for _cd in _colls)
-                and not migration_evidence.authorizes(_plan.src_path, project_root / _plan.src_path)
-            ]
-        else:
-            _mig_result = _exec_mig(_plans, lockfile, project_root, evidence=migration_evidence)
-            migration_diagnostics.render_summary()
-            _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)
-            if _total:
-                _rich_info(
-                    MIGRATION_SUMMARY_TEMPLATE.format(count=_total),
-                    symbol="info",
-                )
-            if getattr(logger, "verbose", False) and _mig_result.deleted:
-                for _dp in _mig_result.deleted:
-                    _rich_info(f"  removed {_dp}", symbol="info")
-            return _mig_result.failed
-
-    return []
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:

@@ -19,23 +19,45 @@ OVERLAP_PREFIX = "A harness reads the same skill from more than one folder: "
 
 def _skill_folders(
     entries: Iterable[str], root: Path, skill_roots: Iterable[str]
-) -> list[set[str]]:
-    """Group deployed *entries* by skill name: the read *skill_roots* holding each skill.
+) -> tuple[list[set[str]], dict[str, str]]:
+    """Group deployed *entries* by skill name: the read root holding each skill.
 
-    Entries are matched against the resolved skill roots, never a ``skills`` path
-    component, so a HOME whose own path holds one groups correctly (#6254).
+    Roots are directory identities, not spellings (#6254): roots whose
+    ``spelling_key`` (case and Unicode normalization) matches and that
+    ``os.path.samefile`` confirms are one root, so an insensitive volume never
+    splits one directory and a case-sensitive one never merges two. An entry
+    matches a root by spelling key, confirmed on the volume unless spelled
+    exactly. Returns the groups and each read root's representative.
     """
-    roots = sorted(set(skill_roots), key=len, reverse=True)
+    from apm_cli.utils.paths import _same_entry, spelling_key
+
+    buckets: dict[str, list[str]] = {}
+    representative: dict[str, str] = {}
+    for skill_root in sorted(set(skill_roots)):
+        bucket = buckets.setdefault(spelling_key(os.path.join(skill_root, "")), [])
+        same = [kept for kept in bucket if _same_entry(Path(kept), Path(skill_root))]
+        representative[skill_root] = same[0] if same else skill_root
+        if not same:
+            bucket.append(skill_root)
     folders: dict[str, set[str]] = {}
     for entry in entries:
         path = os.path.normpath(entry if os.path.isabs(entry) else root / entry)
-        for skill_root in roots:
-            prefix = os.path.join(skill_root, "")
-            if path.startswith(prefix) and path != skill_root:
-                name = path[len(prefix) :].split(os.sep, 1)[0]
-                folders.setdefault(name, set()).add(skill_root)
-                break
-    return list(folders.values())
+        key, parts = spelling_key(path), Path(path).parts
+        matched = [
+            (skill_root, parts[len(Path(skill_root).parts)])
+            for root_key, bucket in buckets.items()
+            if key.startswith(root_key)
+            for skill_root in bucket
+            if len(parts) > len(Path(skill_root).parts)
+            and (
+                path.startswith(os.path.join(skill_root, ""))
+                or _same_entry(Path(*parts[: len(Path(skill_root).parts)]), Path(skill_root))
+            )
+        ]
+        if matched:
+            skill_root, name = max(matched, key=lambda found: len(found[0]))
+            folders.setdefault(name, set()).add(skill_root)
+    return list(folders.values()), representative
 
 
 def _may_double(entries: Iterable[str], root: Path) -> bool:
@@ -93,11 +115,15 @@ def skill_read_overlap(
         harnesses=selected,
     )
     reads_by_harness = {harness: _user_skill_reads(harness, scan_context) for harness in selected}
-    by_skill = _skill_folders(
+    by_skill, representative = _skill_folders(
         entries, root, (path for reads in reads_by_harness.values() for path in reads)
     )
     named: list[str] = []
-    for harness, reads in reads_by_harness.items():
+    for harness, spelled in reads_by_harness.items():
+        # One entry per directory identity, shown in the reader's own spelling.
+        reads: dict[str, str] = {}
+        for path, where in sorted(spelled.items()):
+            reads.setdefault(representative.get(path, path), where)
         doubled: set[str] = set()
         for folders in by_skill:
             seen = folders & reads.keys()

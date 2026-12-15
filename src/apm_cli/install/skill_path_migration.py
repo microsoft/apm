@@ -512,3 +512,72 @@ def run_skill_path_migration(ctx: Any) -> None:
             f"  {len(result.failed)} file(s) could not be deleted (will retry next install)",
             symbol="warning",
         )
+
+
+def migrate_bundle_legacy_skills(
+    lockfile,
+    project_root: Path,
+    migration_evidence,
+    migration_diagnostics,
+    logger,
+    *,
+    user_scope: bool,
+) -> list[str]:
+    """Auto-migrate legacy per-client skill paths (#737); return the kept ones (#4360).
+
+    After deploying new .agents/skills/ files, detect and clean up any legacy
+    paths (e.g. .github/skills/, or ~/.config/opencode/skills/ at user scope,
+    #6254) still recorded in the lockfile from a previous --legacy-skill-paths
+    install, through the scope's legacy roots.
+    """
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    _plans = detect_legacy_skill_deployments(
+        lockfile, project_root, legacy_skill_roots(user_scope=user_scope)
+    )
+    if _plans:
+        _colls = check_collisions(_plans, project_root)
+        if _colls:
+            # H2: collision is an error.
+            _rich_error(
+                COLLISION_HEADER_TEMPLATE.format(count=len(_colls)),
+                symbol="error",
+            )
+            # M2: enumerate each collision (parity with pipeline).
+            for _plan in _plans:
+                for _cd in _colls:
+                    if _plan.dst_path in _cd:
+                        _rich_error(
+                            COLLISION_DETAIL_TEMPLATE.format(
+                                dst_path=_plan.dst_path,
+                                src_path=_plan.src_path,
+                                dep_name=_plan.dep_name,
+                            ),
+                            symbol="error",
+                        )
+                        break
+            _rich_info(COLLISION_HINT, symbol="info")
+            # A legacy copy unlike this bundle's render may hold edits (#4360).
+            return [
+                _plan.src_path
+                for _plan in _plans
+                if any(_plan.dst_path in _cd for _cd in _colls)
+                and not migration_evidence.authorizes(_plan.src_path, project_root / _plan.src_path)
+            ]
+        else:
+            _mig_result = execute_migration(
+                _plans, lockfile, project_root, evidence=migration_evidence
+            )
+            migration_diagnostics.render_summary()
+            _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)
+            if _total:
+                _rich_info(
+                    MIGRATION_SUMMARY_TEMPLATE.format(count=_total),
+                    symbol="info",
+                )
+            if getattr(logger, "verbose", False) and _mig_result.deleted:
+                for _dp in _mig_result.deleted:
+                    _rich_info(f"  removed {_dp}", symbol="info")
+            return _mig_result.failed
+
+    return []
