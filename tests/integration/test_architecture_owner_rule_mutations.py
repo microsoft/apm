@@ -661,12 +661,14 @@ _NEEDLE_RULE = "install-deployment-provenance-state"
 _NEEDLE_CALL = "            self.note_rendered_write(dest)\n"
 
 
-def _needle_report(original: str, replacement: str) -> object:
-    source = (ROOT / _NEEDLE_PATH).read_text(encoding="utf-8")
+def _needle_report(
+    original: str, replacement: str, path: str = _NEEDLE_PATH, rule: str = _NEEDLE_RULE
+) -> object:
+    source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     mutated = source.replace(original, replacement)
     ast.parse(mutated)
-    return run_selected_rules(ROOT, (_NEEDLE_RULE,), source_overrides={_NEEDLE_PATH: mutated})
+    return run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
 
 
 def test_a_required_needle_kept_only_in_a_comment_fails_its_guard() -> None:
@@ -676,6 +678,59 @@ def test_a_required_needle_kept_only_in_a_comment_fails_its_guard() -> None:
         item.rule_id == _NEEDLE_RULE
         and item.path == _NEEDLE_PATH
         and "Final-rendered writes must be reported" in item.message
+        for item in report.violations
+    )
+
+
+# The two guards prose satisfied on main: the code is gone, the words remain.
+@pytest.mark.parametrize(
+    ("rule", "path", "edits", "message"),
+    [
+        pytest.param(
+            "install-deployment-primitive-classification",
+            "src/apm_cli/install/primitive_classification.py",
+            (
+                (
+                    '"APM classified the plugin by structure instead. Action: keep the "',
+                    '"APM fell back to structure. Action: keep the "',
+                ),
+                (
+                    "    Unknown ``$schema`` values are identification misses, not validation\n",
+                    "    APM classified the plugin by structure instead.\n"
+                    "    Unknown ``$schema`` values are identification misses, not validation\n",
+                ),
+            ),
+            "declaration-first APIs",
+            id="primitive-classification-docstring",
+        ),
+        pytest.param(
+            "install-deployment-skill-discovery",
+            "src/apm_cli/install/resolution_staging.py",
+            (
+                (
+                    "        forget_walk()  # restored trees are walked again\n",
+                    "        pass  # forget_walk()  # restored trees are walked again\n",
+                ),
+            ),
+            "must be decided by integration/skill_discovery.py",
+            id="skill-discovery-comment",
+        ),
+    ],
+)
+def test_a_guard_once_satisfied_by_prose_now_needs_the_code(
+    rule: str, path: str, edits: tuple[tuple[str, str], ...], message: str
+) -> None:
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.path == path]
+    source = (ROOT / path).read_text(encoding="utf-8")
+    for original, replacement in edits:
+        assert source.count(original) == 1
+        source = source.replace(original, replacement)
+    ast.parse(source)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: source})
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and item.path == path and message in item.message
         for item in report.violations
     )
 
