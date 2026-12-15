@@ -223,6 +223,14 @@ def _row_key(row: LockedDependency) -> str:
     return canonical_dependency_key(build_port_blind_dependency_key(row))
 
 
+def _row_subdir(row: LockedDependency) -> str | None:
+    """Return a lock row's normalized subdirectory, kept apart from the flat key.
+
+    ``group/repo`` + ``sub`` and repository ``group/repo/sub`` share one key.
+    """
+    return _clean_subdir(row.virtual_path) if row.is_virtual else None
+
+
 def _compare(
     pkg: ResolvedPackage,
     rows: Sequence[LockedDependency],
@@ -230,7 +238,14 @@ def _compare(
     """Compare one remote catalog entry with its lock rows."""
     key, identity = _catalog_key(pkg)
     port = _catalog_port(pkg)
-    matches = [row for row in rows if _row_key(row) == key and (port is None or row.port == port)]
+    subdir = _clean_subdir(pkg.subdir)
+    matches = [
+        row
+        for row in rows
+        if _row_key(row) == key
+        and _row_subdir(row) == subdir
+        and (port is None or row.port == port)
+    ]
     raw_commit = pkg.commit_sha or pkg.sha
     catalog_commit = raw_commit.lower() if is_full_commit_sha(raw_commit) else None
     entry = LockCheckEntry(
