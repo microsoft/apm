@@ -106,8 +106,9 @@ def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypa
     import sys
     import types
 
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
     from apm_cli.install.locking import _PROBE_TRIES
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
     record.with_name(record.name + ".owner").write_bytes(b"")
@@ -127,7 +128,7 @@ def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, locking=refused))
     monkeypatch.setattr(os, "open", owner_open)
     try:
-        advice = _unfinished_advice(workspace, stops=True)
+        advice = unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True)
     finally:
         os.name = real_name
 
