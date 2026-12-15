@@ -1111,32 +1111,6 @@ def apply_prune_rekey(lockfile, rekey) -> None:
     for row in lockfile.dependencies.values():
         if row.declaring_parent in respell:
             row.declaring_parent = respell[row.declaring_parent]
-    _redepth_beneath(lockfile, [plan.renames.get(key, key) for key in promoted])
-
-
-def _redepth_beneath(lockfile, tops) -> None:
-    """Rows recorded beneath each promoted survivor sit one below their parent (#6421).
-
-    A promoted survivor becomes direct (depth 1); the rows whose ``resolved_by``
-    names it, and the rows beneath those, keep their recorded parent and take
-    that parent's depth plus one, as install records them.
-    """
-    from ...deps.lockfile import lockfile_parent_identity
-
-    children: dict[str, list] = {}
-    for row in lockfile.dependencies.values():
-        if row.resolved_by is not None:
-            children.setdefault(row.resolved_by, []).append(row)
-    frontier = [lockfile.dependencies[key] for key in tops if key in lockfile.dependencies]
-    seen = {id(row) for row in frontier}
-    while frontier:
-        parent = frontier.pop()
-        identity = lockfile_parent_identity(parent, lockfile.replacements)
-        for row in children.get(identity, ()):
-            if id(row) not in seen:
-                seen.add(id(row))
-                row.depth = (parent.depth or 1) + 1
-                frontier.append(row)
 
 
 def _declaring_identity(row) -> str | None:

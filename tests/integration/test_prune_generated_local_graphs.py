@@ -237,18 +237,16 @@ def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
     ]
 
 
-def _depth_breaks(rows: list[dict], held: frozenset[str] = frozenset()) -> list[str]:
+def _depth_breaks(rows: list[dict]) -> list[str]:
     """Local rows whose depth is not one below their declaring parent's (#6421).
 
-    A direct row counts as depth 1. *held* names each re-keyed survivor whose
-    recorded parent prune keeps, and the rows beneath it: prune leaves those for
-    the next resolve to re-record (#5435 record v4, #6327), so they are skipped.
+    A direct row counts as depth 1.
     """
     by_key = {_row_key(row): row for row in rows}
     broken = []
     for row in rows:
         parent = by_key.get(row.get("declaring_parent")) if row.get("declaring_parent") else None
-        if parent is None or row.get("name") in held:
+        if parent is None:
             continue
         expected = (parent.get("depth") or 1) + 1
         if (row.get("depth") or 1) != expected:
@@ -392,6 +390,18 @@ def _drawn_under_promoted(
     return drawn, None
 
 
+def _promoted_subtree(settled: dict, exempt: _Exempt) -> set[str]:
+    """Rows prune records beneath a promoted survivor whose recorded parent it keeps (#6421).
+
+    Prune leaves that survivor transitive for the next resolve to re-record
+    (#5435 record v4); the resolve promotes it and moves every row drawn under
+    it, including one prune re-parented there after its own parent was pruned
+    (#6327). Only their parent fields and depth move (``_DRAWN_FIELDS``).
+    """
+    tops = exempt.parent_kept & exempt.promoted
+    return _recorded_under(settled, _Exempt(tops, frozenset(), frozenset())) - tops
+
+
 def _row_key(row: dict) -> str:
     """A local row's unique key, the one children name in ``declaring_parent``."""
     anchored = row.get("anchored_local_path")
@@ -498,6 +508,9 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     # A row whose own parent prune removed is re-parented under a survivor install
     # re-records: only that parent's spelling of it moves (declaring_parent).
     masked.update({name: ("declaring_parent",) for name in follows_kept})
+    # Rows drawn under a promoted parent-kept survivor also move depth and parent (#6421).
+    for name in _promoted_subtree(settled, exempt) & names:
+        masked[name] = tuple(sorted({*masked.get(name, ()), *_DRAWN_FIELDS}))
     drift = _drift(settled, after, names, masked)
     if drift:
         return f"seed {seed}: install --no-frozen after prune changed {drift}"
@@ -603,11 +616,7 @@ def _check_seed(
     tally = {} if tally is None else tally
     tally["edited"] = edited_manifest
     # Every local row prune writes sits one below its declaring parent (#6421).
-    pruned_rows = _graph_rows(project)
-    held = frozenset(
-        _recorded_under(pruned_rows, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
-    )
-    if depth_breaks := _depth_breaks(_rows(project), held):
+    if depth_breaks := _depth_breaks(_rows(project)):
         return f"seed {seed}: prune recorded {depth_breaks}", removed
     return _converges(seed, project, exempt, rekeyed=rekeyed, tally=tally), removed
 
