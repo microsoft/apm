@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
@@ -222,9 +223,9 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
             logger.progress(
                 f"Restored {outcome.restored} deployed path(s) left by an interrupted install."
             )
-    finally:
-        # A replay that leaves no journal (a bootstrap ending "No apm.yml found") unmarks.
-        settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
+    finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
+        if sys.exc_info()[0] is None:
+            settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:

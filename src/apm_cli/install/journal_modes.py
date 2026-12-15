@@ -687,7 +687,6 @@ def clear_workspace(journal: Any) -> None:
     """Unmark the workspace once neither its record nor another of its stores is left."""
     if journal.root is None:
         return
-    from apm_cli.install.deploy_snapshot import has_abandoned_journals
     from apm_cli.install.manifest_journal import manifest_record_path
     from apm_cli.install.unfinished_marker import clear
 
@@ -696,6 +695,26 @@ def clear_workspace(journal: Any) -> None:
         workspace,
         lambda: (
             manifest_record_path(workspace).exists()
-            or has_abandoned_journals(journal.store_parent, journal.root, workspace)
+            or workspace_stores_left(journal.store_parent, workspace)
         ),
     )
+
+
+def workspace_stores_left(store_parent: Path, workspace: Path) -> bool:
+    """Whether a deploy store of *workspace*, or one whose identity is unreadable, is left.
+
+    Keyed by the workspace the store's header names, whatever its deploy root: a store
+    of another project never counts, and a store of this one that replay kept (also a
+    retained one) always does.
+    """
+    from apm_cli.install.deploy_snapshot import _MANIFEST, _store_identity
+
+    mine = os.path.realpath(workspace)
+    with contextlib.suppress(OSError):
+        for store in Path(store_parent).glob("deploy-*"):
+            if not store.is_dir():
+                continue
+            named = _store_identity(store) if os.path.lexists(store / _MANIFEST) else None
+            if named is None or named[1] == mine:
+                return True
+    return False
