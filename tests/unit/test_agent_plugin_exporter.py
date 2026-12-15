@@ -734,6 +734,20 @@ def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
     assert archive.read_bytes() == b"previous archive"
 
 
+def test_agent_bundle_archive_refuses_cleanup_of_source_project(tmp_path: Path) -> None:
+    """Archive cleanup must not remove a checkout named like its bundle."""
+    project = _write_agent_project(tmp_path / "agent-pack-1.2.3")
+    manifest = project / "apm.yml"
+    skill = project / ".apm" / "skills" / "demo" / "SKILL.md"
+
+    with pytest.raises(ValueError, match="overlaps the source project"):
+        export_agent_plugin_bundle(project, tmp_path, archive=True)
+
+    assert manifest.is_file()
+    assert skill.is_file()
+    assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
+
+
 _DECLARED_DEPS = {
     "apm": "  apm:\n    - acme/tools\n",
     "mcp": "  mcp:\n    - name: srv\n      registry: false\n      transport: stdio\n      command: srv\n",

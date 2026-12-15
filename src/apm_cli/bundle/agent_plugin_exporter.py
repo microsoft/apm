@@ -44,6 +44,8 @@ from ..utils.archive import (
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_warning
 from ..utils.path_security import ensure_path_within, safe_rmtree
+from ..utils.paths import is_within
+from ..utils.realpath import resolve_path
 from .credential_files import refuse_credential_files
 from .export_common import (
     _cache_would_contribute_primitives,
@@ -161,6 +163,17 @@ def _copy_optional_root_file(project_root: Path, bundle_dir: Path, name: str) ->
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, dest, follow_symlinks=False)
     return name
+
+
+def _refuse_archive_cleanup_overlapping_project(bundle_dir: Path, project_root: Path) -> None:
+    """Refuse archive cleanup when its target is or contains the source project."""
+    resolved_bundle = resolve_path(bundle_dir)
+    resolved_project = resolve_path(project_root)
+    if is_within(resolved_project, resolved_bundle):
+        raise ValueError(
+            "Cannot create Agent Plugin archive: the existing bundle directory "
+            f"overlaps the source project: {resolved_bundle}"
+        )
 
 
 def _agent_mcp_document(package: APMPackage, lockfile: LockFile) -> dict:
@@ -533,6 +546,8 @@ def export_agent_plugin_bundle(
             archive_path = projected_archive_path(output_dir, bundle_dir.name, archive_format)
             staged_archive = staging_root / archive_path.name
             write_reproducible_archive(staged_bundle, staged_archive, archive_format)
+            if bundle_dir.exists():
+                _refuse_archive_cleanup_overlapping_project(bundle_dir, project_root)
             os.replace(staged_archive, archive_path)
             if bundle_dir.exists():
                 safe_rmtree(bundle_dir, output_dir)
