@@ -1,4 +1,4 @@
-# Stable catalogue of the 27 lifecycle journeys (Part of #4110).
+# Stable catalogue of the 28 lifecycle journeys (Part of #4110; J29 #5749).
 # Transcribed from the steward's journey model. Ids, step numbers and oracle ids
 # are pinned by tests/quality/test_journey_index.py. key_lines must print;
 # forbidden_lines must not print. Step oracles may also name an invariant
@@ -3092,3 +3092,238 @@ journeys:
     - O5
     - O6
     - O9
+- id: J29
+  persona: consumer
+  title: Upgrade and roll back a native plugin in a real harness
+  golden: false
+  tier: nightly (real-harness lane)
+  docs:
+  - consumer/update-and-refresh.mdx
+  - consumer/install-plugins.md
+  fixtures:
+  - acme/upgrade-plugin tags v1.0.0 (RH_J29_V1), v2.0.0 (RH_J29_V2)
+  - the pinned Claude Code or Copilot CLI on PATH (rh-session)
+  steps:
+  - n: 1
+    cmd: apm install acme/upgrade-plugin#ec1aeb0394b54f92ab86b9497258642c4d360b5f
+    kind: apm
+    argv:
+    - - apm
+      - install
+      - acme/upgrade-plugin#ec1aeb0394b54f92ab86b9497258642c4d360b5f
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - Parked
+    - '[x]'
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - apm_modules/
+    - .gitignore
+    - .agents/plugins/*
+    - .claude/settings.json
+    - .github/copilot/settings.json
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: git add -A && git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm v1
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 3
+    cmd: rh-session --harness claude --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] loaded rh-upgrade 1.0.0'
+    - '[i] rh-upgrade listed from this folder'
+    - '[i] marker RH_J29_V1'
+    - '[i] skill rh-upgrade:rh-upgrade-skill'
+    forbidden_lines:
+    - RH_J29_V2
+    - rh-upgrade 2.0.0
+    - not loaded
+    - outside this folder
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: apm update --yes
+    kind: apm
+    argv:
+    - - apm
+      - update
+      - --yes
+    exit: 0
+    key_lines:
+    - 'ref: ec1aeb03 -> 2bb00cff (v2.0.0)'
+    forbidden_lines:
+    - Parked
+    - '[x]'
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/plugins/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: rh-session --harness claude --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] loaded rh-upgrade 2.0.0'
+    - '[i] marker RH_J29_V2'
+    - '[i] skill content rh-upgrade-skill sha256:208697d230f318a3'
+    forbidden_lines:
+    - RH_J29_V1
+    - rh-upgrade 1.0.0
+    - not loaded
+    - outside this folder
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: rh-session --harness claude --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] skill rh-upgrade:rh-upgrade-skill'
+    - '[i] skill content rh-upgrade-skill sha256:34731fc53eb75839'
+    forbidden_lines:
+    - sha256:208697d230f318a3
+    - not loaded
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: git checkout HEAD -- apm.yml apm.lock.yaml
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: apm install
+    kind: apm
+    argv:
+    - - apm
+      - install
+    exit: 1
+    key_lines:
+    - '[i] CI is set and apm.lock.yaml exists: installing as --frozen.'
+    - 'native plugin ''rh-upgrade'' (.agents/plugins/rh-upgrade): expected sha256:'
+    - '[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - Move the edited files aside, then run 'apm install' to restore the locked content
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 9
+    cmd: cp .agents/plugins/rh-upgrade/skills/rh-upgrade-skill/SKILL.md rh-upgrade-skill.edited.md
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm install --no-frozen
+    kind: apm
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    exit: 0
+    key_lines:
+    - '[!] Restored .agents/plugins/rh-upgrade: its files differed from apm.lock.yaml.'
+    forbidden_lines:
+    - Parked
+    - '[x]'
+    files:
+    - apm_modules/
+    - .agents/plugins/rh-upgrade/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: rh-session --harness claude --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] loaded rh-upgrade 1.0.0'
+    - '[i] marker RH_J29_V1'
+    - '[i] skill content rh-upgrade-skill sha256:64a6af53dbf8f451'
+    forbidden_lines:
+    - RH_J29_V2
+    - rh-upgrade 2.0.0
+    - not loaded
+    - outside this folder
+    files: []
+    oracles:
+    - O5
+  - n: 12
+    cmd: git add -A && git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm rollback && git clone -q . ../teammate
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 13
+    cmd: rh-session --harness claude --fresh-home --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] listed rh-upgrade 1.0.0'
+    - '[!] rh-upgrade not loaded'
+    forbidden_lines:
+    - RH_J29_V1
+    - RH_J29_V2
+    - '[i] skill rh-upgrade:'
+    - '[i] loaded rh-upgrade'
+    files: []
+    oracles:
+    - O5
+  - n: 14
+    cmd: rh-session --harness claude --fresh-home --install-frozen --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] loaded rh-upgrade 1.0.0'
+    - '[i] teammate apm install --frozen exit 0'
+    - Deployed files verified against apm.lock.yaml.
+    - '[i] rh-upgrade listed from this folder'
+    - '[i] marker RH_J29_V1'
+    forbidden_lines:
+    - RH_J29_V2
+    - rh-upgrade 2.0.0
+    - not loaded
+    - outside this folder
+    files: []
+    oracles:
+    - O5

@@ -1,0 +1,151 @@
+# J29 Upgrade and roll back a native plugin, seen by a real harness (#5749).
+# Nightly in the real-harness lane only (real_harness: rh-session runs the pinned
+# harness CLI named by RH_HARNESS_BIN). Twin (twins_consumer_a.py): acme/upgrade-plugin
+# has annotated tags v1.0.0 and v2.0.0 whose skill and SessionStart hook carry the
+# markers RH_J29_V1 and RH_J29_V2. After each install, update and rollback a fresh
+# harness session reports which release it loaded: the plugin version from the
+# session's init event and the marker bytes its hook wrote. The install pins v1.0.0's
+# commit (stable: fixed twin dates), so `apm update` moves the pin to the newest
+# annotated release, v2.0.0 (2bb00cff), as in J07. Project scope only: user-scope
+# (-g) rollback is a named limit until #6330 keeps the previous global state.
+schema: 1
+id: J29
+persona: consumer
+title: Upgrade and roll back a native plugin in a real harness
+docs: [consumer/update-and-refresh.mdx, consumer/install-plugins.md]
+real_harness: true
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+    - rh-session --harness claude --seed-only
+    - git add -A
+    - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm base
+steps:
+  - n: 1
+    edit:
+      - {append: NOTES.md, text: "Team notes, unrelated to any package.\n"}
+    run: [apm install acme/upgrade-plugin#ec1aeb0394b54f92ab86b9497258642c4d360b5f]
+    exit: 0
+    note: exit 0 here never means loaded; only the session in step 3 says what loaded
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - apm_modules/
+      - .gitignore
+      - ".agents/plugins/*"
+      - .claude/settings.json
+      - .github/copilot/settings.json
+    forbidden_lines: ["Parked", "[x]"]
+  - n: 2
+    run:
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm v1
+    exit: 0
+    git_clean: true
+  - n: 3
+    run: [rh-session --harness claude --plugin rh-upgrade]
+    exit: 0
+    note: a fresh session loads version 1 and not version 2
+    key_lines:
+      - "[i] loaded rh-upgrade 1.0.0"
+      - "[i] rh-upgrade listed from this folder"
+      - "[i] marker RH_J29_V1"
+      - "[i] skill rh-upgrade:rh-upgrade-skill"
+    forbidden_lines: ["RH_J29_V2", "rh-upgrade 2.0.0", "not loaded", "outside this folder"]
+  - n: 4
+    run: [apm update --yes]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, ".agents/plugins/*"]
+    key_lines: ["ref: ec1aeb03 -> 2bb00cff (v2.0.0)"]
+    forbidden_lines: ["Parked", "[x]"]
+  - n: 5
+    run: [rh-session --harness claude --plugin rh-upgrade]
+    exit: 0
+    note: after the update a fresh session loads version 2 and not version 1
+    key_lines:
+      - "[i] loaded rh-upgrade 2.0.0"
+      - "[i] marker RH_J29_V2"
+      - "[i] skill content rh-upgrade-skill sha256:208697d230f318a3"
+    forbidden_lines: ["RH_J29_V1", "rh-upgrade 1.0.0", "not loaded", "outside this folder"]
+  - n: 6
+    edit:
+      - {append: .agents/plugins/rh-upgrade/skills/rh-upgrade-skill/SKILL.md, text: "Local note kept by the user.\n"}
+    run: [rh-session --harness claude --plugin rh-upgrade]
+    exit: 0
+    drift: true
+    note: the edit changes the loaded skill's content digest while the skill list is unchanged
+    key_lines:
+      - "[i] skill rh-upgrade:rh-upgrade-skill"
+      - "[i] skill content rh-upgrade-skill sha256:34731fc53eb75839"
+    forbidden_lines: ["sha256:208697d230f318a3", "not loaded"]
+  - n: 7
+    run: [git checkout HEAD -- apm.yml apm.lock.yaml]
+    exit: 0
+    drift: true
+    note: restore the previous apm.yml and lockfile (the v1 commit)
+  - n: 8
+    run: [apm install]
+    env: {CI: "true"}
+    exit: 1
+    drift: true
+    files: []
+    note: CI and a lockfile make install frozen; it refuses and writes nothing
+    key_lines:
+      - "[i] CI is set and apm.lock.yaml exists: installing as --frozen."
+      - "native plugin 'rh-upgrade' (.agents/plugins/rh-upgrade): expected sha256:"
+      - "[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
+      - "Move the edited files aside, then run 'apm install' to restore the locked content"
+  - n: 9
+    run: [cp .agents/plugins/rh-upgrade/skills/rh-upgrade-skill/SKILL.md rh-upgrade-skill.edited.md]
+    exit: 0
+    drift: true
+    note: the printed hint, followed - the edit is moved aside before the restore
+  - n: 10
+    run: [apm install --no-frozen]
+    exit: 0
+    files: [apm_modules/, ".agents/plugins/rh-upgrade/*"]
+    key_lines: ["[!] Restored .agents/plugins/rh-upgrade: its files differed from apm.lock.yaml."]
+    file_lines:
+      rh-upgrade-skill.edited.md: ["Local note kept by the user."]
+      NOTES.md: ["Team notes, unrelated to any package."]
+    forbidden_lines: ["Parked", "[x]"]
+  - n: 11
+    run: [rh-session --harness claude --plugin rh-upgrade]
+    exit: 0
+    note: after the rollback a fresh session loads version 1 again and not version 2
+    key_lines:
+      - "[i] loaded rh-upgrade 1.0.0"
+      - "[i] marker RH_J29_V1"
+      - "[i] skill content rh-upgrade-skill sha256:64a6af53dbf8f451"
+    forbidden_lines: ["RH_J29_V2", "rh-upgrade 2.0.0", "not loaded", "outside this folder"]
+  - n: 12
+    run:
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm rollback
+      - git clone -q . ../teammate
+    exit: 0
+    chdir: ../teammate
+    cold_cache: true
+    fresh_home: true
+    note: a real second clone of the rolled-back state, on an empty package cache
+  - n: 13
+    run: [rh-session --harness claude --fresh-home --plugin rh-upgrade]
+    exit: 0
+    note: >-
+      without APM's install in that home, a new home lists the clone's plugin but loads
+      neither its skill nor its hook: a listed plugin is not a loaded one
+    key_lines: ["[i] listed rh-upgrade 1.0.0", "[!] rh-upgrade not loaded"]
+    forbidden_lines: ["RH_J29_V1", "RH_J29_V2", "[i] skill rh-upgrade:", "[i] loaded rh-upgrade"]
+  - n: 14
+    run: [rh-session --harness claude --fresh-home --install-frozen --plugin rh-upgrade]
+    exit: 0
+    note: the teammate's own frozen install in a new home, then a fresh session loads version 1 from this clone
+    key_lines:
+      - "[i] loaded rh-upgrade 1.0.0"
+      - "[i] teammate apm install --frozen exit 0"
+      - "Deployed files verified against apm.lock.yaml."
+      - "[i] rh-upgrade listed from this folder"
+      - "[i] marker RH_J29_V1"
+    forbidden_lines: ["RH_J29_V2", "rh-upgrade 2.0.0", "not loaded", "outside this folder"]

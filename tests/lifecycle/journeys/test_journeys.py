@@ -1703,8 +1703,9 @@ def _variant_params() -> list:
     params = []
     for path in journey_files():
         journey = load_journey(path)
+        marks = [pytest.mark.real_harness] if journey.get("real_harness") else []
         for harness in (journey.get("harness_variants") or {}).get("targets") or ():
-            params.append(pytest.param(path, harness, id=f"{journey['id']}-{harness}"))
+            params.append(pytest.param(path, harness, id=f"{journey['id']}-{harness}", marks=marks))
     return params
 
 
@@ -1712,8 +1713,12 @@ def _params() -> list:
     golden = {j["id"] for j in load_index()["journeys"] if j.get("golden")}
     params = []
     for path in journey_files():
-        jid = load_journey(path)["id"]
+        journey = load_journey(path)
+        jid = journey["id"]
         marks = [pytest.mark.lifecycle_smoke] if jid in golden else []
+        if journey.get("real_harness"):
+            # Needs the pinned harness CLI: runs only in the real-harness lane (#5749).
+            marks.append(pytest.mark.real_harness)
         if jid in _WINDOWS_KNOWN and os.name == "nt":
             marks.append(_WINDOWS_KNOWN[jid].mark())
         params.append(pytest.param(path, id=jid, marks=marks))
