@@ -1,0 +1,22 @@
+{
+  "issue": 6489,
+  "pr": 6509,
+  "fixed_in": "Unreleased",
+  "summary": "A lockfile entry that names only a directory was marked as the directory itself in .gitattributes, which git never applies to the files inside, so they stayed unmarked and apm audit reported a correct block as stale. A directory-only claim now stands for its real files inside the project; merge targets, the project root, .git and paths outside the project are never marked.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "marking.claims_mark_exact_files"
+  ],
+  "why_missed": "the marking cells only used locks that list every deployed file, so no oracle compared the marked set with the claimed files when a claim named a directory.",
+  "negative_control": "mutation: src/apm_cli/install/helpers/gitattributes.py _claim_path, drop the is_anchored_path component check -> test_anchored_or_escaping_claims_mark_and_walk_nothing[D:/outside] fails with marked files outside the project",
+  "regression_tests": [
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_directory_only_claim_is_marked_file_by_file",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_audit_checks_each_file_under_a_directory_only_claim",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_project_root_claim_never_marks_the_whole_project",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_a_directory_only_claim_stands_for_its_real_files",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_anchored_or_escaping_claims_mark_and_walk_nothing",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are"
+  ]
+}
