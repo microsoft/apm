@@ -1,5 +1,7 @@
 lockfile_version: '4'
-apm_version: 0.37.0
+apm_version: 0.40.4
+manifest_targets:
+- copilot
 dependencies:
 - repo_url: _local/autopilot-issue-accept
   name: autopilot-issue-accept
@@ -273,7 +275,7 @@ dependencies:
     .agents/skills/autopilot-pr-review-worker/scripts/check_required_agents.py: sha256:5b393ee410b144838b10d0909beb61baf3d43192b10966eafb3d3a3ad65035b6
   source: local
   local_path: ../autopilot-pr-review-worker
-  declaring_parent: ./packages/autopilot/autopilot-pr-review-scheduler
+  declaring_parent: ./packages/autopilot/autopilot-pr-merge-worker
   anchored_local_path: packages/autopilot/autopilot-pr-review-worker
   content_hash: sha256:f3b81fb55a8c11f2099b8674dad33d2beaaa17212246663ba81354fd5e4fd170
   declared_license: Apache-2.0
@@ -436,7 +438,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:bd9d4ae23e0384ecaa2d27a0b775924f5e9fed204e9bcd4875a1de6712f8316a
+  content_hash: sha256:5bee4f3c9b87bd55c683d4d87b660101da57a72d096d29cdd1e5ad3a548ae7bb
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-spec-guardian
@@ -3474,7 +3476,7 @@ local_deployed_file_hashes:
   .agents/skills/apm-lifecycle-tests/evals/trigger-evals.json: sha256:f09262490c734ca81770cf85d78caea0999ea965e4839809915f2ee503e69c96
   .agents/skills/apm-lifecycle-tests/references/family.md: sha256:90629e76fc524b80b40351e5ef2658750406e2765f11e28ad27819df1bef189d
   .agents/skills/apm-lifecycle-tests/references/migrate-and-merge.md: sha256:b2e7afbae904ee986ca309ed1a2d509a0c1feb5f2794ab07b4b268d978559fd6
-  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:bd9d4ae23e0384ecaa2d27a0b775924f5e9fed204e9bcd4875a1de6712f8316a
+  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:5bee4f3c9b87bd55c683d4d87b660101da57a72d096d29cdd1e5ad3a548ae7bb
   .agents/skills/apm-spec-guardian/SKILL.md: sha256:a17a88097bdd4414ca2aa2d4956e7fd99b8eb06c843af7cfeffd3c6702e412de
   .agents/skills/apm-spec-guardian/assets/comment-template.md: sha256:8f5703aa98d1036d2418ffa45eac9d0270504dac33f3e9b1892884a9d48da1a6
   .agents/skills/apm-spec-guardian/assets/linter-checklist.md: sha256:b3b60af18f4b37e9f68815aaf8001617b81cc24fb8fe0a1f19074db93efa6b3b

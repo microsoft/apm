@@ -98,7 +98,6 @@ from __future__ import annotations
 import contextlib
 import difflib
 import fnmatch
-import importlib
 import json
 import os
 import re
@@ -116,10 +115,12 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
+from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys.effective import effective_oracles, omitted_commands
-from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
+from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS
 from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.machines._gate_kit import VERDICTS
 from tests.lifecycle.oracles import (
     MUTATING_COMMANDS,
     ORACLE_LAWS,
@@ -455,14 +456,19 @@ class _StepFacts:
 
 @dataclass
 class _JourneyModel:
-    """The OracleModel of one journey step: no gates, so nothing is ever disallowed."""
+    """The OracleModel of one journey step.
+
+    ``allowed`` is the admitted subset of the surfaces deployed after the
+    command (``journeys/gate.py``): the gates read from the after state.
+    """
 
     converged: bool
     cells: Mapping[str, tuple[ExpectedCell, ...]]
     seen: set[str]
+    allowed: frozenset[str] = frozenset()
 
     def allowed_surfaces(self) -> frozenset[str]:
-        return frozenset()
+        return self.allowed
 
     def converged_before(self) -> bool:
         return self.converged
@@ -485,6 +491,8 @@ class JourneyRun:
     seen: set[str] = field(default_factory=set)
     _experimental: tuple[str, ...] | None = None
     _pending: dict[int, list[tuple]] = field(default_factory=dict)
+    # The admitted surfaces of the last observation (gate.observe).
+    _allowed: frozenset[str] = frozenset()
 
     # setup ------------------------------------------------------------------
 
@@ -692,8 +700,6 @@ class JourneyRun:
         for law in sorted(oracles):
             if law in failed or law in cell_laws or facts.last is None:
                 continue  # a command-less (manual) step has no CLI result to credit
-            if law in _UNKILLABLE_IN_JOURNEYS:
-                continue
             if law in ORACLE_LAWS:
                 # check_cross_cutting checked this invariant around every apm command.
                 credits.append((law, Evidence(exit=facts.last.returncode), facts.last, facts))
@@ -712,6 +718,7 @@ class JourneyRun:
         before = self._observe(step)
         command = self._execute(line, scope=scope)
         after = self._observe(step)
+        model.allowed = self._allowed
         # The declared write set may depend on the outcome (a pin is recorded only on success).
         user_writes = self._user_writes(args, ok=command.result.returncode == 0)
         writes = bool(step.get("files")) or bool(step.get("chdir")) or bool(user_writes)
@@ -721,6 +728,9 @@ class JourneyRun:
             forbidden={"home": ("*",)} if scope == "project" else {},
             allowed={"home": (*_HOME_ALLOWED, *user_writes)},
             mutating=mutating,
+            # A gate verdict (approve, deny) only records a decision, as in the gate
+            # machine (its one owner, VERDICTS); the next install applies it (I4).
+            edit_only=args[0] in VERDICTS,
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
             paired_output=(
@@ -763,13 +773,14 @@ class JourneyRun:
                     if p.is_file()
                 )
         cache = Path(self.world.env["APM_CACHE_DIR"])
+        deployed, self._allowed = gate.observe(project, self.world.apm_home, cache)
         return Observation(
             state=LifecycleStateSnapshot.capture(
                 project,
                 surfaces=LifecycleSurfaceRoots(project, self.world.apm_home, cache, False),
             ),
             artifacts=ArtifactSnapshotSet.capture({"project": project, "home": self.world.home}),
-            deployed=frozenset(),
+            deployed=deployed,
             deploy_root=project,
             lock=lock,
             managed_paths=frozenset(managed),
@@ -1649,17 +1660,13 @@ def _declared(path: str, step: dict) -> bool:
 
 # Index oracles the runner never credits: O10 runs only in the live node.
 _NEVER_CREDITED = frozenset({"O10"})
-# Oracles a journey step checks but cannot turn red, so it earns no credit (#5511):
-# journey observations carry no deployed surfaces, so I4 sees nothing to widen.
-# The seeded #5453 fault survives (tests/lifecycle/journeys/controls.py).
-_UNKILLABLE_IN_JOURNEYS = frozenset({"I4"})
 _ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED | _UNKILLABLE_IN_JOURNEYS or not step.get("run"):
+    if law in _NEVER_CREDITED or not step.get("run"):
         return False
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:
@@ -1731,27 +1738,6 @@ def _params() -> list:
             marks.append(_WINDOWS_KNOWN[jid].mark())
         params.append(pytest.param(path, id=jid, marks=marks))
     return params
-
-
-@pytest.fixture(scope="session")
-def journey_twins(lifecycle_template, tmp_path_factory) -> Mapping[str, Path]:
-    """Content twins of the upstream repositories, served by the world (once per session).
-
-    Every ``twins_<group>.py`` beside this module plugs in by exporting
-    ``publish_<group>_twins(services, root, env) -> dict[str, Path]``.
-    """
-    root = tmp_path_factory.mktemp("journey-twins")
-    services, env = lifecycle_template.services, lifecycle_template.env
-    published = dict(publish_twins(services, root / "core", env))
-    for path in sorted(HERE.glob("twins_*.py")):
-        group = path.stem.removeprefix("twins_")
-        module = importlib.import_module(f"tests.lifecycle.journeys.{path.stem}")
-        publish = getattr(module, f"publish_{group}_twins")
-        added = publish(services, root / path.stem, env)
-        clash = set(added) & set(published)
-        assert not clash, f"{path.name} republishes {sorted(clash)}"
-        published.update(added)
-    return published
 
 
 def test_journey_files_agree_with_the_index() -> None:

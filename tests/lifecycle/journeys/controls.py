@@ -312,8 +312,6 @@ CONTROLS: tuple[Control, ...] = (
         "a surface the gate does not allow stays deployed after the install",
         Scenario(_step(), (), replies={_INSTALL: (Scripted(0, _INSTALLED),)}),
         writes={".kiro/settings/mcp.json": '{"mcpServers": {"x": {}}}\n'},
-        # QL ruling on #5511: journeys stop crediting I4 until #6372 observes it.
-        survivor="journey observation carries no deployed surfaces (#6372)",
     ),
     # #5448 / #5497: a project install under HOME adopts ~/apm.yml and writes there.
     _control(
