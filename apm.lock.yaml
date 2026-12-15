@@ -526,7 +526,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:64f08ad849c95cf7d949499bd2939d7bfc52a8e773b4e990b632ae5a38de4dac
+  content_hash: sha256:f4b0c8d8a8ac9e15119149f29e345c1f567012fff69d4e1accf2b8322812ca5e
 - kind: project-relative
   target: copilot
   value: .agents/skills/autopilot-comment
@@ -3481,7 +3481,7 @@ local_deployed_file_hashes:
   .agents/skills/apm-spec-guardian/assets/panelist-return-schema.json: sha256:bb66b270394c386665c6b93d83befe05ce9f8206abf8d656079c29d65729fefd
   .agents/skills/apm-spec-guardian/assets/synthesizer-return-schema.json: sha256:2115c15be67270f2b969b7f49e88d9686382d4aed10fed21ae47811c36981c98
   .agents/skills/apm-strategy/SKILL.md: sha256:6c7fbc821fef930ab76764c7b33d55bd181f31cdd406cff5ce7cf14d1071c2ef
-  .agents/skills/auth/SKILL.md: sha256:64f08ad849c95cf7d949499bd2939d7bfc52a8e773b4e990b632ae5a38de4dac
+  .agents/skills/auth/SKILL.md: sha256:f4b0c8d8a8ac9e15119149f29e345c1f567012fff69d4e1accf2b8322812ca5e
   .agents/skills/cli-logging-ux/SKILL.md: sha256:b04d5282a9f21b33c75ac98c41c7eab7e562eafea8c89bbb5732d9956958fe7c
   .agents/skills/cut-release/SKILL.md: sha256:b4c647144d9f637346f13094a3da35580fe6b0a4136ff6bd6d8dff3eaf4f7908
   .agents/skills/cut-release/assets/entry-sanitizer.md: sha256:e1dba3eaf345fbbbbeffff0fb25faa1a151927e91858fd7de7da8ff5bc44d176
