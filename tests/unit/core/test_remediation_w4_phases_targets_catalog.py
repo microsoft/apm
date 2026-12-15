@@ -20,7 +20,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 phases-targets --\n(?P<body>.*?)# -- end W4 phases-targets --",
     re.S,
@@ -99,7 +106,7 @@ COMPONENT_ONLY: dict[str, str] = {
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 phases-targets block markers missing from core/remediation.py"
+    assert match, "W4 phases-targets block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

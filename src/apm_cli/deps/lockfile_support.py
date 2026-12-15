@@ -180,3 +180,26 @@ def index_marketplace_labels(
             pair = (via, plugin)
             index[pair] = None if pair in index else item
     return index
+
+
+def locked_marketplace_sources(lock: Any) -> dict[tuple[str, str], Any]:
+    """The verified source each ``(marketplace, package)`` label locked, by the label rule.
+
+    The audit reads them from ``apm.lock.yaml`` as install reads its resolution (#6611).
+    """
+    rows = getattr(lock, "dependencies", {}).values()
+    index = index_marketplace_labels(
+        ((row.discovered_via, row.marketplace_plugin_name), row) for row in rows
+    )
+    return {pair: row.to_dependency_ref() for pair, row in index.items() if row is not None}
+
+
+def policy_source(dep: Any, verified: Mapping[tuple[str, str], Any]) -> Any:
+    """The identity ``dependencies.allow`` and ``deny`` judge for *dep* (#6321, #6611).
+
+    A marketplace declaration is judged as the verified source it resolved to when
+    *verified* proves one; any other dependency is judged as declared.
+    """
+    if getattr(dep, "is_marketplace", False):
+        return verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
+    return dep
