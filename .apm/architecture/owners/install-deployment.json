@@ -4,7 +4,7 @@
     {
       "id": "inferred-team-harness-set",
       "decision": "Inferred team harness set on a shared project without apm.yml targets: the committed lock's harness rows plus the harnesses whose root marker git tracks; every other detected harness is personal and never enters the lock (#5955)",
-      "owner": "core/team_inference.py (infer_team_set, InferredTeam): pure, markers from target_detection.SIGNAL_WHITELIST; core/team_inputs.py (gather_team_inputs, inferred_team_notice) reads the committed lock and tracked markers and claims the once-per-clone notice through install/harness_overlay.py (git_dir, tracked_paths, git_run, clone_state_dir); install/team_split.py (team_split, team_decision) is the single split_declared_targets call, read by personal routing and the team lockfile seam (install/team_lock.team_records), and keeps apm config target a personal default",
+      "owner": "core/team_inference.py (infer_team_set, InferredTeam): pure, markers from target_detection.SIGNAL_WHITELIST; core/team_inputs.py (gather_team_inputs, inferred_team_notice) reads the committed lock and tracked markers and claims the once-per-clone notice through personal/store.py (checkout_state_file, name notices), with git through install/harness_overlay.py (git_dir, tracked_paths, git_run); install/team_split.py (team_split, team_decision) is the single split_declared_targets call, read by personal routing and the team lockfile seam (install/team_lock.team_records), and keeps apm config target a personal default",
       "selectors": ["src/apm_cli/core/team_inference.py", "src/apm_cli/core/team_inputs.py", "src/apm_cli/install/team_split.py"],
       "guards": ["install-deployment-team-inference"]
     },

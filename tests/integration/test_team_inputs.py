@@ -193,7 +193,7 @@ def test_the_notice_is_one_line_once_per_clone_outside_the_project(tmp_path: Pat
     assert "claude" in first
     assert "apm targets add" in first
     assert second is None
-    assert (project / ".git" / "apm").is_dir()
+    assert (project / ".git" / "apm" / "notices.json").is_file()
     _assert_tree_unchanged(project, before)
 
 

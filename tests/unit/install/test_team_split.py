@@ -99,3 +99,15 @@ def test_an_inferred_team_only_run_keeps_todays_line() -> None:
     line = selection_line(resolved, _inferred_ctx(()))
 
     assert line == "Targets: claude  (source: auto-detect from .claude/)"
+
+
+def test_user_scope_has_no_team_set_even_with_a_declared_manifest(tmp_path: Path) -> None:
+    from apm_cli.core.scope import InstallScope
+
+    ctx = _ctx(tmp_path, "cursor", EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE))
+    ctx.scope = InstallScope.USER
+
+    split = team_split(ctx)
+
+    assert split is not None
+    assert (split.mode, split.team, split.outside) == ("legacy", ("cursor",), ())

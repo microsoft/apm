@@ -48,7 +48,7 @@ _GATHERER = "src/apm_cli/core/team_inputs.py"
 _GATHERER_REQUIRED = (
     ("git_dir", "detect git through harness_overlay.git_dir"),
     ("tracked_paths(", "list tracked markers through harness_overlay.tracked_paths"),
-    ("clone_state_dir(", "keep the notice marker in harness_overlay.clone_state_dir"),
+    ("checkout_state_file(", "keep the notice claim in personal/store.checkout_state_file"),
 )
 _RAW_GIT = re.compile(r"\bsubprocess\b|[\"']\.git[\"']|\bget_git_executable\b")
 

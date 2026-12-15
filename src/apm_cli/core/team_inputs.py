@@ -14,7 +14,7 @@ from pathlib import Path
 from apm_cli.core.deployment_state import DeploymentRecord
 from apm_cli.core.team_inference import InferredTeam
 
-_NOTICE_FILE = "team-inferred-notice"
+_NOTICE_KEY = "team-inferred"
 
 
 def gather_team_inputs(
@@ -56,24 +56,40 @@ def _committed_lock_records(project_root: Path) -> dict[str, DeploymentRecord] |
 def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> str | None:
     """Claim this clone's one ``[i]`` line about the inferred team; ``None`` once claimed.
 
-    The claim is a marker in the clone's state dir (``<git-dir>/apm/``), never a
-    project file, so the line shows once per clone and touches nothing shared.
-    When the marker cannot be written the line is withheld: silence over
-    repeating it on every run.
+    The claim is a key in the clone's ``notices`` state file, kept by the single
+    per-clone state owner (``personal/store.py``), never a project file, so the
+    line shows once per clone and touches nothing shared. Outside git, or when
+    the claim cannot be written, the line is withheld: silence over repeating it.
     """
-    if inferred is None:
-        return None
-    from apm_cli.install.harness_overlay import clone_state_dir
-
-    marker = clone_state_dir(project_root) / _NOTICE_FILE
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        with marker.open("x", encoding="utf-8") as handle:
-            handle.write(",".join(sorted(inferred.team)) + "\n")
-    except OSError:
+    if inferred is None or not _claim_notice(project_root, _NOTICE_KEY):
         return None
     names = ", ".join(sorted(inferred.team)) or "none"
     return (
         f"Team harnesses inferred from {inferred.source}: {names}. Other detected harnesses "
         "stay personal and out of apm.lock.yaml; declare the team with apm targets add."
     )
+
+
+def _claim_notice(project_root: Path, key: str) -> bool:
+    """Record *key* in this clone's notices; ``False`` when already there or unwritable."""
+    import json
+
+    from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    checkout = find_checkout(project_root)
+    if checkout is None:
+        return False
+    try:
+        path = checkout_state_file(checkout, "notices", create=True)
+        try:
+            notices = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            notices = {}
+        if not isinstance(notices, dict) or key in notices:
+            return False
+        notices[key] = True
+        atomic_write_text(path, json.dumps(notices, indent=2, sort_keys=True) + "\n")
+    except (OSError, ValueError, ProfileError):
+        return False
+    return True
