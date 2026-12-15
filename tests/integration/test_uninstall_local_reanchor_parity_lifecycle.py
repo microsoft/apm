@@ -12,7 +12,6 @@ GRAPH=direct-also-transitive | cross-root diamond | replaced edge
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -829,12 +828,11 @@ def test_an_absolute_compile_output_outside_the_project_is_scanned(
     assert (tree_digest(world.project), _modules(world.project)) == before
 
 
-_COPY_LOG_ENTRY = """\
-import json
+_COPY_LOG = """\
+import os
 import sys
 
-sys.path.extend(json.loads(sys.argv.pop(1)))
-log = open(sys.argv.pop(1), "a", encoding="utf-8")
+log = open(os.environ["APM_TEST_COPY_LOG"], "a", encoding="utf-8")
 
 def record(event, args):
     if event == "shutil.copyfile":
@@ -842,8 +840,6 @@ def record(event, args):
         log.flush()
 
 sys.addaudithook(record)
-from apm_cli.cli import main
-main()
 """
 
 
@@ -855,6 +851,7 @@ def test_a_fresh_copy_re_anchor_stages_each_package_once(
     The decision compares only the hash-excluded subtrees, and the one staged
     image is verified against the lock's content_hash, never staged twice.
     """
+    from tests.utils.apm_launcher import apm_command, preloaded_env
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
     def git_head(project: Path) -> None:
@@ -865,10 +862,10 @@ def test_a_fresh_copy_re_anchor_stages_each_package_once(
     world = _docs_world(tmp_path, apm_binary_path, git_head)
     (world.project / "vendor/e/.git/HEAD").write_text("ref: refs/heads/other\n", encoding="utf-8")
     log = tmp_path / "copies.log"
-    roots = json.dumps([str(Path(path).resolve()) for path in sys.path if path])
-    runner = ApmLifecycleRunner((sys.executable, "-c", _COPY_LOG_ENTRY, roots, str(log)))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    env = preloaded_env({**world.env, "APM_TEST_COPY_LOG": str(log)}, _COPY_LOG, tmp_path / "pre")
 
-    result = runner.run(("uninstall", "./vendor/e"), cwd=world.project, env=world.env)
+    result = runner.run(("uninstall", "./vendor/e"), cwd=world.project, env=env)
 
     assert result.returncode == 0, result.stdout + result.stderr
     skill = (world.project / "vendor/e/.apm/skills/e-skill/SKILL.md").resolve()

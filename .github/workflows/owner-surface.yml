@@ -84,8 +84,9 @@ jobs:
     name: Owner Surface Slice (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [select]
     runs-on: ubuntu-24.04
-    # About 1.5x the expected p95 (13 minutes) of an install-path slice on 4 shards.
-    timeout-minutes: 20
+    # About 1.5x the slowest slice seen under runner saturation (19.5 minutes for
+    # 510 tests, #6569 run 49569721461); unsaturated slices take 13-15 minutes.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

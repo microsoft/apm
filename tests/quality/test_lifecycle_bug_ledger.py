@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,7 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-_FORWARD_FAMILIES = ("list.",)
+_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.")
 
 
 def _forward_problems(rows: list[dict]) -> list[str]:
@@ -179,7 +180,7 @@ def test_a_forward_law_outside_the_list_family_fails() -> None:
     """Mutation: a forward row on another family, or without an issue, is refused."""
     assert _forward_problems([{"id": "list.read_only", "forward": "#5745"}]) == []
     assert _forward_problems([{"id": "cache.new_law", "forward": "#5745"}]) == [
-        "cache.new_law: a forward law outside ('list.',) needs a ruling"
+        f"cache.new_law: a forward law outside {_FORWARD_FAMILIES} needs a ruling"
     ]
     assert _forward_problems([{"id": "list.x", "forward": "5745"}]) == [
         "list.x: forward must cite '#<issue>', not '5745'"
@@ -275,3 +276,110 @@ def test_a_credit_outside_the_creditable_list_laws_is_refused(law: str) -> None:
 def test_a_credited_law_cannot_stay_forward() -> None:
     row = {**_credited_row(), "forward": "#6315"}
     assert _credit_problems([row]) == [f"{_CREDITED_LAW}: a credited law cannot stay forward"]
+
+
+# -- A bug fix names the promise it missed (BUG = PROMISE GAP) ---------------------
+#
+# Every changelog.d/<PR>.fixed.md has a bug row keyed by that PR (``issue`` or ``pr``)
+# that says why the promise or oracle missed the case and how its negative control
+# goes red. The one escape, for a CI or test-infra fix, is a closing
+# ``<!-- ledger: n/a test-infra: <why> -->`` line.
+
+_FRAGMENTS = _REPOSITORY_ROOT / "changelog.d"
+_NOT_APPLICABLE = re.compile(r"^<!-- ledger: n/a(?: (.*?))? -->$", re.MULTILINE)
+_REASONS = re.compile(r"test-infra: \S.*")
+_PROMISE_FIELDS = ("why_missed", "negative_control")
+
+
+def _row_problems(row: dict) -> list[str]:
+    """Type problems of the promise-gap fields a bug row may carry."""
+    problems = []
+    if "pr" in row:
+        prs = row["pr"] if isinstance(row["pr"], list) else [row["pr"]]
+        if not prs or not all(type(pr) is int and pr > 0 for pr in prs):
+            problems.append(f"{row['issue']}: pr must be a PR number or a list of them")
+    for field in _PROMISE_FIELDS:
+        if field in row and not (isinstance(row[field], str) and row[field].strip()):
+            problems.append(f"{row['issue']}: {field} must be a non-empty string")
+    return problems
+
+
+def _unledgered_fixes(fragments: dict[str, str], rows: list[dict]) -> list[str]:
+    """Each fixed fragment whose PR has no bug row naming the promise it missed."""
+    rows_by_number: dict[int, list[dict]] = {}
+    for row in rows:
+        prs = row.get("pr", [])
+        for number in {row["issue"], *(prs if isinstance(prs, list) else [prs])}:
+            rows_by_number.setdefault(number, []).append(row)
+    problems = []
+    for name, text in sorted(fragments.items()):
+        marker = _NOT_APPLICABLE.search(text)
+        if marker is not None:
+            if not _REASONS.fullmatch(marker.group(1) or ""):
+                problems.append(f"{name}: 'ledger: n/a' needs 'test-infra: <why>'")
+            continue
+        pr = int(name.split(".", 1)[0])
+        rows_for_pr = rows_by_number.get(pr, [])
+        if not rows_for_pr:
+            problems.append(f"{name}: no bug-ledger row has issue or pr {pr}")
+        elif not any(all(row.get(field) for field in _PROMISE_FIELDS) for row in rows_for_pr):
+            problems.append(f"{name}: the row for {pr} needs why_missed and negative_control")
+    return problems
+
+
+def test_bug_rows_type_their_promise_gap_fields() -> None:
+    problems = [problem for row in _load_ledger()["bugs"] for problem in _row_problems(row)]
+    assert problems == []
+
+
+def test_every_fixed_fragment_names_the_promise_it_missed() -> None:
+    fragments = {
+        path.name: path.read_text(encoding="ascii") for path in _FRAGMENTS.glob("*.fixed.md")
+    }
+    problems = _unledgered_fixes(fragments, _load_ledger()["bugs"])
+    assert problems == [], (
+        "Add tests/fixtures/lifecycle_bug_ledger/bugs/<issue>.json with pr, why_missed and "
+        "negative_control, or a '<!-- ledger: n/a test-infra: <why> -->' line: "
+        f"{problems}"
+    )
+
+
+_FIX = "- A fix. (#7001)\n"
+_ROW = {"issue": 7000, "pr": 7001, "why_missed": "the oracle", "negative_control": "mutation"}
+
+
+def test_a_fixed_fragment_without_a_row_is_refused() -> None:
+    assert _unledgered_fixes({"7001.fixed.md": _FIX}, []) == [
+        "7001.fixed.md: no bug-ledger row has issue or pr 7001"
+    ]
+    assert _unledgered_fixes({"7001.fixed.md": _FIX}, [_ROW]) == []
+    assert _unledgered_fixes({"7001.fixed.md": _FIX}, [{**_ROW, "issue": 7001}]) == []
+    assert _unledgered_fixes({"7001.fixed.md": _FIX}, [{**_ROW, "pr": [6999, 7001]}]) == []
+
+
+def test_a_row_missing_its_promise_gap_is_refused() -> None:
+    for field in _PROMISE_FIELDS:
+        row = {key: value for key, value in _ROW.items() if key != field}
+        assert _unledgered_fixes({"7001.fixed.md": _FIX}, [row]) == [
+            "7001.fixed.md: the row for 7001 needs why_missed and negative_control"
+        ]
+        assert _row_problems({**_ROW, field: " "}) == [f"7000: {field} must be a non-empty string"]
+    assert _row_problems({**_ROW, "pr": "7001"}) == [
+        "7000: pr must be a PR number or a list of them"
+    ]
+    assert _row_problems({**_ROW, "pr": []}) == ["7000: pr must be a PR number or a list of them"]
+    assert _row_problems(_ROW) == []
+
+
+def test_ledger_not_applicable_needs_an_accepted_reason() -> None:
+    fragment = f"{_FIX}<!-- ledger: n/a test-infra: a flaky shard timeout -->\n"
+    assert _unledgered_fixes({"7001.fixed.md": fragment}, []) == []
+    for reason in ("", " a flake", " test-infra:", " because", " QL-held"):
+        fragment = f"{_FIX}<!-- ledger: n/a{reason} -->\n"
+        assert _unledgered_fixes({"7001.fixed.md": fragment}, []) == [
+            "7001.fixed.md: 'ledger: n/a' needs 'test-infra: <why>'"
+        ]
+    bare = f"{_FIX}ledger: n/a test-infra: a flake\n"
+    assert _unledgered_fixes({"7001.fixed.md": bare}, []) == [
+        "7001.fixed.md: no bug-ledger row has issue or pr 7001"
+    ]

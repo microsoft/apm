@@ -22,6 +22,7 @@ import pytest
 
 from tests.lifecycle.known import TRACKING, KnownFailure
 from tests.quality.known_cell_issues import ROOT, cited_issues, known_cells, load_snapshot
+from tests.quality.test_lifecycle_bug_ledger import _FORWARD_FAMILIES
 
 RATCHET_TEST_SCOPE = "repository"
 
@@ -41,6 +42,22 @@ def test_every_known_cell_cites_a_filed_issue() -> None:
     assert cells, "no known cells found: the discovery is broken"
     bad = {label: tracking for label, tracking in cells.items() if not TRACKING.fullmatch(tracking)}
     assert not bad, f"strict known cells must cite '#<issue>' (n > 0): {bad}"
+
+
+def test_every_known_output_cell_is_a_tracked_known_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The collector reads KNOWN_OUTPUT_CELLS; an empty production list is fine."""
+    from tests.quality import known_cell_issues
+    from tests.utils import lifecycle_evidence
+    from tests.utils.lifecycle_evidence import KnownOutputCell
+
+    synthetic = KnownOutputCell(
+        id="synthetic-repeat", law="I9", issue="#1", applies=lambda *_: False, message="x"
+    )
+    monkeypatch.setattr(lifecycle_evidence, "KNOWN_OUTPUT_CELLS", (synthetic,))
+
+    assert known_cell_issues.output_cells() == {"output:synthetic-repeat": "#1"}
 
 
 def test_snapshot_records_exactly_the_cited_issues() -> None:
@@ -300,7 +317,7 @@ def test_a_forward_law_is_a_known_cell_of_its_issue() -> None:
     cells = known_cells()
     laws = {label: issue for label, issue in cells.items() if label.startswith("law:")}
     assert laws, "precondition: the ledger has a forward law"
-    assert all(label.startswith("law:list.") for label in laws), laws
+    assert all(label.removeprefix("law:").startswith(_FORWARD_FAMILIES) for label in laws), laws
 
 
 def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> None:
@@ -323,7 +340,8 @@ def test_a_credited_law_leaves_the_known_cells() -> None:
     credited = {f"law:{row['id']}" for row in rows if "credit" in row}
     lists = {f"law:{row['id']}" for row in rows if row["id"].startswith("list.")}
     assert credited, "precondition: the ledger credits a law"
-    assert set(forward_law_cells()) == lists - credited
+    # Other families publish forward laws too (#5999); this cell is about list laws.
+    assert {cell for cell in forward_law_cells() if cell in lists | credited} == lists - credited
     assert not credited & set(known_cells())
 
 
@@ -338,3 +356,15 @@ def test_check_live_still_fails_a_forward_law_next_to_a_credited_one(capsys) -> 
     out = capsys.readouterr().out
     assert code == 1, out
     assert out.splitlines()[0].startswith(f"[x] {label} cites {cells[label]} (CLOSED)"), out
+
+
+def test_the_collector_refuses_a_repeated_output_cell_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.quality import known_cell_issues
+    from tests.utils import lifecycle_evidence
+    from tests.utils.lifecycle_evidence import KnownOutputCell
+
+    cell = KnownOutputCell(id="same", law="I9", issue="#1", applies=lambda *_: False, message="x")
+    monkeypatch.setattr(lifecycle_evidence, "KNOWN_OUTPUT_CELLS", (cell, cell))
+
+    with pytest.raises(ValueError, match="repeat an id"):
+        known_cell_issues.output_cells()
