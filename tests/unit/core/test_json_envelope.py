@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -135,12 +136,12 @@ _HOME = "/home/Alice Smith"
 @pytest.mark.parametrize(
     ("path", "shown"),
     [
-        ("/home/Alice Smith/Client-One/basetool", "[local-path] basetool"),
-        ("~/Client-One/basetool/", "[local-path] basetool"),
-        (_HOME, "[local-path]"),
-        ("~", "[local-path]"),
-        ("/home", "[local-path]"),
-        ("/", "[local-path]"),
+        ("/home/Alice Smith/Client-One/basetool", r"\[local-path\] basetool #[0-9a-f]{6}"),
+        ("~/Client-One/basetool/", r"\[local-path\] basetool #[0-9a-f]{6}"),
+        (_HOME, r"\[local-path\]"),
+        ("~", r"\[local-path\]"),
+        ("/home", r"\[local-path\]"),
+        ("/", r"\[local-path\]"),
     ],
 )
 def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
@@ -153,7 +154,7 @@ def test_ci_text_never_names_the_full_path_its_parents_or_the_user(
 
     text = json_envelope.local_path_field(path, mode="text")
 
-    assert text == shown
+    assert re.fullmatch(shown, text), text
     for leak in ("Alice", "Smith", "Client-One", "/home", "~"):
         assert leak not in text
 
@@ -167,3 +168,21 @@ def test_outside_ci_a_local_path_is_printed_as_written(monkeypatch: pytest.Monke
     path = "/home/Alice Smith/Client-One/basetool"
 
     assert json_envelope.local_path_field(path, mode="text") == path
+
+
+def test_two_local_folders_with_one_name_print_two_distinct_ci_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6518: one folder name at two paths stays two lines (I9); JSON stays bare."""
+    monkeypatch.setenv("HOME", _HOME)
+    monkeypatch.setenv("USERPROFILE", _HOME)  # expanduser on Windows
+    monkeypatch.setenv("CI", "true")
+    first, second = "/srv/a/Shared Package", "/srv/b/Shared Package"
+
+    shown = [json_envelope.local_path_field(path, mode="text") for path in (first, second)]
+
+    assert shown[0] != shown[1]
+    assert all(re.fullmatch(r"\[local-path\] Shared Package #[0-9a-f]{6}", text) for text in shown)
+    assert shown == [json_envelope.local_path_field(path, mode="text") for path in (first, second)]
+    assert json_envelope.local_path_field(first) == json_envelope.local_path_field(second)
+    assert json_envelope.local_path_field(first) == "[local-path]"

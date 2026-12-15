@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.json_envelope import local_path_field
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
@@ -57,6 +58,10 @@ def test_non_ascii_package_path_is_echoed_escaped(tmp_path: Path, apm_binary_pat
     packages.add_skill(package, "uber-skill", "---\nname: uber-skill\ndescription: d\n---\nBody\n")
     project = packages.create("consumer", targets=("claude",))
     escaped_path = str(package.root).encode("ascii", "backslashreplace").decode("ascii")
+    # The install's [+] line names a local package as the path owner shows it in text
+    # (a label in CI, #6518); the subprocess inherits this process's CI markers.
+    shown = local_path_field(str(package.root), mode="text") or ""
+    escaped_shown = shown.encode("ascii", "backslashreplace").decode("ascii")
 
     def apm(*args: str) -> CommandResult:
         return runner.run(args, cwd=project.root, env=env)
@@ -64,7 +69,7 @@ def test_non_ascii_package_path_is_echoed_escaped(tmp_path: Path, apm_binary_pat
     installed = apm("install", str(package.root))
     _assert_escaped(
         installed,
-        (f"[+] {escaped_path}", f"  [+] {escaped_path} (local)"),
+        (f"[+] {escaped_path}", f"  [+] {escaped_shown} (local)"),
     )
     assert (project.root / ".claude" / "skills" / "uber-skill" / "SKILL.md").is_file()
 

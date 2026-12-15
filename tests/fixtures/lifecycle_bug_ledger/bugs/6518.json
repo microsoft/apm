@@ -14,7 +14,8 @@
     "tests/lifecycle/scenarios/test_local_path_labels.py::test_outside_ci_the_replacement_notice_keeps_today_s_path",
     "tests/lifecycle/scenarios/test_local_path_labels.py::test_a_remote_replacement_reads_the_same_in_ci",
     "tests/unit/core/test_json_envelope.py::test_ci_text_never_names_the_full_path_its_parents_or_the_user",
-    "tests/unit/test_outdated_command.py::test_outdated_json_shows_no_segment_of_a_replacement_path"
+    "tests/unit/test_outdated_command.py::test_outdated_json_shows_no_segment_of_a_replacement_path",
+    "tests/unit/core/test_json_envelope.py::test_two_local_folders_with_one_name_print_two_distinct_ci_labels"
   ],
   "why_missed": "no lifecycle cell ran text output under CI with a local replacement; only JSON had the path owner",
   "negative_control": "tests/lifecycle/scenarios/test_local_path_labels.py::test_outside_ci_the_replacement_notice_keeps_today_s_path"

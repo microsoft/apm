@@ -9,6 +9,7 @@ document is written to stdout per handled outcome, success or failure.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -130,9 +131,11 @@ def local_path_field(path: object, *, mode: str = "json") -> str | None:
 
     ``mode="json"``: a path-valued field; an absolute local path is replaced
     whole by ``[local-path]``. ``mode="text"``: human-readable output. In CI,
-    where logs are shared, an absolute local path is shown as ``[local-path]``
-    followed by its folder name, so two local sources stay two lines and each
-    stays recognisable; the home folder and its parents are never named.
+    where logs are shared, an absolute local path is shown as ``[local-path]``,
+    its folder name and the first six hex digits of the SHA-256 of the
+    expanded, normalized path, so two local sources stay two lines (even with
+    one folder name) and each stays recognisable; the home folder and its
+    parents are never named.
     Outside CI, and for any other text, it is shown as written.
     """
     if path is None:
@@ -153,7 +156,9 @@ def local_path_field(path: object, *, mode: str = "json") -> str | None:
     # The home folder or one of its parents would name the user: label only.
     if not name or name == "~" or home == where or home.startswith(os.path.join(where, "")):
         return LOCAL_PATH_PLACEHOLDER
-    return f"{LOCAL_PATH_PLACEHOLDER} {name}"
+    # Two folders with one name stay two lines: a short, one-way digest of the path.
+    digest = hashlib.sha256(where.encode("utf-8", "surrogateescape")).hexdigest()[:6]
+    return f"{LOCAL_PATH_PLACEHOLDER} {name} #{digest}"
 
 
 def dependency_key_field(key: object) -> str | None:
