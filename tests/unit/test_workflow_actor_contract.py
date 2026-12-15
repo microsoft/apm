@@ -272,6 +272,37 @@ def test_pr_triage_never_writes_human_deferred_label() -> None:
     assert "awaiting maintainer review and acceptance of its scope" in template
 
 
+def test_delivery_worker_refuses_parked_issue_unless_caller_named() -> None:
+    """A blocked or deferred issue is refused unless CALLER_NAMED is true (#6337)."""
+    worker = " ".join(WORKER_CODE.read_text(encoding="ascii").split())
+    assert (
+        "Refuse an issue carrying `status/blocked` or `status/deferred` "
+        "unless `CALLER_NAMED` is `true`."
+    ) in worker
+    assert (
+        "`CALLER_NAMED` -- `true` only when the human caller named this issue; "
+        "default `false` (selector dispatch)"
+    ) in worker
+
+
+def test_delivery_worker_rereads_labels_at_claim() -> None:
+    """Labels added after selection are caught when the worker claims the issue."""
+    worker = " ".join(WORKER_CODE.read_text(encoding="ascii").split())
+    assert "Re-read the issue labels when you claim it." in worker
+
+
+def test_delivery_scheduler_passes_caller_named_false_for_selectors() -> None:
+    """Selector dispatch never claims a caller override; status/blocked is skipped."""
+    scheduler = " ".join(SCHEDULER_CODE.read_text(encoding="ascii").split())
+    assert (
+        "Pass `CALLER_NAMED=true` only for an issue the caller named; "
+        "selector dispatch passes `false`."
+    ) in scheduler
+    assert (
+        "Skip `status/needs-triage`, `status/deferred` and `status/blocked` unless named."
+    ) in scheduler
+
+
 def test_pr_description_diagrams_are_conditional_and_cli_is_pinned() -> None:
     """A diagram is optional for simple PRs and validated reproducibly when used."""
     package = ROOT / "packages/pr-description-skill"

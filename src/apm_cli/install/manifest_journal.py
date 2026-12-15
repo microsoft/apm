@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 import tempfile
 import weakref
 from collections.abc import Iterator
@@ -53,11 +54,21 @@ def _record_path(workspace: Path) -> Path:
     return get_apm_home() / "install-snapshots" / f"{_PREFIX}{key}.json"
 
 
-def _write(path: Path, record: dict[str, Any]) -> None:
+def manifest_record_path(workspace: Path) -> Path:
+    """Where the install record of *workspace* lives, whether or not one exists."""
+    return _record_path(workspace)
+
+
+def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
+    """Write *record*; *own* first takes its owner lock, so a reader sees its owner live."""
     from apm_cli.install.journal_modes import private_dir
     from apm_cli.utils.atomic_io import atomic_write_text
 
     private_dir(path.parent)
+    if own:
+        from apm_cli.install.locking import hold_record_owner
+
+        hold_record_owner(path)
     atomic_write_text(path, json.dumps(record, sort_keys=True), new_file_mode=0o600)
 
 
@@ -71,6 +82,9 @@ def _remove(path: Path) -> None:
 
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
+    from apm_cli.install.locking import release_record_owner
+
+    release_record_owner(path)
     with contextlib.suppress(OSError):
         release_held(path.parent)
         path.parent.rmdir()
@@ -212,7 +226,7 @@ class ManifestJournal:
             "link": _link_text(self.manifest_path),
             "resolved": str(_resolved(self.manifest_path)),
         }
-        _write(self.path, self._record)
+        _write(self.path, self._record, own=True)
         _ACTIVE = self
 
     def _add(self, digests: list[str]) -> None:
@@ -459,6 +473,58 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         )
 
 
+def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | None:
+    """Why a command that reads project state must stop: a live record a kill left (#6383).
+
+    An ``apm install <package>`` (or migrating ``apm update``) killed after it
+    wrote ``apm.yml`` and before its lock committed left ``apm.yml`` declaring
+    what nothing deployed or locked. Only an install entry replays the record;
+    any other command reading the project stops on it, changes nothing, and
+    names the command whose one rerun converges. ``None`` when no record
+    replay would act on is left: none, a committed or changed lock, or an
+    ``apm.yml`` the killed command did not write. ``stops=False`` words it for a
+    command that reports what it finds instead (``apm audit``).
+    """
+    from apm_cli.core.remediation import (
+        INTERRUPTED_ADD_ORPHANED,
+        INTERRUPTED_ADD_RETRY,
+        INTERRUPTED_UPDATE_RETRY,
+    )
+
+    workspace = Path(os.path.abspath(workspace))
+    path = _record_path(workspace)
+    if not os.path.lexists(path):
+        return None
+    try:
+        record = _load(path, workspace)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return f"An interrupted install left a record APM cannot read: {path}. " + (
+            INTERRUPTED_ADD_ORPHANED.sentence()
+        )
+    lock, target = _lock_identity(workspace), Path(record["manifest"])
+    if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
+        "lock"
+    ):
+        return None
+    try:
+        current = target.read_bytes() if target.is_file() else None
+    except OSError:
+        current = None
+    if current == record["prior"] or current is None or _digest(current) not in record["written"]:
+        return None
+    fix = _interrupted(record)
+    retry = (
+        INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if record["command"] == "update"
+        else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
+    )
+    stopped = ", so this command stopped without reading it" if stops else ""
+    return (
+        f"An interrupted '{fix}' left {target.name} declaring what it never locked or "
+        f"deployed{stopped}. {retry.sentence()}"
+    )
+
+
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
     """Atomically replace *manifest_path* (a link's referent) with byte-exact *snapshot*.
 
@@ -466,12 +532,23 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
     as amended); renaming onto the link would replace it.
     """
+    from apm_cli.utils.atomic_io import umask_file_mode
+
     destination = _resolved(manifest_path)
+    try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
+        mode = stat.S_IMODE(os.stat(destination).st_mode)
+    except FileNotFoundError:
+        mode = umask_file_mode(destination)
     fd, temporary_name = tempfile.mkstemp(
         prefix="apm-restore-",
         dir=str(destination.parent),
     )
     try:
+        if mode is not None:  # mkstemp creates 0600
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            else:
+                os.chmod(temporary_name, mode)
         with os.fdopen(fd, "wb") as handle:
             handle.write(snapshot)
     except BaseException:

@@ -600,8 +600,10 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
 contracts-tooling-apply-to-placement
@@ -670,6 +672,7 @@ install-deployment-consumer-manifest-rewrite
 install-deployment-dependency-winner-selection
 install-deployment-deployment-frame-projection
 install-deployment-drift-claim-classification
+install-deployment-retired-render-stale
 install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
@@ -736,6 +739,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-replay-allowlists
+install-deployment-shell-bookkeeping-env
 install-deployment-verdict-core-owner
 install-deployment-verdict-output-judge
 install-deployment-user-scope-source-root
@@ -763,6 +767,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
 install-deployment-local-bundle-hook-retirement
@@ -793,6 +798,7 @@ marketplace-integrations-metadata-enrichment
 marketplace-integrations-native-registration
 marketplace-integrations-output-path
 marketplace-integrations-pack-credential-files
+marketplace-integrations-pack-lock-check
 marketplace-integrations-pack-plugin-manifests
 marketplace-integrations-package-construction
 marketplace-integrations-package-format-precedence
@@ -860,6 +866,7 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
@@ -871,12 +878,14 @@ registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer
 registry_delegation.output_diagnostics
+registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.scope_manifest_path
+registry_delegation.sigterm_termination_request
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -912,6 +921,7 @@ transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
@@ -932,6 +942,7 @@ transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
+transport-platform-userinfo-redaction-owner
 transport-platform-windows-stable-path
 """
 _EXPECTED_RULE_IDS = frozenset(_EXPECTED_RULE_ID_TEXT.split()) | {"audit-primitive-discovery"}

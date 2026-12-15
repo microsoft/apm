@@ -1,6 +1,6 @@
 """M-GATE: generated executable-trust sequences over the real CLI (#4031).
 
-``python -m apm_cli.cli`` runs every command. The mandatory spine replays the
+The shipped ``apm`` runs every command. The mandatory spine replays the
 GATE obligation cells once per scope; the generated test then explores from a
 restored pristine world (``max_examples`` 4 on PR, ``APM_GATE_MAX_EXAMPLES``
 raises it for the nightly shard). A recorded mutant of the approval owner
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-import sys
+import shutil
 from pathlib import Path
 
 import pytest
@@ -50,6 +50,7 @@ from tests.lifecycle.machines._kit import Bench, WorldPool, earned_cells
 from tests.lifecycle.oracles import ExpectedCell, Observation, Operation, check_cross_cutting
 from tests.lifecycle.receipts import current_node
 from tests.lifecycle.snapshot import restore_tree
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
@@ -287,8 +288,11 @@ def test_gate_plugin_bin_spine_credits_project_scope_prune_cells(
 
 def test_gate_machine_kills_the_recorded_approval_mutant(tmp_path: Path) -> None:
     """Skipping the approval check in the gate owner must fail the machine."""
-    mutant = (sys.executable, str(MUTANT_PATH))
-    machine = GateMachine(GateWorld.create(tmp_path / "world", mutant, "project"))
+    world = GateWorld.create(tmp_path / "world", apm_command(instrumented=True), "project")
+    world.env.update(
+        preloaded_env(world.env, MUTANT_PATH.read_text(encoding="utf-8"), tmp_path / "mutant")
+    )
+    machine = GateMachine(world)
     with pytest.raises(AssertionError, match=r"hook deployed=True, expected False"):
         replay_gate_spine(machine)
 
@@ -387,6 +391,95 @@ def test_uninstalling_an_undeclared_package_on_a_converged_state_is_a_refusal(
     before = (manifest.read_bytes(), lock.exists())
     machine.uninstall("lsp")
     assert (manifest.read_bytes(), lock.exists()) == before
+
+
+# Nightly falsifier (#6501), the shrunk GATE sequence. The second declare(hook)
+# toggles to undeclare, so the last install drops hook-kit but keeps its
+# apm_modules copy for prune (reference/cli/install.md): that prune has work,
+# and only the prune after it repeats a converged command under I2.
+_DROPPED_COPY_SEQUENCE: tuple[tuple[object, ...], ...] = (
+    ("declare", "hook"),
+    ("prune",),
+    ("prune",),
+    ("update",),
+    ("declare", "hook"),
+    ("update",),
+    ("install", "plain"),
+    ("prune",),
+    ("prune",),
+)
+
+
+def test_prune_after_an_install_that_drops_a_package_is_not_an_i2_repeat(
+    tmp_path: Path, lifecycle_entry_point: tuple[str, ...]
+) -> None:
+    machine = GateMachine(GateWorld.create(tmp_path / "world", lifecycle_entry_point, "project"))
+    for name, *arguments in _DROPPED_COPY_SEQUENCE:
+        getattr(machine, str(name))(*arguments)
+    assert machine.declared == set()
+    assert not (machine.world.workspace / "apm_modules" / "_local" / "hook-kit").exists()
+
+
+def _install_then_drop_hook(machine: GateMachine) -> Path:
+    """Declare lsp and hook, install, drop hook from apm.yml, install; return ``_local``."""
+    machine.declare("lsp")
+    machine.declare("hook")
+    machine.install("plain")
+    machine.declare("hook")
+    machine.install("plain")
+    assert machine.declared == {"lsp"}
+    return machine.world.workspace / "apm_modules" / "_local"
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_prune_keeps_a_declared_copy_and_removes_only_the_dropped_one(
+    tmp_path: Path, lifecycle_entry_point: tuple[str, ...]
+) -> None:
+    machine = GateMachine(GateWorld.create(tmp_path / "world", lifecycle_entry_point, "project"))
+    local = _install_then_drop_hook(machine)
+    declared_copy = _files(local / "lsp-kit")
+    assert declared_copy and (local / "hook-kit").is_dir()
+
+    machine.prune()
+
+    assert not (local / "hook-kit").exists()
+    assert _files(local / "lsp-kit") == declared_copy
+    machine.prune()  # converged now: I2 demands a byte no-op
+    assert _files(local / "lsp-kit") == declared_copy
+
+
+@pytest.mark.parametrize("fault", ["keeps-the-dropped-copy", "removes-the-declared-copy"])
+def test_the_prune_reference_rejects_a_wrong_removal_set(
+    tmp_path: Path,
+    lifecycle_entry_point: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    """Negative control: a prune that keeps the dropped copy, or also removes a
+    declared one, fails the machine's prune reference."""
+    machine = GateMachine(GateWorld.create(tmp_path / "world", lifecycle_entry_point, "project"))
+    local = _install_then_drop_hook(machine)
+    real_run = machine.world.run
+    aside = tmp_path / "hook-kit-aside"
+
+    def faulty_run(args: tuple[str, ...]):
+        if args != ("prune",):
+            return real_run(args)
+        if fault == "keeps-the-dropped-copy":
+            shutil.copytree(local / "hook-kit", aside, symlinks=True)
+        result = real_run(args)
+        if fault == "keeps-the-dropped-copy":
+            shutil.copytree(aside, local / "hook-kit", symlinks=True)
+        else:
+            shutil.rmtree(local / "lsp-kit")
+        return result
+
+    monkeypatch.setattr(machine.world, "run", faulty_run)
+    with pytest.raises(AssertionError, match=r"^R: after prune: prune removed "):
+        machine.prune()
 
 
 def test_a_known_cell_does_not_excuse_an_unrelated_surface(tmp_path: Path) -> None:

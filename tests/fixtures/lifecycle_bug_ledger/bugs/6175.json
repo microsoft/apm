@@ -1,0 +1,17 @@
+{
+  "issue": 6175,
+  "pr": 6175,
+  "fixed_in": "0.40.3",
+  "summary": "Uninstall that kept an edited MCP entry printed recovery steps that did not converge.",
+  "why_missed": "No cell ran the printed remedy after the keep.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
+  ],
+  "negative_control": "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
+}

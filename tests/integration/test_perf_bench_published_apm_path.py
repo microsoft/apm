@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -114,5 +115,11 @@ def test_a_redirect_through_cleartext_http_is_refused_before_it_is_followed(
         secure.shutdown()
         clear.shutdown()
 
-    assert f"{http_base}/hop" in str(raised.value)
+    refused = urlsplit(str(raised.value).rsplit(" ", 1)[-1])
+    assert (refused.scheme, refused.hostname, refused.port, refused.path) == (
+        "http",
+        "127.0.0.1",
+        clear.server_address[1],
+        "/hop",
+    )
     assert (secure_seen, clear_seen) == (["/start"], [])

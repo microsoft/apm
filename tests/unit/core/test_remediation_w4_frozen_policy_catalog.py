@@ -69,6 +69,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "frozen local content unit tests",
     "frozen-hook-pins-stale": "covered by the hook approval pin parity lifecycle test, "
     "which retires the stale hook with a plain install",
+    "frozen-rendering-changed": "executed by test_copilot_flat_hook_lifecycle::"
+    "test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote",
     "frozen-lockfile-withheld": "covered by the frozen deployed-hash lifecycle test, which "
     "re-renders a locked file with an older APM rendering",
     "frozen-operation-rejected": "usage refusal; the reported state is the flag combination, "
