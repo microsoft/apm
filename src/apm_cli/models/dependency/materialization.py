@@ -249,6 +249,15 @@ def nested_materialization_pairs(
     ]
 
 
+def nested_root_declaration_message(outer: DependencyReference, inner: DependencyReference) -> str:
+    """The one refusal wording for a repository declared beside its own subdirectory (#3699)."""
+    return (
+        f"{outer.get_identity()} and its subdirectory package {inner.get_identity()} "
+        "cannot both be declared in apm.yml: the subdirectory package would be "
+        "installed inside the repository package. Keep only one of them."
+    )
+
+
 class MaterializationSlots:
     """Claim ``apm_modules`` directories so distinct packages never share one.
 

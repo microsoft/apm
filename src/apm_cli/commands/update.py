@@ -1203,7 +1203,7 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
     )
 
     try:
-        reject_manifest_before_write(apm_package, logger)
+        reject_manifest_before_write(apm_package, logger, preview=dry_run)
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
         logger.error(str(e))  # one [x] line naming what was kept, as install and prune

@@ -1089,6 +1089,22 @@ def _fetch_local_via_git_show(
         raise MarketplaceFetchError(source.name, f"invalid JSON in {file_path}: {exc}") from exc
 
 
+def local_catalog_present(source: MarketplaceSource) -> bool:
+    """Whether a local marketplace's catalog file exists now (#6448).
+
+    A local catalog is read from its working directory or bare repository; a
+    working directory needs one of the catalog locations, a bare repository is
+    read by git and counts as present.
+    """
+    root = Path(source.local_path or source.url).expanduser()
+    if not root.is_dir():
+        return False
+    if (root / "HEAD").is_file() and (root / "objects").is_dir():
+        return True  # a bare repository: its blobs are read through git
+    paths = (source.path,) if source.path else _MARKETPLACE_PATHS
+    return any((root / path).is_file() for path in paths)
+
+
 def _fetch_local_direct_read(
     source: MarketplaceSource, file_path: str, repo_root: Path
 ) -> dict | None:

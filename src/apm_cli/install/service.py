@@ -332,7 +332,7 @@ class InstallService:
         runner = self._build_script_runner(request)
         event = self._build_event("pre-install", request)
 
-        with marketplace_scope:
+        with marketplace_scope, runner.hold_pre_install(request):
             reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).

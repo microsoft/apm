@@ -79,12 +79,38 @@ def reject_duplicate_local_declarations(apm_package: Any) -> None:
     )
 
 
+def reject_nested_root_declarations(apm_package: Any) -> None:
+    """Refuse a repository declared beside its own subdirectory package (#3699).
+
+    Decided from apm.yml alone (root declarations through ``replace:``), so it
+    refuses before any hook, script or lock write (#6448). Marketplace
+    declarations resolve later; the resolver judges those with the same wording.
+    """
+    from apm_cli.models.dependency.materialization import (
+        nested_materialization_pairs,
+        nested_root_declaration_message,
+    )
+    from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+    try:
+        refs = project_manifest_dependencies(apm_package)
+    except (ValueError, TypeError):
+        return  # an unbindable or rootless replace table is the resolver's to report
+    roots = [ref for ref in refs if not ref.is_marketplace]
+    nested = nested_materialization_pairs(roots, Path("apm_modules"))
+    if nested:
+        raise DirectDependencyError(
+            "\n".join(nested_root_declaration_message(outer, inner) for outer, inner in nested)
+        )
+
+
 def reject_manifest_before_write(
     apm_package: Any,
     logger: Any,
     *,
     cli_target: str | list[str] | None = None,
     create_config: bool = True,
+    preview: bool = False,
 ) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
@@ -93,13 +119,17 @@ def reject_manifest_before_write(
     target exits 2 (``phases.targets``); one local dependency directory declared
     twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
     disabled experimental targets prints the enable hints and raises
-    :class:`NoEnabledTargetRequested` (#6328).
+    :class:`NoEnabledTargetRequested` (#6328). A repository declared beside its
+    own subdirectory package raises :class:`DirectDependencyError` (#6448),
+    except in a *preview*, which reports it as incomplete.
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
+    if not preview:
+        reject_nested_root_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
 

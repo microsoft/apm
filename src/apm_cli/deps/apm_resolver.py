@@ -18,10 +18,7 @@ from apm_cli.core.scope import manifest_file
 from ..bundle.local_bundle import route_agent_plugin_package
 from ..core.errors import TargetResolutionError
 from ..models.apm_package import APMPackage, DependencyReference
-from ..models.dependency.materialization import (
-    MaterializationSlots,
-    nested_materialization_pairs,
-)
+from ..models.dependency.materialization import MaterializationSlots
 from ..models.dependency.replacement import build_replacement_index
 from ..models.dependency.subsets import EdgeSelection, merge_edge_selections
 from ..models.validation import PackageType, detect_package_type, validate_apm_package
@@ -45,6 +42,7 @@ from .local_identity import (
     with_declaring_edge,
 )
 from .local_identity import root_local_dirs as collect_root_local_dirs
+from .root_declarations import root_declarations_refused
 from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
@@ -942,9 +940,7 @@ class APMDependencyResolver:
         root_local_dirs = collect_root_local_dirs(
             [item[0] for item in processing_queue], consumer_root
         )
-        if self._reject_nested_root_declarations(
-            tree, [item[0] for item in processing_queue], modules_dir
-        ):
+        if root_declarations_refused(tree, [item[0] for item in processing_queue], modules_dir):
             # Structural manifest error: report it before fetching anything, even
             # if other root declarations would also fail during the walk.
             return tree
@@ -1264,22 +1260,6 @@ class APMDependencyResolver:
                 if child.is_dev:
                     child.is_dev = False
                     pending.append(child)
-
-    @staticmethod
-    def _reject_nested_root_declarations(
-        tree: DependencyTree,
-        root_refs: list[DependencyReference],
-        modules_dir: Path,
-    ) -> bool:
-        """Record nesting root declarations (#3699); also stop on a shared source (#6406)."""
-        nested = nested_materialization_pairs(root_refs, modules_dir)
-        for outer, inner in nested:
-            tree.add_declaration_error(
-                f"{outer.get_identity()} and its subdirectory package {inner.get_identity()} "
-                "cannot both be declared in apm.yml: the subdirectory package would be "
-                "installed inside the repository package. Keep only one of them."
-            )
-        return bool(nested) or tree.shared_marketplace_source
 
     @staticmethod
     def _reject_shared_slots(
