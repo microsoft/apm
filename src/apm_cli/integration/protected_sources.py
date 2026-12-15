@@ -27,7 +27,7 @@ from apm_cli.core.invocation_memo import invocation_memo
 _COWORK_ROOT = ("cowork-root",)
 # The resolved graph's local sources for the running cleanup, keyed by (root, scope);
 # held apart from the optional memo, so a direct InstallService.run() keeps them (#6553).
-_RESOLVED: ContextVar[tuple[str, bool, frozenset[str]] | None] = ContextVar(
+_RESOLVED: ContextVar[tuple[str, bool, Path, tuple] | None] = ContextVar(
     "apm_resolved_local_sources", default=None
 )
 _UNSEEN = object()
@@ -74,11 +74,23 @@ def _lock_views(path: Path) -> list:
 
 
 def _canonical(reference, anchor: Path) -> str:
-    """A manifest-local source through the local-source owner: one realpath, links resolved."""
+    """A manifest-local source through the local-source owner: one realpath per source
+    per command (memoized), links resolved."""
+    anchored = getattr(reference, "anchored_local_path", None)
+    memo = invocation_memo("protected_sources")
+    key = ("canonical", str(anchor), anchored, getattr(reference, "local_path", None))
+    cached = None if memo is None else memo.get(key)
+    if cached is None:
+        cached = _resolve_canonical(reference, anchor, anchored)
+        if memo is not None:
+            memo[key] = cached
+    return cached
+
+
+def _resolve_canonical(reference, anchor: Path, anchored: str | None) -> str:
     from apm_cli.deps.lockfile import LockedDependency
     from apm_cli.deps.path_anchoring import resolve_local_dep_dir
 
-    anchored = getattr(reference, "anchored_local_path", None)
     try:
         if anchored:  # a transitive edge: anchored at its declaring package, root-relative
             expanded = os.path.expanduser(anchored)
@@ -162,25 +174,66 @@ def _declared_source_keys(
 
 
 def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], str, tuple[str, ...]]:
-    """The declared sources, the real root and the unlocatable entries, once per command."""
+    """The declared sources, the real root and the unlocatable entries, once per command,
+    plus the running cleanup's resolved sources (merged once per distinct graph)."""
     memo = invocation_memo("protected_sources")
     cache_key = (str(project_root), user_scope)
-    cached = None if memo is None else memo.get(cache_key)
-    if cached is None:
+    base = None if memo is None else memo.get(cache_key)
+    if base is None:
         from apm_cli.core.scope import InstallScope, get_apm_dir, get_source_root_override
 
         anchor = get_apm_dir(InstallScope.USER) if user_scope else project_root
         # install --root DIR: the lock is under DIR, apm.yml stays at the source root.
         override = None if user_scope else get_source_root_override()
         keys, unresolved = _declared_source_keys(anchor, override)
-        resolved = _RESOLVED.get()
-        if resolved is not None and resolved[:2] == (str(project_root), user_scope):
-            keys |= resolved[2]
-        real_root = _key(os.path.realpath(project_root)) if keys else ""
-        cached = (frozenset(keys), real_root, tuple(sorted(unresolved)))
+        base = (frozenset(keys), tuple(sorted(unresolved)))
         if memo is not None:
-            memo[cache_key] = cached
+            memo[cache_key] = base
+    extra = _resolved_keys(cache_key, memo)
+    merged_key = ("merged", cache_key, extra)
+    cached = None if memo is None else memo.get(merged_key)
+    if cached is not None:
+        return cached
+    keys = base[0] | extra
+    cached = (keys, _real_root(project_root, memo) if keys else "", base[1])
+    if memo is not None:
+        memo[merged_key] = cached
     return cached
+
+
+def _real_root(project_root: Path, memo) -> str:
+    key = ("real-root", str(project_root))
+    real = None if memo is None else memo.get(key)
+    if real is None:
+        real = _key(os.path.realpath(project_root))
+        if memo is not None:
+            memo[key] = real
+    return real
+
+
+def _resolved_keys(cache_key: tuple[str, bool], memo) -> frozenset[str]:
+    """The noted graph's local sources as compare keys, resolved on the first query.
+
+    Resolved after the declared sources, so a package the manifest already names
+    reuses its memoized canonical spelling; a cleanup that judges no path pays nothing.
+    """
+    resolved = _RESOLVED.get()
+    if resolved is None or resolved[:2] != cache_key or not resolved[3]:
+        return frozenset()
+    memo_key = ("resolved", cache_key)
+    seen = None if memo is None else memo.get(memo_key)
+    if seen is not None and seen[0] is resolved:
+        return seen[1]
+    anchor = resolved[2]
+    keys: set[str] = set()
+    for reference in resolved[3]:
+        spelling = getattr(reference, "anchored_local_path", None) or reference.local_path
+        keys.update((_lexical(anchor, spelling), _canonical(reference, anchor)))
+    keys.discard("")
+    frozen = frozenset(keys)
+    if memo is not None:
+        memo[memo_key] = (resolved, frozen)
+    return frozen
 
 
 def note_resolved_sources(ctx) -> Token:
@@ -188,8 +241,9 @@ def note_resolved_sources(ctx) -> Token:
 
     A new transitive local dependency may adopt an earlier deployment as its source,
     and cleanup runs before the new lock is staged: neither the manifest nor a lock
-    names it yet. One canonical resolution per local package in the graph. Pass the
-    returned token to :func:`forget_resolved_sources` when the cleanup ends.
+    names it yet. At most one canonical resolution per local package in the graph,
+    on the first query. Pass the returned token to :func:`forget_resolved_sources`
+    when the cleanup ends.
     """
     from apm_cli.core.scope import (
         InstallScope,
@@ -201,28 +255,22 @@ def note_resolved_sources(ctx) -> Token:
     user_scope = is_user_scope(getattr(ctx, "scope", None))
     anchor = get_apm_dir(InstallScope.USER) if user_scope else ctx.project_root
     anchor = anchor if user_scope else (get_source_root_override() or anchor)
-    keys: set[str] = set()
-    for reference in getattr(ctx, "deps_to_install", None) or ():
-        spelling = getattr(reference, "anchored_local_path", None) or getattr(
-            reference, "local_path", None
+    references = tuple(
+        reference
+        for reference in getattr(ctx, "deps_to_install", None) or ()
+        if getattr(reference, "is_local", False)
+        and (
+            getattr(reference, "anchored_local_path", None)
+            or getattr(reference, "local_path", None)
         )
-        if getattr(reference, "is_local", False) and spelling:
-            keys.update((_lexical(anchor, spelling), _canonical(reference, anchor)))
-    keys.discard("")
-    token = _RESOLVED.set((str(ctx.project_root), user_scope, frozenset(keys)))
-    memo = invocation_memo("protected_sources")
-    if memo is not None:
-        memo.pop((str(ctx.project_root), user_scope), None)  # rebuilt with them on first use
-    return token
+    )
+    # _protected merges them per query; the memoized declared sources stay valid.
+    return _RESOLVED.set((str(ctx.project_root), user_scope, Path(anchor), references))
 
 
 def forget_resolved_sources(token: Token) -> None:
     """End the cleanup's view of the resolved graph (see :func:`note_resolved_sources`)."""
-    noted = _RESOLVED.get()
     _RESOLVED.reset(token)
-    memo = invocation_memo("protected_sources")
-    if memo is not None and noted is not None:
-        memo.pop(noted[:2], None)  # the next cleanup rebuilds its sources without this graph
 
 
 def _at_or_below(candidate: str, sources: frozenset[str]) -> bool:
