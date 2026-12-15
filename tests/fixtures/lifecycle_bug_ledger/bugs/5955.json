@@ -7,10 +7,12 @@
     "ownership"
   ],
   "properties": [
-    "team.lock_follows_team_intent_only"
+    "team.lock_follows_team_intent_only",
+    "team.ci_judges_team_set_only"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_team_lock.py::test_a_one_off_target_never_enters_the_team_lock"
+    "tests/lifecycle/scenarios/test_team_lock.py::test_a_one_off_target_never_enters_the_team_lock",
+    "tests/lifecycle/scenarios/test_team_ci.py::test_audit_ci_never_counts_personal_files_as_unmanaged"
   ],
   "why_missed": "no test ran a second developer's install against a committed team lockfile, so --target was only ever checked as an explicit selection, never as a team-state write.",
   "negative_control": "tests/lifecycle/scenarios/test_team_lock.py::test_a_declared_target_given_by_flag_installs_and_locks"
