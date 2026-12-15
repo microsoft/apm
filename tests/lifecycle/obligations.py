@@ -82,6 +82,11 @@ class Obligation:
                 receipt.oracle_id == OBLIGATION_ORACLE
                 and receipt.params.get("obligation") in (self.id, *self.aliases)
                 and _meets(receipt.params.get("strength"), self.strength)
+                # A cell is credited only for the dimensions the step varied (#5511).
+                and not receipts.unexercised_dimensions(self.id, receipt.params)
+                and not receipts.unexercised_dimensions(
+                    str(receipt.params["obligation"]), receipt.params
+                )
             )
         if self.outcome not in ("any", receipt.outcome):
             return False

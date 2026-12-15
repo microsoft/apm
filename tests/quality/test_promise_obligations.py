@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -664,3 +665,100 @@ def test_bindings_are_read_from_marks_and_journey_steps() -> None:
         ]
     }
     assert journey_bindings(document) == {"P-COMPAT-e"}
+
+
+# -- receipt dimensions (#5511) ---------------------------------------------
+
+
+def _dimension_receipt(cell: str, **dimensions: str) -> receipts.Receipt:
+    params = {"obligation": cell, "strength": "e2e", **dimensions}
+    return receipts.Receipt("node", params, "", (), "project", "", "OBLIGATION", "success")
+
+
+@pytest.mark.parametrize(
+    ("cell", "dimension", "claimed", "other"),
+    [
+        ("G1|install|skill|none|user", "scope", "user", "project"),
+        ("pair|OP=install|SCOPE=user|LOCK=consistent", "scope", "user", "project"),
+        ("pair|OP=install|SERVED=fast|LOCK=consistent", "served", "fast", "full"),  # #5451
+        ("pair|OP=install|WORLD=locked", "world", "locked", "empty"),
+    ],
+)
+def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
+    cell: str, dimension: str, claimed: str, other: str
+) -> None:
+    """A receipt credits a cell only when the step observed every dimension the cell claims."""
+    obligation = Obligation(cell, strength="e2e")
+    base = {"world": "locked", "scope": "project", "served": "unobserved"}
+
+    assert obligation.covered_by(_dimension_receipt(cell, **{**base, dimension: claimed}))
+    assert not obligation.covered_by(_dimension_receipt(cell, **{**base, dimension: other}))
+    assert not obligation.covered_by(
+        _dimension_receipt(cell)
+    )  # an unrecorded dimension is not credit
+
+
+@pytest.mark.parametrize(
+    ("argv", "scope"),
+    [
+        (("apm", "install", "-gv"), "user"),  # grouped short switches, as Click reads them
+        (("apm", "install", "-vg"), "user"),
+        (("apm", "install", "--mcp", "x", "--", "-g"), "project"),  # forwarded after --
+        (("apm", "lock", "-g", "export"), "user"),  # a group's own scope option
+        (("apm", "approve", "--user", "p"), "user"),
+        (("python", "-m", "apm_cli.cli", "deps", "list", "--global"), "user"),
+        (("apm", "deps", "list"), "project"),
+        (("apm", "audit", "--ci"), "declared"),  # no scope option: the caller's scope
+        # A refused scope (usage error) is the scope the user asked for (refusal cells).
+        (("apm", "audit", "-g"), "user"),
+        (("apm", "marketplace", "list", "-g"), "user"),
+        (("apm", "prune", "--global"), "user"),
+        (("apm", "audit", "-gx"), "user"),
+        (("apm", "audit", "--bogus"), "declared"),
+        (("apm", "audit", "--ci", "--", "-g"), "declared"),
+        (("apm", "pack", "--output", "-g"), "declared"),  # -g consumed as a value
+        (("apm", "audit", "-vg"), "user"),
+    ],
+)
+def test_observed_scope_follows_the_clis_own_option_parsing(argv, scope: str) -> None:
+    result = CommandResult(argv, 0, "", "", Path("."))
+    observed = oracles.observed_dimensions("declared", None, result)["scope"]
+    assert observed == scope
+
+
+def test_receipts_record_the_dimensions_the_step_observed(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: p\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text("dependencies: []\n", encoding="utf-8")
+    before = ArtifactSnapshotSet.capture({"project": project})
+    full = CommandResult(
+        ("apm", "install", "--global"),
+        0,
+        "",
+        "[i] install fast path: full run (options)\n",
+        project,
+    )
+    fast = replace(full, command=("apm", "install"), stderr="[i] install fast path: no-op (x)\n")
+
+    assert oracles.observed_dimensions("project", before, full) == {
+        "world": "locked",
+        "scope": "user",
+        "served": "full",
+    }
+    assert oracles.observed_dimensions("user", None, fast) == {
+        "world": "unobserved",
+        "scope": "project",
+        "served": "fast",
+    }
+    forwarded = replace(fast, command=("apm", "install", "--mcp", "x", "--", "srv", "--user"))
+    assert oracles.observed_dimensions("project", before, forwarded)["scope"] == "project"
+    with pytest.raises(AssertionError, match="claims scope=user but the step observed"):
+        oracles.check_obligation(
+            "G1|install|skill|none|user",
+            strength="e2e",
+            before=before,
+            after=before,
+            result=fast,
+            evidence=oracles.Evidence(exit=0),
+        )
