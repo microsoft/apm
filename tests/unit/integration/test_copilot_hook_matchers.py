@@ -20,7 +20,7 @@ from apm_cli.integration.hook_native_formats import (
     warn_skipped_copilot_groups,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-neutral-hook-contract")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-hooks.translatable_guard_kept")]
 
 
 def test_the_mapping_is_copilots_documented_table() -> None:
