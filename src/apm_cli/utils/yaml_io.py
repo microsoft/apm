@@ -43,6 +43,29 @@ class _NoAliasSafeDumper(yaml.SafeDumper):
         return True
 
 
+class _QuotedStringDumper(_NoAliasSafeDumper):
+    """Writes every string value quoted; mapping keys stay plain.
+
+    PyYAML resolves plain scalars by YAML 1.1 rules, so it writes ``1e3`` and
+    ``0o17`` unquoted: to PyYAML they are strings. A YAML 1.2 core-schema
+    reader such as js-yaml reads them as numbers. Quoting every string value
+    keeps it a string for both.
+    """
+
+    def represent_str(self, data: str) -> yaml.ScalarNode:
+        return self.represent_scalar("tag:yaml.org,2002:str", data, style="'")
+
+    def represent_mapping(self, tag: str, mapping: Any, flow_style: Any = None) -> yaml.MappingNode:
+        node = super().represent_mapping(tag, mapping, flow_style)
+        for key, _value in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                key.style = None
+        return node
+
+
+_QuotedStringDumper.add_representer(str, _QuotedStringDumper.represent_str)
+
+
 class _BoundedSafeLoader(yaml.SafeLoader):
     """SafeLoader that bounds YAML merge-key (``<<``) expansion.
 
@@ -754,6 +777,108 @@ def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
     return block
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+# Hard ceiling on mapping nodes resolved per file: a hostile header gives up, not stalls.
+_FRONTMATTER_SCALAR_NODE_BUDGET = 100_000
+
+
+def _own_scalar(node: yaml.MappingNode, key: str) -> tuple[bool, str | None, list[Any]]:
+    """(*key* is explicit, its scalar text, the ``<<``-merged mappings in order)."""
+    merged: list[Any] = []
+    for name, value in node.value:
+        if not isinstance(name, yaml.ScalarNode):
+            continue
+        if name.tag == _MERGE_TAG:
+            items = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
+        elif name.value == key:
+            return True, value.value if isinstance(value, yaml.ScalarNode) else None, []
+    return False, None, merged
+
+
+def _mapping_scalar_text(
+    root: yaml.MappingNode, key: str, memo: dict[int, str | None], budget: list[int]
+) -> str | None:
+    """*key*'s unresolved scalar text in *root*: an explicit key wins over ``<<`` merges.
+
+    Merged mappings are read in order (the first that has *key* wins), as
+    YAML merge keys resolve. Each mapping is resolved once per file, post-order
+    with an explicit stack: *memo* holds every resolved node's answer, a node
+    still on the current path (an anchor cycle) counts as no answer, and
+    *budget* caps the mappings resolved (``ValueError`` once exhausted).
+    """
+    on_path: set[int] = set()
+    stack: list[list[Any]] = [[root, None, 0]]
+    while stack:
+        frame = stack[-1]
+        node = frame[0]
+        if id(node) in memo:
+            stack.pop()
+            continue
+        if frame[1] is None:
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError("frontmatter merge graph exceeds the node budget")
+            explicit, text, merged = _own_scalar(node, key)
+            if explicit:
+                memo[id(node)] = text
+                stack.pop()
+                continue
+            on_path.add(id(node))
+            frame[1] = merged
+        pending = None
+        while frame[2] < len(frame[1]):
+            child = frame[1][frame[2]]
+            if id(child) in memo:
+                if memo[id(child)] is not None:
+                    break
+                frame[2] += 1
+            elif id(child) in on_path:
+                frame[2] += 1
+            else:
+                pending = child
+                break
+        if pending is not None:
+            stack.append([pending, None, 0])
+            continue
+        done = frame[2] < len(frame[1])
+        memo[id(node)] = memo[id(frame[1][frame[2]])] if done else None
+        on_path.discard(id(node))
+        stack.pop()
+    return memo.get(id(root))
+
+
+def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
+    """Every *key* value's scalar text in Markdown file *path*'s frontmatter, unresolved.
+
+    The block comes from :func:`read_frontmatter_block` (BOM, fence and
+    regular-file rules stay there). Reads the top-level mapping, or each
+    mapping in a top-level sequence, including ``<<`` merge keys. The bounded
+    composer builds nodes without constructing values, so YAML 1.1
+    resolution never applies: an unquoted ``off`` stays ``"off"``, as a YAML
+    1.2 reader such as Gemini CLI's js-yaml reads it. A file without readable
+    frontmatter yields ``[]``.
+    """
+    try:
+        block = read_frontmatter_block(path)
+        if not block:
+            return []
+        document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(block)
+        node = yaml.compose(document, Loader=_BoundedSafeLoader)
+        if isinstance(node, yaml.MappingNode):
+            mappings = [node]
+        elif isinstance(node, yaml.SequenceNode):
+            mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
+        else:
+            mappings = []
+        memo: dict[int, str | None] = {}
+        budget = [_FRONTMATTER_SCALAR_NODE_BUDGET]
+        found = [_mapping_scalar_text(mapping, key, memo, budget) for mapping in mappings]
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError, IndexError, RecursionError):
+        return []
+    return [value for value in found if value is not None]
+
+
 def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     """Parse Markdown text through the bounded handler.
 
@@ -860,12 +985,18 @@ def dump_yaml(
     write_text_lf(Path(path), text)
 
 
-def yaml_to_str(data: Any, *, sort_keys: bool = False) -> str:
+def yaml_to_str(data: Any, *, sort_keys: bool = False, quote_strings: bool = False) -> str:
     """Serialize data to a YAML string with unicode support.
 
     Use instead of bare ``yaml.dump()`` when building YAML content
-    for later file writes or string returns.
+    for later file writes or string returns. ``quote_strings`` writes every
+    string value quoted, for files a YAML 1.2 reader such as js-yaml loads:
+    it reads plain ``1e3`` or ``0o17`` as a number.
     """
+    if quote_strings:
+        return yaml.dump(
+            data, Dumper=_QuotedStringDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys}
+        )
     return yaml.dump(data, Dumper=_NoAliasSafeDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys})
 
 
