@@ -1,0 +1,19 @@
+{
+  "issue": 6679,
+  "pr": 6679,
+  "fixed_in": "Unreleased",
+  "summary": "A warm apm install --frozen served by the install fast path exited 0 with 'Deployed files verified' on an edited APM-managed hook entry; it now refuses with the same message a fresh checkout and apm audit --ci give.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the fast path's attest skipped a refusal the full path runs; no fast/full parity cell for hook edits",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/integration/test_frozen_fast_path_hook_edit_lifecycle.py::test_a_warm_frozen_install_refuses_an_edited_managed_hook_entry",
+    "tests/integration/test_frozen_fast_path_hook_edit_lifecycle.py::test_the_frozen_fast_path_answers_as_the_full_run"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/verdict_attest.py refuse_frozen_drift drop the edited_hook_refusal check -> tests/integration/test_frozen_fast_path_hook_edit_lifecycle.py::test_a_warm_frozen_install_refuses_an_edited_managed_hook_entry fails on 'assert 0 == 1'"
+}
