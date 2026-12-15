@@ -26,7 +26,10 @@
     "tests/unit/integration/test_protected_sources.py::test_each_invocation_reads_the_current_declarations",
     "tests/unit/integration/test_protected_sources.py::test_a_stale_parent_skill_directory_keeps_a_nested_declared_source",
     "tests/integration/test_local_source_never_retired_lifecycle.py::test_an_uninstalled_source_that_was_a_deployment_survives_a_later_prune",
-    "tests/unit/integration/test_protected_sources.py::test_a_user_scope_source_inside_the_cowork_root"
+    "tests/unit/integration/test_protected_sources.py::test_a_user_scope_source_inside_the_cowork_root",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_link_alias_introduced_with_the_switch_keeps_its_source",
+    "tests/unit/integration/test_protected_sources.py::test_a_manifest_link_alias_resolves_to_its_real_folder",
+    "tests/unit/integration/test_protected_sources.py::test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock"
   ],
   "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source; and the first guard keyed on the lock's dependency key, not on what the manifest declares as a source, so replaced remotes, receipt orphans (dep_key \"\"), ../ re-entry and link aliases still deleted it, and the skill-directory pass and a replacement introduced in the same edit bypassed the manifest view.",
   "negative_control": "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_back_still_cleans_a_deployed_copy"

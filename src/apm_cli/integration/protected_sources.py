@@ -21,6 +21,11 @@ import os
 import posixpath
 from pathlib import Path
 
+from apm_cli.core.invocation_memo import invocation_memo
+
+_COWORK_ROOT = ("cowork-root",)
+_UNSEEN = object()
+
 
 def _key(path: str) -> str:
     return posixpath.normpath(path.replace("\\", "/")).casefold()
@@ -52,6 +57,20 @@ def _committed_lock(path: Path):
     return LockFile.from_yaml(text) if text else None
 
 
+def _canonical(reference, anchor: Path) -> str:
+    """A manifest-local source through the local-source owner: one realpath, links resolved."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.deps.path_anchoring import resolve_local_dep_dir
+
+    try:
+        locked = LockedDependency.from_dependency_ref(
+            reference, resolved_commit=None, depth=1, resolved_by=None
+        )
+        return _key(str(resolve_local_dep_dir(locked, None, anchor)))
+    except Exception:  # unresolvable: the lexical spelling still applies
+        return ""
+
+
 def _declared_source_keys(anchor: Path) -> set[str]:
     """Each local source the lockfile or manifest at *anchor* declares, as compare keys.
 
@@ -81,20 +100,19 @@ def _declared_source_keys(anchor: Path) -> set[str]:
             pass
     try:
         package = APMPackage.from_apm_yml(manifest_file(anchor), create_config=False)
-        keys.update(
-            _lexical(anchor, reference.anchored_local_path or reference.local_path)
-            for reference in project_manifest_dependencies(package)
-            if reference.is_local and (reference.anchored_local_path or reference.local_path)
-        )
+        for reference in project_manifest_dependencies(package):
+            spelling = reference.anchored_local_path or reference.local_path
+            if reference.is_local and spelling:
+                keys.add(_lexical(anchor, spelling))
+                keys.add(_canonical(reference, anchor))
     except Exception:  # no or unparsable manifest: the lockfile still applies
         pass
+    keys.discard("")  # an unresolvable canonical spelling names nothing
     return keys
 
 
 def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], str]:
     """The declared sources and the real root, once per command (none outside one)."""
-    from apm_cli.core.invocation_memo import invocation_memo
-
     memo = invocation_memo("protected_sources")
     cache_key = (str(project_root), user_scope)
     cached = None if memo is None else memo.get(cache_key)
@@ -131,7 +149,11 @@ def _cowork_target(rel_path: str) -> Path | None:
     if not rel_path.startswith(COWORK_URI_SCHEME):
         return None
     try:
-        root = resolve_copilot_cowork_skills_dir()
+        memo = invocation_memo("protected_sources")
+        if memo is None or (root := memo.get(_COWORK_ROOT, _UNSEEN)) is _UNSEEN:
+            root = resolve_copilot_cowork_skills_dir()  # once per command, unavailable included
+            if memo is not None:
+                memo[_COWORK_ROOT] = root
         return None if root is None else cowork_locator(rel_path, root)
     except Exception:  # an undecodable claim names no source; the cleanup gate rejects it
         return None

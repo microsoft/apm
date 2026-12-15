@@ -258,3 +258,44 @@ def test_cowork_root_discovery_runs_once_per_command(
     assert sorted(result.released) == sorted(stale), result
     assert all((cowork / name / "SKILL.md").is_file() for name in names)
     assert len(calls) == 1, calls
+
+
+def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
+    tmp_path: Path,
+) -> None:
+    """Uninstall's seam: the dependency is gone from the manifest and the staged lock, yet
+    the run-start (committed) lock still names its in-place source, so the deletion owner
+    releases a path under it instead of deleting it."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    committed = LockFile()
+    committed.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    committed.save(lock_path)
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        LockFile().save(lock_path)  # staged: the dependency is dropped, as uninstall does
+        assert not LockFile.read(lock_path).get_package_dependencies()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
