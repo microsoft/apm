@@ -1,0 +1,198 @@
+# #5955 harness auto-detection corpus (QL v3 test design, 5955-autodetect-test-design.md).
+#
+# One entry per project class. Tier R replicas are generated from this file into
+# hermetic worlds by tests/lifecycle/scenarios/_autodetect_corpus.py; Tier P pins
+# the real public repo each replica was modelled on (repo + commit SHA, with the
+# markers seen in that commit's verified tree listing). C13-C15 reuse C03's
+# marker-free repo and C18 reuses C01's; C02, C05, C11 and C19 have no public repo
+# matching the class cleanly yet, so they stay replica-only.
+#
+# project / home: paths relative to the project root / HOME. A trailing "/" is a
+# directory; anything else is a file. ``content`` overrides a file's default bytes.
+# ``unreadable`` lists home directories made unreadable (mode 000) after writing.
+# expected.targets are QL's expectation for project-scope ``apm install``, aligned
+# to the #5955 record; ``error`` names the refusal and ``names`` the words its
+# message must carry. ``a_decides: true`` marks rows the record still rules on.
+
+schema: 1
+classes:
+  - id: C01
+    name: claude+copilot
+    modelled_on: {repo: microsoft/playwright, sha: 126d29c8ea93cd0771269d326f54238ba9858e87, markers: [.claude/, .github/ISSUE_TEMPLATE/, .github/copilot-instructions.md, .github/workflows/, AGENTS.md]}
+    project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md]
+    home: [.claude/, .copilot/]
+    expected: {tier: T3, targets: [claude, copilot]}
+    note: "#5955 record: 2+ root markers select their union (today: AmbiguousHarnessError)"
+
+  - id: C02
+    name: copilot instructions-only
+    project: [.github/copilot-instructions.md, .github/instructions/python.instructions.md]
+    home: []
+    expected: {tier: T3, targets: [copilot]}
+
+  - id: C03
+    name: actions-only .github
+    modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
+    project: [.github/workflows/ci.yml, README.md]
+    home: []
+    expected: {tier: T5, targets: [], a_decides: true}
+    note: false-positive control; workflows are not a Copilot marker
+
+  - id: C04
+    name: AGENTS.md-only
+    modelled_on: {repo: Andersbakken/rtags, sha: dcb39935a7a5d83caa5940d9584f8a16d0fe434f, markers: [.github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md]}
+    project: [AGENTS.md]
+    home: [.claude/, .agents/]
+    expected: {tier: T5, targets: [], error: NoHarnessError, names: [AGENTS.md, --target]}
+    note: "weak signal (#5955 record): AGENTS.md alone never selects a harness"
+
+  - id: C05
+    name: .mcp.json-only
+    project: [.mcp.json]
+    home: [.claude/]
+    expected: {tier: T5, targets: [], error: NoHarnessError, names: [.mcp.json, --target]}
+    note: "weak signal (#5955 record): a root .mcp.json alone never selects a harness"
+
+  - id: C06
+    name: cursor
+    modelled_on: {repo: alibaba/hooks, sha: d7de510172a90ea442a63b4a39420c1d3cf0c2b1, markers: [.cursor/, .cursor/rules/, .github/workflows/, AGENTS.md, CLAUDE.md]}
+    project: [.cursor/rules/style.mdc]
+    home: []
+    expected: {tier: T3, targets: [cursor]}
+
+  - id: C07
+    name: codex
+    modelled_on: {repo: lookup-foundation/RevitLookup, sha: 766aa41a3821b64befc0b81e3c6b164725b26e87, markers: [.agents/skills/, .claude/, .codex/, .github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md, CLAUDE.md]}
+    project: [.codex/config.toml, AGENTS.md]
+    home: [.codex/]
+    expected: {tier: T3, targets: [codex]}
+
+  - id: C08
+    name: gemini
+    modelled_on: {repo: google-gemini/gemini-cli, sha: a637190d501a37d2d25982944c2454512a9c1fee, markers: [.gemini/, .github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/workflows/, GEMINI.md]}
+    project: [GEMINI.md, .gemini/settings.json]
+    home: []
+    expected: {tier: T3, targets: [gemini]}
+
+  - id: C09
+    name: kiro
+    modelled_on: {repo: kirodotdev/Kiro, sha: efac9e3a1e15f48b347d83bf6e8d1488e6808520, markers: [.github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/workflows/, .kiro/]}
+    project: [.kiro/steering/product.md]
+    home: []
+    expected: {tier: T3, targets: [kiro]}
+
+  - id: C10
+    name: opencode
+    modelled_on: {repo: sst/opencode, sha: 8ee343a560916e5f84cbb76ced419811f02be0b0, markers: [.github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/workflows/, .opencode/, AGENTS.md]}
+    project: [opencode.json, .opencode/agent/review.md]
+    home: [.config/opencode/]
+    expected: {tier: T3, targets: [opencode]}
+
+  - id: C11
+    name: monorepo
+    project: [AGENTS.md, packages/a/.claude/settings.json, packages/b/.cursor/rules/style.mdc]
+    home: [.claude/]
+    expected: {tier: T5, targets: [], error: NoHarnessError, names: [--target]}
+    note: "#5955 record: project markers are read at the project root only; nested markers select nothing"
+
+  - id: C12
+    name: nested packages
+    modelled_on: {repo: microsoft/apm, sha: 04a22463e767265c3137c2b2e0131143060fbf88, markers: [.agents/skills/, .github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/agents/, .github/copilot-instructions.md, .github/instructions/, .github/workflows/, apm.lock.yaml, apm.yml]}
+    project: [apm.yml, .claude/settings.json, tools/inner/apm.yml, tools/inner/.cursor/rules/x.mdc]
+    home: [.claude/]
+    content:
+      apm.yml: "name: outer\nversion: 1.0.0\n"
+      tools/inner/apm.yml: "name: inner\nversion: 1.0.0\n"
+    expected: {tier: T3, targets: [claude]}
+    note: a nested apm.yml never widens the root project's targets
+
+  - id: C13
+    name: user-home-only
+    modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
+    project: [README.md]
+    home: [.claude/, .copilot/, .agents/]
+    expected: {tier: T4, targets: [claude, copilot, agent-skills], a_decides: true}
+    note: "#5955 gaps 1-2"
+
+  - id: C14
+    name: CI no home
+    modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
+    project: [README.md]
+    home: []
+    env: {CI: "true"}
+    expected: {tier: T5, targets: [], writes: false, a_decides: true}
+    note: "unattended CI writes nothing; the remedy names --target and targets:"
+
+  - id: C15
+    name: CI with runner home
+    modelled_on: {repo: BloomTech-Labs/sorting-hat-be, sha: 5c58c425b97cec6c22eb7365beba9205f4596210, markers: [.github/workflows/]}
+    project: [README.md]
+    home: [.copilot/]
+    env: {CI: "true"}
+    expected: {tier: T5, targets: [], writes: false, a_decides: true}
+    note: a hosted runner image's harnesses are not the project's
+
+  - id: C16
+    name: lockfile replay
+    modelled_on: {repo: microsoft/apm, sha: 04a22463e767265c3137c2b2e0131143060fbf88, markers: [.agents/skills/, .github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/agents/, .github/copilot-instructions.md, .github/instructions/, .github/workflows/, apm.lock.yaml, apm.yml]}
+    project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md, apm.lock.yaml]
+    home: [.cursor/]
+    content:
+      apm.lock.yaml: |
+        lockfile_version: '4'
+        dependencies: []
+        deployments:
+        - kind: project-relative
+          target: claude
+          value: .claude/rules/x.md
+          scope: project
+          owners: [.]
+          active_owner: .
+          content_hash: null
+        - kind: project-relative
+          target: copilot
+          value: .github/instructions/x.instructions.md
+          scope: project
+          owners: [.]
+          active_owner: .
+          content_hash: null
+    expected: {tier: T3, targets: [claude, copilot]}
+    note: "#5955 record: markers win; the lock is read only with no markers (today: AmbiguousHarnessError)"
+
+  - id: C17
+    name: explicit wins
+    modelled_on: {repo: JanDeDobbeleer/oh-my-posh, sha: 10e26c4813597c6b8c46c59be8f2b779e8c8cc20, markers: [.agents/skills/, .claude/, .github/ISSUE_TEMPLATE/, .github/copilot-instructions.md, .github/hooks/, .github/instructions/, .github/workflows/, .mcp.json, AGENTS.md, apm.lock.yaml, apm.yml]}
+    project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md, apm.yml]
+    home: [.copilot/, .cursor/]
+    content:
+      apm.yml: "name: explicit\nversion: 1.0.0\ntargets: [claude]\n"
+    expected: {tier: T1, targets: [claude]}
+    note: explicit targets win; detection is not consulted
+
+  - id: C18
+    name: unrelated broken harness
+    modelled_on: {repo: microsoft/playwright, sha: 126d29c8ea93cd0771269d326f54238ba9858e87, markers: [.claude/, .github/ISSUE_TEMPLATE/, .github/copilot-instructions.md, .github/workflows/, AGENTS.md]}
+    project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md]
+    home: [.claude/, .pi/agent/, .kiro/settings.json]
+    content:
+      .kiro/settings.json: "{not json"
+    unreadable: [.pi/agent/]
+    expected: {tier: T3, targets: [claude, copilot]}
+    note: "#5955 gap 5 + record union: one broken home harness never rolls back the others"
+
+  - id: C19
+    name: decoy text
+    project: [README.md, .github/ISSUE_TEMPLATE/bug.md, .github/CODEOWNERS]
+    home: []
+    content:
+      README.md: "# decoy\n\nWorks with Claude, Copilot and Cursor. See .github for templates.\n"
+    expected: {tier: T5, targets: []}
+    note: decoy control; prose and issue templates are not markers
+
+  - id: C20
+    name: shared skills
+    modelled_on: {repo: graphif/project-graph, sha: f42560719c192e3aad6a50033da7743826350e62, markers: [.agents/skills/, .github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md]}
+    project: [.agents/skills/review/SKILL.md]
+    home: [.agents/]
+    expected: {tier: T5, targets: [], error: NoHarnessError, names: [.agents/skills/, --target]}
+    note: "weak signal (#5955 record): agent-skills stays explicit-only"
