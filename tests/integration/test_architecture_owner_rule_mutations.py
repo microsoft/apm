@@ -8252,6 +8252,12 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
             id="reinit-bypasses-rewrite-mapping",
         ),
         pytest.param(
+            "src/apm_cli/install/phases/finalize.py",
+            "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
+            "tuple(undeclared)",
+            id="compile-hint-bypasses-replacement-owner",
+        ),
+        pytest.param(
             "src/apm_cli/commands/init.py",
             "    apm_yml_path = manifest_file(project_root)\n",
             "    apm_yml_path = manifest_file(project_root)\n"
