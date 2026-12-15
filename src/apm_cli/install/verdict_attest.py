@@ -115,11 +115,13 @@ def release_attested(held: Any) -> bool:
     return True
 
 
-def refuse_frozen_drift(project_root: Path) -> None:
-    """The frozen preflight owner itself (InstallService.enforce_frozen), live.
+def refuse_frozen_drift(project_root: Path, lock: Any) -> None:
+    """The frozen preflight owners themselves, live: InstallService.enforce_frozen and
+    the edited managed hook refusal the full run judges before any change.
 
     Its notices are taped, not printed: the render replays them at the full run's
     print point (``replay_frozen_notices``), so one judgment serves both (#5491).
+    A refusal declines, so the full run renders it with its own wording.
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.install.diff_apply import Decline
@@ -139,6 +141,16 @@ def refuse_frozen_drift(project_root: Path) -> None:
         InstallService.enforce_frozen(request, allow_pending_mcp=True)  # a bare install
     except FrozenInstallError:
         raise Decline("frozen preflight") from None  # the full run renders the refusal
+    from apm_cli.install.local_edits import edited_hook_refusal
+    from apm_cli.policy.ci_checks import resolve_audit_scope
+    from apm_cli.policy.ci_checks import resolve_claim_targets as claims
+
+    # A managed hook entry lives in a merged config, outside the A7 re-hash of the
+    # deployed files: the same owner as the full run's frozen check (#5688).
+    deploy_root, user_scope, targets = resolve_audit_scope(project_root, lock)
+    targets = claims(project_root, lock, user_scope=user_scope, targets=targets)
+    if edited_hook_refusal(deploy_root, targets, user_scope) is not None:
+        raise Decline("frozen preflight: edited hook entry")
     _FROZEN_NOTICES[str(project_root)] = tape.calls
 
 
@@ -189,7 +201,8 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:enforce_frozen_leftovers": ("implied", "lock MAC'd; leftovers need a lock change"),
     "service:_enforce_frozen_deployed_hashes": (
         "live",
-        "A7 re-hash; build id MAC'd; native plugins decline",
+        "A7 re-hash; edited hook entries in refuse_frozen_drift; build id MAC'd; "
+        "native plugins decline",
     ),
     "service:enforce_frozen_selections": ("implied", "manifest, lock and targets MAC'd"),
     "service:enforce_frozen_hook_pins": ("implied", "hook bytes A7; approvals MAC'd"),

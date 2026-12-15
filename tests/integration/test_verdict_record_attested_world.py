@@ -428,7 +428,8 @@ def test_the_speculative_frozen_preflight_never_migrates_personal_consent(
     config = home / "config.json"
     before = (legacy.read_bytes(), config.read_bytes() if config.exists() else None)
     code = "from pathlib import Path; from apm_cli.install import verdict_attest as v; "
-    code += "v.refuse_frozen_drift(Path.cwd())"
+    code += "from apm_cli.deps.lockfile import LockFile; "
+    code += "v.refuse_frozen_drift(Path.cwd(), LockFile.read(Path.cwd() / 'apm.lock.yaml'))"
 
     done = subprocess.run(
         [sys.executable, "-c", code], cwd=project, env=world_env(world), capture_output=True

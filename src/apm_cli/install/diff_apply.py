@@ -830,7 +830,7 @@ def try_apply(
         _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
-            verdict_attest.refuse_frozen_drift(project_root)
+            verdict_attest.refuse_frozen_drift(project_root, lock)
         from apm_cli.cache.deploy_store import DeployStore
 
         session = DeploymentMaterializationSession(project_root, InstallScope.PROJECT, lock)
