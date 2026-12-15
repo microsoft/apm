@@ -548,6 +548,53 @@ def _refuse_lifecycle_scripts(project_root: Path) -> None:
         raise Decline("lifecycle scripts")
 
 
+def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None:
+    """Native admission (claude_plugins/admission.py) re-decides a plugin package on
+    every full run while a target can load it natively: it may register, park or retire
+    it. An Agent Plugin always declines; a Claude-format plugin with no such target among
+    the recorded targets and the ones the install would choose now deploys loose, like
+    any package, and keeps the fast path (#6332). A row the lock records as a native
+    plugin is judged by install/native_replay.py instead (#6361).
+    """
+    from apm_cli.models.validation import PackageType
+    from apm_cli.native_plugins.scopes import plugin_harnesses
+
+    kinds = {
+        getattr(dep, "package_type", None)
+        for dep in lock.dependencies.values()
+        if getattr(dep, "native_plugin", None) is None  # native rows: install/native_replay.py
+    }
+    if PackageType.AGENT_PLUGIN.value in kinds:
+        raise Decline("plugin package")
+    if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
+        return
+    names = {t.name for t in targets}  # _refuse_target_switch: the install's own set
+    if plugin_harnesses(agent_plugin=False, user_scope=False) & names:
+        raise Decline("plugin package")
+
+
+def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
+    """A replay serves only the recorded targets: a saved ``apm config target`` or a
+    detected harness that the install would choose now retargets it (#6370).
+
+    Returns ``(manifest, resolved targets)``, parsed and resolved once for the render.
+    """
+    from click import ClickException
+
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.fast_output import install_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+        resolved = install_targets(project_root, manifest)
+    except (ClickException, ValueError):
+        raise Decline("target set") from None  # the full run reports it
+    if set(resolved.targets) != {t.name for t in targets}:
+        raise Decline("target set")
+    return manifest, resolved
+
+
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
     """The skill layout is not in the deploy record: a legacy request or a pending
     legacy-path migration (install/skill_path_migration.py) takes the full run.
@@ -773,13 +820,15 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
-        _refuse_claude_carried_rules(project_root, targets, lock)
         from apm_cli.install import native_replay
 
         if reason := native_replay.refusal(
             project_root, lock, targets, getattr(fetch, "policy", None)
         ):
             raise Decline(reason)  # the native plugin phases are not settled (#6361)
+        chosen = _refuse_target_switch(project_root, targets)
+        _refuse_plugin_packages(project_root, lock, targets)
+        _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
         from apm_cli.cache.deploy_store import DeployStore
@@ -796,7 +845,7 @@ def try_apply(
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
-                    project_root, lock, fetch, targets, session, started, frozen_disposition
+                    project_root, lock, fetch, targets, session, started, frozen_disposition, chosen
                 )
             )
         packages = _plan_packages(project_root, lock)
@@ -833,7 +882,16 @@ def try_apply(
                 return True
 
             def render() -> None:
-                _render(project_root, lock, outcomes, packages, files, started, frozen_disposition)
+                _render(
+                    project_root,
+                    lock,
+                    outcomes,
+                    packages,
+                    files,
+                    started,
+                    frozen_disposition,
+                    chosen,
+                )
 
             # The decision is final: nothing above wrote to the project or HOME.
             held = _commit(project_root, fetch, staged, files, targets, session, recheck, render)
@@ -878,11 +936,12 @@ def _commit_attested(
     session: Any,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> Any:
     """Render the no-op through the proven no-op's own path: an empty diff, journaled."""
 
     def render() -> None:
-        _render(project_root, lock, [], [], [], started, frozen_disposition)
+        _render(project_root, lock, [], [], [], started, frozen_disposition, chosen)
 
     return _commit(project_root, fetch, [], [], targets, session, False, render)
 
@@ -895,11 +954,11 @@ def _render(
     files: list,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> None:
-    """Print the full run's lines through its own owners (install/fast_output.py)."""
-    from apm_cli.core.scope import manifest_file
+    """Print the full run's lines through its own owners (install/fast_output.py);
+    *chosen* is the manifest and targets ``_refuse_target_switch`` resolved."""
     from apm_cli.install import fast_output
-    from apm_cli.models.apm_package import APMPackage
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
@@ -908,10 +967,15 @@ def _render(
     fast_output.render(
         project_root,
         lock,
-        APMPackage.from_apm_yml(manifest_file(project_root)),
+        chosen[0],
+        targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
-        installed=sum(1 for o in outcomes if o.files_written or o.key in fetched),
+        installed=len(
+            {o.key for o in outcomes if o.files_written or o.key in fetched}
+            # The full run's claude_plugins phase counts each native plugin it settles (#6376).
+            | {k for k, d in lock.dependencies.items() if getattr(d, "native_plugin", None)}
+        ),
         frozen_disposition=frozen_disposition,
         fetched=fetched,
     )

@@ -695,13 +695,64 @@ def test_apm_owned_codex_registrations_take_the_full_pipeline(
     _assert_declines_with(tmp_path, monkeypatch, capsys, before, "codex native registrations")
 
 
-@pytest.mark.parametrize("package_type", ["marketplace_plugin", "agent_plugin"])
-def test_a_locked_plugin_package_takes_the_full_pipeline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, package_type: str
+@pytest.mark.parametrize(
+    ("package_type", "recorded", "chosen", "declines"),
+    [
+        ("agent_plugin", "copilot", "copilot", True),
+        ("agent_plugin", "cursor", "cursor", True),
+        ("marketplace_plugin", "copilot", "copilot", True),
+        ("marketplace_plugin", "claude", "claude", True),
+        # #6332 (red at main: every plugin package declined): no target loads a
+        # Claude-format plugin natively, so it deploys loose like any package.
+        ("marketplace_plugin", "cursor", "cursor", False),
+        ("marketplace_plugin", "opencode", "opencode", False),
+        ("apm_package", "copilot", "copilot", False),
+    ],
+)
+def test_native_admission_of_a_plugin_package_is_a_full_run_phase(
+    tmp_path: Path, package_type: str, recorded: str, chosen: str, declines: bool
 ) -> None:
-    """Native admission and registration of a plugin package are full-run phases."""
-    before = _locked_project(tmp_path, f"  package_type: {package_type}\n")
-    _assert_declines_with(tmp_path, monkeypatch, capsys, before, "plugin package")
+    """Native admission re-decides a plugin package while a target can load it natively."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{chosen}]\n", encoding="utf-8"
+    )
+    lock = _lock(**{"o/p": {_REL: _digest(b"x")}})
+    lock.dependencies["o/p"].package_type = package_type
+    targets = [KNOWN_TARGETS[recorded]]
+    if declines:
+        with pytest.raises(Decline, match="plugin package"):
+            diff_apply._refuse_plugin_packages(tmp_path, lock, targets)
+    else:
+        assert diff_apply._refuse_plugin_packages(tmp_path, lock, targets) is None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "chosen", "declines"),
+    [
+        ("cursor", "cursor", False),
+        # #6370 review: the install would now choose another target set (a native
+        # host or not); the replay serves only the recorded one.
+        ("cursor", "copilot", True),
+        ("cursor", "opencode", True),
+    ],
+)
+def test_a_replay_serves_only_the_target_set_the_install_would_choose(
+    tmp_path: Path, recorded: str, chosen: str, declines: bool
+) -> None:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{chosen}]\n", encoding="utf-8"
+    )
+    targets = [KNOWN_TARGETS[recorded]]
+    if declines:
+        with pytest.raises(Decline, match="target set"):
+            diff_apply._refuse_target_switch(tmp_path, targets)
+    else:
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        assert resolved.targets == [chosen]  # resolved once, reused by the render
 
 
 @pytest.mark.parametrize("carrier", ["AGENTS.md", "CLAUDE.md", "record"])

@@ -21,7 +21,6 @@ def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> 
     """The reason the replay must decline, or ``None`` when the phases are settled."""
     from apm_cli.codex_plugins.ledger import ledger_path_for
     from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.record import lock_native_plugins
 
     modules_dir = project_root / APM_MODULES_DIR
@@ -29,12 +28,10 @@ def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> 
         # Codex owns its registrations' health; only the full run's client asks it.
         return "codex native registrations"
     native = lock_native_plugins(lock)
-    plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
+    # A non-native plugin row is diff_apply._refuse_plugin_packages' to judge (#6332).
     for key, dep in lock.dependencies.items():
         if key in native and dep.deployed_file_hashes:
             return "native plugin with loose files"
-        if key not in native and getattr(dep, "package_type", None) in plugins:
-            return "plugin package"
     if not native:
         from apm_cli.native_plugins.claude_marketplaces import project_release_pending
 

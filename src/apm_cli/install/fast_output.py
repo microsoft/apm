@@ -105,6 +105,7 @@ def render(
     lock: Any,
     manifest: Any,
     *,
+    targets: Any = None,
     started: float,
     bodies: Mapping[str, PackageBody] | None = None,
     installed: int = 0,
@@ -131,7 +132,7 @@ def render(
             # The resolve phase's heartbeat for a package it materializes.
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
-    _announce_targets(project_root, manifest, logger)
+    _announce_targets(project_root, manifest, logger, targets)
     for dep in locked:
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
@@ -199,13 +200,36 @@ def _frozen_preflight(project_root: Path, manifest: Any, logger: Any, *, wrote: 
     InstallService.enforce_frozen(request, allow_pending_mcp=True)  # a bare install
 
 
-def _announce_targets(project_root: Path, manifest: Any, logger: Any) -> None:
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import package_target_declaration
-
-    resolved = resolve_targets(
-        project_root, flag=None, yaml_targets=package_target_declaration(manifest).restriction()
+def install_targets(project_root: Path, manifest: Any) -> Any:
+    """The targets the full install resolves now (install/phases/targets.py): apm.yml,
+    else the saved ``apm config target``, else detection with the recorded fallback."""
+    from apm_cli.core.target_detection import (
+        resolve_effective_target_decision,
+        resolve_targets,
     )
+    from apm_cli.models.apm_package import package_target_declaration, package_target_selection
+
+    yaml_targets = package_target_declaration(manifest).restriction()
+    decision = resolve_effective_target_decision(
+        project_root,
+        explicit_target=None,
+        manifest_target=package_target_selection(manifest),
+        auto_detect=False,
+        create_config=False,  # deciding never writes APM_HOME/config.json
+    )
+    if yaml_targets is None and decision.value is not None:
+        return resolve_targets(
+            project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source
+        )
+    return resolve_targets(project_root, flag=None, yaml_targets=yaml_targets)
+
+
+def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
+    """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
+    from apm_cli.core.target_detection import format_provenance
+
+    if resolved is None:
+        resolved = install_targets(project_root, manifest)
     logger.announce_targets(format_provenance(resolved))
 
 

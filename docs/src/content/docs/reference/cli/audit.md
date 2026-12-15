@@ -156,7 +156,8 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). SARIF does not report them.
+a clean run). By default SARIF does not report them; `--sarif-include-warnings`
+adds each one as a SARIF result at level `warning`.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -171,6 +172,7 @@ single-file `--file` operation is unchanged.
 | `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
+| `--sarif-include-warnings` | off | With `--ci` and SARIF output (`--format sarif` or `-o <file>.sarif`), also report each check that passed under `enforcement: warn` as one SARIF result at level `warning`, with the same rule ID and artifact it uses when it fails. Without it, SARIF carries failed and advisory checks only. The verdict and exit code never change. Any other combination is a usage error (exit 2). |
 
 ## Examples
 
@@ -442,7 +444,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 
-With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
+With `--format json`, an error that ends the audit before it writes a report prints one JSON document on stdout instead of plain text and keeps its exit code (1, or 3 for an external-scanner error), including a lockfile APM refuses to read and an explicit `--policy` that cannot load: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`. A usage error (exit 2) prints plain usage text, and a report whose checks fail is that report, not an error document.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
 

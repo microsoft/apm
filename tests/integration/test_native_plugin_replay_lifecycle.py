@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -72,6 +73,10 @@ def _state(world: ReplayWorld) -> dict[str, bytes]:
     return state
 
 
+def _timeless(text: str) -> list[str]:
+    return [re.sub(r"\d+(\.\d+)?s\b", "<T>", line) for line in text.splitlines()]
+
+
 def _install(world: ReplayWorld, **env: str):
     saved = world.env
     world.env = {**saved, **env}
@@ -103,8 +108,8 @@ def test_a_repeat_install_with_native_plugins_replays_and_writes_nothing(
         assert hit.returncode == 0, hit.stderr
         assert _HIT in hit.stderr, hit.stderr
         assert _state(world) == before
-    # The replay prints the full run's lines, native-route notice included.
-    assert hit.stdout.splitlines()[:-1] == full.stdout.splitlines()[:-1]
+    # The replay prints the full run's lines, native-route notice and summary included.
+    assert _timeless(hit.stdout) == _timeless(full.stdout)
 
 
 @pytest.mark.parametrize(

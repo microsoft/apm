@@ -20,6 +20,7 @@ from ..core.build_orchestrator import (
     BuildError,
     BuildOptions,
     BuildOrchestrator,
+    LockCommitCheckError,
     MetadataEnrichmentError,
     OutputKind,
 )
@@ -80,6 +81,7 @@ Exit codes:
   3  Version alignment check failed (--check-versions)
   4  Marketplace working-tree drift detected (--check-clean)
   5  Strict marketplace metadata check failed (--strict-metadata)
+  6  Strict lockfile commit check failed (--strict-lock)
 """
 
 
@@ -289,6 +291,16 @@ def _parse_marketplace_filter(
     ),
 )
 @click.option(
+    "--strict-lock",
+    is_flag=True,
+    default=False,
+    help=(
+        "Marketplace: fail before writing when a remote Git catalog commit differs "
+        "from apm.lock.yaml or has no single lock row to compare. Local and "
+        "archive-only entries never fail. Exits 6."
+    ),
+)
+@click.option(
     "-m",
     "--marketplace",
     "marketplace_filter",
@@ -349,6 +361,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
     check_versions,
     check_clean,
     strict_metadata,
+    strict_lock,
 ):
     """Pack APM artifacts: bundle and/or marketplace.json."""
     effective_dry_run = dry_run or check_clean
@@ -434,6 +447,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         marketplace_offline=offline,
         marketplace_include_prerelease=include_prerelease,
         marketplace_strict_metadata=strict_metadata,
+        marketplace_strict_lock=strict_lock,
         marketplace_formats=marketplace_formats,
         marketplace_path_overrides=path_overrides if path_overrides else None,
         dry_run=effective_dry_run,
@@ -458,6 +472,9 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         else:
             logger.error(str(exc))
         ctx.exit(5)
+    except LockCommitCheckError as exc:
+        _emit_lock_check_failure(logger, exc.lock_check, json_output, authoring_warnings)
+        ctx.exit(6)
     except BuildError as exc:
         _emit_json_error_or_raise(
             ctx, json_output, "build_error", str(exc), warnings=authoring_warnings
@@ -657,6 +674,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
             "plugin_manifests": {"written": [], "skipped": [], "dry_run": []},
             "version_alignment": version_alignment_payload,
             "drift": drift_payload,
+            "lock_check": None,
         }
         for sub in result.producer_results:
             if sub.kind is OutputKind.MARKETPLACE and sub.payload is not None:
@@ -666,6 +684,8 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                     "metadata_enrichment",
                     envelope["metadata_enrichment"],
                 )
+                if sub.prepared is not None and sub.prepared.lock_check is not None:
+                    envelope["lock_check"] = sub.prepared.lock_check.to_json_dict()
             elif sub.kind is OutputKind.PLUGIN_MANIFEST and isinstance(sub.payload, dict):
                 envelope["plugin_manifests"] = sub.payload
             elif sub.kind is OutputKind.BUNDLE and sub.payload is not None:
@@ -693,7 +713,10 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         logger.dry_run_notice("--check-clean is read-only; no pack outputs were written.")
 
     for sub in result.producer_results:
+        lock_check = getattr(sub.prepared, "lock_check", None)
         if implicit_check_clean_dry_run:
+            # No producer output is rendered, so the lock check reports itself.
+            _render_lock_check(logger, lock_check, include_warnings=True)
             continue
         if sub.kind is OutputKind.BUNDLE:
             _render_bundle_result(
@@ -715,16 +738,65 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 and drift_metadata_enrichment is not None
                 and not drift_metadata_enrichment.certifiable
             ):
+                _render_lock_check(logger, lock_check, include_warnings=True)
                 continue
             _render_marketplace_result(
                 logger, sub.payload, effective_dry_run, sub.warnings, sub.outputs
             )
+            _render_lock_check(logger, lock_check)
 
     # Gate exit codes (after non-JSON rendering above): 3 wins over 4.
     if version_gate_failed:
         ctx.exit(3)
     if drift_gate_failed:
         ctx.exit(4)
+
+
+def _emit_lock_check_failure(logger, report, json_output: bool, warnings: list[str]) -> None:
+    """Report a ``--strict-lock`` refusal; nothing has been written yet."""
+    errors = [
+        {
+            "code": "lock_commit_mismatch"
+            if entry.status == "mismatch"
+            else "lock_commit_unverified",
+            "message": report.failure_message(entry),
+        }
+        for entry in report.strict_failures
+    ]
+    if json_output:
+        from ..marketplace.builder import BuildReport
+
+        envelope = BuildReport.failure_to_json_dict(
+            errors=errors, warnings=warnings, dry_run=logger.dry_run
+        )
+        envelope["lock_check"] = report.to_json_dict()
+        _echo_pack_json(envelope)
+        return
+    logger.error(
+        f"Lockfile commit check failed for {len(errors)} catalog entr"
+        f"{'y' if len(errors) == 1 else 'ies'} (--strict-lock); no pack outputs were written."
+    )
+    for error in errors:
+        logger.error(f"    {error['message']}")
+
+
+def _render_lock_check(logger, report, *, include_warnings: bool = False) -> None:
+    """Summarize catalog entries the lockfile commit check could not verify.
+
+    *include_warnings* also prints the mismatch warnings, for paths that skip
+    the marketplace result rendering that normally carries them.
+    """
+    if report is None:
+        return
+    if include_warnings:
+        for warning in report.warnings:
+            logger.warning(warning)
+    summary = report.summary()
+    if summary is None:
+        return
+    logger.info(summary)
+    for entry in report.not_verified:
+        logger.verbose_detail(f"    {entry.package}: {report.reason(entry)}")
 
 
 def _emit_drift_recipe(
