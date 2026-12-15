@@ -4862,6 +4862,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A module outside the native settings owner spells an activation key again.",
     ),
     MutationCase(
+        guard_id="registry-delegation-openapm-schema-id-grammar",
+        rule_id="registry_delegation.openapm_schema_id_grammar",
+        path="src/apm_cli/models/manifest_contract.py",
+        old="from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS\n",
+        new='_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"\n',
+        intent="The manifest negotiator spells the schema base URL instead of the shared grammar.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-output-diagnostics",
         rule_id="registry_delegation.output_diagnostics",
         path="src/apm_cli/commands/marketplace/__init__.py",

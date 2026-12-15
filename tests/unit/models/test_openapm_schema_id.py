@@ -43,6 +43,8 @@ def test_anything_else_is_not_a_manifest_id(uri: object) -> None:
 
 def test_a_release_candidate_sorts_before_its_release() -> None:
     order = ["1.0.0-rc.1", "1.0.0-rc.2", "1.0.0", "1.0.1", "1.1.0", "2.0.0-rc.1"]
-    versions = [parse_schema_id(f"{SCHEMA_BASE}manifest-{v}.schema.json", "manifest") for v in order]
+    versions = [
+        parse_schema_id(f"{SCHEMA_BASE}manifest-{v}.schema.json", "manifest") for v in order
+    ]
 
     assert [v.text for v in sorted(versions, key=lambda v: v.sort_key())] == order

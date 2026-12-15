@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS
 from .openapm_schema_id import SchemaVersion, parse_schema_id, parse_version
+
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
 OPENAPM_V0148_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.48.schema.json"

@@ -57,7 +57,15 @@ def test_a_ledger_id_must_name_its_own_file() -> None:
 
 
 def test_every_published_manifest_id_must_be_accepted_by_this_apm() -> None:
-    accepted = {"manifest-v0.1.48.schema.json": {"$id": ID_PREFIX + "manifest-v0.1.48.schema.json"}}
+    accepted = {
+        name: {"$id": ID_PREFIX + name}
+        for name in (
+            "manifest-v0.1.48.schema.json",
+            "manifest-1.0.0-rc.1.schema.json",
+            # A new later minor of a major this APM reads is accepted, not refused.
+            "manifest-1.1.0.schema.json",
+        )
+    }
     refused = {"manifest-0.9.0.schema.json": {"$id": ID_PREFIX + "manifest-0.9.0.schema.json"}}
     other = {"lockfile-0.9.0.schema.json": {"$id": ID_PREFIX + "lockfile-0.9.0.schema.json"}}
 

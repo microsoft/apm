@@ -464,6 +464,12 @@ _MANIFEST_SCHEMA_OWNERS = (
 _MANIFEST_SCHEMA_PATTERN = r'get\(["\']\$schema["\']\)'
 
 
+_OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
+# policy/parser.py adopts the shared grammar in a follow-up to #6656 (#6626).
+_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER, "src/apm_cli/policy/parser.py")
+_OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
+
+
 _LIFECYCLE_DOC = "docs/src/content/docs/concepts/how-apm-works.md"
 
 
@@ -1134,6 +1140,23 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
     )
 
 
+def _check_openapm_schema_id_grammar(provider: FactsProvider) -> Iterable[Violation]:
+    """The OpenAPM schema ``$id`` grammar belongs in ``models/openapm_schema_id.py``.
+
+    A module that spells the published schema base URL builds or parses
+    ``$id`` versions itself instead of calling the shared grammar (#6625).
+    """
+    rule_id = "registry_delegation.openapm_schema_id_grammar"
+    return line_pattern_violations(
+        provider,
+        rule_id=rule_id,
+        paths=_python_paths(provider, under=_SRC, exclude=_OPENAPM_SCHEMA_ID_EXEMPT),
+        pattern=_OPENAPM_SCHEMA_BASE_PATTERN,
+        message="the OpenAPM schema $id grammar belongs in models/openapm_schema_id.py",
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
 def _check_lifecycle_docs_aggregate(provider: FactsProvider) -> Iterable[Violation]:
     """Lifecycle docs must keep aggregate compilation explicit.
 
@@ -1325,6 +1348,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(),
         description="Manifest schema negotiation belongs in models/manifest_contract.py.",
         check=_check_manifest_schema_negotiation,
+    ),
+    Rule(
+        id="registry_delegation.openapm_schema_id_grammar",
+        group=GROUP,
+        guard_ids=("registry-delegation-openapm-schema-id-grammar",),
+        description="The OpenAPM schema $id grammar belongs in models/openapm_schema_id.py.",
+        check=_check_openapm_schema_id_grammar,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",
