@@ -223,3 +223,29 @@ def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatc
 
     assert kept is False
     assert scope.kept == []
+
+
+def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
+    """Every captured candidate render is tried, not only the first (#6504 review)."""
+    rel = ".github/hooks/kit-events.json"
+    other = dict(_SAMPLES[("copilot", "hooks")], payload={"hooks": {}, "description": "other"})
+    deployed = tmp_path / "live" / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_text(RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]))
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    first, second = tmp_path / "a", tmp_path / "b"
+    renders = [first / rel, second / rel]
+    for root, values in ((first, other), (second, _SAMPLES[("copilot", "hooks")])):
+        retired_renders.begin_capture(root)
+        retired_renders.note_render_inputs("copilot", "hooks", root / rel, **values)
+    try:
+        owned = retired_renders.retired_render_owned(renders, deployed, lock, rel)
+    finally:
+        for root in (first, second):
+            retired_renders._CAPTURES.pop(str(root), None)
+
+    assert owned is True
