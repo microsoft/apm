@@ -969,3 +969,56 @@ def test_each_shared_runtime_warns_once_on_an_adopted_entry_removed(
     assert _read_servers(config, key)["notes"]
     clean = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
     assert "shared-mcp-entries" not in clean.stdout + clean.stderr, clean.stdout
+
+
+def test_an_entry_adopted_after_a_value_change_warns_once_removed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """beta once wrote ``notes`` to IntelliJ's shared config with another URL; it now
+    declares the URL alpha wrote there, so its reinstall adopts alpha's identical entry
+    instead of keeping the stale write record. Once the entry is removed, beta's audit
+    warns once and its remedy names ``--no-frozen``, though no beta lock row claims it."""
+    targets, flags, key, _ = _RUNTIMES["intellij"]
+    isolated = IsolatedApmEnvironment.create(tmp_path / "intellij", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def install(name: str, url: str) -> None:
+        (isolated.work_root / name).mkdir(exist_ok=True)
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": targets,
+                "dependencies": {"mcp": [{**_SERVER, "url": url}]},
+            },
+            isolated.work_root / name / "apm.yml",
+        )
+        done = run(name, "install", *flags, "--no-policy")
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    def run(name: str, *args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=isolated.work_root / name,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id="shared-mcp-adopted-value-change",
+        )
+
+    config = _shared_config(isolated, "intellij")
+    install("beta", "http://127.0.0.1:8000/old")
+    _drop_entry(config, key, "notes")
+    install("alpha", _SERVER["url"])
+    install("beta", _SERVER["url"])
+    assert _read_servers(config, key)["notes"]
+    _drop_entry(config, key, "notes")
+
+    audit = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert len(_detail_lines(output, "intellij")) == 1, output
+    report = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    assert len(shared) == 1, report.stdout
+    command = shlex.split(shared[0]["remediation"]["command"])
+    assert command[:3] == ["apm", "install", "--no-frozen"], command

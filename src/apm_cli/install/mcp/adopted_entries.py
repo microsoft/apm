@@ -79,7 +79,8 @@ class AdoptedMcpEntries:
         """Record identical entries this install found in a shared user-wide config.
 
         Only a located entry in a config outside the project root counts, and
-        never one this project's records already show it wrote.
+        never one this project's records prove it wrote. A record whose entry now
+        holds another value is stale: the identical entry is adopted instead.
         """
         from apm_cli.install.mcp.ownership import _native_config_key
         from apm_cli.install.mcp.write_receipts import McpWrite, _ident
@@ -91,8 +92,16 @@ class AdoptedMcpEntries:
                 continue
             key = _native_config_key(client, name, requested_info=requested_info)
             adoption = McpWrite(runtime, name, config, key, None)
-            if key not in (self._existing(runtime) or {}) or _ident(adoption) in self.writes:
+            recorded = self.writes.get(_ident(adoption))
+            stale = (
+                recorded is not None
+                and recorded.usable
+                and not self._proves(runtime, recorded.key, recorded.content_hash)
+            )
+            if key not in (self._existing(runtime) or {}) or (recorded and not stale):
                 continue
+            if stale:
+                self.forget(recorded)
             if self.adopted.get(_ident(adoption)) != adoption:
                 self.adopted[_ident(adoption)] = adoption
                 self._dirty = True
