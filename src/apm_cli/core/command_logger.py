@@ -458,9 +458,9 @@ class InstallLogger(CommandLogger):
         """What each harness received this run (``install.transcript_rows``)."""
         self._harness_rows = tuple(rows)
 
-    def record_lock_unchanged(self, package_count: int) -> None:
-        """The run left apm.lock.yaml as it was; it locks *package_count* packages."""
-        self._locked_packages = package_count
+    def record_lock_unchanged(self, dependencies) -> None:
+        """The run left apm.lock.yaml as it was, locking these *dependencies*."""
+        self._locked_packages = len(dependencies)
 
     def release_transcript(self) -> None:
         """Print every held line as it would have printed (a run that changed things)."""
