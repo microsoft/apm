@@ -269,33 +269,96 @@ def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
     assert kept == journal, "audit wrote to the install record"
 
 
-def test_audit_ci_fails_when_an_unfinished_bootstrap_is_the_only_problem(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """INT ruling on #6398: a dead record alone fails ``audit --ci``.
+def _killed_bootstrap(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
+    """A bootstrap ``apm install --target claude <pkg>`` killed after it wrote apm.yml.
 
-    A bootstrap ``apm install <package>`` (no apm.yml yet) killed after it wrote
-    apm.yml leaves nothing locked, so every audit check passes; the record is
-    the only problem. audit exits 1, names the retry once and writes nothing.
+    Nothing is locked, so every audit check passes: the record is the only problem.
     """
-    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    world = build_world(root, apm_binary_path, installed=False)
     (world.project / "apm.yml").unlink()
     delta = world.write_package("delta")
     _install_killed(
         world, "--target", "claude", delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
     )
-    half = _state(world)
-    journal = _records(world)
-    assert "apm.yml" in half and journal, "the kill left no half-applied bootstrap"
+    assert "apm.yml" in _state(world) and _records(world), "no half-applied bootstrap"
+    return world, f"Run 'apm install --target claude {delta}'"
 
-    audit = world.apm("audit", "--ci", "--no-policy")
-    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
-    assert "check(s) passed" in reported and "failed" not in reported, evidence(audit)
-    assert audit.returncode == 1, evidence(audit)
-    assert reported.count("[i] An interrupted") == 1, evidence(audit)
-    assert reported.count(f"Run 'apm install --target claude {delta}'") == 1, evidence(audit)
+
+@pytest.mark.parametrize(
+    "audit", [("audit", "--ci", "--no-policy"), ("audit",)], ids=["ci", "bare"]
+)
+def test_audit_fails_when_an_unfinished_bootstrap_is_the_only_problem(
+    tmp_path: Path, apm_binary_path: Path, audit: tuple[str, ...]
+) -> None:
+    """INT ruling on #6398: a dead record alone fails ``audit`` and ``audit --ci``.
+
+    audit exits 1, names the retry once and writes nothing.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half, journal = _state(world), _records(world)
+
+    result = world.apm(*audit)
+    reported = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert "failed" not in reported, evidence(result)
+    assert result.returncode == 1, evidence(result)
+    assert reported.count("[i] An interrupted") == 1, evidence(result)
+    assert reported.count(retry) == 1, evidence(result)
     assert _state(world) == half, "audit changed the half-applied project"
     assert _records(world) == journal, "audit wrote to the install record"
+
+
+def test_audit_strip_refuses_a_half_applied_project_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``audit --strip`` rewrites files: on an unfinished install it stops instead."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    notes = world.project / "notes.md"
+    notes.write_bytes("hidden\u200bmark\n".encode())
+    half, journal = _state(world), _records(world)
+
+    result = world.apm("audit", "--strip", "--file", str(notes))
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "audit --strip wrote to the half-applied project"
+    assert _records(world) == journal, "audit --strip wrote to the install record"
+
+
+def test_another_operation_holding_the_shared_locks_never_makes_a_dead_record_live(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Liveness is this record's owner, not the lifecycle locks every APM home shares.
+
+    A killed install's reader stops with the advice even while another operation
+    (any project) holds the lifecycle locks.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+    holder = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        stopped = world.apm("compile")
+    finally:
+        holder.communicate(input="", timeout=60)
+    output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+    assert stopped.returncode == 1, evidence(stopped)
+    assert retry in output, evidence(stopped)
+    assert _state(world) == half, "compile changed the half-applied project"
 
 
 def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(

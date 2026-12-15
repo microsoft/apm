@@ -274,8 +274,9 @@ still cleans up its managed files, subject to the usual user-edit protections.
   `apm install <package>` that changed `apm.yml` before anything was locked
   stops every other command that reads the project (`apm compile`, `apm list`,
   a `--dry-run`, ...) with exit 1 and the `apm install <package>` to rerun;
-  `apm audit` reports its findings plus that advice and exits non-zero. The
-  next install puts `apm.yml` back first.
+  `apm audit` reports its findings plus that advice and exits non-zero
+  (`apm audit --strip` stops without writing). The next install puts `apm.yml`
+  back first. An install that is still running never stops a reader.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote
