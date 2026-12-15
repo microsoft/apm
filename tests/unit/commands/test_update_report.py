@@ -17,6 +17,7 @@ class _State:
         self.plan = plan
         self.proceeded = proceeded
         self.cache_rehydration_requested = rehydrate
+        self.cache_restore_required = rehydrate
 
 
 def _plan() -> UpdatePlan:

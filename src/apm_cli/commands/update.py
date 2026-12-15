@@ -126,6 +126,9 @@ class _UpdateRunState:
     proceeded: bool = False
     revision_pins_applied: bool = False
     cache_rehydration_requested: bool = False
+    # Missing or stale apm_modules copies this run must restore (#6441); the
+    # request above also lets an approval-only reconciliation proceed.
+    cache_restore_required: bool = False
     gate_retirement: bool = False
     pin_repairs: tuple[Any, ...] = ()
 
@@ -1420,7 +1423,10 @@ def _run_dep_update_locked(
                     dry_run,
                 )
             if not has_pin_repairs:
-                plan_state.cache_rehydration_requested = True
+                plan_state.cache_rehydration_requested, plan_state.cache_restore_required = (
+                    True,
+                    _cache_rehydration_required,
+                )
 
         rendered_pin_repairs = _render_pin_repairs_plan(pin_repairs)
         if rendered_pin_repairs:
