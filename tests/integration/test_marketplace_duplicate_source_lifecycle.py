@@ -280,3 +280,83 @@ def test_update_refuses_two_aliases_of_one_remote_catalog_and_changes_no_marketp
     assert f"{_PLUGIN}@acme and {_PLUGIN}@mirror resolve to the same Git source" in output
     assert _RECOVERY in output
     assert _tree_bytes(isolated.config_root, isolated.cache_root, consumer.root) == before
+
+
+def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A lock label whose declaration now resolves elsewhere is no shared source (#6406).
+
+    The catalog moves ``example-plugin`` to a new path and lists ``legacy`` at the
+    old one: apm.yml declaring both names two sources, so update relabels the old
+    row to ``legacy@acme`` and records the moved one.
+    """
+    from tests.integration.test_marketplace_origin_evidence_lifecycle import (
+        _INSTALL_FLAGS,
+        _PLUGIN,
+        _REMOTE_A,
+        _SUBDIR,
+        _UPDATE_FLAGS,
+        _publish_catalog,
+        _skill_document,
+    )
+
+    isolated = IsolatedApmEnvironment.create(
+        tmp_path.resolve() / "world", base_env=dict(os.environ)
+    )
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    catalog, _ = _publish_catalog(repositories, "catalog-a", _REMOTE_A, "from catalog A")
+    env = repositories.url_rewrite_subprocess_env_many(((catalog, _REMOTE_A),))
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", targets=("codex",), dependencies=({"name": _PLUGIN, "marketplace": "acme"},)
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    runner.run_sequence(
+        (
+            ("marketplace", "add", _REMOTE_A, "--name", "acme", "--ref", "main"),
+            ("install", *_INSTALL_FLAGS),
+        ),
+        expected_returncodes=(0, 0),
+        scenario_id="duplicate-marketplace-source-catalog-move",
+        cwd=consumer.root,
+        env=env,
+    )
+    packages = LocalPackageFactory(catalog.worktree / "plugins")
+    moved = packages.create("moved-plugin", targets=("codex",))
+    packages.add_skill(moved, _PLUGIN, _skill_document("moved"))
+    listing = catalog.worktree / ".claude-plugin" / "marketplace.json"
+    document = json.loads(listing.read_text(encoding="utf-8"))
+    entry = document["plugins"][0]
+    document["plugins"] = [
+        {**entry, "source": {**entry["source"], "path": "plugins/moved-plugin"}},
+        {**entry, "name": "legacy", "source": {**entry["source"], "path": _SUBDIR}},
+    ]
+    listing.write_text(json.dumps(document), encoding="utf-8")
+    repositories.commit(catalog, message="move example-plugin; list legacy at its old path")
+    manifest = load_yaml(consumer.root / "apm.yml")
+    manifest["dependencies"]["apm"] = [
+        {"name": _PLUGIN, "marketplace": "acme"},
+        {"name": "legacy", "marketplace": "acme"},
+    ]
+    dump_yaml(manifest, consumer.root / "apm.yml")
+
+    result = runner.run(
+        ("update", "--yes", *_UPDATE_FLAGS),
+        scenario_id="duplicate-marketplace-source-catalog-move",
+        cwd=consumer.root,
+        env=env,
+    )
+
+    output = _one_line(result)
+    assert result.returncode == 0, output
+    assert "resolve to the same Git source" not in output, output
+    rows = load_yaml(consumer.root / "apm.lock.yaml")["dependencies"]
+    labels = {
+        row["marketplace_plugin_name"]: row["repo_url"] + "/" + row.get("virtual_path", "")
+        for row in rows
+    }
+    assert sorted(labels) == ["example-plugin", "legacy"], rows
+    assert labels["legacy"].endswith(_SUBDIR), rows
+    assert labels["example-plugin"].endswith("plugins/moved-plugin"), rows

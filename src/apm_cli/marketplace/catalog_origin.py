@@ -241,57 +241,80 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
     caller to report; a stripped row, or one recording another origin, is
     refused, so it is never re-recorded from the catalog unseen.
     """
-    from ..models.dependency import DependencyReference
+    from .client import catalog_reads_once
     from .dependency_confusion import admit_marketplace_resolution
     from .resolver import resolve_marketplace_plugin
     from .shared_source import declaration_label, shared_source_message
 
     restored: list[str] = []
     declared = list(declared)
-    for ref in declared:
-        alias = getattr(ref, "marketplace_name", None)
-        plugin = getattr(ref, "marketplace_plugin_name", None)
-        if not (getattr(ref, "is_marketplace", False) and alias and plugin):
-            continue
-        if lockfile.marketplace_rows(alias, plugin):
-            continue
-        require_locked_catalog_origin(alias, plugin, lockfile)
-        try:
-            # Origin only: ref pins stay with install and update resolution.
-            resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
-            admit_marketplace_resolution(resolution)
-        except MarketplaceError as exc:
+    # One read per catalog here, so the shared-label check below reads offline.
+    with catalog_reads_once():
+        for ref in declared:
+            alias = getattr(ref, "marketplace_name", None)
+            plugin = getattr(ref, "marketplace_plugin_name", None)
+            if not (getattr(ref, "is_marketplace", False) and alias and plugin):
+                continue
+            if lockfile.marketplace_rows(alias, plugin):
+                continue
+            require_locked_catalog_origin(alias, plugin, lockfile)
+            try:
+                # Origin only: ref pins stay with install and update resolution.
+                resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
+                admit_marketplace_resolution(resolution)
+            except MarketplaceError as exc:
+                raise MarketplaceProvenanceError(
+                    f"Cannot re-verify the marketplace provenance of {plugin}@{alias}: {exc}"
+                ) from exc
+            except ValueError as exc:  # the catalog entry itself is invalid (#5635)
+                raise _invalid_catalog_entry(f"{plugin}@{alias}", plugin, alias, exc) from exc
+            key = _source_key(resolution)
+            dep = lockfile.dependencies.get(key)
+            if dep is None:
+                continue
+            if _declared_elsewhere(dep, declared):
+                # The row's own declaration shares this source's one lock label (#6406)
+                # unless its catalog moved it elsewhere: read that offline, from this
+                # loop's reads or the cache; unreadable counts as the same source.
+                try:
+                    label = resolve_marketplace_plugin(
+                        dep.marketplace_plugin_name,
+                        dep.discovered_via,
+                        enforce_ref_pins=False,
+                        cached_only=True,
+                    )
+                    admit_marketplace_resolution(label)
+                    moved = key != _source_key(label)
+                except (MarketplaceError, ValueError):
+                    moved = False
+                if not moved:
+                    # Refuse before any restore: the caller's cache rollback keeps it all.
+                    raise MarketplaceProvenanceError(
+                        shared_source_message(
+                            declaration_label(dep.discovered_via, dep.marketplace_plugin_name),
+                            declaration_label(alias, plugin),
+                            key,
+                        )
+                    )
+            if _records_declared_origin(dep, alias):
+                dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
+                restored.append(f"{key} ({plugin}@{alias})")
+                continue
             raise MarketplaceProvenanceError(
-                f"Cannot re-verify the marketplace provenance of {plugin}@{alias}: {exc}"
-            ) from exc
-        except ValueError as exc:  # the catalog entry itself is invalid (#5635)
-            raise _invalid_catalog_entry(f"{plugin}@{alias}", plugin, alias, exc) from exc
-        resolved = resolution.dependency_reference or DependencyReference.parse(
-            resolution.canonical
-        )
-        key = resolved.get_unique_key()
-        dep = lockfile.dependencies.get(key)
-        if dep is None:
-            continue
-        if _declared_elsewhere(dep, declared):
-            # Another declaration holds this source's one lock label (#6406): refuse
-            # before any restore, so the caller's catalog-cache rollback keeps it all.
-            raise MarketplaceProvenanceError(
-                shared_source_message(
-                    declaration_label(dep.discovered_via, dep.marketplace_plugin_name),
-                    declaration_label(alias, plugin),
-                    key,
-                )
+                f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
+                f"without its marketplace provenance. {_NEXT_STEP}"
             )
-        if _records_declared_origin(dep, alias):
-            dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
-            restored.append(f"{key} ({plugin}@{alias})")
-            continue
-        raise MarketplaceProvenanceError(
-            f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
-            f"without its marketplace provenance. {_NEXT_STEP}"
-        )
     return restored
+
+
+def _source_key(resolution: object) -> str:
+    """The Git source a marketplace resolution names (its dependency's unique key)."""
+    from ..models.dependency import DependencyReference
+
+    resolved = getattr(resolution, "dependency_reference", None) or DependencyReference.parse(
+        resolution.canonical  # type: ignore[attr-defined]
+    )
+    return resolved.get_unique_key()
 
 
 def _declared_elsewhere(dep: LockedDependency, declared: list[object]) -> bool:
@@ -414,6 +437,6 @@ def reverify_locked_provenance(
             if getattr(dep, field) != value:
                 setattr(dep, field, value)
                 changed = True
-        if changed:
+        if changed and f"{key} ({plugin}@{alias})" not in restored:
             restored.append(f"{key} ({plugin}@{alias})")
     return restored
