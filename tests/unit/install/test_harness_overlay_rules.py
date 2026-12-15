@@ -281,3 +281,16 @@ def test_no_hint_when_nothing_new_is_found(tmp_path: Path, home: Path) -> None:
     detected = PersonalChoice(("cursor",), overlay.SOURCE_HOME)
 
     assert overlay.new_harness_hints(project, ["cursor"], [], detected) == []
+
+
+def test_a_personal_claude_merges_hooks_into_its_own_local_settings_file() -> None:
+    from apm_cli.integration.hook_integrator import native_hook_config
+
+    assert native_hook_config("claude").config_filename == "settings.json"
+    overlay._RUN_PERSONAL[0] = frozenset({"claude", "cursor"})
+    try:
+        assert native_hook_config("claude").config_filename == "settings.local.json"
+        assert native_hook_config("cursor").config_filename == "hooks.json"
+    finally:
+        overlay._RUN_PERSONAL[0] = frozenset()
+    assert native_hook_config("claude").config_filename == "settings.json"
