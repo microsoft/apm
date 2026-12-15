@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import sys
 from dataclasses import dataclass
@@ -338,12 +337,16 @@ def test_each_shared_runtime_warns_once_and_its_printed_remedy_restores_the_entr
     assert os.path.samefile(detail[len(prefix) :], config), detail
     assert "[x]" not in output, output
     output.encode("ascii")
+    report = run("audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+    assert report.returncode == 0, report.stdout + report.stderr
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    assert [(c["passed"], c.get("warned"), len(c["details"])) for c in shared] == [(True, True, 1)]
+    assert shared[0]["details"] == [detail[len("    - ") :]]
+    assert shared[0]["remediation"]["command"] == remedy
     assert_unchanged(home_before, ArtifactSnapshot.capture(isolated.home))
     assert_unchanged(project_before, ArtifactSnapshot.capture(project))
 
-    printed = re.search(r"run '([^']+)' to write each missing MCP entry", output)
-    assert printed is not None and printed.group(1) == remedy, output
-    restored = run(*shlex.split(printed.group(1))[1:], "--no-policy")
+    restored = run(*shlex.split(shared[0]["remediation"]["command"])[1:], "--no-policy")
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert _read_servers(config, key)["notes"]
     clean = run("audit", "--ci", "--no-policy", "--no-fail-fast")

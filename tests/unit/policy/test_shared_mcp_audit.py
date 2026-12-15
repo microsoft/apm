@@ -38,7 +38,8 @@ def _wrote(project: Path, runtime: str) -> Path:
     project.mkdir(exist_ok=True)
     config = Path(ClientFactory.create_client(runtime, project_root=project).get_config_path())
     store = McpWriteReceipts.open(project, user_scope=False)
-    write = McpWrite(runtime, "notes", str(config), "notes", "sha256:" + "0" * 64)
+    # Spelled as install records it: the absolute POSIX path (backslash-free on Windows).
+    write = McpWrite(runtime, "notes", config.absolute().as_posix(), "notes", "sha256:" + "0" * 64)
     store.writes[_ident(write)] = write
     store._dirty = True
     store.save()
