@@ -1055,7 +1055,8 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         except OSError:
             target = None
         if target is not None:
-            shown_with_target = printable_ascii_text(f"{link} -> {target}")
+            shown_target = strip_extended_prefix_text(target)
+            shown_with_target = printable_ascii_text(f"{link} -> {shown_target}")
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
     found = (
         package_source_reached(os.path.join(root, link))
@@ -1260,6 +1261,20 @@ def is_anchored_path(path_str: str) -> bool:
     return PurePosixPath(path_str.replace("\\", "/")).is_absolute() or bool(
         PureWindowsPath(path_str).anchor
     )
+
+
+def strip_extended_prefix_text(text: str) -> str:
+    """*text* without a Windows ``\\\\?\\`` or ``\\\\?\\UNC\\`` extended-length prefix.
+
+    ``\\\\?\\C:\\x`` becomes ``C:\\x`` and ``\\\\?\\UNC\\srv\\share`` becomes
+    ``\\\\srv\\share``. Any other text, including every POSIX path, is returned
+    unchanged, so a shown readlink target keeps its exact text (#5657).
+    """
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
 
 
 def _strip_extended_prefix(p: Path) -> Path:
