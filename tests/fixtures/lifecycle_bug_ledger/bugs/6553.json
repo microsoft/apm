@@ -1,0 +1,20 @@
+{
+  "issue": 6553,
+  "pr": 6553,
+  "fixed_in": "Unreleased",
+  "summary": "A local dependency whose folder already sat where a harness reads it (for example path: ./.claude/skills/review) deploys onto itself. After an install with targets [claude], switching apm.yml to targets [copilot] and installing retired the in-place claim as stale and deleted the folder, the user's only copy of the package. The cleanup owner now releases a claim whose path is, or lies inside, the dependency's own local source instead of retiring it; a deployed copy elsewhere is still cleaned.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_targets_away_keeps_an_in_place_local_source",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_lock_then_switch_keeps_an_in_place_local_source",
+    "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_source_in_the_shared_agents_folder_survives_a_switch_away"
+  ],
+  "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source.",
+  "negative_control": "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_back_still_cleans_a_deployed_copy"
+}

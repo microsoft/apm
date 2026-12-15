@@ -237,3 +237,23 @@ def _cowork_gate_passes(stale_path: str, cowork_root: Path, resolved_root: Path)
     except Exception:
         return False
     return True
+
+
+def local_source_folder(dep_key: str, project_root: Path) -> Path | None:
+    """The source folder of the local dependency keyed *dep_key*, else ``None``."""
+    raw = dep_key.removeprefix("local:")
+    if raw == dep_key and not raw.startswith(("./", "../", ".\\", "..\\")):
+        if not Path(raw).is_absolute():
+            return None
+    try:
+        return (project_root / raw).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def is_inside(path: Path, folder: Path) -> bool:
+    """Whether *path* is *folder* or lies inside it, after resolving links."""
+    try:
+        return path.resolve().is_relative_to(folder)
+    except (OSError, ValueError):
+        return False

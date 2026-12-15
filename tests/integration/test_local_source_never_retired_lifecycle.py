@@ -41,10 +41,11 @@ def _tree(root: Path) -> dict[str, bytes | None]:
 
 
 class _World:
-    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, source_rel: str = _SOURCE) -> None:
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
         self.root = self.isolated.work_root / "project"
-        source = self.root / _SOURCE
+        self.source_rel = source_rel
+        source = self.root / source_rel
         (source / "resources").mkdir(parents=True)
         (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
         (source / "resources" / "notes.txt").write_bytes(b"keep me\n")
@@ -54,7 +55,7 @@ class _World:
     def manifest(self, target: str) -> None:
         (self.root / "apm.yml").write_text(
             f"name: consumer\nversion: 1.0.0\ntargets: [{target}]\n"
-            f"dependencies:\n  apm:\n    - path: ./{_SOURCE}\n",
+            f"dependencies:\n  apm:\n    - path: ./{self.source_rel}\n",
             encoding="ascii",
         )
 
@@ -64,7 +65,7 @@ class _World:
         return result
 
     def source(self) -> dict[str, bytes | None]:
-        return _tree(self.root / _SOURCE)
+        return _tree(self.root / self.source_rel)
 
 
 def test_switching_targets_away_keeps_an_in_place_local_source(
@@ -115,3 +116,21 @@ def test_lock_then_switch_keeps_an_in_place_local_source(
     switched = world.apm("install")
 
     assert world.source() == original, _evidence(switched)
+
+
+def test_a_source_in_the_shared_agents_folder_survives_a_switch_away(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Parity: a local dep in .agents/skills/ (copilot) survives targets copilot -> claude."""
+    world = _World(tmp_path, apm_binary_path, source_rel=_COPY)
+    world.manifest("copilot")
+    world.apm("install")
+    original = world.source()
+    assert original, "the source skill must exist before the switch"
+
+    world.manifest("claude")
+    switched = world.apm("install")
+
+    assert world.source() == original, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").is_file(), _evidence(switched)
+    assert f"  - {_COPY}/" not in switched.stdout.splitlines(), _evidence(switched)
