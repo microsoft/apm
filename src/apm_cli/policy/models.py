@@ -23,6 +23,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "lockfile-exists": "apm.lock.yaml",
     "ref-consistency": "apm.lock.yaml",
     "deployment-ledger-owners": "apm.lock.yaml",
+    "lockfile-mirror-consistent": "apm.lock.yaml",
     "deployed-files-present": "apm.lock.yaml",
     "no-orphaned-packages": "apm.lock.yaml",
     "lockfile-targets-current": "apm.lock.yaml",

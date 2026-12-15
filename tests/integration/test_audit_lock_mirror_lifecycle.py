@@ -108,10 +108,15 @@ def test_audit_fails_when_only_the_legacy_hash_mirror_is_edited(
 
     result = _run(world, "audit", "--ci", expected=1, scenario_id="audit-tampered-mirror")
 
-    assert "lockfile mirror disagrees with deployments" in result.stdout, result.stdout
-    assert f"{_SKILL}: mirror-source deployed_file_hashes has {_FORGED}" in result.stdout
-    assert f"deployments has {recorded}" in result.stdout
+    assert "[x]      | lockfile-mirror-consistent | lockfile mirror disagrees" in result.stdout
+    detail = f"- {_SKILL}: apm-fixture-org/mirror-source deployed_file_hashes has {_FORGED}, deployments has {recorded}"
+    assert detail in result.stderr, result.stderr
+    assert "or run 'apm install' to rewrite the mirror" in result.stderr
     assert _snapshot(world) == before
+
+    _run(world, "install", "--parallel-downloads", "0", expected=0, scenario_id="install-hint")
+    assert load_yaml(lock_path)["dependencies"][0]["deployed_file_hashes"][_SKILL] == recorded
+    _run(world, "audit", "--ci", expected=0, scenario_id="audit-after-hint")
 
 
 def test_audit_passes_a_lock_whose_mirror_matches_its_deployments(
