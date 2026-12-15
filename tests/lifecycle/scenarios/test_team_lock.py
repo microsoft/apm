@@ -15,7 +15,11 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
 
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 

@@ -20,6 +20,7 @@ from pathlib import Path
 import click
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.install.locking import serialized_lifecycle
 
 
 def _manifest_targets(project_root: Path) -> list[str] | None:
@@ -249,6 +250,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
 
 @targets.command("add", help="Add harnesses to the team's targets (apm.yml targets:).")
 @click.argument("names", nargs=-1)
+@serialized_lifecycle
 def add(names: tuple[str, ...]) -> None:
     """Add harnesses to apm.yml ``targets:``, the team set the lockfile records."""
     _edit_team_targets("add", names)
@@ -256,6 +258,7 @@ def add(names: tuple[str, ...]) -> None:
 
 @targets.command("remove", help="Remove harnesses from the team's targets (apm.yml targets:).")
 @click.argument("names", nargs=-1)
+@serialized_lifecycle
 def remove(names: tuple[str, ...]) -> None:
     """Remove harnesses from apm.yml ``targets:``."""
     _edit_team_targets("remove", names)
@@ -263,20 +266,36 @@ def remove(names: tuple[str, ...]) -> None:
 
 def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.core.team_targets import add_team_target, remove_team_target
+    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+    from apm_cli.core.team_targets import (
+        LastTeamTargetError,
+        add_team_target,
+        remove_team_target,
+    )
     from apm_cli.utils.console import _rich_error, _rich_success
 
     if not names:
-        from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
-
         remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets {action} <harness>...")
         _rich_error(f"No harnesses named. {remedy.sentence()}")
         raise SystemExit(2)
     edit = add_team_target if action == "add" else remove_team_target
     try:
         team, unchanged = edit(Path.cwd(), names)
+    except LastTeamTargetError as exc:
+        left = f"removing {exc} would leave" if exc.names else "this would leave"
+        _rich_error(
+            f"A team needs at least one harness: {left} apm.yml targets: empty. "
+            f"{TEAM_TARGETS_DECLARE.sentence()}"
+        )
+        raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
+        from apm_cli.core.command_logger import CommandLogger
+        from apm_cli.install.target_hints import emit_disabled_experimental_target_hint
+
         _rich_error(str(exc))
+        logger = CommandLogger(f"targets {action}")
+        for name in names:
+            emit_disabled_experimental_target_hint(name, (), logger, create_config=False)
         raise SystemExit(2) from exc
     except FileNotFoundError as exc:
         _rich_error(f"{exc}. Run this in a project with an apm.yml.")
@@ -286,5 +305,4 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    shown = ", ".join(team) if team else "none (the team commits no harness files)"
-    _rich_success(f"Team targets in apm.yml: {shown}")
+    _rich_success(f"Team targets in apm.yml: {', '.join(team)}")

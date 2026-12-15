@@ -45,6 +45,34 @@ def test_add_then_remove_keeps_every_comment_and_key_in_order(tmp_path: Path) ->
     ]
 
 
+_COMMENTED = (
+    "# The team project.\n"
+    "name: team\n"
+    "# harnesses the team commits\n"
+    "targets:\n"
+    "  - claude  # Ana's harness\n"
+    "  - copilot # CI\n"
+    "\n"
+    "# shared skills\n"
+    "dependencies:\n"
+    "  apm: []\n"
+)
+
+
+def test_add_then_remove_is_byte_identical_with_inline_comments(tmp_path: Path) -> None:
+    """A block list keeps every comment byte for byte (a flow list's comment column
+    may move; see the test above)."""
+    root = _project(tmp_path, _COMMENTED)
+    original = (root / "apm.yml").read_bytes()
+
+    add_team_target(root, ["cursor"])
+    added = (root / "apm.yml").read_text(encoding="utf-8")
+    remove_team_target(root, ["cursor"])
+
+    assert "  - claude  # Ana's harness\n" in added and "  - cursor\n" in added
+    assert (root / "apm.yml").read_bytes() == original
+
+
 def test_adding_a_team_target_twice_changes_nothing(tmp_path: Path) -> None:
     root = _project(tmp_path)
     original = (root / "apm.yml").read_bytes()
@@ -92,6 +120,70 @@ def test_a_bare_add_names_the_fix_and_writes_nothing(tmp_path: Path, monkeypatch
     assert result.exit_code == 2, result.output
     assert "No harnesses named" in result.output
     assert "apm targets add <harness>..." in result.output
+    assert (root / "apm.yml").read_bytes() == original
+
+
+def test_an_enabled_experimental_harness_joins_the_team_set(tmp_path: Path) -> None:
+    """The team set takes what a manifest targets: list takes, enabled flags included."""
+    from apm_cli.core import experimental
+
+    root = _project(tmp_path)
+    experimental.enable("openclaw")
+    try:
+        team, _ = add_team_target(root, ["openclaw"])
+    finally:
+        experimental.disable("openclaw")
+
+    assert team == ["claude", "openclaw"]
+    assert "targets: [claude, openclaw]" in (root / "apm.yml").read_text(encoding="utf-8")
+
+
+def test_a_disabled_experimental_harness_is_refused_with_the_enable_hint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path)
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["add", "openclaw"])
+
+    assert result.exit_code == 2, result.output
+    assert "Unknown target 'openclaw'" in result.output
+    assert "apm experimental enable openclaw" in result.output
+    assert (root / "apm.yml").read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        (_MANIFEST, ["claude"]),
+        ("name: team\nversion: 1.0.0\ntarget: claude  # one\n", ["claude"]),
+        ("name: team\nversion: 1.0.0\n", ["claude"]),
+    ],
+    ids=["last-of-list", "singular", "undeclared"],
+)
+def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch, text: str, names: list[str]
+) -> None:
+    """`targets: []` is not a valid team set until #6609, so remove never writes it."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path, text)
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["remove", *names])
+
+    assert result.exit_code == 2, result.output
+    assert "A team needs at least one harness" in result.output
+    assert "apm.yml targets: empty" in result.output
+    assert "apm targets add <harness>" in result.output
     assert (root / "apm.yml").read_bytes() == original
 
 

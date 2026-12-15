@@ -7,7 +7,7 @@
     "ownership"
   ],
   "properties": [
-    "team.one_off_target_never_in_lock"
+    "team.lock_follows_team_intent_only"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_lock.py::test_a_one_off_target_never_enters_the_team_lock"

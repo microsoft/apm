@@ -1,6 +1,0 @@
-{
-  "id": "team.one_off_target_never_in_lock",
-  "phase": 0,
-  "oracle_tier": "open-world",
-  "law": "A developer's one-off --target never changes the team lockfile: apm.yml targets: is the only team set it records."
-}
