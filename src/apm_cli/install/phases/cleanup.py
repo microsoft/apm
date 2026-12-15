@@ -379,6 +379,10 @@ def _run_cleanup(
 
             if not stale:
                 continue
+            if user_scope:
+                stale -= _keep_linked_user_legacy(ctx, stale, new_deployed, prev_dep, dep_key)
+                if not stale:
+                    continue
 
             cleanup_result = remove_stale_deployed_files(
                 stale,
@@ -419,6 +423,34 @@ def _run_cleanup(
                 logger.stale_cleanup(dep_key, cleanup_result)
         if frozen_retained and logger:
             logger.frozen_stale_kept(sorted(frozen_retained))
+
+
+def _keep_linked_user_legacy(
+    ctx: InstallContext, stale: set[str], new_deployed: list[str], prev_dep, dep_key: str
+) -> set[str]:
+    """Keep stale -g paths in a legacy skill folder a link reaches (#6453).
+
+    The user-scope reach of legacy retirement never deletes through a link: the
+    folder is named once with its target (install/skill_path_migration.py owns the
+    check and the line), and its paths keep their lock claim.
+    """
+    from apm_cli.install.skill_path_migration import linked_user_legacy_folders
+    from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
+
+    roots = legacy_skill_roots(user_scope=True)
+    linked = linked_user_legacy_folders(ctx.project_root, stale)
+    kept = {
+        path
+        for path in stale
+        if legacy_skill_split(path, roots) is not None
+        and any(path == folder or path.startswith(f"{folder}/") for folder in linked)
+    }
+    if kept:
+        new_deployed.extend(path for path in sorted(kept) if path not in new_deployed)
+        ctx.package_cleanup_retained[dep_key] = ctx.package_cleanup_retained.get(dep_key, {}) | {
+            path: prev_dep.deployed_file_hashes.get(path) for path in kept
+        }
+    return kept
 
 
 def _retain_frozen_stale(
