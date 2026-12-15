@@ -227,11 +227,15 @@ def _median(values: list[float]) -> float | None:
 
 def _ratios(sides: dict, metric) -> list[float]:
     """The per-pair new/base ratios of *metric*, pairs keyed by (runner shard, pair)."""
+    # A label seen twice on one side is ambiguous: no pair at all (the cell is VOID).
+    if release_engagement.duplicate_labels(sides):
+        return []
     base_by_pair = {p: metric(r) for p, r in sides.get("base", [])}
+    new_by_pair = {p: metric(r) for p, r in sides.get("new", [])}
     return [
         new / base_by_pair[p]
-        for p, r in sides.get("new", [])
-        if (new := metric(r)) is not None and base_by_pair.get(p)
+        for p, new in new_by_pair.items()
+        if new is not None and base_by_pair.get(p)
     ]
 
 

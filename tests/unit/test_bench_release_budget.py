@@ -353,3 +353,47 @@ def test_duplicated_records_of_one_pair_do_not_count_as_more_pairs(tmp_path: Pat
     rows = release_engagement.evaluate(cells, tmp_path, "binary", 3)
 
     assert (rows[0]["pairs"], rows[0]["verdict"]) == (1, "VOID")
+
+
+# -- each runner/pair label is one observation -------------------------------------
+
+
+def _labelled(cpus: dict[str, list[float]]) -> dict:
+    return {
+        side: [(label, {"cpu_p50_s": cpu}) for label, values in cpus.items() for cpu in values]
+        for side in ("base", "new")
+    }
+
+
+@pytest.mark.parametrize("side", ["base", "new"])
+def test_a_duplicated_label_on_either_side_pairs_nothing_and_voids_the_cell(side, tmp_path) -> None:
+    cells = _cells("install-cold", ["attested"] * 3)
+    sides = cells[("tree-10", "install-cold", 30)]
+    sides[side].append(sides[side][0])
+
+    rows = release_engagement.evaluate(cells, tmp_path, "binary", 3)
+
+    assert ci_bench._ratios(sides, lambda r: 1.0) == []
+    assert rows[0]["verdict"] == "VOID"
+    assert f"{side}: duplicate pair labels (s/00)" in rows[0]["reasons"]
+
+
+def test_identical_sides_with_repeated_labels_have_no_paired_median(tmp_path) -> None:
+    spread = _labelled({"s/00": [1.0, 100.0], "s/01": [1.0, 100.0]})
+    for _label, record in (*spread["base"], *spread["new"]):
+        record["samples"] = [{"replay": "attested"}]
+
+    rows = release_engagement.evaluate(
+        {("tree-10", "install-cold", 30): spread}, tmp_path, "binary", 2
+    )
+
+    assert ci_bench._paired(spread, ci_bench._cpu) is None
+    assert rows[0]["verdict"] == "VOID"
+
+
+@pytest.mark.parametrize("explicit", ["", "   "])
+def test_an_explicit_empty_apm_never_falls_back(explicit, monkeypatch) -> None:
+    monkeypatch.setenv("APM_BINARY_PATH", __file__)
+
+    with pytest.raises(SystemExit, match="empty path"):
+        journeys.resolve_apm(explicit)

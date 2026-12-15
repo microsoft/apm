@@ -79,6 +79,20 @@ def _counted(sides: dict, runs: dict) -> bool:
     return bool(runners) and all(runs.get((side, r)) for side in SIDES for r in runners)
 
 
+def duplicate_labels(sides: dict) -> list[str]:
+    """Why a cell's runner/pair labels are ambiguous: a label seen twice on one side.
+
+    The one owner of this rule: ``ci_bench._ratios`` pairs nothing for such a cell,
+    and ``evaluate`` makes it VOID with this reason.
+    """
+    reasons = []
+    for side in SIDES:
+        labels = [p for p, _ in sides.get(side, [])]
+        if dupes := sorted({p for p in labels if labels.count(p) > 1}):
+            reasons.append(f"{side}: duplicate pair labels ({', '.join(dupes)})")
+    return reasons
+
+
 def _side_void(token: str, records: list[dict], expected: int | None) -> str:
     samples = [s for r in records if not r.get("error") for s in r.get("samples", [])]
     if not samples:
@@ -104,6 +118,7 @@ def evaluate(cells: dict, root: Path, population: str, expected: int | None) -> 
             why = _side_void(token, [r for _, r in sides.get(side, [])], expected)
             if why:
                 reasons.append(f"{side}: {why}")
+        reasons += duplicate_labels(sides)
         base_pairs = {p for p, r in sides.get("base", []) if not r.get("error")}
         # Distinct labels: a duplicated record of one pair never counts as more pairs.
         pairs = len({p for p, r in sides.get("new", []) if not r.get("error")} & base_pairs)

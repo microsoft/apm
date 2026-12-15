@@ -1640,8 +1640,11 @@ def _git_sha() -> str:
 
 
 def resolve_apm(explicit: str | None) -> list[str]:
-    if explicit:
+    # Only None means omitted: an explicit empty --apm "" is an error, never a fallback.
+    if explicit is not None:
         # An explicit CLI is the build under test: never substitute another apm for it.
+        if not explicit.strip():
+            raise SystemExit(f"--apm {explicit!r}: empty path (no fallback to another apm)")
         if not Path(explicit).is_file():
             raise SystemExit(f"--apm {explicit}: no such file (no fallback to another apm)")
         return [str(Path(explicit).resolve())]
