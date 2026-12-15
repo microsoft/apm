@@ -7,6 +7,7 @@
     "outcome"
   ],
   "properties": [
+    "hooks.removed_hook_never_fires",
     "hooks.translatable_guard_kept",
     "hooks.untranslatable_fail_closed"
   ],
@@ -17,6 +18,7 @@
     "tests/unit/integration/test_copilot_hook_matchers.py::test_a_plain_tool_guard_keeps_its_translated_matcher",
     "tests/unit/integration/test_copilot_hook_matchers.py::test_any_other_matcher_is_skipped_and_named_once",
     "tests/integration/test_copilot_flat_hook_lifecycle.py::test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups",
-    "tests/unit/scripts/test_real_harness_check.py::test_the_hooks_cell_checks_the_rendered_file_without_a_model"
+    "tests/unit/scripts/test_real_harness_check.py::test_the_hooks_cell_checks_the_rendered_file_without_a_model",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_simulated_headless_copilot_session_proves_c1_c2_and_c5"
   ]
 }
