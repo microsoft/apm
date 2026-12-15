@@ -66,6 +66,20 @@ def _kiro_action(handler: HookHandler) -> dict | None:
     return action
 
 
+def _kiro_hook_name(package_name: str, handler: HookHandler, event_name: str, index: int) -> str:
+    """Name one Kiro hook after the handler's own ``name``, else its event and position.
+
+    Kiro shows the name in its UI, so the package's label is kept on one line
+    without control or format characters, and always follows the package name.
+    """
+    label = handler.metadata.get("name")
+    if isinstance(label, str):
+        label = " ".join("".join(c if c.isprintable() else " " for c in label).split())
+        if label:
+            return f"{package_name} {label}"
+    return f"{package_name} {event_name} {index}"
+
+
 def _kiro_hook_document(
     *,
     name: str,
@@ -120,7 +134,7 @@ def _write_kiro_hook_docs(
                 per_event_counts[event_name] = per_event_counts.get(event_name, 0) + 1
                 index = per_event_counts[event_name]
                 doc = _kiro_hook_document(
-                    name=f"{package_name} {event_name} {index}",
+                    name=_kiro_hook_name(package_name, handler, event_name, index),
                     event_name=event_name,
                     matcher=matcher,
                     action=action,

@@ -9,7 +9,7 @@ import logging
 import re
 import sys
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 import click
 
@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     OUTSIDE_CONSTRAINT_RELEASE,
 )
 
+from ..core.json_envelope import local_path_field
 from ..deps.lockfile import LockedDependency
 from ..deps.outdated_row import OutdatedRow
 from ..deps.revision_pins import (
@@ -291,6 +292,7 @@ def _check_revision_pin_ref(
             latest="-",
             status="unknown",
             source="git tags",
+            basis="commit",
         )
     latest_display = f"{latest.tag} ({abbreviate_sha(latest.commit_sha)})"
     status = "up-to-date" if latest.commit_sha.lower() == current_ref.lower() else "outdated"
@@ -300,7 +302,32 @@ def _check_revision_pin_ref(
         latest=latest_display,
         status=status,
         source="git tags",
+        basis="commit",
     )
+
+
+# What each producer's source label compares; a row may also set ``basis`` itself.
+_SOURCE_BASIS = (
+    ("git tags", "tag"),
+    ("git branch", "branch"),
+    ("registry", "version"),
+    ("marketplace:", "marketplace"),
+)
+
+
+def _source_basis(source: str) -> str:
+    return next((basis for prefix, basis in _SOURCE_BASIS if source.startswith(prefix)), "")
+
+
+_REPLACEMENT_SOURCE = "replacement: "
+
+
+def _text_source(source: str) -> str:
+    """A row's source as the text table shows it: a local replacement path labelled."""
+    if not source.startswith(_REPLACEMENT_SOURCE):
+        return source
+    path = source[len(_REPLACEMENT_SOURCE) :]
+    return f"{_REPLACEMENT_SOURCE}{local_path_field(path, mode='text')}"
 
 
 def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_transports=None):
@@ -311,11 +338,16 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_tran
             current="local",
             latest="-",
             status="not-comparable",
-            source=f"replacement: {dep.to_dependency_ref().local_path}",
+            # The raw path: the JSON report and the text table each label it (#6518).
+            source=f"{_REPLACEMENT_SOURCE}{dep.to_dependency_ref().local_path}",
+            basis="local",
         )
     row = _check_selected_dep(
         dep, downloader, verbose, registry_ctx, declared_transports=declared_transports
     )
+    basis = row.basis or _source_basis(row.source)
+    if basis != row.basis:
+        row = replace(row, basis=basis)
     if dep.replacement is not None:
         source = dependency_ref_from_locked(dep).to_display_reference()
         return replace(row, source=f"replacement: {source} ({row.source})")
@@ -464,7 +496,42 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
             )
 
 
-def _declared_transports(project_root, scope, lockfile, logger):
+class _OutdatedAbort(Exception):
+    """A handled failure before any dependency could be compared.
+
+    ``message`` is the text-mode line; ``public`` is the source-free form the
+    JSON report uses, which never quotes manifest content (#2070).
+    """
+
+    def __init__(self, code: str, message: str, public: str | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.public = public or message
+
+
+def _manifest_abort(exc: Exception) -> _OutdatedAbort:
+    from ..core.json_envelope import source_free_message
+
+    return _OutdatedAbort(
+        "manifest-invalid",
+        f"Failed to parse apm.yml: {exc}",
+        public=source_free_message("Failed to parse apm.yml", exc),
+    )
+
+
+@dataclass
+class _CheckRun:
+    """What one ``apm outdated`` invocation inspected, shared by text and JSON."""
+
+    scope: str
+    locked: list = field(default_factory=list)
+    checkable: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    rows: list = field(default_factory=list)
+
+
+def _declared_transports(project_root, scope, lockfile):
     """The transports the manifests declare, which the lockfile does not pin (#5954)."""
     from ..core.scope import get_modules_dir
     from ..install.replay_transport import project_declared_transports
@@ -472,8 +539,129 @@ def _declared_transports(project_root, scope, lockfile, logger):
     try:
         return project_declared_transports(project_root, get_modules_dir(scope), lockfile)
     except ValueError as exc:
-        logger.error(f"Failed to parse apm.yml: {exc}")
-        sys.exit(1)
+        raise _manifest_abort(exc) from exc
+
+
+def _attach_tiered_resolver(downloader) -> None:
+    # #1369: wire the tiered ref resolver here too -- outdated calls
+    # downloader.resolve_git_reference() N times across a ThreadPoolExecutor,
+    # which is exactly the duplicate-resolution workload the L0 cache +
+    # coalesce lock are designed to collapse.
+    try:
+        from ..cache.git_cache import attach_persistent_git_cache
+        from ..deps.tiered_ref_resolver import (
+            RefFreshnessPolicy,
+            build_tiered_ref_resolver,
+        )
+
+        _git_cache = attach_persistent_git_cache(downloader)
+        _tiered = build_tiered_ref_resolver(
+            downloader=downloader,
+            git_cache=_git_cache,
+            freshness_policy=RefFreshnessPolicy.CURRENT_REMOTE,
+        )
+        if _tiered is not None:
+            downloader._tiered_resolver = _tiered
+    except Exception as exc:  # pragma: no cover - never block outdated on resolver wiring
+        # Non-blocking, but log so --verbose surfaces wiring failures.
+        logger.debug(
+            "Tiered ref resolver wiring skipped for outdated (%s): %s",
+            type(exc).__name__,
+            exc,
+        )
+
+
+def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=True):
+    """Read the lockfile and compare every checkable dependency once.
+
+    Raises ``_OutdatedAbort`` for handled failures; the caller renders them.
+    """
+    from ..core.scope import InstallScope, get_apm_dir
+    from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
+
+    scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    run = _CheckRun(scope="user" if global_ else "project")
+    project_root = get_apm_dir(scope)
+
+    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=True)
+    lockfile = LockFile.read(lockfile_path)
+
+    if lockfile is None:
+        scope_hint = str(project_root) if global_ else "current directory"
+        raise _OutdatedAbort("lockfile-not-found", f"No lockfile found in {scope_hint}")
+
+    # The project's own deployments are a synthetic self-entry, not a dependency;
+    # the lockfile owner decides membership, and lockfile order is kept.
+    packages = {id(dep) for dep in lockfile.get_package_dependencies()}
+    run.locked = [dep for dep in lockfile.dependencies.values() if id(dep) in packages]
+    if not run.locked:
+        return run
+
+    # Lazy-init downloader only when we have deps to check
+    from ..core.auth import AuthResolver
+    from ..core.json_envelope import safe_text
+    from ..deps.github_downloader import GitHubPackageDownloader
+
+    downloader = GitHubPackageDownloader(auth_resolver=AuthResolver())
+    _attach_tiered_resolver(downloader)
+
+    # Filter to checkable deps (skip local + Artifactory)
+    for dep in run.locked:
+        key = dep.get_unique_key()
+        if dep.source == "local":
+            shown = safe_text(key, known=(key, dep.local_path))
+            cmd_logger.verbose_detail(f"Skipping local dep: {shown}")
+            run.skipped.append((dep, "local-source"))
+            continue
+        if dep.registry_prefix:
+            cmd_logger.verbose_detail(f"Skipping Artifactory dep: {key}")
+            run.skipped.append((dep, "artifactory-proxy"))
+            continue
+        run.checkable.append(dep)
+
+    if not run.checkable:
+        return run
+
+    registry_ctx = None
+    if any(dep.source == "registry" for dep in run.checkable):
+        from ..deps.registry.outdated import load_registry_outdated_context
+
+        registry_ctx = load_registry_outdated_context(project_root, lockfile)
+
+    # Dedupe redundant ``git ls-remote`` across same-repo deps for the span
+    # of this invocation (e.g. many virtual-subdirectory packages from one
+    # monorepo). Mirrors the install-path RefResolver reuse (#1975); fresh
+    # per run, so a newer upstream ref is still seen on the next invocation.
+    from ..deps.outdated_ref_cache import OutdatedRefCache
+
+    downloader = OutdatedRefCache(downloader)
+
+    declared_transports = _declared_transports(project_root, scope, lockfile)
+
+    from ..marketplace.project_marketplaces import (
+        bind_project_marketplaces,
+        read_project_marketplaces,
+    )
+
+    # Marketplace rows compare against the root ``marketplaces:`` map (#2903).
+    try:
+        declared_marketplaces = read_project_marketplaces(project_root)
+    except ValueError as exc:
+        raise _manifest_abort(exc) from exc
+
+    # Check deps with progress feedback and optional parallelism
+    with bind_project_marketplaces(declared_marketplaces, user_scope=global_):
+        run.rows = _check_deps_with_progress(
+            run.checkable,
+            downloader,
+            verbose,
+            parallel_checks,
+            cmd_logger,
+            registry_ctx,
+            declared_transports=declared_transports,
+            show_progress=show_progress,
+        )
+    return run
 
 
 @click.command(name="outdated", help="Show outdated locked dependencies")
@@ -499,7 +687,16 @@ def _declared_transports(project_root, scope, lockfile, logger):
     default=4,
     help="Max concurrent remote checks (default: 4, 0 = sequential)",
 )
-def outdated(global_, verbose, parallel_checks):
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    show_default=True,
+    help="Output format; json writes one versioned document to stdout.",
+)
+def outdated(global_, verbose, parallel_checks, output_format="text"):
     """Show outdated locked dependencies
 
     Compares each locked dependency against the remote to detect staleness.
@@ -511,124 +708,78 @@ def outdated(global_, verbose, parallel_checks):
         apm outdated --global    # Check user-scope deps
         apm outdated --verbose   # Show available tags
         apm outdated -j 8        # Use 8 parallel checks
+        apm outdated -f json     # One JSON report for automation
     """
     from ..core.command_logger import CommandLogger
-    from ..core.scope import InstallScope, get_apm_dir
-    from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
 
-    logger = CommandLogger("outdated", verbose=verbose)
+    cmd_logger = CommandLogger("outdated", verbose=verbose)
 
-    # Resolve scope and lockfile path
-    scope = InstallScope.USER if global_ else InstallScope.PROJECT
-    project_root = get_apm_dir(scope)
+    if output_format.lower() == "json":
+        _outdated_json(global_, verbose, parallel_checks, cmd_logger)
+        return
 
-    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=True)
-    lockfile = LockFile.read(lockfile_path)
-
-    if lockfile is None:
-        scope_hint = str(project_root) if global_ else "current directory"
-        logger.error(f"No lockfile found in {scope_hint}")
+    try:
+        run = _run_checks(global_, verbose, parallel_checks, cmd_logger)
+    except _OutdatedAbort as abort:
+        cmd_logger.error(abort.message)
         sys.exit(1)
 
-    if not lockfile.dependencies:
-        logger.success("No locked dependencies to check")
+    if not run.locked:
+        cmd_logger.success("No locked dependencies to check")
         return
-
-    # Lazy-init downloader only when we have deps to check
-    from ..core.auth import AuthResolver
-    from ..deps.github_downloader import GitHubPackageDownloader
-
-    auth_resolver = AuthResolver()
-    downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
-
-    # #1369: wire the tiered ref resolver here too -- outdated calls
-    # downloader.resolve_git_reference() N times across a ThreadPoolExecutor,
-    # which is exactly the duplicate-resolution workload the L0 cache +
-    # coalesce lock are designed to collapse.
-    try:
-        from ..cache.git_cache import attach_persistent_git_cache
-        from ..deps.tiered_ref_resolver import (
-            RefFreshnessPolicy,
-            build_tiered_ref_resolver,
-        )
-
-        _git_cache = attach_persistent_git_cache(downloader)
-        _tiered = build_tiered_ref_resolver(
-            downloader=downloader,
-            git_cache=_git_cache,
-            freshness_policy=RefFreshnessPolicy.CURRENT_REMOTE,
-        )
-        if _tiered is not None:
-            downloader._tiered_resolver = _tiered
-    except Exception as exc:  # pragma: no cover - never block outdated on resolver wiring
-        # Non-blocking, but log so --verbose surfaces wiring failures.
-        import logging as _logging
-
-        _logging.getLogger(__name__).debug(
-            "Tiered ref resolver wiring skipped for outdated (%s): %s",
-            type(exc).__name__,
-            exc,
-        )
-
-    # Filter to checkable deps (skip local + Artifactory)
-    checkable = []
-    for key, dep in lockfile.dependencies.items():
-        if dep.source == "local":
-            logger.verbose_detail(f"Skipping local dep: {key}")
-            continue
-        if dep.registry_prefix:
-            logger.verbose_detail(f"Skipping Artifactory dep: {key}")
-            continue
-        checkable.append(dep)
-
-    if not checkable:
-        logger.success("No remote dependencies to check")
+    if not run.rows:
+        cmd_logger.success("No remote dependencies to check")
         return
+    _render_text(run.rows, run.checkable, verbose, cmd_logger)
 
-    registry_ctx = None
-    if any(dep.source == "registry" for dep in checkable):
-        from ..deps.registry.outdated import load_registry_outdated_context
 
-        registry_ctx = load_registry_outdated_context(project_root, lockfile)
-
-    # Dedupe redundant ``git ls-remote`` across same-repo deps for the span
-    # of this invocation (e.g. many virtual-subdirectory packages from one
-    # monorepo). Mirrors the install-path RefResolver reuse (#1975); fresh
-    # per run, so a newer upstream ref is still seen on the next invocation.
-    from ..deps.outdated_ref_cache import OutdatedRefCache
-
-    downloader = OutdatedRefCache(downloader)
-
-    declared_transports = _declared_transports(project_root, scope, lockfile, logger)
-
-    from ..marketplace.project_marketplaces import (
-        bind_project_marketplaces,
-        read_project_marketplaces,
+def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
+    """Emit one ``outdated`` JSON document and keep the text-mode exit codes."""
+    from ..core.json_envelope import (
+        emit,
+        error_entry,
+        report,
+        reserved_stdout,
+        source_free_message,
     )
+    from ..deps.outdated_report import COMMAND, SCHEMA_VERSION, build_outdated_report
 
-    # Marketplace rows compare against the root ``marketplaces:`` map (#2903).
-    try:
-        declared_marketplaces = read_project_marketplaces(project_root)
-    except ValueError as exc:
-        logger.error(f"Failed to parse apm.yml: {exc}")
-        sys.exit(1)
+    with reserved_stdout():
+        try:
+            run = _run_checks(global_, verbose, parallel_checks, cmd_logger, show_progress=False)
+            # Projection is guarded too: a row it cannot render is a handled failure.
+            doc, exit_code = build_outdated_report(
+                scope=run.scope,
+                locked=run.locked,
+                skipped=run.skipped,
+                checked=list(zip(run.checkable, run.rows, strict=False)),
+            )
+        except _OutdatedAbort as abort:
+            doc = report(
+                COMMAND,
+                ok=False,
+                errors=[error_entry(abort.code, abort.public)],
+                schema_version=SCHEMA_VERSION,
+            )
+            exit_code = 1
+        except Exception as exc:
+            # An unreadable lockfile or registry context still yields one document.
+            doc = report(
+                COMMAND,
+                ok=False,
+                errors=[
+                    error_entry("outdated-failed", source_free_message("apm outdated failed", exc))
+                ],
+                schema_version=SCHEMA_VERSION,
+            )
+            exit_code = 1
+    emit(doc)
+    if exit_code:
+        sys.exit(exit_code)
 
-    # Check deps with progress feedback and optional parallelism
-    with bind_project_marketplaces(declared_marketplaces, user_scope=global_):
-        rows = _check_deps_with_progress(
-            checkable,
-            downloader,
-            verbose,
-            parallel_checks,
-            logger,
-            registry_ctx,
-            declared_transports=declared_transports,
-        )
 
-    if not rows:
-        logger.success("No remote dependencies to check")
-        return
-
+def _render_text(rows, checkable, verbose, logger) -> None:
+    """Render the human table and summary for checked rows (text mode)."""
     # Check if everything is up-to-date
     has_outdated = any(row.status == "outdated" for row in rows)
     has_unknown = any(row.status in {"unknown", "origin-conflict", "access-denied"} for row in rows)
@@ -639,7 +790,7 @@ def outdated(global_, verbose, parallel_checks):
         if dep.replacement is not None:
             logger.verbose_detail(
                 f"Replacement: {dep.get_unique_key()} "
-                f"-> {dependency_ref_from_locked(dep).to_display_reference()}"
+                f"-> {local_path_field(dependency_ref_from_locked(dep).to_display_reference(), mode='text')}"
             )
     if not has_outdated and not has_unknown and not has_outside_constraint and not has_replacements:
         logger.success("All dependencies are up-to-date")
@@ -647,11 +798,15 @@ def outdated(global_, verbose, parallel_checks):
 
     show_wanted = any(row.wanted is not None for row in rows)
     sources = [
-        f"{row.source} (outside constraint)" if row.outside_constraint else row.source
+        f"{_text_source(row.source)} (outside constraint)"
+        if row.outside_constraint
+        else _text_source(row.source)
         for row in rows
     ]
     # Render the table
     try:
+        from rich.markup import escape
+
         from apm_cli.utils.console import new_table
 
         from ._helpers import _get_console
@@ -699,7 +854,8 @@ def outdated(global_, verbose, parallel_checks):
                 *([row.wanted or "-"] if show_wanted else []),
                 row.latest,
                 f"[{style}]{row.status}[/{style}]",
-                source,
+                # Plain text, never markup: "[local-path]" would read as a style tag.
+                escape(source),
             )
 
             if verbose and row.extra_tags:
@@ -769,10 +925,21 @@ def _check_deps_with_progress(
     registry_ctx=None,
     *,
     declared_transports=None,
+    show_progress=True,
 ):
     """Check all deps with Rich progress bar and optional parallelism."""
     rows = []
     total = len(checkable)
+    if not show_progress:
+        return _check_plain(
+            checkable,
+            downloader,
+            verbose,
+            parallel_checks,
+            logger,
+            registry_ctx,
+            declared_transports=declared_transports,
+        )
 
     try:
         from rich.progress import (
@@ -830,32 +997,55 @@ def _check_deps_with_progress(
     except Exception:
         # No Rich, or the progress renderer itself blew up -- degrade to plain
         # text rather than failing the whole command over a display concern.
-        rows = []
-        logger.progress(f"Checking {total} dependencies...")
-        if parallel_checks > 0 and total > 1:
-            rows = _check_parallel_plain(
-                checkable,
-                downloader,
-                verbose,
-                parallel_checks,
-                registry_ctx,
-                declared_transports=declared_transports,
-            )
-        else:
-            for dep in checkable:
-                try:
-                    rows.append(
-                        _check_one_dep(
-                            dep,
-                            downloader,
-                            verbose,
-                            registry_ctx,
-                            declared_transports=declared_transports,
-                        )
-                    )
-                except Exception:
-                    rows.append(_unknown_row(dep))
+        rows = _check_plain(
+            checkable,
+            downloader,
+            verbose,
+            parallel_checks,
+            logger,
+            registry_ctx,
+            declared_transports=declared_transports,
+        )
 
+    return rows
+
+
+def _check_plain(
+    checkable,
+    downloader,
+    verbose,
+    parallel_checks,
+    logger,
+    registry_ctx=None,
+    *,
+    declared_transports=None,
+):
+    """Check all deps without a live progress display."""
+    total = len(checkable)
+    logger.progress(f"Checking {total} dependencies...")
+    if parallel_checks > 0 and total > 1:
+        return _check_parallel_plain(
+            checkable,
+            downloader,
+            verbose,
+            parallel_checks,
+            registry_ctx,
+            declared_transports=declared_transports,
+        )
+    rows = []
+    for dep in checkable:
+        try:
+            rows.append(
+                _check_one_dep(
+                    dep,
+                    downloader,
+                    verbose,
+                    registry_ctx,
+                    declared_transports=declared_transports,
+                )
+            )
+        except Exception:
+            rows.append(_unknown_row(dep))
     return rows
 
 

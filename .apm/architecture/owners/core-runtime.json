@@ -61,11 +61,12 @@
     {
       "id": "console-construction",
       "decision": "Rich Console and Table construction: every console and table comes from one ASCII-rendering factory; the stream and wrap mode of every line (error lines on stderr, no hard wrap when not a terminal)",
-      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo)",
-      "selectors": ["src/apm_cli/utils/console.py"],
+      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo) + core/json_envelope.py (the --format json envelope and its one stdout document; notices stay on stderr)",
+      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py"],
       "guards": [
         "registry-delegation-console-construction",
-        "registry-delegation-console-streams"
+        "registry-delegation-console-streams",
+        "registry-delegation-json-error-source-free"
       ]
     },
     {
@@ -168,10 +169,13 @@
     },
     {
       "id": "process-interrupt-signals",
-      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists",
-      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred)",
-      "selectors": ["src/apm_cli/cli.py"],
-      "guards": ["registry-delegation-process-interrupt-signals"]
+      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists; a SIGTERM interrupt Python drops in a finalizer is raised again at the next install phase boundary or lockfile commit point",
+      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred) + core/termination.py (request_termination, raise_if_terminated)",
+      "selectors": ["src/apm_cli/cli.py", "src/apm_cli/core/termination.py"],
+      "guards": [
+        "registry-delegation-process-interrupt-signals",
+        "registry-delegation-sigterm-termination-request"
+      ]
     },
     {
       "id": "cli-startup-import-budget",
@@ -194,6 +198,16 @@
         "src/apm_cli/lens/*"
       ],
       "guards": ["registry-delegation-lens-observation"]
+    },
+    {
+      "id": "personal-skill-selection",
+      "decision": "Personal skill selections for one checkout (#5757): where saved selections and the per-checkout record live, what an apply may write, what a reset may remove, and who may read that private state",
+      "owner": "personal/store.py (saved selections under APM_HOME; the checkout record in the checkout's own Git directory) + personal/plan.py (plan_apply(): the only judgment of a selection, every refusal before any write) + personal/apply.py (the only writer and remover of personal copies); read only by commands/profile.py and lens/personal_layer.py",
+      "selectors": [
+        "src/apm_cli/personal/*",
+        "src/apm_cli/commands/profile.py"
+      ],
+      "guards": ["registry-delegation-personal-state-readers"]
     }
   ]
 }

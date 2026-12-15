@@ -33,6 +33,7 @@ from apm_cli.core.tls_trust import (
     log_tls_trust_status,
     tls_failure_guidance,
 )
+from tests.utils.apm_launcher import startup_env
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-https-trust-policy")]
 
@@ -234,7 +235,9 @@ def test_cli_bootstrap_injects_before_requests_import(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "requests_imported=False"
 
 
-def test_cli_bootstrap_is_idempotent_across_import_and_main(tmp_path):
+def test_cli_bootstrap_is_idempotent_across_import_and_main(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
     sentinel = tmp_path / "sentinel.txt"
     fake_truststore = tmp_path / "truststore.py"
     fake_truststore.write_text(
@@ -255,27 +258,24 @@ def test_cli_bootstrap_is_idempotent_across_import_and_main(tmp_path):
     env = os.environ.copy()
     for name in _ALL_TRUST_ENV:
         env.pop(name, None)
-    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{_repo_root() / 'src'}"
     env["TRUSTSTORE_SENTINEL"] = str(sentinel)
-
+    probe = (
+        "import apm_cli.cli as c\n"
+        "def fake_cli(*, obj, **_kwargs):\n"
+        "    print('fake dispatch')\n"
+        "c.cli = fake_cli\n"
+    )
     result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import apm_cli.cli as c\n"
-            "def fake_cli(*, obj, **_kwargs):\n"
-            "    return None\n"
-            "c.cli = fake_cli\n"
-            "c.main()\n",
-        ],
+        apm_engine_command,
         cwd=_repo_root(),
-        env=env,
+        env=startup_env(env, probe, tmp_path),
         check=False,
         capture_output=True,
         text=True,
     )
 
     assert result.returncode == 0, result.stderr
+    assert "fake dispatch" in result.stdout
     assert sentinel.read_text(encoding="utf-8") == "1"
 
 

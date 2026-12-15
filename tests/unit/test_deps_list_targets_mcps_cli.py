@@ -563,3 +563,21 @@ def test_lsp_runtime_requires_package_ownership(cwd, owners, targets):
     output = _list(cwd, plain=True).output
     assert _row_text(output, "_local/skilly").endswith(f" 0 {targets}")
     assert ("LSP destinations lack package attribution" in _flat(output)) == (owners == ["."])
+
+
+def test_deps_list_json_failure_never_echoes_exception_text(tmp_path, monkeypatch) -> None:
+    """#2070: a deps list -f json failure is reported by class, never by its message."""
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    canary = RuntimeError("CUSTOM: q9McpValueInternalOnly at https://u:tok@h.example/x")
+
+    with patch("apm_cli.core.scope.get_apm_dir", side_effect=canary):
+        result = CliRunner().invoke(cli, ["deps", "list", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["errors"][0]["code"] == "deps-list-failed"
+    assert "RuntimeError" in doc["errors"][0]["message"]
+    for fragment in ("q9McpValueInternalOnly", "CUSTOM", "tok"):
+        assert fragment not in result.stdout
