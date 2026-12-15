@@ -2494,15 +2494,20 @@ def _integration_shard_loads(
     sources: Mapping[str, str],
 ) -> list[tuple[float, float]]:
     """Each shard's serial seconds as the planner counts them (split-module residuals
-    and nightly-only weights included) and its longest serial unit: one test, the
-    measured tests of one xdist group, or a grouped module with no measured group
-    nodes at its planned weight."""
+    and nightly-only weights included) and its longest serial unit.
+
+    Measured node durations give one test or the summed tests of one xdist group.
+    A shard entry with no measured node durations keeps the planner's fallback
+    cost: its share of the module weight as one test (a split selector, or a
+    module divided by its top-level tests), or, for a module that names an xdist
+    group, the whole module added to that group's serial sum.
+    """
     weights = ci_sharding.module_weights(list(sources), durations)
-    measured_groups = {
-        module
-        for module, _, rest in (node.partition("::") for node in durations)
-        if rest and _xdist_group(rest)
-    }
+    entry_totals = ci_sharding.entry_weights(durations)
+    node_measured = {node.partition("::")[0] for node in durations if "::" in node}
+    split = Counter(
+        entry.partition("::")[0] for shard in plan.shards for entry in shard if "::" in entry
+    )
     loads = []
     for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
         entries = set(shard)
@@ -2518,14 +2523,20 @@ def _integration_shard_loads(
                 groups[group] += node_seconds
             else:
                 tests.append(node_seconds)
-        fallback = [
-            weights[module]
-            for module in entries
-            if module in sources
-            and module not in measured_groups
-            and ci_sharding._GROUP_NAME.search(sources[module])
-        ]
-        loads.append((seconds, max([0.0, *tests, *groups.values(), *fallback])))
+        for entry in sorted(entries):
+            module = entry.partition("::")[0]
+            if module in node_measured:
+                continue
+            source = sources.get(module, "")
+            module_seconds = weights.get(module, entry_totals.get(module, 0.0))
+            names = sorted(set(ci_sharding._GROUP_NAME.findall(source)))
+            if names:
+                groups[names[0]] += module_seconds
+            elif "::" in entry:
+                tests.append(module_seconds / split[module])
+            else:
+                tests.append(module_seconds / max(len(ci_sharding.top_level_tests(source)), 1))
+        loads.append((seconds, max([0.0, *tests, *groups.values()])))
     return loads
 
 
@@ -5221,3 +5232,35 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
         step["run"] += " --update-baseline"
     with pytest.raises(AssertionError):
         _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+_HOME_ENV = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="home_env")\n\n\n'
+    "def test_h():\n    pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("sources", "durations", "pole"),
+    [
+        (
+            {"tests/integration/test_a.py": _ONE_TEST},
+            {"tests/integration/test_a.py": 2000.0},
+            2000.0,
+        ),
+        (
+            {"tests/integration/test_g1.py": _HOME_ENV, "tests/integration/test_g2.py": _HOME_ENV},
+            {"tests/integration/test_g1.py": 800.0, "tests/integration/test_g2.py": 800.0},
+            1600.0,
+        ),
+    ],
+    ids=["unmeasured-one-test-module", "unmeasured-modules-sharing-a-group"],
+)
+def test_unmeasured_work_keeps_its_serial_cost(
+    sources: dict[str, str], durations: dict[str, float], pole: float
+) -> None:
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(pole, pole)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
