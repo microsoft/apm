@@ -667,7 +667,7 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     if not stops:  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
-    _rich_error(advice)
+    _rich_error(advice, symbol="error")
     if locked:
         raise SystemExit(1)
     ctx.exit(1)
