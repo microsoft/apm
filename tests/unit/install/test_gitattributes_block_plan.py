@@ -21,9 +21,17 @@ pytestmark = [
 _PATH = Path(".gitattributes")
 
 
-def _lock(*deployed: str, local: tuple[str, ...] = ()) -> SimpleNamespace:
-    dependency = SimpleNamespace(deployed_files=list(deployed))
-    return SimpleNamespace(local_deployed_files=list(local), dependencies={"acme/kit": dependency})
+def _lock(
+    *deployed: str, local: tuple[str, ...] = (), hashed: tuple[str, ...] = ()
+) -> SimpleNamespace:
+    dependency = SimpleNamespace(
+        deployed_files=list(deployed), deployed_file_hashes=dict.fromkeys(hashed, "sha256:x")
+    )
+    return SimpleNamespace(
+        local_deployed_files=list(local),
+        local_deployed_file_hashes={},
+        dependencies={"acme/kit": dependency},
+    )
 
 
 def test_deployed_paths_lists_files_never_directories_or_user_surfaces() -> None:
@@ -42,6 +50,38 @@ def test_deployed_paths_lists_files_never_directories_or_user_surfaces() -> None
         ".github/instructions/x.md",
     ]
     assert deployed_paths(None) == []
+
+
+def test_a_directory_only_claim_stands_for_its_real_files(tmp_path: Path) -> None:
+    """#6489: expansion stays inside the project and never follows a symlink."""
+    skill = tmp_path / ".claude" / "skills" / "a"
+    (skill / "refs").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("s", encoding="utf-8")
+    (skill / "refs" / "r.md").write_text("r", encoding="utf-8")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "x.md").write_text("x", encoding="utf-8")
+    (skill / "link.md").symlink_to(outside / "x.md")
+    (skill / "linked").symlink_to(outside / "deep", target_is_directory=True)
+    (tmp_path / ".claude" / "skills" / "b").mkdir()
+    (tmp_path / ".claude" / "skills" / "c").symlink_to(outside, target_is_directory=True)
+    (tmp_path / ".claude" / "rules").mkdir()
+    (tmp_path / ".claude" / "rules" / "hashed.md").mkdir()
+    (tmp_path / ".claude" / "rules" / "hashed.md" / "in.md").write_text("i", encoding="utf-8")
+    lock = _lock(
+        ".claude/skills/a",
+        ".claude/skills/b/",
+        ".claude/skills/c",
+        ".claude/rules/hashed.md",
+        hashed=(".claude/rules/hashed.md",),
+    )
+
+    assert deployed_paths(lock, tmp_path) == [
+        ".claude/rules/hashed.md",
+        ".claude/skills/a/SKILL.md",
+        ".claude/skills/a/refs/r.md",
+        ".claude/skills/c",
+    ]
 
 
 @pytest.mark.parametrize(

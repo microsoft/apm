@@ -16,6 +16,7 @@ a trust or integrity signal.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -184,24 +185,62 @@ def _representable(path: str) -> bool:
     return all(char.isascii() and char.isprintable() and not char.isspace() for char in path)
 
 
-def deployed_paths(lockfile: Any) -> list[str]:
-    """Every file path *lockfile* records as deployed, without directory entries."""
+def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]:
+    """Every file path *lockfile* records as deployed, without directory entries.
+
+    A directory claimed without any of its files (a legacy lock shape) stands
+    for the regular files under it in *project_root* (#6489): git attributes on
+    a directory never reach its contents.
+    """
     if lockfile is None:
         return []
     from ...core.deployment_ledger import DeploymentLedgerCodec
 
     recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
     paths = sorted(
-        value
-        for value in recorded
-        if value
-        and not value.endswith("/")
-        and not value.startswith(("/", "~"))
-        and ".." not in value.split("/")
-        and value not in _MERGED_SURFACES
+        {
+            value.rstrip("/")
+            for value in recorded
+            if value.rstrip("/")
+            and not value.startswith(("/", "~"))
+            and ".." not in value.split("/")
+        }
     )
     # A recorded directory is listed by its files, never as a blanket.
-    return [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    if project_root is not None:
+        hashed = DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
+        expanded: list[str] = []
+        for leaf in leaves:
+            below = None if leaf in hashed else _files_below(project_root, leaf)
+            expanded.extend((leaf,) if below is None else below)
+        leaves = expanded
+    directories = {value.rstrip("/") for value in recorded if value.endswith("/")}
+    return sorted({p for p in leaves if p not in directories and p not in _MERGED_SURFACES})
+
+
+def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
+    """The regular files under directory *claim*, or None when it is no real directory.
+
+    Never follows a symlink, so every file found lies inside *project_root* (#6489).
+    """
+    current = project_root
+    for part in claim.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return None
+    if not current.is_dir():
+        return None
+    found: list[str] = []
+    for folder, subdirs, files in os.walk(current):
+        base = Path(folder)
+        subdirs[:] = sorted(name for name in subdirs if not (base / name).is_symlink())
+        found.extend(
+            f"{claim}/{(base / name).relative_to(current).as_posix()}"
+            for name in files
+            if not (base / name).is_symlink() and (base / name).is_file()
+        )
+    return tuple(found)
 
 
 def _has_children(paths: list[str], index: int) -> bool:
@@ -332,7 +371,7 @@ def marking_drift(project_root: Path) -> str | None:
             text,
             key=target.key,
             prefix=target.prefix,
-            paths=deployed_paths(lockfile),
+            paths=deployed_paths(lockfile, target.project_root),
             path=target.path,
         )
     except GeneratedMarkingRefused as error:
@@ -371,7 +410,7 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
         text,
         key=target.key,
         prefix=target.prefix,
-        paths=deployed_paths(lockfile),
+        paths=deployed_paths(lockfile, target.project_root),
         path=target.path,
     )
     if outcome is None:
