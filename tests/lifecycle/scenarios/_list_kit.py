@@ -9,7 +9,9 @@ tree, because ``apm list`` writes nothing.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import _manifest as _world_manifest
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -41,6 +44,40 @@ def _tree(snapshot: ArtifactSnapshotSet) -> tuple:
         for root_id, snap in snapshot.snapshots
         for entry in snap.entries
     )
+
+
+# The declared world's team harnesses (builder: ``targets: [copilot]``). A project-scope
+# install for any other harness is personal (#6608): it lands in the clone's overlay
+# receipt, never in apm.lock.yaml.
+TEAM = tuple(_world_manifest("team")["targets"])
+
+
+def receipt_files(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
+def as_git_checkout(world: World, target: str, scope: str) -> None:
+    """A personal row needs the project to be a git checkout: the overlay receipt lives in
+    its git dir (outside git there is no personal state, #5955 I5)."""
+    if scope == harness_contract.PROJECT and target not in TEAM:
+        subprocess.run(["git", "init", "-q", str(world.project)], check=True)
+
+
+def drop_declared_targets(world: World) -> None:
+    """The legacy world: the project's apm.yml declares no ``targets:`` key."""
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
 @dataclass
@@ -85,8 +122,25 @@ class Scene:
         data["targets"] = list(targets)
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
+    @property
+    def personal(self) -> bool:
+        """A project install for a harness outside the declared team (#6608)."""
+        if self.scope != harness_contract.PROJECT:
+            return False
+        manifest = yaml.safe_load((self.world.project / "apm.yml").read_text(encoding="utf-8"))
+        declared = (manifest or {}).get("targets")
+        return declared is not None and self.target not in declared
+
     def recorded(self) -> list[str]:
-        """The deploy-root-relative paths the lock row records for the package."""
+        """The deploy-root-relative paths the install recorded for the package: the lock
+        row's, or for a personal harness the clone's overlay receipt (never the lock)."""
+        if self.personal:
+            files = receipt_files(self.world)
+            mine = sorted(
+                rel for rel, entry in files.items() if entry.get("harness") == self.target
+            )
+            assert mine, f"[{self.target}/{self.scope}] the overlay receipt records no path"
+            return mine
         lock = LockFile.read(self.manifest_root / "apm.lock.yaml")
         rows = [] if lock is None else lock.get_package_dependencies()
         rows = [r for r in rows if PACKAGE in f"{r.repo_url} {r.local_path or ''}"]
