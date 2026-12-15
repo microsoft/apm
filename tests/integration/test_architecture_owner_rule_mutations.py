@@ -3856,6 +3856,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A re-anchored owner's receipts lose their hash history (#4889).",
     ),
     MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/core/team_inference.py",
+        old="        path = _repo_relative(raw)\n",
+        new="        path = _repo_relative(raw)\n        if not Path(path).exists():\n            continue\n",
+        intent="Team inference reads the working tree, so an untracked folder joins the team.",
+    ),
+    MutationCase(
         guard_id="install-deployment-reanchor-writer-prediction",
         rule_id="install-deployment-reanchor-writer-prediction",
         path="src/apm_cli/commands/uninstall/local_reanchor_writers.py",
