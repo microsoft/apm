@@ -27,14 +27,21 @@ if TYPE_CHECKING:
 CHECK_NAME = "shared-mcp-entries"
 
 
-def _shared_config(client: Any, project_root: Path) -> Path | None:
+def _shared_config(client: Any, runtime: str, project_root: Path) -> Path | None:
     """The user-wide config *client* writes for this project, or None for a workspace one.
 
-    Resolved read-only: audit never creates a runtime's config directory.
+    User-wide is the runtime's own meaning, not the file's location: a config whose
+    path does not follow the project root (``HERMES_HOME`` inside a dotfiles checkout,
+    #6456) is shared wherever it sits. Resolved read-only: audit never creates a
+    runtime's config directory.
     """
+    from ..factory import ClientFactory
     from ..utils.paths import resolved_or_none
 
     config = Path(client.peek_config_path())
+    probe = ClientFactory.create_client(runtime, project_root=Path(project_root) / ".apm-scope")
+    if Path(probe.peek_config_path()) == config:
+        return config
     resolved = resolved_or_none(config)
     root = resolved_or_none(Path(project_root))
     # A path that cannot be resolved (a symlink loop, on every Python) is judged, and
@@ -109,7 +116,7 @@ def _shared_entry_findings(
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
             continue
-        config = _shared_config(client, project_root)
+        config = _shared_config(client, runtime, project_root)
         present = lexists_or_unreadable(config) if config is not None else False
         if config is None or present is False:
             continue

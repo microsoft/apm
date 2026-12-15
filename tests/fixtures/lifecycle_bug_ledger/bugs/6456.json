@@ -1,0 +1,18 @@
+{
+  "issue": 6456,
+  "pr": [],
+  "fixed_in": "Unreleased",
+  "summary": "When a runtime's shared home sat inside the project (HERMES_HOME in a dotfiles checkout), apm audit --ci treated its user-wide MCP config as a workspace file by location and never judged it, so a removed entry this project wrote went unreported. Shared versus workspace now follows the runtime: a config path that does not follow the project root is user-wide wherever it sits.",
+  "failure_modes": [
+    "observation",
+    "routing"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_shared_home_inside_the_project_is_still_judged_as_shared"
+  ],
+  "why_missed": "Every shared-config cell kept the runtime home outside the project, so the location-based workspace test was never asked about a user-wide config under the project root.",
+  "negative_control": "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_present_omitted_or_workspace_entry_has_no_shared_entry_row"
+}

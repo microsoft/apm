@@ -902,3 +902,49 @@ def test_an_advisory_shared_warning_is_never_told_it_fails_under_block(
     ], output
     assert "switches to block" not in output, output
     assert "notes" not in projects.servers()
+
+
+def test_a_shared_home_inside_the_project_is_still_judged_as_shared(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """HERMES_HOME points at a folder inside the project (a dotfiles checkout, #6456):
+    Hermes still reads its user-wide config there, so a removed entry this project
+    wrote warns once, exit 0, as it does when the home is outside the project."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "inside", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": ["hermes"],
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+    env = dict(isolated.subprocess_env(overrides=_WIDE))
+    env["HERMES_HOME"] = str(project / "dotfiles" / "hermes")
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project, env=env, scenario_id="shared-mcp-home-inside")
+
+    installed = run("install", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = project / "dotfiles" / "hermes" / "config.yaml"
+    assert "notes" in _read_servers(config, "mcp_servers")
+    _drop_entry(config, "mcp_servers", "notes")
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+
+    audit = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [
+        "[!] shared-mcp-entries 1 MCP entr(ies) this project declares are missing from a "
+        "shared user-wide config -- run 'apm install' to write each missing MCP entry to the "
+        "shared user-wide config again"
+    ], output
+    (detail,) = _detail_lines(output, "hermes")
+    assert detail.endswith(f"is missing from {config.as_posix()}"), output
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
