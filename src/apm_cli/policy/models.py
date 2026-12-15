@@ -141,6 +141,7 @@ class CheckResult:
     warned: bool = False
     # A WARN-level check that never fails (#3207 generated-marking): SARIF
     # reports it at level "warning"; JSON marks it warned like any warned check.
+    # shared-mcp-entries is one too: it only ever warns, under any policy (#6473).
     advisory: bool = False
     # Structured advice that clears this failure, first one primary; serialized
     # by ``apm audit --format json`` as ``remediation`` and ``remediations``.
@@ -203,6 +204,19 @@ def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
             }
         ],
     }
+
+
+def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
+    """One rule descriptor per reported check name, in first-report order.
+
+    A check may report several results under one id (an unreadable config and a
+    missing entry, #6472); SARIF rule ids are unique, so the first describes it.
+    """
+    rules: dict[str, dict] = {}
+    for check in checks:
+        if (not check.passed or check.advisory) and check.name not in rules:
+            rules[check.name] = {"id": check.name, "shortDescription": {"text": check.message}}
+    return list(rules.values())
 
 
 @dataclass
@@ -282,9 +296,10 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if check.advisory:
-                results.append(_advisory_sarif_result(check))
-            elif include_warned and check.warned and check.passed and check.sarif_reportable:
+            if check.advisory or (
+                include_warned and check.warned and check.passed and check.sarif_reportable
+            ):
+                # The details name what the warning is about (runtime, file, server).
                 details = "; ".join(check.details)
                 text = f"{check.message}: {details}" if details else check.message
                 results.append(_advisory_sarif_result(check, text))
@@ -336,14 +351,7 @@ class CIAuditResult:
                             "name": "apm-audit",
                             "version": tool_version,
                             "informationUri": "https://github.com/microsoft/apm",
-                            "rules": [
-                                {
-                                    "id": check.name,
-                                    "shortDescription": {"text": check.message},
-                                }
-                                for check in self.checks
-                                if not check.passed or check.advisory
-                            ],
+                            "rules": _sarif_rules(self.checks),
                         },
                     },
                     "results": results,
