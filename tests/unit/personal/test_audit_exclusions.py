@@ -40,14 +40,14 @@ def _recorded(tmp_path: Path) -> Path:
 
 def test_a_team_claimed_path_is_never_excluded(tmp_path: Path) -> None:
     project = _recorded(tmp_path)
-    excluded, unreadable = audit_exclusions(project, {_SHARED})
-    assert excluded == frozenset({_MINE})
-    assert unreadable is False
+    result = audit_exclusions(project, {_SHARED})
+    assert result.paths == frozenset({_MINE})
+    assert result.unreadable is False and result.warning is None
 
 
 def test_exclusions_are_exact_paths(tmp_path: Path) -> None:
     project = _recorded(tmp_path)
-    excluded, _unreadable = audit_exclusions(project, set())
+    excluded = audit_exclusions(project, set()).paths
     assert excluded == frozenset({_MINE, _SHARED})
     assert ".claude/skills/my-a" not in excluded
 
@@ -55,4 +55,28 @@ def test_exclusions_are_exact_paths(tmp_path: Path) -> None:
 def test_an_unreadable_record_excludes_nothing(tmp_path: Path) -> None:
     project = _recorded(tmp_path)
     (project / ".git" / "apm" / "personal-skills.json").write_text("{", encoding="ascii")
-    assert audit_exclusions(project, set()) == (frozenset(), True)
+    assert audit_exclusions(project, set()) == (frozenset(), True, None)
+
+
+def test_an_unreadable_checkout_excludes_nothing_and_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A Git folder audit cannot examine never aborts audit: nothing is excluded, one [!]."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.personal import store
+    from apm_cli.security.file_scanner import _personal_copies
+
+    project = _recorded(tmp_path)
+
+    def denied(_marker: Path) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(store, "_linked_marker", denied)
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    result = audit_exclusions(project, set())
+    assert result.paths == frozenset() and result.unreadable is True
+    assert result.warning is not None and "Permission denied" in result.warning
+    assert _personal_copies(project, {}) == frozenset()
+    err = capsys.readouterr().err
+    assert err.count("[!]") == 1 and "scanned like any other file" in err

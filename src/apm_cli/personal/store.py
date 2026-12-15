@@ -22,7 +22,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 PROFILES_DIRNAME = "profiles"
 RECORD_DIRNAME = "apm"
@@ -250,26 +250,46 @@ def read_snapshot(path: Path) -> bytes:
         return handle.read()
 
 
-def audit_exclusions(project: Path, team_claims: Iterable[str]) -> tuple[frozenset[str], bool]:
+class AuditExclusions(NamedTuple):
+    """What audit leaves out, whether the record was unreadable, and what to tell the user."""
+
+    paths: frozenset[str]
+    unreadable: bool
+    warning: str | None = None
+
+
+def audit_exclusions(project: Path, team_claims: Iterable[str]) -> AuditExclusions:
     """Exact project-relative paths audit leaves out, and whether the record was unreadable.
 
     Audit's verdict and output never depend on personal state: it skips exactly
     the files this checkout's personal record claims that the team lock does
     not. Offline, one record read. A record that cannot be trusted, or one
-    from another checkout, excludes nothing (fail toward scanning).
+    from another checkout, excludes nothing (fail toward scanning). A Git
+    folder that cannot be examined excludes nothing too, with a warning that
+    names why personal copies are scanned.
     """
+    from ..utils.diagnostics import printable_ascii_text
+
     team = set(team_claims)
     try:
         checkout = find_checkout(project)
     except ProfileError:
-        return frozenset(), True
+        return AuditExclusions(frozenset(), True)
+    except OSError as exc:
+        reason = printable_ascii_text(exc.strerror or str(exc))
+        return AuditExclusions(
+            frozenset(),
+            True,
+            f"Cannot read this checkout's Git folder ({reason}); personal skill copies "
+            "are scanned like any other file.",
+        )
     if checkout is None:
-        return frozenset(), False
+        return AuditExclusions(frozenset(), False)
     record = read_record(checkout)
     if record.problem is not None:
-        return frozenset(), record.problem != "foreign"
+        return AuditExclusions(frozenset(), record.problem != "foreign")
     claimed = {rel for applied in record.profiles.values() for rel in applied.paths()}
-    return frozenset(claimed - team), False
+    return AuditExclusions(frozenset(claimed - team), False)
 
 
 def presence(path: Path) -> str:

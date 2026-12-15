@@ -708,12 +708,17 @@ def _personal_copies(project_root: Path, claims: Mapping[str, object]) -> frozen
 
     Audit's verdict and output never depend on personal state (#6490). A CI run
     reads no personal state; an unreadable record excludes nothing, the one named
-    exception: its copies are then scanned like any other file.
+    exception: its copies are then scanned like any other file (a Git folder that
+    cannot be examined also prints one warning).
     """
     from ..lens.ci_scope import is_ci
     from ..personal.store import audit_exclusions
 
     if is_ci():
         return frozenset()
-    excluded, _unreadable = audit_exclusions(project_root, claims)
-    return excluded  # an unreadable record excludes nothing: audit fails toward scanning
+    result = audit_exclusions(project_root, claims)
+    if result.warning is not None:
+        from ..utils.console import _rich_warning
+
+        _rich_warning(result.warning, symbol="warning", err=True)
+    return result.paths  # an unreadable record excludes nothing: audit fails toward scanning
