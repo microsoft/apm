@@ -44,13 +44,22 @@ pytestmark = [
 _ROOT = Path(__file__).resolve().parents[2]
 _FIXED_ROOT = os.path.realpath("/tmp")
 _HIT = "install fast path: no-op (verified-state record)"
-# The full path's own syscall counters a record hit must not exceed (QL D1).
-_SYSCALLS = (
-    "fs.hash_objects",
-    "fs.lockfile_reads",
-    "fs.open_reads",
-    "fs.lstat_calls",
-    "fs.scandir_calls",
+# Every counter the full path records; a record hit must not exceed any of them (QL D1).
+# Hashed bytes are bounded by the hit's own row instead: a hit MACs its inputs.
+_COMPARED = frozenset(
+    {
+        "fs.files_written",
+        "fs.hash_objects",
+        "fs.lockfile_reads",
+        "fs.lstat_calls",
+        "fs.open_reads",
+        "fs.realpath_calls",
+        "fs.scandir_calls",
+        "fs.stat_calls",
+        "git.remote",
+        "http.connects",
+        "http.requests",
+    }
 )
 
 
@@ -156,7 +165,10 @@ def test_a_record_hit_costs_no_more_than_the_full_path(stable_runs) -> None:
     result, hit, _changed = stable_runs["hit"]
     assert _HIT in result.stderr, result.stderr[-3000:]  # a hit is measured, not a miss
     _result, full, _changed = stable_runs["full"]
-    over = {name: (hit.get(name, 0), full.get(name, 0)) for name in _SYSCALLS}
+    recorded = set(full) - {"fs.hashed_bytes"}
+    assert recorded == _COMPARED, f"compare every counter the full path records: {recorded}"
+    assert set(hit) - {"fs.hashed_bytes"} <= recorded, set(hit) - recorded
+    over = {name: (hit.get(name, 0), full[name]) for name in sorted(_COMPARED)}
     assert all(h <= f for h, f in over.values()), f"hit vs full path: {over}"
 
 
