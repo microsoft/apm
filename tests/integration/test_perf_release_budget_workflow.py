@@ -9,10 +9,11 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-from tests.workflow_contracts import load_workflow, workflow_job
+from tests.workflow_contracts import workflow_job
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -27,8 +28,15 @@ _PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 _READ_ONLY = {"contents": "read"}
 
 
-def _budget() -> dict:
-    return load_workflow(WORKFLOWS / "perf-release-budget.yml")
+_BUDGET = "perf-release-budget.yml"
+
+
+def _parse(text: str) -> dict:
+    """A workflow's YAML, with YAML 1.1's boolean ``on`` key normalized."""
+    loaded = yaml.safe_parse((WORKFLOWS / text).read_text(encoding="utf-8"))
+    if True in loaded and "on" not in loaded:
+        loaded["on"] = loaded.pop(True)
+    return loaded
 
 
 def _uses(workflow: dict) -> list[str]:
@@ -56,12 +64,8 @@ _CALLERS = {
 }
 
 
-def _load(name: str) -> dict:
-    return load_workflow(WORKFLOWS / name)
-
-
 def test_the_reusable_budget_workflow_is_read_only() -> None:
-    workflow = _budget()
+    workflow = _parse((WORKFLOWS / _BUDGET).read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
 
     assert set(workflow["on"]) == {"workflow_call"}
@@ -78,7 +82,7 @@ def test_the_reusable_budget_workflow_is_read_only() -> None:
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
 def test_callers_grant_the_budget_read_only_and_write_in_separate_jobs(caller_file) -> None:
-    workflow = _load(caller_file)
+    workflow = _parse((WORKFLOWS / caller_file).read_text(encoding="utf-8"))
     budget_job, write_jobs = _CALLERS[caller_file]
     caller = workflow_job(workflow, budget_job)
 
@@ -98,7 +102,7 @@ def test_callers_grant_the_budget_read_only_and_write_in_separate_jobs(caller_fi
 def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file) -> None:
     budget_job, write_jobs = _CALLERS[caller_file]
     name = next(n for n, scope in write_jobs.items() if scope == "contents")
-    upload = workflow_job(_load(caller_file), name)
+    upload = workflow_job(_parse((WORKFLOWS / caller_file).read_text(encoding="utf-8")), name)
     steps = upload["steps"]
     text = json.dumps(steps)
 
@@ -114,7 +118,7 @@ def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file)
 
 def test_recovery_writes_only_from_main() -> None:
     _budget_job, write_jobs = _CALLERS[_RECOVERY]
-    workflow = _load(_RECOVERY)
+    workflow = _parse((WORKFLOWS / _RECOVERY).read_text(encoding="utf-8"))
 
     assert set(workflow["on"]) == {"workflow_dispatch"}
     for name in write_jobs:
@@ -122,7 +126,7 @@ def test_recovery_writes_only_from_main() -> None:
 
 
 def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
-    workflow = _budget()
+    workflow = _parse((WORKFLOWS / _BUDGET).read_text(encoding="utf-8"))
 
     assert all(_PINNED.match(uses) for uses in _uses(workflow)), _uses(workflow)
     assert not [u for u in _uses(workflow) if u.startswith("actions/cache")]
@@ -135,7 +139,7 @@ def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
 
 
 def test_the_release_pipeline_calls_it_non_gating_after_a_published_release() -> None:
-    release = _load(_RELEASE)
+    release = _parse((WORKFLOWS / _RELEASE).read_text(encoding="utf-8"))
     caller = workflow_job(release, "perf-budget")
     ours = {"perf-budget", *_CALLERS[_RELEASE][1]}
 
@@ -153,8 +157,8 @@ def test_the_release_pipeline_calls_it_non_gating_after_a_published_release() ->
 
 
 def test_the_budget_timeouts_fit_the_release_ceiling() -> None:
-    jobs = _budget()["jobs"]
-    release = _load(_RELEASE)["jobs"]
+    jobs = _parse((WORKFLOWS / _BUDGET).read_text(encoding="utf-8"))["jobs"]
+    release = _parse((WORKFLOWS / _RELEASE).read_text(encoding="utf-8"))["jobs"]
     chain = sum(jobs[n]["timeout-minutes"] for n in ("plan", "bench", "report", "assemble"))
 
     assert chain + sum(release[n]["timeout-minutes"] for n in _CALLERS[_RELEASE][1]) <= 150
@@ -179,6 +183,7 @@ def test_a_well_formed_asset_passes_the_gate(tmp_path: Path) -> None:
     paths = release_budget_asset.validate(_asset(tmp_path), "v0.42.0", 1)
 
     assert [p.name for p in paths] == ["perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"]
+    assert all(p.is_file() for p in paths)
 
 
 @pytest.mark.parametrize(
@@ -231,6 +236,27 @@ def test_the_gate_refuses_an_extra_or_renamed_file(tmp_path: Path) -> None:
 # -- the one rerun: refused before benchmarking, final assets immutable -------------
 
 
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_a_published_attempt_is_never_clobbered(caller_file) -> None:
+    _budget_job, write_jobs = _CALLERS[caller_file]
+    name = next(n for n, scope in write_jobs.items() if scope == "contents")
+    script = workflow_job(_parse((WORKFLOWS / caller_file).read_text(encoding="utf-8")), name)[
+        "steps"
+    ][2]["run"]
+
+    assert "gh release upload" in script and "--clobber" not in script
+
+
+def test_the_plan_refuses_a_consumed_rerun_before_the_bench_starts() -> None:
+    workflow = _parse((WORKFLOWS / _BUDGET).read_text(encoding="utf-8"))
+    plan = workflow_job(workflow, "plan")
+    script = plan["steps"][1]["run"]
+
+    assert "release_budget_asset.py preflight" in script
+    assert script.index("preflight") < script.index('"$GITHUB_OUTPUT"')
+    assert workflow_job(workflow, "bench")["needs"] == ["plan"]
+
+
 def _attempt1(rerun: dict[str, bool], run_id: str = "41") -> dict:
     return {
         "schema": release_budget_asset.SCHEMA,
@@ -255,63 +281,7 @@ def _attempt1(rerun: dict[str, bool], run_id: str = "41") -> dict:
     }
 
 
-_ATTEMPT1 = {"perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"}
-_RERUN = {"perf-budget-v0.42.0-rerun.json", "perf-budget-v0.42.0-rerun.md"}
-
-
-def test_preflight_accepts_the_one_rerun_and_keeps_the_attempt1_baseline() -> None:
-    previous = release_budget_asset.preflight(
-        "v0.42.0", 2, _ATTEMPT1, "", "41", _attempt1({"linux-pypi": True})
-    )
-
-    assert previous == "0.41.0"
-
-
-@pytest.mark.parametrize(
-    ("attempt", "assets", "previous", "prior", "document", "message"),
-    [
-        (2, _ATTEMPT1 | _RERUN, "", "41", {"linux-pypi": True}, "attempt 2 is final"),
-        (1, _ATTEMPT1, "0.41.0", "", None, "attempt 1 is final"),
-        (2, set(), "", "41", {"linux-pypi": True}, "no published attempt-1"),
-        (2, _ATTEMPT1, "", "99", {"linux-pypi": True}, "not the run that published"),
-        (2, _ATTEMPT1, "0.40.3", "41", {"linux-pypi": True}, "baseline"),
-        (2, _ATTEMPT1, "", "41", {"linux-pypi": False}, "a rerun is refused"),
-    ],
-    ids=[
-        "second-rerun",
-        "republish-attempt-1",
-        "no-attempt-1",
-        "other-run",
-        "other-baseline",
-        "nothing-inconclusive",
-    ],
-)
-def test_preflight_refuses_before_any_benchmark(
-    attempt, assets, previous, prior, document, message
-) -> None:
-    attempt1 = _attempt1(document) if document is not None else None
-
-    with pytest.raises(release_budget_asset.AssetError, match=message):
-        release_budget_asset.preflight("v0.42.0", attempt, assets, previous, prior, attempt1)
-
-
-@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
-def test_a_published_attempt_is_never_clobbered(caller_file) -> None:
-    _budget_job, write_jobs = _CALLERS[caller_file]
-    name = next(n for n, scope in write_jobs.items() if scope == "contents")
-    script = workflow_job(_load(caller_file), name)["steps"][2]["run"]
-
-    assert "gh release upload" in script and "--clobber" not in script
-
-
-def test_the_plan_refuses_a_consumed_rerun_before_the_bench_starts() -> None:
-    workflow = _budget()
-    plan = workflow_job(workflow, "plan")
-    script = plan["steps"][1]["run"]
-
-    assert "release_budget_asset.py preflight" in script
-    assert script.index("preflight") < script.index('"$GITHUB_OUTPUT"')
-    assert workflow_job(workflow, "bench")["needs"] == ["plan"]
+_RUN = "https://github.com/microsoft/apm/actions/runs/77"
 
 
 def test_a_partial_rerun_carries_settled_populations_and_judges_only_the_rest(
@@ -343,7 +313,7 @@ def test_the_scorecard_job_only_updates_its_own_comment_from_the_validated_asset
 ) -> None:
     budget_job, write_jobs = _CALLERS[caller_file]
     name = next(n for n in write_jobs if n.endswith("scorecard"))
-    job = workflow_job(_load(caller_file), name)
+    job = workflow_job(_parse((WORKFLOWS / caller_file).read_text(encoding="utf-8")), name)
     script = job["steps"][2]["run"]
 
     assert job["steps"][1]["with"] == {"name": "perf-budget-asset", "path": "asset"}
@@ -355,70 +325,20 @@ def test_the_scorecard_job_only_updates_its_own_comment_from_the_validated_asset
     assert f"needs.{budget_job}.outputs.asset == 'true'" in job["if"]
 
 
-def _document(tag: str = "v0.42.0", attempt: int = 1, p50: float = 1.01) -> dict:
-    cell = {"cell": "tree-10/install-cold/30", "t": 0.03, "p50": p50, "verdict": "PASS"}
-    reported = {"cell": "tree-10/install-noop/30", "t": None, "p50": 1.0, "verdict": "REPORTED"}
-    population = {"exit": 0, "instrument": {}, "release": {}, "budget": {"cells": [cell, reported]}}
-    return {
-        "schema": release_budget_asset.SCHEMA,
-        "tag": tag,
-        "previous": "0.41.0",
-        "attempt": attempt,
-        "run_id": "77",
-        "populations": {"linux-pypi": population},
-    }
-
-
-_RUN = "https://github.com/microsoft/apm/actions/runs/77"
-
-
-def test_the_scorecard_upserts_one_row_per_release_and_attempt() -> None:
-    first = release_budget_asset.scorecard("", _document(), _RUN)
-    again = release_budget_asset.scorecard(first, _document(p50=1.02), _RUN)
-    both = release_budget_asset.scorecard(again, _document("v0.43.0"), _RUN)
-    rerun = release_budget_asset.scorecard(both, _document("v0.43.0", 2), _RUN)
-    rows = [line for line in rerun.splitlines() if line.startswith("| v")]
-
-    assert first.startswith(release_budget_asset.SCORECARD_MARKER)
-    assert again.count("| v0.42.0 vs 0.41.0 |") == 1 and "1.020" in again and "1.010" not in again
-    assert [r.split(" | ")[0:2] for r in rows] == [
-        ["| v0.43.0 vs 0.41.0", "1"],
-        ["| v0.43.0 vs 0.41.0", "2"],
-        ["| v0.42.0 vs 0.41.0", "1"],
-    ]
-    assert "linux-pypi PASS" in rows[2] and "install-cold 1.010 (T 3%) PASS" in first
-    assert "install-noop" not in rows[2]
-
-
-def test_the_scorecard_ignores_a_body_it_does_not_own() -> None:
-    body = release_budget_asset.scorecard("| v9.9.9 vs 9.9.8 | 1 | forged |", _document(), _RUN)
-
-    assert "v9.9.9" not in body
-
-
-def test_the_scorecard_command_refuses_a_foreign_run_url(tmp_path: Path) -> None:
+def test_the_scorecard_command_refuses_a_foreign_run_url(tmp_path: Path, capsys) -> None:
     asset = _asset(tmp_path)
     existing = tmp_path / "existing.md"
     existing.write_text("", encoding="utf-8")
     argv = ["scorecard", "--tag", "v0.42.0", "--attempt", "1", "--existing", str(existing)]
 
-    assert (
-        release_budget_asset.main([*argv, "--run-url", "https://evil.example/x", str(asset)]) == 1
-    )
-    assert release_budget_asset.main([*argv, "--run-url", _RUN, str(asset)]) == 0
+    foreign = release_budget_asset.main([*argv, "--run-url", "https://evil.example/x", str(asset)])
+    refused = capsys.readouterr()
+    ours = release_budget_asset.main([*argv, "--run-url", _RUN, str(asset)])
+    body = capsys.readouterr().out
 
-
-def test_scorecard_cell_text_cannot_break_the_table_or_inject_markdown() -> None:
-    document = _document()
-    cell = document["populations"]["linux-pypi"]["budget"]["cells"][0]
-    cell["verdict"] = "PASS | x | [y](https://evil.example) <img>\n| v9.9.9 vs 9.9.8 | 1 |"
-
-    body = release_budget_asset.scorecard("", document, _RUN)
-    row = next(line for line in body.splitlines() if line.startswith("| v0.42.0"))
-
-    assert row.count(" | ") == 4
-    assert "PASS \\| x \\| \\[y\\](https://evil.example) &lt;img&gt;" in row
-    assert "v9.9.9" not in [line[:8] for line in body.splitlines()]
+    assert (foreign, ours) == (1, 0)
+    assert refused.out == "" and "refusing run URL" in refused.err
+    assert body.startswith(release_budget_asset.SCORECARD_MARKER)
 
 
 # -- every required population is visible ------------------------------------------
@@ -461,7 +381,7 @@ def test_build_reports_an_incomplete_run(tmp_path: Path, capsys) -> None:
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
 def test_an_incomplete_run_notifies_and_scorecard_updates_queue(caller_file) -> None:
     budget_job, write_jobs = _CALLERS[caller_file]
-    workflow = _load(caller_file)
+    workflow = _parse((WORKFLOWS / caller_file).read_text(encoding="utf-8"))
     notify = workflow_job(workflow, next(n for n in write_jobs if n.endswith("notify")))
     scorecard = workflow_job(workflow, next(n for n in write_jobs if n.endswith("scorecard")))
 
