@@ -30,6 +30,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
+from apm_cli.utils.credential_rendering import FREE_TEXT_USERINFO, mask_scp_userinfo
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
@@ -114,11 +115,7 @@ _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
-    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/\n'\"]*@)?[^\s'\"<>]+"
-)
-_URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
-    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
-    r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
+    r"(?i)\b(?:https?|ssh|git)://" + FREE_TEXT_USERINFO + r"[^\s'\"<>]+"
 )
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
@@ -572,7 +569,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = _URL_USERINFO_RE.sub(r"\1\2***@", without_url_secrets)
+    without_userinfo = mask_scp_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)

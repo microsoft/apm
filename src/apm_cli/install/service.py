@@ -965,10 +965,9 @@ class InstallService:
         if not drifted and not unresolved:
             return
         if deployed:
-            tip = (
-                f"{_FROZEN_REPAIR_TIP} To keep local edits, first "
-                f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
-            )
+            from apm_cli.install.local_edits import frozen_deployed_tip
+
+            tip = frozen_deployed_tip(drifted, unresolved, repair=_FROZEN_REPAIR_TIP)
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)

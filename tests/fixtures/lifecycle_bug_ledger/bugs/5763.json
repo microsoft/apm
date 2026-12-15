@@ -1,0 +1,20 @@
+{
+  "issue": 5763,
+  "pr": 6362,
+  "fixed_in": "Unreleased",
+  "summary": "apm pack wrote marketplace catalogs whose remote Git commits differed from the reviewed apm.lock.yaml without saying so; it now warns naming both commits, lists unverifiable entries, and --strict-lock exits 6 before any output changes.",
+  "failure_modes": [
+    "observation",
+    "transaction"
+  ],
+  "properties": [
+    "marketplace.entry_sha_matches_lock",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/marketplace/test_pack_lock_commit_check.py::test_mismatch_warns_names_both_commits_and_still_writes",
+    "tests/integration/marketplace/test_pack_lock_commit_check.py::test_strict_failure_leaves_populated_outputs_untouched"
+  ],
+  "why_missed": "No promise or oracle tied the packed marketplace catalog to apm.lock.yaml: marketplace.entry_sha_matches_lock did not exist and the pack oracles checked only catalog shape, versions and drift, so the engine never compared a catalog commit with the reviewed lock row.",
+  "negative_control": "tests/integration/marketplace/test_pack_lock_commit_check.py::test_equal_pin_is_verified_without_warning"
+}
