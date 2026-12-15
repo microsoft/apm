@@ -120,9 +120,11 @@ def test_new_resource_selects_existing_contract_without_changing_working_draft()
     assert negotiate_manifest_contract({"$schema": None}) is ManifestContract.WORKING_DRAFT
 
 
-@pytest.mark.req("req-mf-030")
 def test_the_0_1_89_resource_negotiates_the_openapm_contract(tmp_path: Path) -> None:
-    """A manifest pinning the 0.1.89 resource loads as OpenAPM v0.1 with `targets: []`."""
+    """A manifest pinning the 0.1.89 resource loads as OpenAPM v0.1 with `targets: []`.
+
+    Amendment 0.1.89 is proposed in the editor's draft (R-6299), so this cell binds no
+    v0.1 requirement; the new resource file is allowed beside the published ones."""
     schema = load_schema("manifest-v0.1.89.schema.json")
     Draft202012Validator.check_schema(schema)
     manifest = tmp_path / "apm.yml"

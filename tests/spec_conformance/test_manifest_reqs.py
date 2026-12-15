@@ -11,6 +11,7 @@ or (c) a real apm_cli loader call where the surface exists.
 
 from __future__ import annotations
 
+import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -98,9 +99,24 @@ def test_manifest_target_enum_is_pinned():
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
 
 
-@pytest.mark.req("req-mf-030")
+_EDITORS_DRAFT = (
+    Path(__file__).resolve().parents[2] / "docs/src/content/docs/specs/openapm-editors-draft.md"
+)
+
+
+def _draft_contains(*needles: str) -> None:
+    """Every needle appears in the editor's draft, blockquote prefixes and wrapping ignored."""
+    lines = [re.sub(r"^>\s?", "", line) for line in _EDITORS_DRAFT.read_text("utf-8").splitlines()]
+    text = " ".join(" ".join(lines).split())
+    missing = [n for n in needles if " ".join(n.split()) not in text]
+    assert not missing, f"the editor's draft MUST contain: {missing}"
+
+
 def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     """0.1.89: the new resource admits `targets: []`; null and "" stay invalid.
+
+    Amendment 0.1.89 is proposed in the editor's draft (R-6299): OpenAPM v0.1 keeps its
+    bytes, so this cell binds no v0.1 requirement and pins the amendment text there.
 
     Behavioral trace for req-mf-030: clauses (a)-(d) and (f) run through the real CLI in
     tests/lifecycle/scenarios/test_team_empty.py. Clause (e), personal output, runs in
@@ -127,7 +143,7 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     ):
         with pytest.raises(jsonschema.ValidationError):
             validate_against(published, empty_team)
-    assert_spec_contains(
+    _draft_contains(
         "an empty list declares no team harness in a project manifest and adds no package-side "
         "restriction in a dependency (see [req-mf-030](#req-mf-030))",
         "empty list under `targets:` in a project manifest as a declared, empty",
@@ -137,7 +153,7 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
         "integrity state. (c) It MUST preserve unchanged a deployed harness",
         "team output because a prior lockfile records it, and MUST NOT delete or",
         "records is an explicit, user-invoked operation that removes the last",
-        "the evidence of [req-lk-024](#req-lk-024), never a lockfile hash alone,",
+        "the evidence of [req-lk-024](/apm/specs/openapm-v01/#req-lk-024), never a lockfile hash alone,",
         "lockfile, and MUST write it only to a path that the project's version",
         "MUST emit a diagnostic naming it. (f) Notwithstanding",
         "consumer MUST reject an empty `targets:` list before any write, with a",
@@ -150,9 +166,10 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     )
 
 
-@pytest.mark.req("req-mf-030")
+@pytest.mark.req("req-tg-008")
 def test_user_scope_empty_targets_is_rejected_before_any_write(tmp_path: Path) -> None:
-    """Control: at user scope `targets: []` has no team meaning and stays refused."""
+    """Control: at user scope `targets: []` has no team meaning and stays refused
+    (amendment 0.1.89 clause (g), editor's draft)."""
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.target_detection import resolve_manifest_target_decision
 

@@ -1,4 +1,4 @@
-"""``targets: []``: the team commits no harness files (OpenAPM req-mf-030, #6615).
+"""``targets: []``: the team commits no harness files (amendment 0.1.89, editor's draft; #6615).
 
 Every harness is the developer's own. The team lockfile records the dependency
 graph and no harness output; a hand edit to ``[]`` preserves what the lockfile
@@ -55,7 +55,6 @@ def _evidence(who: str, result) -> tuple:
     )
 
 
-@pytest.mark.req("req-mf-030")
 def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> None:
     """req-mf-030 (a)(b): with no harness of her own, ana's install selects no team
     target, deploys nothing, and locks the dependencies with no harness output field."""
@@ -72,7 +71,6 @@ def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> 
     assert not (ana.project / ".claude" / "skills").exists(), f"empty team set deployed: {args}"
 
 
-@pytest.mark.req("req-mf-030")
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
     """req-mf-030 (c), negative control for the migration: editing apm.yml to []
     keeps every deployed file and the records the lockfile already holds."""
@@ -94,7 +92,6 @@ def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) ->
     assert world.lock_bytes(ana) == lock_before, f"empty team set hand edit moved the lock: {args}"
 
 
-@pytest.mark.req("req-mf-030")
 def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Path) -> None:
     """req-mf-030 (d): removing the last team harness declares [], deletes the team
     files whose bytes are unchanged, keeps and names an edited one, and leaves a
@@ -122,7 +119,6 @@ def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Pa
     assert output.count(".claude/skills/lint/SKILL.md") == 1, f"empty team set: {args}"
 
 
-@pytest.mark.req("req-mf-030")
 def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_path: Path) -> None:
     """#6615 scope: CI and --frozen verify the locked graph, deploy no harness file,
     and say so in one line."""
@@ -142,7 +138,6 @@ def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_pat
     assert len(lines) == 1, f"empty team set not named once: {args}"
 
 
-@pytest.mark.req("req-mf-030")
 def test_an_absent_target_list_is_not_an_empty_team(tmp_path: Path) -> None:
     """req-mf-030 (a), negative control: without targets: the team set is inferred
     from the tracked CLAUDE.md, so claude receives the skills."""
@@ -156,9 +151,9 @@ def test_an_absent_target_list_is_not_an_empty_team(tmp_path: Path) -> None:
     assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
 
 
-@pytest.mark.req("req-tg-008")
 def test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one(tmp_path: Path) -> None:
-    """req-tg-008: a dependency whose own team declares targets: [] adds no
+    """Amendment 0.1.89 (editor's draft; req-tg-008 as revised there, not OpenAPM v0.1):
+    a dependency whose own team declares targets: [] adds no
     package-side restriction, so the consumer's claude team receives its skill."""
     ana = _team(TeamWorld(tmp_path), "[claude]")
     ana.write("packages/review/apm.yml", "name: review\nversion: 1.0.0\ntargets: []\n")
@@ -187,7 +182,6 @@ def _native_plugin_team(world: TeamWorld, targets: str) -> Dev:
     return ana
 
 
-@pytest.mark.req("req-mf-030")
 def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
     """req-mf-030 (f): ana's own claude takes the plugin's skills loose, as personal
     output; nothing is natively activated: no plugin root, no native_plugin record."""
@@ -203,7 +197,6 @@ def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
     assert "packages/p-native" in lock and "native_plugin:" not in lock, args
 
 
-@pytest.mark.req("req-mf-030")
 def test_a_claude_team_natively_activates_the_same_plugin(tmp_path: Path) -> None:
     """Negative control for (f): the same plugin under targets: [claude] is natively
     activated and recorded, so the empty-team cell above is not vacuous."""
@@ -217,7 +210,6 @@ def test_a_claude_team_natively_activates_the_same_plugin(tmp_path: Path) -> Non
     assert "native_plugin:" in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
 
 
-@pytest.mark.req("req-mf-030")
 def test_removing_the_last_team_harness_retires_its_native_plugin(tmp_path: Path) -> None:
     """req-mf-030 (d), native: remove-last retires the plugin root APM deployed and its
     harness settings entries, and the lockfile keeps no native_plugin record."""
@@ -237,7 +229,6 @@ def test_removing_the_last_team_harness_retires_its_native_plugin(tmp_path: Path
     assert "packages/p-native" in lock and "native_plugin:" not in lock, args
 
 
-@pytest.mark.req("req-mf-030")
 def test_removing_the_last_team_harness_keeps_an_edited_native_plugin(tmp_path: Path) -> None:
     """req-mf-030 (d), native negative control: an edited plugin root stays and is named."""
     world = TeamWorld(tmp_path)
@@ -255,7 +246,6 @@ def test_removing_the_last_team_harness_keeps_an_edited_native_plugin(tmp_path: 
     assert "native_plugin:" not in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
-@pytest.mark.req("req-mf-030")
 def test_an_empty_team_deploys_a_personal_harness_and_locks_the_graph_only(
     tmp_path: Path,
 ) -> None:

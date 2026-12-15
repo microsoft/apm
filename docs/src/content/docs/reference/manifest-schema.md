@@ -216,7 +216,7 @@ targets:
 When a list is specified, only those targets are compiled, installed, and packed; no output is generated for unlisted targets.
 
 `targets: []` declares that the team commits no harness files: every harness is
-the developer's own ([req-mf-030](../../specs/openapm-v01/#req-mf-030)). `apm install`
+the developer's own ([req-mf-030](../../specs/openapm-editors-draft/#req-mf-030)). `apm install`
 locks the dependencies and deploys nothing for the team. A harness of your own
 (saved for this clone, in your home folder, or an untracked project folder) gets
 the team's content as personal output: kept out of git and out of
