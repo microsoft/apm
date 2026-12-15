@@ -65,11 +65,12 @@ def _unreadable_record(tmp_path, monkeypatch):
 
 
 def test_a_dead_owners_record_stops_the_reader(tmp_path, monkeypatch) -> None:
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
 
-    advice = _unfinished_advice(workspace, stops=True)
+    advice = unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True)
 
     assert advice is not None and str(record) in advice
     assert record.read_text(encoding="utf-8") == "{not json"
@@ -79,7 +80,8 @@ def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypa
     """#6502: the install finishes between the advice and the owner check; one re-read."""
     import os
 
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
     real_open = os.open
@@ -91,5 +93,5 @@ def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypa
 
     monkeypatch.setattr(os, "open", finishing_open)
 
-    assert _unfinished_advice(workspace, stops=True) is None
+    assert unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True) is None
     assert not record.exists()

@@ -43,6 +43,10 @@ def unfinished_install_advice(
     # Only a record whose own install is dead counts: a running one owns it (#6383).
     if manifest is not None and record_owner_alive(manifest_record_path(workspace)):
         manifest = None
+    elif manifest is not None:
+        # Its owner is dead: read the record once more, since its install may just have
+        # finished and removed it between the first read and the owner check (#6502).
+        manifest = unfinished_manifest_advice(workspace, stops=stops)
     if manifest is not None:
         return manifest
     stores = unfinished_deploy(

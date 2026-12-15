@@ -694,23 +694,6 @@ def _audit_reports_unfinished(advice: str, info) -> None:
         raise SystemExit(1)
 
 
-def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:
-    """The advice of a record an interrupted install left, once its owner is dead (#6383).
-
-    ``None`` with no record, or while the process that wrote it still runs (it
-    holds the record's own owner lock): readers then wait or read as they
-    always did. Another project's operation never makes this record look live.
-    """
-    from apm_cli.install.locking import record_owner_alive
-    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
-
-    advice = unfinished_manifest_advice(workspace, stops=stops)
-    if advice is None or record_owner_alive(manifest_record_path(workspace)):
-        return None  # no record (no owner check), or its install still runs
-    # Its owner is dead: read the record once more, since its install may just have finished.
-    return unfinished_manifest_advice(workspace, stops=stops)
-
-
 # Register command stubs; real modules load on dispatch (see _LazyCommand).
 for _name, _module, _attr, _help, _short_help, _hidden in _LAZY_COMMANDS:
     cli.add_command(
