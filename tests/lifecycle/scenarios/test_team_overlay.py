@@ -522,3 +522,34 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert all(p in lock for p in personal), (personal, args)
     files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
     assert not files, (files, args)
+
+
+def test_an_install_that_retires_an_edited_personal_file_names_it_once(tmp_path: Path) -> None:
+    # #6608 item 8 (red at 782054ff: install kept the edited file without a word).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/notes/SKILL.md", _SKILL.replace("review", "notes"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/notes\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("second package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    notes_rel = next(p for p in sorted(state["receipt"]["files"]) if "/notes/" in p)
+    notes = bob.project / notes_rel
+    notes.write_text(notes.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    ana.write("apm.yml", manifest)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("drop notes")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert notes.is_file() and "my edit" in notes.read_text(encoding="utf-8"), args
+    output = result.stdout + result.stderr
+    kept = [line for line in output.splitlines() if "Kept your edited personal file" in line]
+    assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
