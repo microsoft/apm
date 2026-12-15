@@ -2,7 +2,6 @@
 
 import os
 import shlex
-import subprocess
 import sys
 from functools import wraps
 from pathlib import Path
@@ -422,14 +421,19 @@ def _perform_init(
                 logger.warning(f"Generated files already exist: {rendered_paths}")
 
             if not yes:
+                refusal = (
+                    f"{rendered_paths} not overwritten; rerun with --yes to overwrite, "
+                    "or pass a new project name to scaffold into its own directory."
+                )
+                if not _stdin_is_tty():
+                    # No terminal to ask on: never block on a pipe, refuse with the way forward.
+                    logger.error(refusal)
+                    sys.exit(1)
                 try:
                     confirm = click.confirm("Continue and overwrite?")
                 except click.exceptions.Abort:
                     # No answer (closed stdin): refuse with the way forward.
-                    logger.error(
-                        f"{rendered_paths} not overwritten; rerun with --yes to overwrite, "
-                        "or pass a new project name to scaffold into its own directory."
-                    )
+                    logger.error(refusal)
                     sys.exit(1)
 
                 if not confirm:
@@ -868,8 +872,11 @@ def _resolve_init_targets(
                 signal_hints[t] = "(from existing apm.yml)"
 
     found = [] if prechecked else _found_harness_folders(project_root)
+    sightings: dict[str, list[str]] = {}
     for target, folder, tracked in found:
-        signal_hints[target] = f"(found {folder}, {'tracked' if tracked else 'not tracked'})"
+        sightings.setdefault(target, []).append(_found_label(folder, tracked, ", "))
+    for target, seen in sightings.items():
+        signal_hints[target] = f"(found {'; '.join(seen)})"
 
     # Case 2: unattended (--yes OR non-TTY stdin): never guess the team set.
     if yes or not is_tty:
@@ -888,8 +895,7 @@ def _resolve_init_targets(
             return targets
         if found:
             folders = ", ".join(
-                f"{folder} ({'tracked' if tracked else 'not tracked'})"
-                for _, folder, tracked in found
+                _found_label(folder, tracked, " (", ")") for _, folder, tracked in found
             )
             logger.progress(
                 f"Found harness folders: {folders}. No team targets recorded; "
@@ -906,23 +912,36 @@ def _resolve_init_targets(
     return [*(selected or []), *carried] if carried else selected
 
 
-def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool]]:
+def _found_label(folder: str, tracked: bool | None, sep: str, close: str = "") -> str:
+    """*folder* with git's tracking state; ``None`` (unknown) names the folder alone."""
+    if tracked is None:
+        return folder
+    return f"{folder}{sep}{'tracked' if tracked else 'not tracked'}{close}"
+
+
+def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool | None]]:
     """``(target, folder, tracked)`` for each harness folder in *project_root*.
 
     Project signals only: a home harness is the developer's, never offered
-    as the team's. ``tracked`` is whether git tracks anything under it.
+    as the team's. ``tracked`` is whether git tracks anything under it, or
+    ``None`` when git cannot say (no git, or output that is not UTF-8).
     """
     found = [
-        (sig.target, sig.source, False)
+        (sig.target, sig.source)
         for sig in detect_signals(project_root)
         if sig.target not in EXPLICIT_ONLY_TARGETS
     ]
     if not found:
         return []
-    from ..utils.git_env import get_git_executable
+    from ..utils.git_env import (
+        GitOutputDecodeError,
+        get_git_executable,
+        git_subprocess_env,
+        run_git_text,
+    )
 
     try:
-        listed = subprocess.run(
+        listed = run_git_text(
             (
                 get_git_executable(),
                 "-C",
@@ -930,18 +949,18 @@ def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool]]:
                 "ls-files",
                 "-z",
                 "--",
-                *(folder for _, folder, _ in found),
+                *(folder for _, folder in found),
             ),
             capture_output=True,
-            text=True,
             check=False,
+            env=git_subprocess_env(),  # ambient GIT_DIR/GIT_INDEX_FILE never pick the index
         )
-    except OSError:
-        return found
+    except (OSError, GitOutputDecodeError):
+        return [(target, folder, None) for target, folder in found]
     tracked = [path for path in listed.stdout.split("\0") if path] if listed.returncode == 0 else []
     return [
         (target, folder, any(path.startswith(folder) for path in tracked))
-        for target, folder, _ in found
+        for target, folder in found
     ]
 
 

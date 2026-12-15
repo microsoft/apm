@@ -142,7 +142,9 @@ the author and target harness remain responsible for compliance.
   - `description` -- generated from project name.
   - `version` -- `1.0.0`.
 - **Plain init with existing `apm.yml`:** prints `[!] apm.yml already exists`
-  and prompts to overwrite. With `--yes`, overwrites without asking.
+  and prompts to overwrite. With `--yes`, overwrites without asking. With no
+  terminal and no `--yes`, it never prompts: it leaves the file untouched and
+  exits `1`, naming `--yes`.
 - **Discovery:** reports existing admissible skill or package directories.
   Loose native rules, hooks, MCP configuration, and other unsupported content
   remain unsupported; discovery never translates or executes content.

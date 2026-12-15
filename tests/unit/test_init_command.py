@@ -231,11 +231,33 @@ class TestInitCommand:
                 Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
 
                 # Simulate user saying 'no' to overwrite
-                result = self.runner.invoke(cli, ["init"], input="n\n")
+                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
+                    result = self.runner.invoke(cli, ["init"], input="n\n")
 
                 assert result.exit_code == 0
                 assert "apm.yml already exists" in result.output
                 assert "Initialization cancelled" in result.output
+            finally:
+                os.chdir(self.original_dir)  # restore CWD before TemporaryDirectory cleanup
+
+    @pytest.mark.promise("P-LAW-outcome.unattended_commands_never_prompt")
+    def test_init_existing_project_with_no_terminal_refuses_instead_of_prompting(self):
+        """No terminal and no --yes: an existing apm.yml is never overwritten on a
+        piped answer; init refuses with the way forward and exits 1."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
+
+                result = self.runner.invoke(cli, ["init"], input="y\n")
+
+                assert result.exit_code == 1, result.output
+                assert "Continue and overwrite?" not in result.output
+                assert (
+                    "apm.yml not overwritten; rerun with --yes to overwrite, or pass a new "
+                    "project name to scaffold into its own directory."
+                ) in " ".join(result.output.split())
+                assert Path("apm.yml").read_text() == "name: existing-project\nversion: 0.1.0\n"
             finally:
                 os.chdir(self.original_dir)  # restore CWD before TemporaryDirectory cleanup
 
@@ -253,8 +275,9 @@ class TestInitCommand:
                 Path("apm.yml").write_text("name: existing-project\nversion: 0.1.0\n")
 
                 # Say yes to overwrite, then provide interactive setup input + target prompt
-                user_input = "y\nmy-project\n1.0.0\nA description\nAuthor\ny\ndone\ny\n"
-                result = self.runner.invoke(cli, ["init"], input=user_input)
+                user_input = "y\nmy-project\n1.0.0\nA description\nAuthor\ny\ndone\ny\ny\n"
+                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
+                    result = self.runner.invoke(cli, ["init"], input=user_input)
 
                 assert result.exit_code == 0
                 # The overwrite prompt must appear exactly once
@@ -277,9 +300,12 @@ class TestInitCommand:
                     # --yes skips the prompt entirely, so confirm should NOT be called
                     mock_confirm.assert_not_called()
 
-                with patch(
-                    "apm_cli.commands.init.click.confirm", return_value=False
-                ) as mock_confirm:
+                with (
+                    patch("apm_cli.commands.init._stdin_is_tty", return_value=True),
+                    patch(
+                        "apm_cli.commands.init.click.confirm", return_value=False
+                    ) as mock_confirm,
+                ):
                     result = self.runner.invoke(cli, ["init"])
                     mock_confirm.assert_called_once_with("Continue and overwrite?")
                     assert "Initialization cancelled" in result.output

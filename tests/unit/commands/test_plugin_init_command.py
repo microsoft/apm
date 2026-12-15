@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
@@ -268,16 +269,39 @@ class TestPluginInitCommand:
                 project = Path("demo")
                 project.mkdir()
                 (project / "mcp.json").write_text("sentinel\n", encoding="utf-8")
-                result = self.runner.invoke(
-                    cli,
-                    ["plugin", "init", "demo", "--format", "agent-plugin"],
-                    input="n\n",
-                )
+                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
+                    result = self.runner.invoke(
+                        cli,
+                        ["plugin", "init", "demo", "--format", "agent-plugin"],
+                        input="n\n",
+                    )
                 assert result.exit_code == 0, result.output
                 assert "mcp.json" in result.output
                 assert Path("mcp.json").read_text(encoding="utf-8") == "sentinel\n"
                 assert not Path("plugin.json").exists()
                 assert not Path("apm.yml").exists()
+            finally:
+                os.chdir(self.original_dir)
+
+    @pytest.mark.promise("P-LAW-outcome.unattended_commands_never_prompt")
+    def test_plugin_init_native_with_no_terminal_refuses_existing_outputs(self):
+        """No terminal: existing native outputs are never overwritten on a piped answer."""
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                project = Path(tmp) / "demo"
+                project.mkdir()
+                (project / "mcp.json").write_text("sentinel\n", encoding="utf-8")
+                result = self.runner.invoke(
+                    cli,
+                    ["plugin", "init", "demo", "--format", "agent-plugin"],
+                    input="y\n",
+                )
+                assert result.exit_code == 1, result.output
+                assert "Continue and overwrite?" not in result.output
+                assert "not overwritten; rerun with --yes" in " ".join(result.output.split())
+                assert (project / "mcp.json").read_text(encoding="utf-8") == "sentinel\n"
+                assert not (project / "plugin.json").exists()
             finally:
                 os.chdir(self.original_dir)
 
@@ -464,9 +488,10 @@ class TestRemovedInitFlags:
             os.chdir(tmp)
             try:
                 # Accept the name, version, description and author defaults, then confirm.
-                result = self.runner.invoke(
-                    cli, ["plugin", "init", "demo", *flags], input="\n\n\n\ny\n"
-                )
+                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
+                    result = self.runner.invoke(
+                        cli, ["plugin", "init", "demo", *flags], input="\n\n\n\ny\n\ny\ny\n"
+                    )
                 assert result.exit_code == 0, result.output
                 project = Path(tmp) / "demo"
                 manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
@@ -476,6 +501,30 @@ class TestRemovedInitFlags:
                 plugin = json.loads((project / "plugin.json").read_text(encoding="utf-8"))
                 assert (plugin["version"], plugin["author"]["name"], plugin["description"]) == (
                     expected
+                )
+            finally:
+                os.chdir(self.original_dir)
+
+    @pytest.mark.promise("P-LAW-outcome.unattended_commands_never_prompt")
+    def test_plugin_init_metadata_flags_with_no_terminal_take_the_defaults(self):
+        """No terminal: no prompt; flags set their fields and the version defaults to 0.1.0."""
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                result = self.runner.invoke(
+                    cli, ["plugin", "init", "demo", "--author", "Ada", "--description", "Says hi"]
+                )
+                assert result.exit_code == 0, result.output
+                assert "Project name" not in result.output
+                assert "Is this OK?" not in result.output
+                project = Path(tmp) / "demo"
+                manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+                assert (manifest["version"], manifest["author"], manifest["description"]) == (
+                    "0.1.0",
+                    "Ada",
+                    "Says hi",
                 )
             finally:
                 os.chdir(self.original_dir)

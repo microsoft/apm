@@ -20,7 +20,12 @@
     "tests/integration/test_init_team_targets_lifecycle.py::test_cell6_unattended_init_never_records_a_home_harness",
     "tests/integration/test_init_team_targets_lifecycle.py::test_cell6_interactive_init_never_offers_a_home_harness_as_the_teams",
     "tests/integration/test_init_team_targets_lifecycle.py::test_init_with_no_terminal_runs_unattended_instead_of_prompting",
-    "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_init_01"
+    "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_init_01",
+    "tests/unit/test_init_command.py::TestInitCommand::test_init_existing_project_with_no_terminal_refuses_instead_of_prompting",
+    "tests/integration/test_init_found_harness_folders.py::TestFoundHarnessFolders::test_hints_accumulate_every_sighting_of_one_harness",
+    "tests/integration/test_init_found_harness_folders.py::TestFoundHarnessFolders::test_the_probe_ignores_ambient_git_dir_and_reads_utf8_names",
+    "tests/unit/commands/test_plugin_init_command.py::TestPluginInitCommand::test_plugin_init_native_with_no_terminal_refuses_existing_outputs",
+    "tests/unit/commands/test_plugin_init_command.py::TestRemovedInitFlags::test_plugin_init_metadata_flags_with_no_terminal_take_the_defaults"
   ],
   "negative_control": "mutation: src/apm_cli/commands/init.py _perform_init 'unattended = yes or not _stdin_is_tty()' -> 'unattended = yes' -> tests/integration/test_init_team_targets_lifecycle.py::test_init_with_no_terminal_runs_unattended_instead_of_prompting fails on 'EOF when reading a line'; restoring the pre-check of found folders in _resolve_init_targets -> test_cell4_interactive_init_on_one_folder_still_asks_with_nothing_selected fails"
 }
