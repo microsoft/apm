@@ -6134,7 +6134,9 @@
       "placeholders": [],
       "catalog": [
         "mcp-row-unclaimed"
-      ]
+      ],
+      "step": "J06:6",
+      "outcome": "apm.lock.yaml no longer holds the stray claude row, and the rerun apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
