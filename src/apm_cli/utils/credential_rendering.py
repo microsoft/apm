@@ -128,13 +128,13 @@ _COMMAND_POWERSHELL_NAMES = frozenset(
     }
 )
 _COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
-_COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+_COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
 _COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
-_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@]+(?::\d+)?)(.*)$")
-_COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
+_COMMAND_URL_RE = re.compile(r"([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@\s]+(?::\d+)?)(.*)")
+_COMMAND_REFERENCE_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?")
 _COMMAND_SCRIPT_RE = re.compile(
-    r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
-    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)$"
+    r"(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
+    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)"
 )
 _COMMAND_PROGRAM_MAX = 32
 _COMMAND_CLUSTER_MAX = 5
@@ -154,7 +154,7 @@ _COMMAND_WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:|\w)\\[A-Za-z0-9]")
 
 
 def _command_program(word: str) -> bool:
-    return bool(_COMMAND_NAME_RE.match(word)) and len(word) <= _COMMAND_PROGRAM_MAX
+    return bool(_COMMAND_NAME_RE.fullmatch(word)) and len(word) <= _COMMAND_PROGRAM_MAX
 
 
 def _command_operator(word: str) -> bool:
@@ -276,14 +276,14 @@ def _command_masked(word: str, assignment: re.Match[str] | None, program: bool) 
     name, equals, _value = word.partition("=")
     if assignment and program:
         return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
-    if equals and name.startswith("--") and _COMMAND_NAME_RE.match(name[2:] or "-"):
+    if equals and name.startswith("--") and _COMMAND_NAME_RE.fullmatch(name[2:] or "-"):
         return f"{name}={COMMAND_PLACEHOLDER}"
     return COMMAND_PLACEHOLDER
 
 
 def _command_long_flag(word: str) -> str:
     name, equals, value = word.partition("=")
-    if not _COMMAND_NAME_RE.match(name[2:] or "-"):
+    if not _COMMAND_NAME_RE.fullmatch(name[2:] or "-"):
         return COMMAND_PLACEHOLDER
     if not equals:
         return name
@@ -294,7 +294,7 @@ def _command_long_flag(word: str) -> str:
 # A plain operand such as a relative file name (#6280): ASCII letters, digits,
 # ``.``, ``_``, ``-`` and ``/`` only, never leading ``-`` or ``/``, so no
 # option, absolute path, URL, ``=``, ``:`` or ``@`` can match.
-_COMMAND_OPERAND_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
+_COMMAND_OPERAND_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
 _COMMAND_OPERAND_MAX = 128
 # A segment that reads as a token: dotless, 20+ characters with letters and
 # digits, or one mixing upper case, lower case and digits.
@@ -308,9 +308,9 @@ def _command_operand(word: str) -> bool:
     """Whether *word* is a plain operand shown as written; any doubt masks it."""
     return (
         len(word) <= _COMMAND_OPERAND_MAX
-        and _COMMAND_OPERAND_RE.match(word) is not None
+        and _COMMAND_OPERAND_RE.fullmatch(word) is not None
         and SECRET_RE.search(word) is None
-        and not any(_COMMAND_TOKEN_SEGMENT.match(part) for part in word.split("/"))
+        and not any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in word.split("/"))
     )
 
 
@@ -319,7 +319,7 @@ def _command_bare(word: str, program: bool, after_flag: bool) -> str:
     url = shape_url(word)
     if url is not None:
         return url
-    if _COMMAND_REFERENCE_RE.match(word) or _COMMAND_SCRIPT_RE.match(word):
+    if _COMMAND_REFERENCE_RE.fullmatch(word) or _COMMAND_SCRIPT_RE.fullmatch(word):
         return word
     if not program and not after_flag and _command_operand(word):
         return word  # never an option value: the word after any flag stays masked
@@ -348,7 +348,7 @@ def _command_word(word: str, program: bool, header: bool, after_flag: bool = Fal
 
 def is_variable_reference(text: str) -> bool:
     """Whether *text* is only a ``$NAME`` or ``${NAME}`` reference (shown as written)."""
-    return bool(_COMMAND_REFERENCE_RE.match(text.strip()))
+    return bool(_COMMAND_REFERENCE_RE.fullmatch(text.strip()))
 
 
 def shape_url(text: str) -> str | None:
@@ -357,7 +357,7 @@ def shape_url(text: str) -> str | None:
     Userinfo, path, query and fragment are never shown. ``None`` when *text*
     is not a URL.
     """
-    url = _COMMAND_URL_RE.match(text)
+    url = _COMMAND_URL_RE.fullmatch(text)
     if url is None:
         return None
     rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
@@ -375,12 +375,32 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
     """
     shown: list[str] = []
     header, after_flag = False, False
-    for word in words:
+    words = list(words)
+    target = False  # the next word is a redirection target (a file)
+    for index, word in enumerate(words):
         if not operators and _command_operator(word):
             rendered = COMMAND_PLACEHOLDER
             if not (shown and shown[-1] == rendered):
                 shown.append(rendered)
             header = after_flag = False
+            continue
+        if operators and word.startswith("#"):
+            shown.append(COMMAND_PLACEHOLDER)  # a comment: nothing after it is judged
+            break
+        if not word.strip():
+            # An empty or blank word never takes the pending option's place (#6444).
+            if not (shown and shown[-1] == COMMAND_PLACEHOLDER):
+                shown.append(COMMAND_PLACEHOLDER)
+            continue
+        redirection = _redirection(words, index, operators)
+        if redirection or target:
+            # A redirection, its fd and its target sit between an option and its
+            # value: the shell still passes the next word to the option (#6444).
+            rendered = word if redirection else _command_word(word, False, False)
+            if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
+                shown.append(rendered)
+            target = redirection and _command_operator(word)
+            program = False
             continue
         rendered = _command_word(word, program, header, after_flag)
         if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
@@ -391,11 +411,20 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
         after_flag = word.startswith("-") and len(word) > 1
         if word in _COMMAND_SEGMENT_STARTS:
             program = True
-        elif _command_operator(word):
-            program = False  # a redirection: its next word is a file
         elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
             program = False
     return " ".join(shown)
+
+
+def _redirection(words: list[str], index: int, operators: bool) -> bool:
+    """Whether ``words[index]`` is a redirection operator, or the fd number before one."""
+    if not operators:
+        return False
+    word = words[index]
+    if _command_operator(word):
+        return word not in _COMMAND_SEGMENT_STARTS
+    following = words[index + 1] if index + 1 < len(words) else ""
+    return word.isdigit() and _command_operator(following) and following[0] in "<>"
 
 
 def shape_command_line(text: str) -> str:
@@ -421,6 +450,7 @@ def shape_command_line(text: str) -> str:
     try:
         lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # a shell keeps '#' inside a word: judge the whole word
         words = list(lexer)
     except ValueError:
         first = text.strip().split(" ", 1)[0]

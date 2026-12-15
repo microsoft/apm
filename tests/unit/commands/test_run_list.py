@@ -232,6 +232,12 @@ def test_read_error_exits_1_with_the_error():
         pytest.param("cat caf\u00e9.md", "cat [REDACTED]", "caf", id="non-ascii"),
         pytest.param("cat a=b", "cat [REDACTED]", "a=b", id="equals"),
         pytest.param("cat user@host", "cat [REDACTED]", "user@", id="at-sign"),
+        pytest.param(
+            "tool --token 2>/dev/null pw4d9x7q",
+            "tool --token [REDACTED] > [REDACTED]",
+            "pw4d9x7q",
+            id="redirect-between-option-and-value",
+        ),
     ],
 )
 def test_run_list_shows_only_plain_operands(command, shown, hidden):

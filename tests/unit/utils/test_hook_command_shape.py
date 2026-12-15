@@ -474,3 +474,91 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         tracemalloc.stop()
 
     assert peak < 2 * 1024 * 1024, peak
+
+
+@pytest.mark.parametrize(
+    ("command", "value"),
+    [
+        ("tool --token 2>/dev/null pw4d9x7q", "pw4d9x7q"),
+        ("tool --token 2>&1 lowersecret123", "lowersecret123"),
+        ("tool --token >out.txt lowersecret123", "lowersecret123"),
+        ("tool --token > out.txt lowersecret123", "lowersecret123"),
+        ("tool --token <in.txt lowersecret123", "lowersecret123"),
+        ("tool --token >>log.txt lowersecret123", "lowersecret123"),
+        ("tool --token &>all.txt lowersecret123", "lowersecret123"),
+        ("tool --token 3>fd3.txt lowersecret123", "lowersecret123"),
+        ("tool --token <<<x lowersecret123", "lowersecret123"),
+        ("tool -t 2>/dev/null lowersecret123", "lowersecret123"),
+        ("tool --password >>log.txt hunter2.pass", "hunter2.pass"),
+        ("tool --token 2>x lowersecret123", "lowersecret123"),
+        ("tool --token 2>&1 >out.txt lowersecret123", "lowersecret123"),
+        ('tool --token "" lowersecret123', "lowersecret123"),
+        ("tool --token '' lowersecret123", "lowersecret123"),
+        ("tool --token '#' lowersecret123", "lowersecret123"),
+        ("tool --token \\\r\n lowersecret123", "lowersecret123"),
+    ],
+    ids=[
+        "fd-devnull",
+        "fd-dup",
+        "out-glued",
+        "out-spaced",
+        "in",
+        "append",
+        "both",
+        "fd3-glued",
+        "herestring",
+        "short-flag",
+        "password-append",
+        "fd-nospace",
+        "two-redirections",
+        "quoted-empty-between",
+        "single-quoted-empty-between",
+        "hash-quoted",
+        "continuation-crlf",
+    ],
+)
+def test_a_redirection_never_separates_an_option_from_its_value(command: str, value: str) -> None:
+    """#6444: the shell still passes the word after the redirection to the option."""
+    from apm_cli.utils.credential_rendering import shape_command_line
+
+    assert value not in display_hook_command(command)
+    assert value not in shape_command_line(command)  # the apm run --list owner
+
+
+@pytest.mark.parametrize(
+    ("command", "hidden"),
+    [
+        ("cat docs/review#draft.md", "docs/review"),
+        ("tool abcdefghijklmnopqrstuvwxyz#A1", "abcdefghij"),
+        ("tool # lowersecret123", "lowersecret123"),
+    ],
+)
+def test_a_hash_never_truncates_a_word_into_a_plain_operand(command: str, hidden: str) -> None:
+    """#6444: a shell keeps '#' inside a word; the whole word is judged."""
+    assert hidden not in display_hook_command(command)
+
+
+def test_an_unlexable_line_never_prints_an_option_value() -> None:
+    """#6444: an unbalanced quote fails closed: only the program word shows."""
+    printed = display_hook_command("tool --token 'lowersecret123")
+    assert "lowersecret123" not in printed
+    assert printed == f"tool {R}"
+
+
+@pytest.mark.parametrize(
+    ("argv", "shown"),
+    [
+        (["tool", "hello\n", "world"], f"tool {R} world"),
+        (["tool\n", "x"], f"{R} x"),
+        (["tool", "--flag\n"], f"tool {R}"),
+        (["tool", "./run.sh\n"], f"tool {R}"),
+        (["tool", "$HOME\n"], f"tool {R}"),
+        (["tool", "https://h.example\n"], f"tool {R}"),
+    ],
+    ids=["operand", "program", "long-flag", "script", "reference", "url"],
+)
+def test_a_trailing_newline_never_passes_an_allowlist(argv: list[str], shown: str) -> None:
+    """#6444: every allowlist pattern matches the whole word, so the line stays single."""
+    printed = shape_argv(argv)
+    assert "\n" not in printed
+    assert printed == shown
