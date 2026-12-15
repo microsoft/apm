@@ -54,6 +54,13 @@ LAUNCHES = {
     "dedented-subcommand-main": 'S = textwrap.dedent("""\n    from apm_cli.commands.'
     + 'auth import auth\n    auth.main([])\n    """)\n'
     'subprocess.run([sys.executable, "-c", S])\n',
+    "dotted-main": 'run([py, "-c", "import apm_cli.' + "cli; apm_cli." + 'cli.main()"])\n',
+    "renamed-main": 'run([py, "-c", "from apm_cli.' + 'cli import main as run_cli; run_cli()"])\n',
+    "click-runner": 'run([py, "-c", "from apm_cli.'
+    + 'cli import cli; from click.testing import CliRunner; CliRunner().invoke(cli, [])"])\n',
+    "bare-console": 'import subprocess\nsubprocess.run(["a' + 'pm", "install"])\n',
+    "bare-console-exe": 'from subprocess import check_output\ncheck_output(("a'
+    + 'pm.exe", "--version"))\n',
 }
 NOT_LAUNCHES = {
     "docstring": 'def f():\n    """Never start python -m apm' + '_cli.cli here."""\n',
@@ -73,6 +80,8 @@ NOT_LAUNCHES = {
     "uv-prose": 'TEXT = "uv run apm install"\n',
     "dedented-non-cli-child": 'S = textwrap.dedent("""\n    from apm_cli.utils '
     + 'import realpath\n    """)\nrun([sys.executable, "-c", S])\n',
+    "harness-run-apm": 'result = world.run(["a' + 'pm", "install"])\n',
+    "renamed-import-only": 'run([py, "-c", "from apm_cli.' + 'cli import main as run_cli"])\n',
 }
 # Allowlisted probes and how many launches each holds: only the entry exempts them.
 ALLOWED_PROBES = {

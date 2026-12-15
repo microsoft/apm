@@ -125,7 +125,8 @@ def apm_command(
     if chosen_venv is not None:
         if not str(chosen_venv):
             raise LauncherError(f"{VENV_ENV} is set but empty. Name a venv or unset it.")
-        return (str(venv_console_script(Path(chosen_venv))),)
+        # Absolute, so a caller running in another cwd starts the same apm (#6346).
+        return (str(venv_console_script(Path(chosen_venv).absolute())),)
     if not instrumented:
         binary = _binary_from_env(source)
         if binary is not None:
@@ -136,7 +137,7 @@ def apm_command(
 def is_engine_command(command: Sequence[str]) -> bool:
     """Recognize a copied engine tuple without probing a venv again on every spawn."""
     venv = os.environ.get(VENV_ENV)
-    scripts = Path(venv) / _BIN if venv else Path(sysconfig.get_path("scripts"))
+    scripts = Path(venv).absolute() / _BIN if venv else Path(sysconfig.get_path("scripts"))
     return len(command) == 1 and Path(command[0]) == scripts / _SCRIPT
 
 

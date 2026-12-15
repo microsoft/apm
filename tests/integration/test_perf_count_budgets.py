@@ -64,6 +64,21 @@ from tests.fixtures.perf.counters import run_counted
 from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 from tests.fixtures.perf.restore import restore_in_place
 
+
+def _measures_the_installed_build() -> bool:
+    """Whether this environment's apm is the installed build users run (#6346).
+
+    The entrypoint's verdict build identity reads a wheel's RECORD, but walks and
+    hashes every file of an editable install (verdict_core.compute_build_identity),
+    a cost no user pays. Lifecycle Smoke installs --no-editable and measures here.
+    """
+    import apm_cli
+    from apm_cli.install.verdict_core import installed_record
+
+    package = os.path.dirname(os.path.realpath(apm_cli.__file__))
+    return getattr(sys, "frozen", False) or installed_record(package) is not None
+
+
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
@@ -72,6 +87,21 @@ pytestmark = [
     pytest.mark.promise("P-PERF-count-budgets"),
     pytest.mark.skipif(sys.platform != "linux", reason="budgets are measured on Linux"),
 ]
+
+
+# Lifecycle Smoke sets this: there an editable apm is a broken setup, not a skip.
+_REQUIRED_ENV = "APM_REQUIRE_COUNT_BUDGETS"
+
+
+@pytest.fixture(autouse=True)
+def _installed_build_only() -> None:
+    if _measures_the_installed_build():
+        return
+    reason = "count budgets measure the installed wheel (#6346); this apm is an editable install"
+    if os.environ.get(_REQUIRED_ENV) == "1":
+        pytest.fail(f"{_REQUIRED_ENV}=1 but {reason}: install with uv sync --no-editable")
+    pytest.skip(f"{reason}; Lifecycle Smoke runs them --no-editable")
+
 
 _TREE = "tree-10"
 # Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's

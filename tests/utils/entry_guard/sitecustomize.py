@@ -63,8 +63,11 @@ class _EntryFinder(importlib.abc.MetaPathFinder):
 
 
 def _ran_the_cli() -> bool:
+    """The root CLI, or a command module dispatched directly (``auth.main([...])``)."""
     main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
-    return "apm_cli.cli" in sys.modules or getattr(main_spec, "name", None) == "apm_cli.cli"
+    if "apm_cli.cli" in sys.modules or getattr(main_spec, "name", None) == "apm_cli.cli":
+        return True
+    return any(name.startswith("apm_cli.commands.") for name in list(sys.modules))
 
 
 def _receipt(entered: bool) -> None:

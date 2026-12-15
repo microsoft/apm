@@ -69,6 +69,7 @@ def test_a_converged_install_replays_its_record_and_still_touches_nothing(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = lifecycle_world
+    _record_on(world)
     scenario = Scenario(world, ("p-skill:git",))
     scenario.run("install p-skill:git", exit=0)
     scenario.assert_deployed()

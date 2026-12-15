@@ -308,24 +308,20 @@ def _chain_next_sitecustomize():
     """Run the next ``sitecustomize`` on ``sys.path`` (e.g. a test network guard).
 
     Prepending this directory shadows it, and the counters must never drop
-    the isolation the measured environment installs.
+    the isolation the measured environment installs. The visited directories are
+    shared with the entry guard and the launcher's preloads
+    (tests/utils/apm_launcher.py), so chained ``sitecustomize`` files never recurse.
     """
-    here = os.path.dirname(os.path.abspath(__file__))
-    found_self = False
-    for entry in sys.path:
-        directory = os.path.abspath(entry or os.curdir)
-        if directory == here:
-            found_self = True
-            continue
-        candidate = os.path.join(directory, "sitecustomize.py")
-        if found_self and os.path.isfile(candidate):
-            import importlib.util
+    import importlib.machinery
+    import importlib.util
 
-            spec = importlib.util.spec_from_file_location("_chained_sitecustomize", candidate)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            return
+    seen = sys.__dict__.setdefault("_apm_test_sitecustomize_dirs", set())
+    seen.add(os.path.dirname(os.path.realpath(__file__)))
+    rest = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) not in seen]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is None or spec.loader is None:
+        return
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
 _chain_next_sitecustomize()

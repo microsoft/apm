@@ -33,18 +33,37 @@ RULE_ID = "contracts-tests-shipped-entrypoint-launch"
 _LAUNCHER = "tests/utils/apm_launcher.py"
 
 # Files that cannot hold a launch form are not parsed.
-_CANDIDATE = re.compile(r"""["'](?:-[cm]|uv)["']|run_module|import main\b|-m\s+apm_cli""")
+_CANDIDATE = re.compile(
+    r"""["'](?:-[cm]|uv|apm(?:\.exe)?)["']|run_module|import main\b|-m\s+apm_cli"""
+)
 _APM_TEXT = re.compile(r"""apm_cli|apm_engine_command|["']apm["']""")
 _CLI_PROGRAM = re.compile(r"(?:^|;)\s*from apm_cli\.cli import main\b(?!\s+as\b)", re.M)
 _ENTRY_PROGRAM = re.compile(r"(?:^|;)\s*from apm_cli\.entrypoint import main\b", re.M)
-_CLICK_PROGRAM = re.compile(r"\bfrom apm_cli\.cli import cli\b.*?\bcli(?:\.main)?\s*\(", re.S)
+_CLICK_PROGRAM = re.compile(
+    r"\bfrom apm_cli\.cli import cli\b.*?(?:\bcli(?:\.main)?\s*\(|\.invoke\(\s*cli\b)", re.S
+)
 _ALIASED_MAIN = re.compile(
     r"\bimport apm_cli\.(?:cli|entrypoint) as (\w+)\b.*?\b\1\.main\s*\(", re.S
 )
 _COMMAND_MAIN = re.compile(
     r"\bfrom apm_cli\.commands(?:\.\w+)+ import (\w+)\b.*?\b\1\.main\s*\(", re.S
 )
-_PROGRAMS = (_ENTRY_PROGRAM, _CLICK_PROGRAM, _ALIASED_MAIN, _COMMAND_MAIN)
+_DOTTED_MAIN = re.compile(
+    r"\bimport apm_cli\.(cli|entrypoint)\b(?!\s+as\b).*?\bapm_cli\.\1\.main\s*\(", re.S
+)
+_RENAMED_MAIN = re.compile(
+    r"\bfrom apm_cli\.(?:cli|entrypoint) import main as (\w+)\b.*?\b\1\s*\(", re.S
+)
+_PROGRAMS = (
+    _ENTRY_PROGRAM,
+    _CLICK_PROGRAM,
+    _ALIASED_MAIN,
+    _COMMAND_MAIN,
+    _DOTTED_MAIN,
+    _RENAMED_MAIN,
+)
+# A bare ``apm`` argv picks whatever PATH holds, not the launcher's checked command.
+_BARE_CONSOLES = frozenset({"apm", "apm.exe"})
 # Functions that only reshape a literal program, so the literal is the program.
 _LITERAL_WRAPPERS = frozenset({"cleandoc", "dedent"})
 # ``uv run`` options whose value may itself be the word ``apm`` (``--with apm``).
@@ -211,6 +230,32 @@ def _shell_strings(call: ast.Call) -> list[ast.AST]:
     ]
 
 
+def _subprocess_calls(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Names bound to the ``subprocess`` module, and process functions imported from it."""
+    modules, functions = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names if a.name == "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            functions.update(a.asname or a.name for a in node.names if a.name in _PROCESS_CALLS)
+    return modules, functions
+
+
+def _bare_console(call: ast.Call, modules: set[str], functions: set[str]) -> ast.AST | None:
+    """The ``"apm"`` of ``subprocess.run(["apm", ...])``: a PATH-selected console."""
+    func = call.func
+    spawns = (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+        and func.attr in _PROCESS_CALLS
+    ) or (isinstance(func, ast.Name) and func.id in functions)
+    if not spawns or not call.args or not isinstance(call.args[0], (ast.List, ast.Tuple)):
+        return None
+    elts = call.args[0].elts
+    return elts[0] if elts and _text(elts[0]) in _BARE_CONSOLES else None
+
+
 def launch_nodes(tree: ast.AST) -> list[ast.AST]:
     """Every node of *tree* that starts APM around the shipped entrypoint."""
     prose = {
@@ -221,8 +266,11 @@ def launch_nodes(tree: ast.AST) -> list[ast.AST]:
     argv = _ArgvVisitor()
     argv.visit(tree)
     found = argv.found
+    modules, functions = _subprocess_calls(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            if (console := _bare_console(node, modules, functions)) is not None:
+                found.append(console)
             name = _call_name(node)
             if (
                 name == "run_module"

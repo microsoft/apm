@@ -56,8 +56,9 @@ def _run(argv: list[str], tmp_path: Path, env: dict[str, str]) -> subprocess.Com
     [
         [sys.executable, "-m", _BYPASS_MODULE],
         [sys.executable, "-c", "from apm_cli.cli import main; main()"],
+        [sys.executable, "-c", "from apm_cli.commands.auth import auth; auth.main(['--help'])"],
     ],
-    ids=["module", "cli-main"],
+    ids=["module", "cli-main", "command-module"],
 )
 def test_a_launch_that_bypasses_the_entrypoint_exits_86(tmp_path: Path, argv: list[str]) -> None:
     log = tmp_path / "entries.jsonl"
@@ -126,3 +127,25 @@ def test_startup_probes_chain_once_behind_one_guard(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert order.read_text(encoding="utf-8").splitlines() == ["probe", "isolation"]
     assert assert_entered(log) == 1
+
+
+@pytest.mark.parametrize("counted_last", [True, False], ids=["counted-last", "counted-first"])
+def test_the_counters_and_a_probe_load_once_in_either_composition(
+    tmp_path: Path, counted_last: bool
+) -> None:
+    """counted_env and startup_env compose either way without reloading each other."""
+    from tests.fixtures.perf.counters import counted_env
+
+    counts, order = tmp_path / "counts.jsonl", tmp_path / "order"
+    code = f"with open({str(order)!r}, 'a') as out: out.write('probe\\n')\n"
+    base = {**os.environ, "HOME": str(tmp_path)}
+    if counted_last:
+        env = counted_env(startup_env(base, code, tmp_path / "probe"), counts)
+    else:
+        env = startup_env(counted_env(base, counts), code, tmp_path / "probe")
+
+    result = _run(list(apm_command(instrumented=True)), tmp_path, env)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert order.read_text(encoding="utf-8").splitlines() == ["probe"]
+    assert counts.read_text(encoding="utf-8").strip(), "the chained counter wrote no log"

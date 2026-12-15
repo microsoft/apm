@@ -904,6 +904,8 @@ jobs:
     - name: Run required lifecycle smoke subset
       env:
         APM_E2E_TESTS: "1"
+        # The count budgets measure the installed build; an editable apm fails them (#6346).
+        APM_REQUIRE_COUNT_BUDGETS: "1"
       run: |
         printf 'Runner logical CPUs: '
         nproc
