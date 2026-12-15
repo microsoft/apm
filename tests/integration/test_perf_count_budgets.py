@@ -298,11 +298,21 @@ def _run_journal_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             observed = flatten(counts, world.traffic().as_dict())
             runs[journey] = (result, locked, observed, counts["written"])
         # Then a no-op install of the converged project: what it writes, path by path.
+        before = _project_tree(project)
         result, counts = run_counted(
             [*apm, "install"], cwd=project, env=env, log=work / "noop.jsonl", journal=True
         )
-        runs["noop"] = (result, counts["written"], project)
+        runs["noop"] = (result, counts["written"], project, before, _project_tree(project))
     return runs
+
+
+def _project_tree(project: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file of *project* with its bytes and modification time (ns)."""
+    return {
+        path.relative_to(project).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in sorted(project.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
 
 
 def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project: Path) -> dict:
@@ -665,8 +675,8 @@ def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
     """QL (#6467): an install that changes nothing writes no project file; the deploy
     journal's owner lock lives in APM home, never in the project tree. A local package
     always takes the full run, which stages its resolution under ``apm_modules`` and
-    removes it; nothing else is written there."""
-    result, written, project = journal_runs["noop"]
+    removes it; nothing else in the project changes, bytes or modification times."""
+    result, written, project, before, after = journal_runs["noop"]
     assert result.returncode == 0, result.stderr[-3000:]
     root = project.resolve()
     inside = [
@@ -678,6 +688,8 @@ def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
     assert journal == [], journal
     stray = [p for p in inside if p.parts[:2] != ("apm_modules", ".apm-resolution-staging")]
     assert stray == [], stray
+    assert not (project / "apm_modules" / ".apm-resolution-staging").exists()
+    assert after == before, sorted(set(after.items()) ^ set(before.items()))
 
 
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
