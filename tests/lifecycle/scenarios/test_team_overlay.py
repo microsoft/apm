@@ -495,7 +495,7 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
 
 
-@pytest.mark.xfail(strict=True, reason="P3 widen-adopt, follow-up #6701")
+@pytest.mark.xfail(strict=True, reason="P3 widen-adopt, follow-up #6705")
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_path: Path) -> None:
     # P3 (#6608): a harness that joins the team set has its personal outputs adopted
     # into the team lock, never retired or skipped.
