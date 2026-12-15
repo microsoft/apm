@@ -709,6 +709,13 @@ def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
         (("python", "-m", "apm_cli.cli", "deps", "list", "--global"), "user"),
         (("apm", "deps", "list"), "project"),
         (("apm", "audit", "--ci"), "declared"),  # no scope option: the caller's scope
+        # A refused scope (usage error) is the scope the user asked for (refusal cells).
+        (("apm", "audit", "-g"), "user"),
+        (("apm", "marketplace", "list", "-g"), "user"),
+        (("apm", "prune", "--global"), "user"),
+        (("apm", "audit", "-gx"), "user"),
+        (("apm", "audit", "--bogus"), "declared"),
+        (("apm", "audit", "--ci", "--", "-g"), "declared"),
     ],
 )
 def test_observed_scope_follows_the_clis_own_option_parsing(argv, scope: str) -> None:
