@@ -540,11 +540,7 @@ class InstallLogger(CommandLogger):
         if quiet and not (diagnostics is not None and diagnostics.has_diagnostics):
             if not any(row.written for row in self._harness_rows):
                 hold.replay_warnings()
-                _rich_echo(
-                    up_to_date_line(self._locked_packages, self._harness_rows, elapsed_seconds),
-                    color="green",
-                    symbol="check",
-                )
+                render_up_to_date(self._locked_packages, self._harness_rows, elapsed_seconds)
                 return True
         if self._selection_line:
             _rich_info(self._selection_line, symbol="info")
@@ -1553,11 +1549,7 @@ class InstallLogger(CommandLogger):
         elif self._lockfile_written:
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
         else:
-            _rich_echo(
-                up_to_date_line(self._locked_packages, self._harness_rows, elapsed_seconds),
-                color="green",
-                symbol="check",
-            )
+            render_up_to_date(self._locked_packages, self._harness_rows, elapsed_seconds)
 
     def install_interrupted(self, elapsed_seconds: float):
         """Log a minimal elapsed-time line when the normal summary did
@@ -1602,3 +1594,8 @@ def up_to_date_line(packages: int | None, rows, elapsed_seconds: float | None) -
     if elapsed_seconds is not None:
         text += f"  {elapsed_seconds:.1f}s"
     return text
+
+
+def render_up_to_date(packages: int | None, rows, elapsed_seconds: float | None) -> None:
+    """Print the converged install's one line (``up_to_date_line``)."""
+    _rich_echo(up_to_date_line(packages, rows, elapsed_seconds), color="green", symbol="check")

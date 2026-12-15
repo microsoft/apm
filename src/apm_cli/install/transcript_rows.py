@@ -245,3 +245,29 @@ def _journal(ctx) -> tuple[frozenset[str] | None, bool]:
         elif _changed(unit):
             touched.add(relative)
     return frozenset(touched), removed
+
+
+def locked_harnesses(project_root: Path) -> tuple[int | None, list[tuple[str, bool]]]:
+    """``(locked packages, [(harness, personal)])`` of a converged project, for its one line.
+
+    Team harnesses are the lock's deployment targets; personal ones, the
+    harnesses this clone's receipt names and the lock does not.
+    """
+    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET, DeploymentLedgerCodec
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.harness_overlay import load_receipt
+
+    lock = LockFile.read(get_lockfile_path(project_root))
+    if lock is None:
+        return None, []
+    ledger = DeploymentLedgerCodec.from_lockfile(lock)
+    team = dict.fromkeys(
+        canonical_target_token(r.locator.target)
+        for r in ledger.records.values()
+        if r.locator.target != UNATTRIBUTED_TARGET
+    )
+    mine = dict.fromkeys(
+        e.harness for e in load_receipt(project_root).values() if e.harness not in team
+    )
+    return len(lock.dependencies), [*((t, False) for t in team), *((h, True) for h in mine)]
