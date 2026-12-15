@@ -238,6 +238,28 @@ def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> Non
     assert (split.team, split.outside, split.mode) == expected
 
 
+def test_an_empty_team_keeps_the_prior_lock_records_and_adds_none() -> None:
+    """Amendment 0.1.89 req-mf-030 (c): with ``targets: []`` the team lock keeps every
+    record the prior lockfile holds, even one this run did not make (its harness is now
+    the developer's own), plus non-harness owners; a new harness record is never added."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import lock_records_for, split_declared_targets
+
+    def record(target: str) -> SimpleNamespace:
+        return SimpleNamespace(locator=SimpleNamespace(target=target))
+
+    prior = {"claude:.claude/skills/review": record("claude")}
+    run = {"cursor:.cursor/rules/review.mdc": record("cursor"), "mcp:review": record("mcp")}
+    split = split_declared_targets([], None)
+
+    kept = lock_records_for(split, run, prior)
+
+    assert split.mode == "declared" and split.declared == ()
+    assert set(kept) == {"claude:.claude/skills/review", "mcp:review"}
+    assert kept["claude:.claude/skills/review"] is prior["claude:.claude/skills/review"]
+
+
 def test_a_user_scope_split_is_legacy_whatever_the_user_manifest_declares() -> None:
     """Team targets are a project-manifest concept: -g never refuses or filters (#5955)."""
     from apm_cli.core.target_detection import split_declared_targets

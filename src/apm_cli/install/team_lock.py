@@ -37,10 +37,7 @@ def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     split = split_declared_targets(
         package_target_selection(package), override, user_scope=user_scope
     )
-    kept = lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
-    from apm_cli.install.empty_team import keep_prior_records
-
-    return keep_prior_records(split, kept, prior_ledger)
+    return lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
 
 
 def apply_team_records(

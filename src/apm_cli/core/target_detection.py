@@ -23,7 +23,7 @@ family for Copilot is still spelled "vscode".
 """
 
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
 from typing import Literal, Union
@@ -1026,19 +1026,26 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     (S4 routes those to personal receipts). A record the prior lockfile already
     held stays: dropping it silently would orphan its files, so an existing lock's
     per-developer records wait for the explicit migration. Records of non-harness
-    owners (MCP, LSP, legacy) always stay.
+    owners (MCP, LSP, legacy) always stay. An empty team set (``targets: []``,
+    amendment 0.1.89 req-mf-030 (c)) keeps every record the prior lockfile holds,
+    taken from *prior* when it maps keys to records, even one this run did not
+    make (its harness is now the developer's own), and adds none.
     """
     if split.mode != "declared" or "all" in split.declared:
         return dict(records)
     team = set(split.declared)
     held = set(prior)
-    return {
+    kept = {
         key: record
         for key, record in records.items()
         if key in held
         or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
         or canonical_target_token(record.locator.target) in team
     }
+    if not team and isinstance(prior, Mapping):
+        for key, record in prior.items():
+            kept.setdefault(key, record)
+    return kept
 
 
 def resolve_effective_target_decision(
