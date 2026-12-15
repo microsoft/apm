@@ -112,9 +112,34 @@ def _removable(project: Path, rel: str, applied: AppliedProfile, keys: set[str])
     return None
 
 
+def _changed_since_planning(project: Path, plan: Plan, rel: str) -> bool:
+    """Whether *rel* crosses a link or is no longer the entry planning judged."""
+    from ..utils.atomic_io import lstat_identity
+    from ..utils.path_security import has_symlink_component
+
+    path = project / rel
+    return has_symlink_component(project, path) or lstat_identity(path) != plan.baseline.get(rel)
+
+
+def _refuse_changed(plan: Plan, rel: str, written: int) -> ProfileError:
+    from ..core.remediation import PROFILE_APPLY_AGAIN
+
+    done = "nothing was written" if not written else "the copies written so far are recorded"
+    return ProfileError(
+        f"Refused to apply profile '{plan.profile}'; {done}:\n"
+        f"  - {rel}: changed after it was checked; it was kept.\n"
+        + PROFILE_APPLY_AGAIN.bind(name=plan.profile).sentence()
+    )
+
+
 def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, str]]]:
-    """Write *plan*; returns the destination folders written and the files kept."""
-    from ..utils.atomic_io import atomic_copy
+    """Write *plan*; returns the destination folders written and the files kept.
+
+    Every destination must still be the entry planning judged (same identity, no
+    link on its path): checked for all files before anything is written, and
+    again for each file as it is published through its folder's descriptor.
+    """
+    from ..utils.atomic_io import atomic_copy_if_unchanged
     from ..utils.paths import SpellingAliasIndex
 
     project = plan.checkout.project
@@ -124,14 +149,22 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
         rel for name, a in record.profiles.items() if name != plan.profile for rel in a.paths()
     }
     stale = sorted(set(previous.paths()) - set(plan.files())) if previous is not None else []
+    changed = next(
+        (rel for rel in sorted(plan.files()) if _changed_since_planning(project, plan, rel)), None
+    )
+    if changed is not None:
+        raise _refuse_changed(plan, changed, 0)
     _journal(plan, record, STATE_APPLYING, _baselines(previous))
     written = 0
     for rel, (src, digest) in sorted(plan.files().items()):
         dest = project / rel
         if dest.is_file() and not dest.is_symlink() and file_digest(dest) == digest:
             continue
+        if _has_link_above(project, dest):
+            raise _refuse_changed(plan, rel, written)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        atomic_copy(src, dest)
+        if not atomic_copy_if_unchanged(src, dest, plan.baseline.get(rel)):
+            raise _refuse_changed(plan, rel, written)
         written += 1
         if written == 1 and os.environ.get(_FAULT_ENV) == "kill":
             os._exit(1)
@@ -156,6 +189,12 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
         _prune_empty(project, (project / rel).parent, tops, keys)
     _journal(plan, record, STATE_APPLIED, {})
     return [d for s in plan.skills for d in s.dirs], kept
+
+
+def _has_link_above(project: Path, path: Path) -> bool:
+    from ..utils.path_security import has_symlink_component
+
+    return has_symlink_component(project, path.parent)
 
 
 def _prune_empty(

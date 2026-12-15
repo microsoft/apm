@@ -116,6 +116,10 @@ COMPONENT_ONLY: dict[str, str] = {
         "needs the native gate check to raise; tests/unit/test_prune_command.py drives that branch"
     ),
     "prune-partial": _FAULT,
+    "profile-apply-again": (
+        "executed end to end by tests/integration/test_profile_apply_data_safety.py::"
+        "test_apply_never_writes_through_a_link_swapped_in_after_the_check (#6358)"
+    ),
     "profile-reset-first": _PROFILE_PROOF,
     "profile-team-install": _PROFILE_PROOF,
     "prune-replaced-parent": (
