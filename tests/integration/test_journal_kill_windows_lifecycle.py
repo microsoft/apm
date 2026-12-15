@@ -202,3 +202,25 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
     world.assert_converges()
+
+
+@pytest.mark.xfail(strict=True, reason="#6383: apm.yml is published before the add commits")
+@pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
+def test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was(
+    tmp_path: Path, apm_binary_path: Path, window: str
+) -> None:
+    """The strict law for an add: apm.yml reaches disk only with the lockfile."""
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    world.write_package("delta")
+    before = _state(world)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.{window}")
+    assert _state(world) in (before, converged)
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged
