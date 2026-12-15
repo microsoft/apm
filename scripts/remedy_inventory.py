@@ -339,7 +339,8 @@ def _catalog(
     command, as ``HOME_MANIFEST_USER_SCOPE``); a site that renders the
     constant renders any of them. An entry renders its command and every
     command in its ``before`` and ``then`` steps ("then run 'apm install'").
-    An unknown word in a step goes to *unknown* as (catalog id, word).
+    An unknown command word, in the command or a step, goes to *unknown* as
+    (catalog id, word).
     """
     entries: dict[str, list[tuple[str, str]]] = {}
     for node in tree.body:
@@ -356,12 +357,16 @@ def _catalog(
             if call.func.id == "_entry" and len(call.args) >= 2:
                 ident, command = (_template(arg) for arg in call.args[:2])
                 if ident and command:
+                    words: list[str] = []
+                    commands_in(command, names, words)  # the command word itself is checked
+                    if unknown is not None:
+                        unknown += [(ident, word) for word in words]
                     held.append((ident, command))
                     for keyword in call.keywords:
                         step = (
                             _template(keyword.value) if keyword.arg in ("before", "then") else None
                         )
-                        words: list[str] = []
+                        words = []
                         held += [(ident, extra) for extra in commands_in(step or "", names, words)]
                         if unknown is not None:
                             unknown += [(ident, word) for word in words]
