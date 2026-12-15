@@ -1,0 +1,19 @@
+{
+  "issue": 6694,
+  "pr": 6698,
+  "fixed_in": "Unreleased",
+  "summary": "APM wrote hooks under events some harnesses do not document (Copilot preTaskExecution/postTaskExecution; Kiro PostFileCreate, PostFileDelete, PostTaskExec; any stray name for Codex and Antigravity) and wrote Windsurf hooks to .windsurf/hooks.json, a file Windsurf (now Devin Local) never reads. Each harness now has a pinned, cited documented event list and skips any other event with one warning; Windsurf gets no hooks and the next install retires the entries APM wrote there.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.written_event_is_documented"
+  ],
+  "why_missed": "no oracle tied a written hook file to a location and event set the harness documents; tests pinned the files APM wrote, never whether the harness reads them.",
+  "negative_control": "tests/unit/integration/test_hook_event_contract.py::test_every_hook_target_has_a_pinned_cited_event_list",
+  "regression_tests": [
+    "tests/unit/integration/test_hook_event_contract.py::test_an_undocumented_event_is_never_written",
+    "tests/unit/integration/test_hook_event_contract.py::test_every_mapped_event_is_one_the_harness_documents",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote"
+  ]
+}
