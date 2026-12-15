@@ -615,9 +615,40 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         source_root=ctx.source_root,
         user_scope=ctx.scope is InstallScope.USER,
     )
-    return source_dir is not None and reuse_unchanged_local_plugin(
+    if source_dir is None:
+        return False
+    return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
-    )
+    ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged plain local package; True when kept.
+
+    A converged install writes nothing (#6704): deleting and recopying the same
+    bytes is still a write. The image is kept only when the lock already records
+    the package and *source*, materialized exactly as install copies it, hashes to
+    the image on disk. A plugin image is normalized in place, so it never equals
+    its raw source and stays with :func:`reuse_unchanged_local_plugin`. Integrate
+    reads ``ctx.kept_local_images`` and skips its copy.
+    """
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    if locked is None or not locked.content_hash or getattr(ctx, "update_refs", False):
+        return False
+    if install_path.is_symlink() or not install_path.is_dir():
+        return False
+    framed = locked.content_hash_framed
+    try:
+        unchanged = compute_local_package_hash(source, framed=framed) == (
+            compute_local_package_hash(install_path, framed=framed)
+        )
+    except (OSError, ValueError, PathTraversalError):
+        return False
+    if unchanged:
+        ctx.kept_local_images.add(dep_key)
+    return unchanged
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

@@ -208,12 +208,17 @@ class LocalDependencySource(DependencySource):
             if logger:
                 logger.download_complete(dep_ref.local_path, ref_suffix="local")
         else:
-            result_path = _copy_local_package(
-                dep_ref,
-                install_path,
-                base_dir,
-                project_root=ctx.project_root,
-                logger=logger,
+            # Resolve proved this image equal to its source this run (#6704): keep it.
+            result_path = (
+                install_path
+                if dep_key in ctx.kept_local_images and install_path.is_dir()
+                else _copy_local_package(
+                    dep_ref,
+                    install_path,
+                    base_dir,
+                    project_root=ctx.project_root,
+                    logger=logger,
+                )
             )
             if not result_path:
                 diagnostics.error(

@@ -207,6 +207,9 @@ class InstallContext:
     resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
     # Unchanged local plugins whose cached image proved itself this run (#5838).
     sealed_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # Plain local packages whose image resolve proved equal to its source this run:
+    # integrate keeps the image instead of deleting and recopying it (#6704).
+    kept_local_images: set[str] = field(default_factory=set)
     # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
     # the lock records these instead of re-reading the deployed files (#5838).
     package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
