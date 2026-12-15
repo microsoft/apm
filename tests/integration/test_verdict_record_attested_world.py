@@ -183,22 +183,35 @@ def test_every_fast_answer_prints_what_the_full_pipeline_prints(world_install) -
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash")
-def test_a_repeat_install_from_a_nested_shell_replays(world_install) -> None:
+@pytest.mark.parametrize(
+    "moved",
+    [{}, {"MY_TOOL_FLAG": "2"}],
+    ids=["only-shell-bookkeeping", "control-a-copied-variable"],
+)
+def test_a_repeat_install_from_a_nested_shell_replays(world_install, moved) -> None:
     """#6339: the same install through `bash -c` only moves shell bookkeeping
-    (SHLVL, _), so it replays the record the direct run wrote."""
+    (SHLVL, _), so it replays the record the direct run wrote. Control: a
+    non-bookkeeping variable the run copied that also moves still misses."""
     install, project, _world = world_install
     # What a login shell exports; bash sets PWD to the same cwd, so only SHLVL and _ move.
-    login = {"SHLVL": "1", "_": "/usr/local/bin/apm", "PWD": str(project)}
+    login = {"SHLVL": "1", "_": "/usr/local/bin/apm", "PWD": str(project), "MY_TOOL_FLAG": "1"}
     _assert_attested(install(shell_env=login))
     _assert_attested_hit(install(shell_env=login))
     before = _tree_bytes(project)
+    assert "apm.lock.yaml" in before and _a_deployed_file(project) in before
 
-    nested = install(shell_env=login, nested=True)
+    nested = install(shell_env={**login, **moved}, nested=True)
 
     assert nested[0] == 0, nested[1] + nested[2]
-    assert "hit" in _traces(nested[2]), nested[2]
+    traces = _traces(nested[2])
+    if moved:
+        assert "hit" not in traces, nested[2]
+        missed = [t for t in traces if t.startswith("miss (inputs changed: ")]
+        assert missed and "env:MY_TOOL_FLAG" in missed[0], nested[2]
+    else:
+        assert traces[0] == "hit", nested[2]
     assert "up to date" in nested[1], nested[1]
-    assert _tree_bytes(project) == before
+    assert _tree_bytes(project) == before  # deployed files and the lock, byte for byte
 
 
 def test_a_frozen_install_that_retains_an_orphan_never_attests(world_install) -> None:
