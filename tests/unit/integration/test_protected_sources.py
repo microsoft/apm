@@ -530,3 +530,43 @@ def test_an_absolute_alias_with_a_missing_parent_fails_closed(tmp_path: Path) ->
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """An orphaned locked entry that cannot be located fails closed by RETAINING its
+    claims (the caller keeps its lock row), never releasing them: the next command
+    still sees the entry and still keeps the files."""
+    root = _project(tmp_path)
+    kept = root / ".agents" / "skills" / "orphan" / "SKILL.md"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("orphan\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    orphan = LockedDependency.from_dependency_ref(
+        DependencyReference.parse_from_dict({"path": "../orphan"}),
+        resolved_commit=None,
+        depth=2,
+        resolved_by="acme/missing-parent",
+    )
+    stale = ".agents/skills/orphan/SKILL.md"
+
+    for command in ("install", "prune"):
+        lock = LockFile()
+        lock.add_dependency(orphan)
+        lock.save(lock_path)
+        with invocation_scope():
+            result = remove_stale_deployed_files(
+                [stale],
+                root,
+                dep_key="../orphan",
+                targets=None,
+                diagnostics=DiagnosticCollector(verbose=False),
+                evidence=receipted_evidence(root),
+                recorded_hashes={stale: compute_file_hash(kept)},
+                failed_path_retained=False,
+            )
+        assert stale in result.retained, (command, result)
+        assert stale not in result.released, (command, result)
+        # Retained, so the caller keeps the orphan's lock row for the next command.
+        assert kept.read_text(encoding="utf-8") == "orphan\n", (command, result)
