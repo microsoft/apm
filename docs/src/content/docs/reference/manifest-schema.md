@@ -198,6 +198,10 @@ The exception is `target: all` on its own: `apm install` and `apm compile` selec
 For project-scope commands, when both fields are omitted, APM auto-detects from the
 [documented filesystem signals](../cli/targets/#detection-signals).
 Once set, the field is authoritative.
+An org policy can require the declaration: with
+[`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
+fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
+auto-detect.
 
 ```yaml
 # Single target

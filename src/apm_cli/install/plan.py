@@ -400,12 +400,12 @@ def _recorded_ref(
     A git dependency declared without a ref follows the remote default
     branch. The resolver names that branch, but the lockfile records the
     declared (absent) ref, so the plan compares absent with absent; a moved
-    branch still differs by commit (#4166).
+    branch still differs by commit (#4166). A new dependency has no row yet
+    and is recorded the same way, so its planned ref is absent too.
     """
     if (
         new_ref is not None
-        and old is not None
-        and old.resolved_ref is None
+        and (old is None or old.resolved_ref is None)
         and getattr(dep, "reference", None) is None
         and getattr(dep, "source", None) != "registry"
     ):

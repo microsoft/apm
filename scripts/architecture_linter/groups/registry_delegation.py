@@ -39,6 +39,9 @@ from scripts.architecture_linter.checks.registry_owner_guards import (
     COLLECTORS as _OWNER_COLLECTORS,
 )
 from scripts.architecture_linter.checks.registry_owner_guards import RULES as _OWNER_RULES
+from scripts.architecture_linter.checks.registry_personal_state import (
+    RULES as _PERSONAL_STATE_RULES,
+)
 from scripts.architecture_linter.checks.registry_scope_manifest import (
     COLLECTORS as _SCOPE_MANIFEST_COLLECTORS,
 )
@@ -66,6 +69,7 @@ RULES = (
     + _HARNESS_LITERAL_RULES
     + _LENS_OBSERVATION_RULES
     + _MCP_EFFECTIVE_REGISTRIES_RULES
+    + _PERSONAL_STATE_RULES
     + _TERMINATION_REQUEST_RULES
 )
 COLLECTORS = (
