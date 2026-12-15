@@ -11,7 +11,7 @@
     "transaction.failed_command_preserves_state",
     "outcome.printed_remedy_converges"
   ],
-  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342.",
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read.",
   "cases": [
     {
       "case": "reader reads APM home only where an install marked the workspace",
@@ -28,6 +28,31 @@
       ],
       "why_missed": "remedy cells never ran the printed command against the installer's own refusal",
       "negative_control": "mutation: src/apm_cli/install/manifest_journal.py replay_abandoned_manifest drops the (json.JSONDecodeError, UnicodeDecodeError) set-aside branch -> tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on[json] fails (the install refuses the record and asks for a delete); the trust refusals (test_a_record_replay_cannot_trust_stays_a_refusal) pass with and without the fix"
+    },
+    {
+      "case": "a journal swapped to not private as it is read stays refused",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_found_not_private_as_it_is_read_stays_a_refusal",
+      "negative_control": "mutation: src/apm_cli/install/deploy_snapshot.py _read_manifest catches every ValueError as JournalUnparsable -> this cell fails (DID NOT RAISE: the swapped journal is set aside)"
+    },
+    {
+      "case": "an empty journal is a torn write",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
+      "negative_control": "mutation: _read_manifest raises ValueError('journal manifest has no header') for no lines -> [empty] fails with JournalReplayError"
+    },
+    {
+      "case": "a record nested too deeply is refused cleanly",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery",
+      "negative_control": "mutation: replay_abandoned_manifest drops RecursionError from its refusal -> this cell fails with RecursionError (a traceback, no refusal)"
+    },
+    {
+      "case": "a linked apm.yml marks the folder it names",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_marks_and_settles_the_folder_it_names",
+      "negative_control": "mutation: ManifestJournal marks only the workspace and the apm.yml's folder -> this cell fails (T is never marked)"
+    },
+    {
+      "case": "a torn --root record still stops its source",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets_it_aside",
+      "negative_control": "mutation: unfinished_install_advice skips torn_records -> this cell fails (S's reader returns None over a torn record that declared S/apm.yml)"
     }
   ],
   "regression_tests": [
@@ -38,7 +63,11 @@
     "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
     "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
     "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
-    "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope"
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_found_not_private_as_it_is_read_stays_a_refusal",
+    "tests/unit/install/test_manifest_journal.py::test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery",
+    "tests/unit/install/test_unfinished_marker.py::test_a_linked_apm_yml_marks_and_settles_the_folder_it_names",
+    "tests/unit/install/test_unfinished_marker.py::test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets_it_aside"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
