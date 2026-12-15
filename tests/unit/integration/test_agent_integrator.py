@@ -1190,6 +1190,35 @@ class TestCodexAgentIntegration:
         assert data["description"] == ""
         assert "Instructions for the helper agent." in data["developer_instructions"]
 
+    @pytest.mark.parametrize(
+        "frontmatter",
+        ["", "---\nname: reviewer\n---\n", "---\nname: reviewer\ndescription:\n---\n"],
+        ids=["no-frontmatter", "missing-description", "blank-description"],
+    )
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("# Code Reviewer\n\nReview the diff for bugs.\n", "Code Reviewer"),
+            ("Review the diff for bugs.\n", "reviewer"),
+        ],
+        ids=["heading", "name"],
+    )
+    def test_agent_md_to_toml_derives_missing_description(self, frontmatter, body, expected):
+        """A missing or blank description is derived, not written blank (non-strict path)."""
+        import toml
+
+        source = self.root / "reviewer.agent.md"
+        source.write_text(frontmatter + body, encoding="utf-8")
+        target = self.root / ".codex" / "agents" / "reviewer.toml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        AgentIntegrator._write_codex_agent(source, target)
+
+        data = toml.loads(target.read_text(encoding="utf-8"))
+        assert data["name"] == "reviewer"
+        assert data["description"] == expected
+        assert data["developer_instructions"] == body.strip()
+
     def test_codex_agent_target_filename_is_toml(self):
         """AgentIntegrator generates .toml filenames for Codex target."""
         from apm_cli.integration.targets import KNOWN_TARGETS
