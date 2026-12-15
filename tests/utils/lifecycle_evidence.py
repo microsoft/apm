@@ -518,7 +518,7 @@ def _is_configured_binary(path: Path) -> bool:
         return False
     try:
         return path.resolve() == Path(configured).resolve()
-    except OSError:
+    except (OSError, RuntimeError):  # Python 3.11/3.12 raise RuntimeError on a symlink loop
         return False
 
 

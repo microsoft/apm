@@ -1432,6 +1432,18 @@ def test_apm_run_forwards_script_repeats_but_still_fails_on_a_traceback() -> Non
         check_cli_output(args, _cli(args, "", "Traceback (most recent call last):\n", 1))
 
 
+def test_an_unresolvable_path_is_not_the_configured_binary(tmp_path, monkeypatch) -> None:
+    """A symlink loop (RuntimeError on Python 3.11/3.12) never crashes the oracle."""
+
+    def loop(self, strict=False):
+        raise RuntimeError(f"Symlink loop from {self}")
+
+    monkeypatch.setenv("APM_BINARY_PATH", str(tmp_path / "apm-renamed"))
+    monkeypatch.setattr(Path, "resolve", loop)
+    args = ("install",)
+    check_cli_output(args, _cli(args, "[+] done\n", prefix=(str(tmp_path / "loop"),)))
+
+
 def test_the_configured_binary_is_judged_whatever_its_file_name(tmp_path, monkeypatch) -> None:
     """A renamed APM_BINARY_PATH launcher still runs APM, so its output is judged."""
     binary = tmp_path / "apm-linux-x86_64"
