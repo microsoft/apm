@@ -17,7 +17,7 @@ def test_quote_strings_quotes_values_and_keeps_keys_plain():
     data = {
         "name": "1e3",
         "description": "it's 0o17\nsecond line",
-        "author": "López",
+        "author": "L\u00f3pez",
         "tools": ["read_file", "1E3"],
         "max_turns": 10,
         "temperature": 0.5,
@@ -34,7 +34,7 @@ def test_quote_strings_quotes_values_and_keeps_keys_plain():
     assert "enabled: true\n" in result
     assert "  key: '-1e3'\n" in result
     assert "- '1E3'\n" in result
-    assert "López" in result
+    assert "L\u00f3pez" in result
 
 
 def test_quote_strings_writes_repeated_objects_without_anchors():
