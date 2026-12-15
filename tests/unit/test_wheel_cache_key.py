@@ -14,7 +14,7 @@ import pytest
 
 from tests.utils.wheel_cache import wheel_cache_key
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
 
 
 def _tree(root: Path) -> Path:
@@ -31,8 +31,10 @@ def test_changing_an_input_of_the_wheel_venv_changes_its_key(tmp_path: Path, cha
     before = wheel_cache_key(root)
 
     path = root / changed
-    path.write_text(path.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+    original = path.read_bytes()
+    path.write_bytes(original + b"# changed\n")
 
+    assert path.read_bytes() == original + b"# changed\n"
     assert wheel_cache_key(root) != before
 
 
@@ -41,6 +43,8 @@ def test_an_unchanged_tree_keeps_its_key(tmp_path: Path) -> None:
     root = _tree(tmp_path)
     (root / "src" / "pkg" / "__pycache__").mkdir()
     before = wheel_cache_key(root)
-    (root / "src" / "pkg" / "__pycache__" / "x.pyc").write_bytes(b"\0")  # never an input
+    pyc = root / "src" / "pkg" / "__pycache__" / "x.pyc"
+    pyc.write_bytes(b"\0")  # never an input
 
+    assert pyc.read_bytes() == b"\0"
     assert wheel_cache_key(root) == before
