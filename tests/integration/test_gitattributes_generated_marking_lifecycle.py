@@ -237,7 +237,9 @@ def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
     assert world.attributes.read_bytes() == b"*.md text\n"
 
 
-def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Path) -> None:
+def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
     # Git-sourced packages: the only installs the verdict replay and fast apply serve.
     tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
     with serve_offline(tree, tmp_path / "world") as served:
@@ -262,13 +264,18 @@ def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Pat
         assert any("verdict record: hit" in run.stderr for run in warm), [r.stderr for r in warm]
         assert attributes.read_bytes() == block
 
-        # GA16: a deleted block is a miss for the recorded no-op and for the fast
-        # apply, never a silent replay; the fast run restores it through the owner.
+        # GA16: a deleted block is a miss for the recorded no-op, never a silent
+        # replay. A locked project is never marked unasked, so it stays deleted.
         attributes.write_bytes(b"*.md text\n")
+        kept = install("trace")
+        assert "verified-state record" not in kept.stderr, _evidence(kept)
+        assert attributes.read_bytes() == b"*.md text\n"
+        # The opt-in line brings it back through the owner on the fast path.
+        opted_in = b"# apm: generated-marking on\n*.md text\n"
+        attributes.write_bytes(opted_in)
         restored = install("trace")
-        assert "verified-state record" not in restored.stderr, _evidence(restored)
         assert "install fast path: no-op" in restored.stderr, _evidence(restored)
-        assert attributes.read_bytes() == block + b"*.md text\n"
+        assert attributes.read_bytes() == block + opted_in
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -309,8 +316,13 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
     baseline = {fmt: world.apm(*args) for fmt, args in _AUDITS.items()}
     for result in baseline.values():
         assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
+    # A locked project without a block that has not opted in is not drift.
+    world.attributes.write_bytes(b"*.md text\n")
+    for args in _AUDITS.values():
+        quiet = world.apm(*args)
+        assert "generated-marking" not in quiet.stdout + quiet.stderr, _evidence(quiet)
     for drifted, state in (
-        (b"*.md text\n", "has no APM block"),
+        (b"# apm: generated-marking on\n*.md text\n", "has no APM block"),
         (_block("/", ("/stale.md linguist-generated",)).encode(), "has a stale APM block"),
     ):
         world.attributes.write_bytes(drifted)
