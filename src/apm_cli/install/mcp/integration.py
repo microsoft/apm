@@ -435,6 +435,7 @@ def run_mcp_integration(  # noqa: PLR0913
     mcp_entry: "McpEntryRequest | None" = None,
     resolved_targets: "ResolvedMcpTargets | None" = None,
     targeted: bool = False,
+    root_mcp_deps: list | None = None,
 ) -> tuple[int, dict]:
     """Run MCP server integration after APM package installation.
 
@@ -565,11 +566,14 @@ def run_mcp_integration(  # noqa: PLR0913
     # before MCPIntegrator writes runtime configs.
     if should_install and not policy_enforced:
         from apm_cli.install.commit_gate import enforce_mcp_policy, mcp_gate_apm_deps
+        from apm_cli.install.phases.policy_gate import root_mcp_policy_inputs
 
         enforce_mcp_policy(
             mcp_deps,
             require_deps=lambda: mcp_gate_apm_deps(manifest=apm_package, lock=previous_lock),
-            root_mcp_deps=apm_package.get_all_mcp_dependencies(),
+            root_mcp_deps=root_mcp_deps
+            if root_mcp_deps is not None
+            else root_mcp_policy_inputs(apm_package),
             brought_in_by=current_view.brought_in_by if current_view is not None else None,
             runtime=runtime,
             target_decision=target_decision,

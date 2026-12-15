@@ -263,6 +263,31 @@ def test_install_mcp_with_an_exact_mcp_version_passes_the_pin_rule(
     assert _HOST in project.mcp_config_text()
 
 
+def test_install_mcp_judges_only_the_server_it_adds(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """`apm install --mcp NAME --mcp-version 1.2.3` adds one server: an unrelated unpinned
+    root server does not refuse it on any gate, and audit still reports that one (#6590)."""
+    other = "io.example/other"
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    project.write_manifest([_entry(other, "latest")])
+    project.audit("pinned-version-named-seed")
+
+    added = project.run(
+        "install", "--mcp", _SERVER, "--mcp-version", "1.2.3", scenario="pinned-version-named"
+    )
+    assert added.returncode == 0, added.stdout + added.stderr
+    assert _HOST in project.mcp_config_text()
+
+    audited, check = project.audit("pinned-version-named-audit")
+    assert check["details"] == [f"{other}: 'latest' moves ({_FIX})"], audited.stdout
+    full = project.run("install", scenario="pinned-version-named-full")
+    output = " ".join((full.stdout + full.stderr).split())
+    assert full.returncode != 0, output
+    assert f"{other} -- 'latest' moves ({_FIX})" in output
+
+
 def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
     tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
 ) -> None:

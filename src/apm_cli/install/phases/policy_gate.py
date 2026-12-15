@@ -29,27 +29,41 @@ if TYPE_CHECKING:
 __all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
 
 
-def direct_mcp_policy_inputs(ctx: InstallContext) -> list:
+def root_mcp_policy_inputs(apm_package, *, entry=None, brought=None) -> list:
+    """The one decision on which root-manifest MCP servers an install's gates judge.
+
+    ``apm install --mcp`` (*entry*) judges the one server it adds; a named
+    install judges the root servers its packages also declare (*brought*, #5555);
+    every other install judges every root declaration, production and dev.
+    """
+    if entry is not None:
+        return [entry.dependency]
+    declared = list(apm_package.get_all_mcp_dependencies())
+    return declared if brought is None else [s for s in declared if s.name in brought]
+
+
+def direct_mcp_policy_inputs(ctx: InstallContext, apm_package=None) -> list:
     """The root-manifest MCP servers this gate judges, for the install and its preview.
 
     A named install (``apm install <pkg>``) never writes a root-only server
     (``CurrentMcpConfigView.for_targeted_install``), so it judges only the root
     servers a resolved dependency also declares: those it writes root-first,
     as the project's own (#5555). Every other install judges the whole root
-    manifest.
+    manifest; see :func:`root_mcp_policy_inputs`.
     """
-    declared = list(ctx.apm_package.get_all_mcp_dependencies())
-    if not getattr(ctx, "named_install", False):
-        return declared
-    graph = getattr(ctx, "dependency_graph", None)
-    tree = getattr(graph, "dependency_tree", None)
-    brought = {
-        server.name
-        for node in (tree.nodes.values() if tree is not None else ())
-        if node.package is not None
-        for server in node.package.get_mcp_dependencies()
-    }
-    return [server for server in declared if server.name in brought]
+    brought = None
+    if getattr(ctx, "named_install", False):
+        graph = getattr(ctx, "dependency_graph", None)
+        tree = getattr(graph, "dependency_tree", None)
+        brought = {
+            server.name
+            for node in (tree.nodes.values() if tree is not None else ())
+            if node.package is not None
+            for server in node.package.get_mcp_dependencies()
+        }
+    return root_mcp_policy_inputs(
+        apm_package or ctx.apm_package, entry=getattr(ctx, "mcp_entry", None), brought=brought
+    )
 
 
 def run(ctx: InstallContext) -> None:
