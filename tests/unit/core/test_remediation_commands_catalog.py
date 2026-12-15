@@ -47,6 +47,15 @@ EXECUTED = frozenset(
 _FAULT = "needs a filesystem or registration fault the hermetic world cannot induce"
 _NETWORK = "runs against the network or a real installer"
 _OUTSIDE = "advised by a command outside the executed command families"
+_HOME_REMEDIES = (
+    "executed end to end by tests/integration/test_home_manifest_discovery_lifecycle.py::"
+    "test_the_printed_remedies_each_work (#5448)"
+)
+
+_PROFILE_PROOF = (
+    "executed end to end by tests/lifecycle/scenarios/test_personal_profile.py::"
+    "test_apply_needs_a_current_team_install_and_pinned_sources (#5757)"
+)
 
 COMPONENT_ONLY: dict[str, str] = {
     "bundle-hooks-unchecked": (
@@ -68,6 +77,13 @@ COMPONENT_ONLY: dict[str, str] = {
     "deps-update-deprecated": "deprecation redirect; the reported state is the command name",
     "experimental-flag-disabled": _OUTSIDE,
     "experimental-flags-unknown": _OUTSIDE,
+    "home-manifest-from-its-directory-lock": _HOME_REMEDIES,
+    "home-manifest-from-its-directory-lock-export": _HOME_REMEDIES,
+    "home-manifest-from-its-directory-update": _HOME_REMEDIES,
+    "home-manifest-new-project": _HOME_REMEDIES,
+    "home-manifest-user-scope-lock": _HOME_REMEDIES,
+    "home-manifest-user-scope-lock-export": _HOME_REMEDIES,
+    "home-manifest-user-scope-update": _HOME_REMEDIES,
     "hook-config-stale": _FAULT,
     "init-targets-undetected": _OUTSIDE,
     "integrated-files-stale": _FAULT,
@@ -77,10 +93,6 @@ COMPONENT_ONLY: dict[str, str] = {
     "local-dependency-unmapped": "needs a hand-edited lockfile local key",
     "local-dependency-unresolved": _FAULT,
     "lockfile-records-inconsistent": "needs duplicate or invalid lockfile rows",
-    "lockfile-version-unsupported": (
-        "executed end to end by "
-        "tests/integration/test_unsupported_lockfile_version_lifecycle.py (#4233)"
-    ),
     "lockfile-version-upgrade-apm": _NETWORK,
     "lockfile-state-unreconciled": _FAULT,
     "marketplace-add-failed": _OUTSIDE,
@@ -100,17 +112,47 @@ COMPONENT_ONLY: dict[str, str] = {
     "project-owned-file": "editing the project source is the manual step; covered by the "
     "view --file provenance tests",
     "prune-incomplete": _FAULT,
+    "prune-native-gate-unchecked": (
+        "needs the native gate check to raise; tests/unit/test_prune_command.py drives that branch"
+    ),
     "prune-partial": _FAULT,
+    "profile-apply-again": (
+        "executed end to end by tests/integration/test_profile_apply_data_safety.py::"
+        "test_apply_never_writes_through_a_link_swapped_in_after_the_check (#6358)"
+    ),
+    "profile-reset-first": _PROFILE_PROOF,
+    "profile-team-install": _PROFILE_PROOF,
+    "prune-replaced-parent": (
+        "executed outside the command families here: "
+        "tests/integration/test_prune_replaced_parent_lifecycle.py follows it to a clean prune"
+    ),
     "registry-canonical-unrecorded": _NETWORK,
     "runtime-missing": _NETWORK,
     "staged-bundle-drift": "executed end to end by "
     "tests/integration/test_local_bundle_compile_only_targets_lifecycle.py (RA-008)",
     "target-not-deployed": _OUTSIDE,
+    "uninstall-hook-config-refused": "proved end to end by the rerun step of "
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (#5593)",
+    "uninstall-hook-entry-unproven": "proved end to end by the rerun step of "
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py (R94b)",
+    "prune-hook-config-refused": "the refusal before any change is proved end to end by "
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (R171a, #5663); the rerun "
+    "needs the hook config repaired first",
+    "uninstall-manifest-invalid": "the refusal before any change is proved end to end by "
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (AUD, #5604); the rerun "
+    "needs apm.yml fixed first",
+    "uninstall-mcp-config-refused": "proved end to end by the rerun step of "
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py (#5625)",
+    "uninstall-mcp-config-unreadable": "proved end to end by the rerun step of "
+    "tests/lifecycle/scenarios/test_mcp_server_table_shape.py (#5593, #5653)",
     "user-instructions-missing": _OUTSIDE,
     "user-manifest-invalid": _OUTSIDE,
     "user-manifest-missing": "installs a user-scope package; covered by the global lifecycle tests",
     "user-packages-missing": _OUTSIDE,
     "lifecycle-scripts-untrusted": _OUTSIDE,
+    "list-missing-items": "advised by 'apm list', which only observes; "
+    "tests/unit/lens/test_render.py asserts the printed sentence, and its 'apm install' "
+    "is the executed dependencies-not-installed command",
     "frozen-update-conflict": "usage refusal; the reported state is the flag combination, "
     "not project state",
     "bundle-repack-plugin": "runs in the publisher's source project, not the consumer that "
@@ -120,6 +162,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "update-undeclared-package": "covered by the update undeclared-package refusal lifecycle test, which asserts the printed next step",
     "bundle-executables-allow": "printed by 'apm approve --pending' for a parked local bundle; full sentence asserted by test_remediation_gate9_call_sites",
     "lockfile-unmanaged-paths": "needs a lockfile that records paths APM does not manage; test_uninstall_refusal_atomicity_lifecycle reaches the refusal",
+    "uninstall-new-target-undeployed": "needs a target change between install and uninstall; "
+    "the T-6a history cells test_command_after_a_target_change[*-uninstall] run it (#4636)",
 }
 
 

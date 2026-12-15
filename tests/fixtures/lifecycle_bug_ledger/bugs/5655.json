@@ -1,0 +1,24 @@
+{
+  "issue": 5655,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall of a dependency wiped every APM-owned merged hook entry and rebuilt only the remaining dependencies, so the project's own .apm/hooks entries disappeared until the next apm install. The uninstall wipe now keeps the project's root-local markers on every merged-hook target.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_dependency_whose_marker_and_script_name_spell_the_projects_is_retired",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_every_unreadable_root_hook_source_is_named_once_and_never_silent",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_prune_keeps_the_projects_root_local_hooks",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_uninstall_g_keeps_the_user_scopes_root_local_hooks",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_uninstall_keeps_the_projects_root_local_hooks",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_renamed_home_project_keeps_its_root_local_hook_through_a_user_uninstall",
+    "tests/unit/integration/test_hook_source_nonblocking.py::test_a_fifo_hook_source_is_unreadable_without_blocking",
+    "tests/unit/integration/test_root_local_keep.py::test_a_mixed_entry_is_not_kept",
+    "tests/unit/integration/test_root_local_keep.py::test_a_same_named_script_elsewhere_is_never_the_roots"
+  ]
+}

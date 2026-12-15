@@ -42,6 +42,7 @@ def _orphan_preview(lockfile, intended, *, only_packages):
         intended=intended,
         materialized=None,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=None, retained={}),
     )
     return {path for files in decision.removed_files.values() for path in files}

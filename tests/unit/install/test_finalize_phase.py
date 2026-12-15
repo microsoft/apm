@@ -36,6 +36,7 @@ class _FakeCtx:
     total_commands_integrated: int = 0
     total_hooks_integrated: int = 0
     total_instructions_integrated: int = 0
+    local_files_changed: int = 0
     diagnostics: Any = field(default_factory=DiagnosticCollector)
     logger: Any = None
     package_types: dict[str, str] = field(default_factory=dict)

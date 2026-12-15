@@ -8,18 +8,21 @@ path-traversal, and decompression-bomb guards.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import os
+import re
 import shutil
 import tarfile
+import tempfile
+import threading
+import unicodedata
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
-from typing import IO, TypeVar
+from typing import IO, TYPE_CHECKING, TypeVar
 from urllib.parse import urlparse
-
-import requests
 
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -32,17 +35,105 @@ MAX_ZIP_UNCOMPRESSED = 512 * 1024 * 1024
 SUPPORTED_ARCHIVE_FORMATS = frozenset({"zip", "tar.gz"})
 
 _MAX_UNCOMPRESSED_BYTES = MAX_ZIP_UNCOMPRESSED
+# Tar headers, padding and pax records the uncompressed cap does not count.
+_TAR_HEADER_ALLOWANCE = 16 * 1024 * 1024
 _MAX_ARCHIVE_DOWNLOAD_BYTES = _MAX_UNCOMPRESSED_BYTES
 _COPY_CHUNK_BYTES = 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
-_ARCHIVE_SESSION = requests.Session()
-_ARCHIVE_SESSION.max_redirects = 5
+# Built on first download: a no-op install reads archive limits, never the network.
+_ARCHIVE_SESSION: requests.Session | None = None
+_ARCHIVE_SESSION_LOCK = threading.Lock()
+
+if TYPE_CHECKING:
+    import requests
 
 _ErrorT = TypeVar("_ErrorT", bound=Exception)
 
 
 class ArchiveError(Exception):
     """Raised when an archive cannot be downloaded or extracted safely."""
+
+
+class _TarStreamLimit(tarfile.ReadError):
+    """The decompressed tar stream would pass the uncompressed cap plus headers."""
+
+
+class _BoundedStream:
+    """A decompressed tar stream that refuses to read or seek past *limit*.
+
+    ``tarfile`` reads a pax header and a GNU long-name or long-link block into
+    memory at the size the header declares, before any member reaches the
+    extraction limits. A read that would pass the limit is refused before
+    anything is read, so memory stays bounded.
+    """
+
+    def __init__(self, stream: IO[bytes], max_uncompressed: int) -> None:
+        self._stream = stream
+        self._cap = max_uncompressed
+        self._limit = max_uncompressed + _TAR_HEADER_ALLOWANCE
+
+    def _refuse(self) -> None:
+        raise _TarStreamLimit(
+            f"Archive uncompressed size exceeds size limit: {self._cap // (1024 * 1024)} MB"
+        )
+
+    def read(self, size: int | None = -1) -> bytes:
+        remaining = self._limit - self._stream.tell()
+        if size is None or size < 0:
+            size = remaining + 1
+        elif size > remaining:
+            self._refuse()
+        data = self._stream.read(size)
+        if self._stream.tell() > self._limit:
+            self._refuse()
+        return data
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET and offset > self._limit:
+            self._refuse()
+        if whence == io.SEEK_CUR and self._stream.tell() + offset > self._limit:
+            self._refuse()
+        return self._stream.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._stream.tell()
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+
+@contextlib.contextmanager
+def open_tar_gz(
+    *,
+    path: Path | None = None,
+    fileobj: IO[bytes] | None = None,
+    max_uncompressed: int | None = None,
+    error_type: type[_ErrorT] = ArchiveError,
+) -> Iterator[tarfile.TarFile]:
+    """Open a gzip-compressed tar for reading through the bounded stream."""
+    cap = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
+    with contextlib.ExitStack() as stack:
+        raw = stack.enter_context(open(path, "rb")) if path is not None else fileobj
+        compressed = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
+        stream = _BoundedStream(compressed, cap)
+        try:
+            tar = stack.enter_context(tarfile.open(fileobj=stream, mode="r:"))
+        except _TarStreamLimit as exc:
+            raise error_type(str(exc)) from exc
+        except OSError as exc:
+            raise tarfile.ReadError("not a gzip file") from exc
+        yield tar
+
+
+def _bounded_members(tar: tarfile.TarFile, error_type: type[_ErrorT]) -> Iterator[tarfile.TarInfo]:
+    """Iterate *tar*, mapping a refused stream read to *error_type*."""
+    try:
+        yield from tar
+    except _TarStreamLimit as exc:
+        _raise(error_type, str(exc))
 
 
 def validate_archive_format(archive_format: str) -> None:
@@ -85,6 +176,35 @@ def write_zip_archive(bundle_dir: Path, archive_path: Path) -> None:
 
 def _raise(error_type: type[_ErrorT], message: str) -> None:
     raise error_type(message)
+
+
+# Windows reserved device names, matched on the text before the first dot;
+# COM and LPT also take a superscript digit (U+00B9, U+00B2, U+00B3).
+_RESERVED_DEVICE_STEM = re.compile(
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])", re.IGNORECASE
+)
+
+
+def portable_name_problem(name: str) -> str | None:
+    """Why *name* would not be written as-is on every OS, or ``None``.
+
+    Windows trims a trailing dot or space, reads ``:`` as an alternate data
+    stream and maps reserved device names, so a segment with any of these
+    would not land at the path it names. The rule applies on every OS (as
+    git's ``core.protectNTFS``) so one archive extracts the same everywhere.
+    """
+    for segment in name.replace("\\", "/").split("/"):
+        if not segment:
+            continue
+        if not segment.strip("."):
+            return "a segment made only of dots"
+        if segment[-1] in ". ":
+            return "a segment ending in a dot or space"
+        if ":" in segment or any(ord(char) < 0x20 for char in segment):
+            return "a colon or control character"
+        if _RESERVED_DEVICE_STEM.fullmatch(segment.split(".", 1)[0].rstrip(" ")):
+            return "a reserved device name"
+    return None
 
 
 def _check_archive_member(member_path: str) -> None:
@@ -131,11 +251,13 @@ def _member_key(member_name: str) -> str:
     """Return the collision key for an archive member name.
 
     Two names that land on the same path on a case-insensitive filesystem,
-    or that differ only by ``./`` prefixes or separators, share one key.
+    that differ only by ``./`` prefixes or separators, or that are NFC and
+    NFD spellings of one name (one file on macOS), share one key.
     """
     normalized = member_name.replace("\\", "/")
     parts = [part for part in normalized.split("/") if part not in ("", ".")]
-    return "/".join(parts).casefold()
+    key = unicodedata.normalize("NFC", "/".join(parts))
+    return unicodedata.normalize("NFC", key.casefold())
 
 
 class _MemberClaims:
@@ -191,6 +313,9 @@ def _archive_member_target(
         validate_path_segments(member_name, context="zip member")
     except PathTraversalError:
         _raise(error_type, f"Refusing to extract path-traversal entry: {member_name}")
+    problem = portable_name_problem(member_name)
+    if problem is not None:
+        _raise(error_type, f"Refusing to extract entry with {problem}: {member_name!r}")
     target = dest_root / member_name
     try:
         ensure_path_within(target, dest_root)
@@ -262,6 +387,13 @@ def _write_planned(
     return names
 
 
+def _is_vcs_member(name: str) -> bool:
+    """Version-control metadata is never extracted: no archive ships it as content (#6016)."""
+    from apm_cli.security.gate import has_vcs_metadata_part
+
+    return has_vcs_metadata_part(name)
+
+
 def safe_extract_tar(
     tar: tarfile.TarFile,
     dest_root: Path,
@@ -286,19 +418,24 @@ def safe_extract_tar(
     plan: list[tuple[Path, str, Callable[[], IO[bytes] | None], int]] = []
     # Advancing a compressed tar to the next header decompresses the current
     # member's data, so the declared sizes are capped before each advance.
-    for count, member in enumerate(tar, start=1):
+    for count, member in enumerate(_bounded_members(tar, error_type), start=1):
         if count > entry_limit:
             _raise(error_type, f"Archive has more than {entry_limit} entries (limit {entry_limit})")
         if member.issym() or member.islnk():
             _raise(error_type, f"Symlinks and hard links are not supported: {member.name!r}")
         if not (member.isdir() or member.isreg()):
             _raise(error_type, f"Refusing to extract special file: {member.name!r}")
-        declared_total += max(member.size, 0)
+        # A negative size would move the next header read backward, forever.
+        if member.size < 0:
+            _raise(error_type, f"Refusing to extract entry with a negative size: {member.name!r}")
+        declared_total += member.size
         if declared_total > size_limit:
             _raise(
                 error_type,
                 f"Archive uncompressed size exceeds size limit: {size_limit // (1024 * 1024)} MB",
             )
+        if _is_vcs_member(member.name):
+            continue
         target = _archive_member_target(member.name, dest_root, error_type=error_type)
         if target is None:
             continue
@@ -313,6 +450,20 @@ def safe_extract_tar(
     return _write_planned(plan, size_limit, error_type=error_type)
 
 
+def _link_refusal(
+    name: str,
+    transform: Callable[[str], str | None] | None,
+    describe: Callable[[str], str] | None,
+) -> str:
+    if describe is None:
+        return f"Refusing to extract symlink: {name}"
+    try:
+        shown = transform(name) if transform is not None else name
+    except Exception:
+        shown = None
+    return describe(shown or name)
+
+
 def safe_extract_zip(
     zf: zipfile.ZipFile,
     dest_root: Path,
@@ -321,14 +472,17 @@ def safe_extract_zip(
     max_uncompressed: int | None = None,
     error_type: type[_ErrorT] = ValueError,
     member_name_transform: Callable[[str], str | None] | None = None,
+    describe_link: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Safely stream-extract *zf* under *dest_root* with the shared archive limits.
 
     The uncompressed-size limit is enforced against bytes actually read from
     each entry, not against attacker-controlled ZipInfo.file_size metadata.
-    Every entry is validated before the first file is written.
-    ``member_name_transform`` can strip or reject names before validation; the
-    returned list contains the transformed member names that were written.
+    Every entry is validated before the first file is written, and a link
+    member always refuses the archive. ``member_name_transform`` can strip or
+    reject names before validation; the returned list contains the
+    transformed member names that were written. ``describe_link`` words the
+    link refusal from the member's transformed name.
     """
     max_entries = MAX_ZIP_ENTRIES if max_entries is None else max_entries
     max_uncompressed = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
@@ -343,13 +497,17 @@ def safe_extract_zip(
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
         if file_type == _ZIP_SYMLINK:
-            _raise(error_type, f"Refusing to extract symlink: {info.filename}")
+            _raise(error_type, _link_refusal(info.filename, member_name_transform, describe_link))
         if file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")
+        # zipfile cuts a name at its first NUL; judge the name the archive stores.
+        stored = info.orig_filename
+        if "\x00" in stored:
+            _raise(error_type, f"Refusing to extract entry with a null byte: {stored!r}")
         member_name = info.filename
         if member_name_transform is not None:
             member_name = member_name_transform(member_name)
-        if member_name is None:
+        if member_name is None or _is_vcs_member(member_name):
             continue
         target = _archive_member_target(member_name, dest_root, error_type=error_type)
         if target is None:
@@ -363,6 +521,55 @@ def safe_extract_zip(
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
     return _write_planned(plan, max_uncompressed, error_type=error_type)
+
+
+# Name prefix of the private container ``staged_directory`` promotes from; a
+# package scan skips everything below one (``commands/deps/_utils``).
+STAGE_PREFIX = ".apm-stage-"
+
+
+@contextlib.contextmanager
+def staged_directory(target: Path) -> Iterator[Path]:
+    """Yield an empty directory that replaces *target* only if the block completes.
+
+    The payload lives in a private (0700) container beside *target*, on the
+    same filesystem, so promotion is two renames through ``robust_replace``
+    (which releases Windows directory holds first): the old *target* moves
+    into the container, then the payload moves in. A failure leaves *target*
+    as it was. If even the restoring rename fails, the container is kept,
+    since it then holds the only copy, and the error names where it is and
+    when the staging folder may be deleted.
+    """
+    from apm_cli.utils.file_ops import robust_replace, robust_rmtree
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    container = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=target.parent))
+    previous = container / ".previous"
+    try:
+        payload = container / ".payload"
+        payload.mkdir()
+        yield payload
+        try:
+            if os.path.lexists(target):
+                robust_replace(target, previous)
+            robust_replace(payload, target)
+        except BaseException as exc:
+            if os.path.lexists(previous) and not os.path.lexists(target):
+                try:
+                    robust_replace(previous, target)
+                except BaseException:
+                    raise RuntimeError(
+                        f"Could not restore {target}: the previous copy is kept at "
+                        f"{previous}; move it back to {target}. Confirm the previous "
+                        f"copy is back at {target}. Only then delete the staging "
+                        f"folder {container} and its contents. If you cannot confirm "
+                        "the restore, keep the folder."
+                    ) from exc
+            raise
+    finally:
+        # Remove the container only while it holds no unique copy (#3110).
+        if os.path.lexists(target) or not os.path.lexists(previous):
+            robust_rmtree(container, ignore_errors=True)
 
 
 def read_zip_member(
@@ -399,7 +606,7 @@ def _extract_tar_archive(archive: tarfile.TarFile, dest_dir: str) -> list[str]:
 def _extract_tar_gz(data: bytes, dest_dir: str) -> list[str]:
     """Extract a tar.gz archive into *dest_dir* with safety checks."""
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        with open_tar_gz(fileobj=io.BytesIO(data)) as archive:
             return _extract_tar_archive(archive, dest_dir)
     except tarfile.TarError as exc:
         raise ArchiveError(f"Failed to read tar.gz archive: {exc}") from exc
@@ -408,7 +615,7 @@ def _extract_tar_gz(data: bytes, dest_dir: str) -> list[str]:
 def _extract_tar_gz_file(path: Path, dest_dir: str) -> list[str]:
     """Extract a tar.gz archive file into *dest_dir* with safety checks."""
     try:
-        with tarfile.open(path, mode="r:gz") as archive:
+        with open_tar_gz(path=path) as archive:
             return _extract_tar_archive(archive, dest_dir)
     except tarfile.TarError as exc:
         raise ArchiveError(f"Failed to read tar.gz archive: {exc}") from exc
@@ -468,18 +675,39 @@ def _stream_download_to_file(response: object, output_path: Path, url: str) -> N
         raise ArchiveError(f"Archive download from {url!r} returned an empty body")
 
 
+def _archive_session() -> requests.Session:
+    """The one archive download session, built on first use."""
+    global _ARCHIVE_SESSION
+    if _ARCHIVE_SESSION is None:
+        import requests
+
+        with _ARCHIVE_SESSION_LOCK:
+            if _ARCHIVE_SESSION is None:
+                session = requests.Session()
+                session.max_redirects = 5
+                _ARCHIVE_SESSION = session
+    return _ARCHIVE_SESSION
+
+
 def _archive_get(url: str, **kwargs: object):
     """Issue archive HTTP GET through a cookie-cleared session."""
-    _ARCHIVE_SESSION.cookies.clear()
+    _archive_session().cookies.clear()
     response = _ARCHIVE_SESSION.get(url, **kwargs)
     _ARCHIVE_SESSION.cookies.clear()
     return response
+
+
+def _remove_archive_staging(staging_root: Path) -> None:
+    """Remove a download's '.apm-archive-staging-' directory, a volatile name never held."""
+    shutil.rmtree(staging_root, ignore_errors=True)
 
 
 def download_and_extract_archive(
     url: str, dest_dir: str, *, headers: dict[str, str] | None = None
 ) -> list[str]:
     """Download an HTTPS archive URL and extract it safely into *dest_dir*."""
+    import requests
+
     if urlparse(url).scheme.lower() != "https":
         raise ArchiveError(f"Only HTTPS URLs are supported for archive download: {url!r}")
 
@@ -514,4 +742,4 @@ def download_and_extract_archive(
             close = getattr(response, "close", None)
             if callable(close):
                 close()
-        shutil.rmtree(staging_root, ignore_errors=True)
+        _remove_archive_staging(staging_root)

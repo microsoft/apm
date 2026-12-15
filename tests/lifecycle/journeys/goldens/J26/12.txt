@@ -1,0 +1,12 @@
+# apm journey golden v1: J26 step 12
+$ apm install
+[exit 1]
+--- stdout
+[i] CI is set and apm.lock.yaml exists: installing as --frozen. Pass --no-frozen to resolve and update it.
+[>] Installing dependencies from apm.yml...
+  - acme/bot-kit: declared source, ref, host provider, or transport differs from apm.lock.yaml
+[i] Tip: Run 'apm install --no-frozen' to resolve and update apm.lock.yaml (keeping --root DIR or --global if specified).
+--- stderr
+[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
+[x] --frozen: apm.lock.yaml is out of sync with apm.yml.
+[x] Install failed after <DUR>.

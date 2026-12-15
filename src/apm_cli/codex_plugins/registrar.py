@@ -23,6 +23,7 @@ from apm_cli.codex_plugins.client import (
     CodexRpc,
     NativeUserConfig,
 )
+from apm_cli.codex_plugins.ledger import ledger_path_for
 from apm_cli.codex_plugins.snapshot import NativeSnapshot, prepare_snapshot, repair_generation
 from apm_cli.core.plugin_manifest import is_safe_codex_plugin_name
 from apm_cli.core.remediation import (
@@ -49,11 +50,6 @@ def marketplace_name(modules_dir: Path, dependency_key: str) -> str:
     """Namespace an owned marketplace by APM home and canonical dependency identity."""
     identity = f"{modules_dir.resolve().as_posix()}\0{dependency_key}".encode()
     return "apm-" + hashlib.sha256(identity).hexdigest()[:24]
-
-
-def ledger_path_for(modules_dir: Path) -> Path:
-    """Keep ownership outside the disposable package materialization directory."""
-    return modules_dir.parent / ".codex-native" / "ownership.json"
 
 
 def _safe_owned_path(path: Path, root: Path) -> Path:
@@ -175,6 +171,20 @@ def owns_codex_dependency(
         if ownership_cache is not None:
             ownership_cache[modules_dir] = keys
     return dependency_key in keys
+
+
+def deployed_codex_roots(modules_dir: Path) -> dict[str, Path | None] | None:
+    """Dependency key -> the root Codex loads, for each journal-owned registration.
+
+    ``None`` when the journal is missing. A ``None`` root marks a registration
+    with no recorded root, such as a first registration interrupted after Codex
+    accepted it but before the journal recorded its root; its state is uncertain.
+    Raises ``ValueError`` (or ``OSError``) when the journal cannot be read.
+    """
+    path = ledger_path_for(modules_dir)
+    if not path.is_file():
+        return None
+    return {key: record.installed_root for key, record in _read_records(path).items()}
 
 
 def verify_codex_source_identity(

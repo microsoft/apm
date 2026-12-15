@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from apm_cli.adapters.client.kiro import KiroClientAdapter
 from apm_cli.factory import ClientFactory
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 
 class TestKiroClientFactory:
@@ -217,7 +218,12 @@ class TestKiroClientAdapter:
             encoding="utf-8",
         )
 
-        MCPIntegrator.remove_stale({"stale"}, runtime="kiro", project_root=tmp_path)
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime="kiro",
+            project_root=tmp_path,
+            **owned_baseline("kiro", {"stale"}, project_root=tmp_path),
+        )
 
         data = json.loads(mcp_json.read_text(encoding="utf-8"))
         assert "keep" in data["mcpServers"]

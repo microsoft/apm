@@ -131,7 +131,10 @@ Write secrets as references, never values:
 APM writes each harness's own reference syntax (Cursor gets
 `${env:LINEAR_TOKEN}`) so the harness reads the value when it starts the
 server. Static values are written as authored. Registry servers prompt once
-for required variables. Harness-by-harness support:
+for required variables that are not set. With no terminal on stdin, or in CI,
+APM never prompts; a target that writes literal values names the unset required
+variables in a warning.
+Harness-by-harness support:
 [MCP variable compatibility](../../reference/mcp-variable-compatibility/).
 
 ### Token injection (GitHub MCP server)
@@ -156,10 +159,11 @@ revoke it.
 
 ## Servers that come from dependencies
 
-A Claude Code plugin installed whole at user scope (`apm install -g --target claude`)
-keeps its MCP and LSP servers: Claude Code loads them from the plugin under your
-organization's MCP policy, and APM writes no Claude entry for them
-([Install plugins](../install-plugins/#claude-code-plugins-at-user-scope)).
+A plugin APM installs whole to `.agents/plugins/` keeps its MCP and LSP
+servers: Claude Code and Copilot load them from the plugin under your
+organization's MCP policy, and APM writes no entry for them in those harnesses;
+other targets still get APM's copy
+([Install plugins](../install-plugins/#native-plugins)).
 
 
 A server declared by a package you depend on is code that runs on your

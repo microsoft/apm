@@ -1,0 +1,21 @@
+{
+  "issue": 6021,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency source echoed in an error could print a credential it carried: a scheme-less source kept its query, and parser messages repeated parts of the source whose query or fragment values were masked only under credential-looking key names. Echoes now mask every userinfo, query and fragment value of the source in any spelling (percent-decoded for detection until stable, at most three passes), and a ref shaped like a URL parameter or containing '?' is refused. A GitLab tree URL with ref_type=tags or heads now resolves only that kind of ref; any other ref_type value is refused.",
+  "failure_modes": [
+    "auth",
+    "reference"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_credential_rendering.py::test_redact_url_userinfo",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_url_credentials_are_never_echoed",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_dependency_credentials_are_redacted_in_output_and_files",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_web_url_installs_the_named_folder_at_the_named_ref",
+    "tests/unit/models/test_dependency_reference_web_urls.py::test_ref_type_splits_on_that_kind_of_ref_only",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_red_team_source_credentials_never_reach_output"
+  ]
+}

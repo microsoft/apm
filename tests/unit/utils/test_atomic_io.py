@@ -15,6 +15,7 @@ Covers:
 from __future__ import annotations
 
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -352,3 +353,148 @@ class TestWriteTextLf:
         target = tmp_path / "u.md"
         write_text_lf(target, "café ☕ 日本語\r\n")
         assert target.read_text(encoding="utf-8") == "café ☕ 日本語\n"
+
+
+@pytest.mark.parametrize("writer", ["copy2", "copyfile"])
+def test_seam_copies_never_expose_a_partial_destination(tmp_path: Path, writer: str) -> None:
+    """#4691: a reader sees the old bytes until a rename, then the new ones, mode kept."""
+    import os
+
+    from apm_cli.integration import write_seam
+
+    source = tmp_path / "new.sh"
+    source.write_bytes(b"#!/bin/sh\necho new\n")
+    destination = tmp_path / "deployed.sh"
+    destination.write_bytes(b"#!/bin/sh\necho old\n")
+    if hasattr(os, "fchmod"):
+        os.chmod(source, 0o700)
+        os.chmod(destination, 0o700)
+    old_inode = destination.stat().st_ino
+    seen: list[bytes] = []
+    real_replace = os.replace
+
+    def observing_replace(src: str, dst: object) -> None:
+        seen.append(destination.read_bytes())
+        real_replace(src, dst)
+
+    with patch("os.replace", side_effect=observing_replace):
+        getattr(write_seam, writer)(source, destination)
+
+    assert seen == [b"#!/bin/sh\necho old\n"]
+    assert destination.read_bytes() == b"#!/bin/sh\necho new\n"
+    assert destination.stat().st_ino != old_inode or os.name == "nt"
+    if hasattr(os, "fchmod"):
+        assert stat.S_IMODE(destination.stat().st_mode) & 0o100
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["deployed.sh", "new.sh"]
+
+
+def test_a_failed_atomic_copy_leaves_the_destination_and_no_temp(tmp_path: Path) -> None:
+    from apm_cli.utils.atomic_io import atomic_copy
+
+    destination = tmp_path / "deployed.sh"
+    destination.write_bytes(b"old\n")
+
+    with pytest.raises(OSError):
+        atomic_copy(tmp_path / "missing", destination)
+
+    assert destination.read_bytes() == b"old\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["deployed.sh"]
+
+
+def test_a_failed_replacement_removes_a_read_only_staging_file(tmp_path: Path) -> None:
+    """#4691: staging made read-only by the source mode is still cleaned up."""
+    import os
+
+    from apm_cli.utils.atomic_io import atomic_copy
+
+    source = tmp_path / "source.md"
+    source.write_bytes(b"new\n")
+    os.chmod(source, stat.S_IREAD)
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    destination = deploy / "deployed.md"
+    destination.write_bytes(b"old\n")
+
+    with patch("os.replace", side_effect=PermissionError("replace refused")):
+        with pytest.raises(PermissionError, match="replace refused"):
+            atomic_copy(source, destination)
+
+    assert destination.read_bytes() == b"old\n"
+    assert [p.name for p in deploy.iterdir()] == ["deployed.md"]
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_an_interrupted_publish_check_leaves_no_staged_file(tmp_path, interrupt) -> None:
+    """A cancellation inside before_publish propagates and removes the staged file."""
+    path = tmp_path / "config.json"
+    path.write_text("old\n", encoding="utf-8")
+
+    def cancel() -> bool:
+        raise interrupt
+
+    with pytest.raises(interrupt):
+        atomic_write_text(path, "new\n", before_publish=cancel)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+    assert path.read_text(encoding="utf-8") == "old\n"
+
+
+# -- publish_target: the -g user-link decision (P-LAW-links.scope_policy, #5578) ----------
+
+
+@pytest.fixture
+def linked_world(tmp_path):
+    """A harness root with a dotfiles-linked config, and a HOME link outside every root."""
+    import os
+
+    root = tmp_path / ".cursor"
+    root.mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    real = dotfiles / "mcp.json"
+    real.write_text("{}\n", encoding="utf-8")
+    inside = root / "mcp.json"
+    os.symlink(real, inside)
+    outside = tmp_path / ".bashrc-like"
+    os.symlink(real, outside)
+    return root, real, inside, outside
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_publish_target_follows_only_links_under_a_user_root(linked_world) -> None:
+    import os
+
+    from apm_cli.utils.atomic_io import publish_target
+    from apm_cli.utils.path_security import following_user_links
+
+    root, real, inside, outside = linked_world
+    # Outside -g nothing is followed: callers keep their own refusal.
+    assert publish_target(inside) == inside
+    with following_user_links([root]):
+        assert publish_target(inside) == Path(os.path.realpath(real))
+        with pytest.raises(OSError, match=r"Refusing to replace the link .*bashrc-like -> "):
+            publish_target(outside)
+        atomic_write_text(inside, '{"a": 1}\n')
+    assert inside.is_symlink() and real.read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert outside.is_symlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("kind", ["dangling", "directory", "fifo"])
+def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind) -> None:
+    import os
+
+    from apm_cli.utils.path_security import following_user_links
+
+    root = tmp_path / ".claude"
+    root.mkdir()
+    target = tmp_path / "elsewhere"
+    if kind == "directory":
+        target.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(target)
+    link = root / "settings.json"
+    os.symlink(target, link)
+    with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
+        atomic_write_text(link, "{}\n")
+    assert link.is_symlink() and os.readlink(link) == str(target)

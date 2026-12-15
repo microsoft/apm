@@ -1,0 +1,20 @@
+{
+  "issue": 5740,
+  "fixed_in": "Unreleased",
+  "summary": "A commit-pinned HTTPS fetch and its fallback clone keep a user's Git credential helper configured as an empty reset followed by a helper: preparing the Git environment again no longer mistakes that flattened global reset for an explicit command-level disable, while APM's own helper fence (recorded by provenance) survives every re-preparation.",
+  "failure_modes": [
+    "outcome",
+    "idempotency"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_git_helper_fence_chain.py::test_k1_pinned_sha_fetch_and_fallback_clone_keep_the_user_helper",
+    "tests/integration/test_git_helper_fence_chain.py::test_k2_throttle_never_runs_the_user_helper",
+    "tests/integration/test_git_helper_fence_chain.py::test_k3_apm_fence_survives_a_later_command_scope_helper",
+    "tests/integration/test_git_helper_fence_chain.py::test_k5_preparing_twice_equals_preparing_once",
+    "tests/integration/test_git_helper_fence_chain.py::test_explicit_command_level_reset_still_disables_helpers"
+  ]
+}

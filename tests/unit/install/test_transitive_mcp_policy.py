@@ -110,6 +110,7 @@ class TestTransitiveMCPBlock:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[evil_dep],
                 no_policy=False,
@@ -129,6 +130,7 @@ class TestTransitiveMCPBlock:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=merged,
                 no_policy=False,
@@ -147,6 +149,7 @@ class TestTransitiveMCPBlock:
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/fake/project"),
                     mcp_deps=[dep],
                     no_policy=False,
@@ -175,6 +178,7 @@ class TestTransitiveMCPBlock:
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/fake/project"),
                     mcp_deps=[dep],
                     mcp_brought_in_by={"io.github.untrusted/evil-transitive": "acme/parent-pkg"},
@@ -204,6 +208,7 @@ class TestTransitiveMCPBlock:
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/fake/project"),
                     mcp_deps=[dep],
                     no_policy=False,
@@ -238,6 +243,7 @@ class TestTransitiveMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,
@@ -260,6 +266,7 @@ class TestTransitiveMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,
@@ -287,6 +294,7 @@ class TestTransitiveMCPAllowed:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,
@@ -306,6 +314,7 @@ class TestTransitiveMCPAllowed:
         logger = _make_logger()
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,
@@ -346,6 +355,7 @@ class TestNoTransitiveMCP:
 
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[],
                 no_policy=False,
@@ -363,6 +373,7 @@ class TestNoTransitiveMCP:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=None,
                 no_policy=False,
@@ -389,6 +400,7 @@ class TestDirectMCPNotAffected:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,
@@ -405,6 +417,7 @@ class TestDirectMCPNotAffected:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake/project"),
                 mcp_deps=[dep],
                 no_policy=False,

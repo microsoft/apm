@@ -288,7 +288,8 @@ def test_shared_skill_partial_failure_does_not_claim_sibling_or_unwritten_assets
     for previous, current in zip(before["dependencies"], after["dependencies"], strict=True):
         assert current["deployed_files"] == previous["deployed_files"]
         assert current["deployed_file_hashes"] == previous["deployed_file_hashes"]
-    assert (scenario.deploy_root / ".claude/skills/s/new.md").read_bytes() == b"new source asset\n"
+    # The install fails before its lockfile commits, so it restores what it wrote (#4282).
+    assert not (scenario.deploy_root / ".claude/skills/s/new.md").exists()
     assert not (scenario.deploy_root / ".agents/skills/s/new.md").exists()
     for root in _ROOTS:
         assert (scenario.deploy_root / root / "b.md").read_bytes() == b"b asset\n"
@@ -348,8 +349,10 @@ def test_native_skill_and_legacy_plugin_share_only_member_ownership(
     (native / "SKILL.md").write_bytes(_skill("a"))
     (native / "a.md").write_bytes(b"a asset\n")
     scenario.packages["a"] = native
-    plugin = scenario.packages["b"] / ".claude-plugin"
-    plugin.mkdir()
+    # At project scope a root plugin.json keeps the loose, split route on every
+    # target; a .claude-plugin manifest would install whole there (#3921).
+    plugin = scenario.packages["b"] / ".claude-plugin" if user_scope else scenario.packages["b"]
+    plugin.mkdir(exist_ok=True)
     (plugin / "plugin.json").write_text(
         json.dumps({"name": "b", "version": "1.0.0", "skills": ["./skills/s"]}),
         encoding="utf-8",

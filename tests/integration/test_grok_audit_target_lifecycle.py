@@ -263,12 +263,31 @@ def test_audit_preserves_current_intent_and_experimental_boundary(
     assert {row["target"] for row in lock["deployments"]} == {"claude"}
     assert json.loads(run(*audit_args).stdout)["passed"] is True
 
-    # Repairing audit does not admit experimental targets into manifest syntax.
+    # An enabled experimental target is valid in `targets:`, exactly as with
+    # --target; a disabled one keeps today's error and hint (#5815 scope record
+    # issuecomment-7363316527).
     manifest = load_yaml(project.manifest_path)
     manifest["targets"] = ["grok-cloud"]
     dump_yaml(manifest, project.manifest_path)
+    run(*_INSTALL_ARGS)
+    lock = load_yaml(project.root / "apm.lock.yaml")
+    assert {row["target"] for row in lock["deployments"]} == {"grok-cloud"}
+    assert (project.root / ".grok/skills/example/SKILL.md").is_file()
+    assert json.loads(run(*audit_args).stdout)["passed"] is True
+    run("experimental", "disable", "grok-cloud")
     rejected = run(*_INSTALL_ARGS, expected=2)
-    assert "Unknown target 'grok-cloud'" in rejected.stdout + rejected.stderr
+    lines = rejected.stderr.splitlines()
+    for line in (
+        "Error: Unknown target 'grok-cloud'",
+        "Fix with one of:",
+        "  apm targets                            # see all supported harnesses",
+        "  apm install <pkg> --target copilot",
+        "  apm install <pkg> --dry-run",
+        "Or declare in apm.yml:",
+    ):
+        assert line in lines, rejected.stderr
+    valid = next(line for line in lines if line.startswith("Valid targets: "))
+    assert "grok-cloud" not in valid
 
 
 def test_audit_checks_retained_claims_without_replaying_dropped_targets(
@@ -290,16 +309,35 @@ def test_audit_checks_retained_claims_without_replaying_dropped_targets(
 
     audit = ("audit", "--ci", "--no-policy", "--no-fail-fast", "--format", "json")
     run("experimental", "enable", "grok-cloud")
-    run(*_INSTALL_ARGS, "--target", "grok-cloud")
-    manifest = load_yaml(project.manifest_path)
-    manifest["targets"] = ["copilot"]
-    dump_yaml(manifest, project.manifest_path)
-    changed = json.loads(run(*audit, expected_code=1).stdout)
-    assert any(
-        row["path"] == ".agents/skills/example/SKILL.md" and row["kind"] == "unintegrated"
-        for row in changed["drift"]["drift"]
-    )
+
+    def deploy_grok_then_declare_copilot() -> None:
+        run(*_INSTALL_ARGS, "--target", "grok-cloud")
+        manifest = load_yaml(project.manifest_path)
+        manifest["targets"] = ["copilot"]
+        dump_yaml(manifest, project.manifest_path)
+        changed = json.loads(run(*audit, expected_code=1).stdout)
+        assert any(
+            row["path"] == ".agents/skills/example/SKILL.md" and row["kind"] == "unintegrated"
+            for row in changed["drift"]["drift"]
+        )
+
+    # With its flag enabled, an experimental target not listed in `targets:` is
+    # reconciled like a stable one, so the next install retires it (#5815 scope
+    # record issuecomment-7363316527; behaviour note in changelog.d/5816.fixed.md).
+    deploy_grok_then_declare_copilot()
     run(*_INSTALL_ARGS)
+    assert not (project.root / ".grok/skills/example").exists()
+    lock = load_yaml(project.root / "apm.lock.yaml")
+    assert {row["target"] for row in lock["deployments"]} == {"copilot"}
+
+    # With the flag off it is not reconciled, so its historical claim is retained.
+    project = scenario.consumers.create(
+        "retained-consumer", dependencies=({"path": str(source.root)},)
+    )
+    deploy_grok_then_declare_copilot()
+    run("experimental", "disable", "grok-cloud")
+    run(*_INSTALL_ARGS)
+    run("experimental", "enable", "grok-cloud")
     grok = project.root / ".grok/skills/example/SKILL.md"
     copilot = project.root / ".agents/skills/example/SKILL.md"
     assert grok.read_bytes() == copilot.read_bytes() == expected

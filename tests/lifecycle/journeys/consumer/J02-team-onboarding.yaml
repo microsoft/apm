@@ -32,7 +32,7 @@ steps:
     docs:
       page: quickstart.mdx
       commands: [apm audit]
-      output: ["[+] Replayed 2 package(s)", "[+] No drift detected", "[*] 8 file(s) scanned -- no issues found"]
+      output: ["[+] Replayed 2 package(s)", "[+] No drift detected"]
     key_lines: ["[+] No drift detected", "file(s) scanned -- no issues found"]
     forbidden_lines: ["[!]"]
   - n: 4
@@ -49,3 +49,11 @@ steps:
     converged: true
     files: []
     forbidden_lines: [integrated, adopted]
+harness_variants:
+  targets: [pi]
+  replace:
+    ".claude/skills/style-checker": "{harness:skills}/style-checker"
+  steps:
+    # The frozen replay repeats the unsupported-primitive report for the package's agents.
+    2:
+      forbidden_lines: ["[x]", Skipped inactive experimental resolver]

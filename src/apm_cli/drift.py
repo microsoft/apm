@@ -49,6 +49,7 @@ Scope / non-goals
 from __future__ import annotations
 
 import builtins
+from collections.abc import Collection
 from dataclasses import dataclass
 from dataclasses import replace as _dataclass_replace
 from pathlib import Path
@@ -57,7 +58,8 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.host_providers import effective_host_provider_identity
 from apm_cli.core.remediation import FROZEN_MARKETPLACE_UNLOCKED, MARKETPLACE_CATALOG_REPINNED
 from apm_cli.install.phases._skip_logic import _should_use_locked_ref
-from apm_cli.utils.github_host import default_host
+from apm_cli.utils.credential_rendering import display_ref
+from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
@@ -73,12 +75,46 @@ def _registry_range_covers_locked_version(
     manifest_range: str | None,
     locked_version: str | None,
 ) -> bool:
-    """True when the lockfile's exact registry version still satisfies the manifest range."""
+    """True when the manifest range would still select the lockfile's exact registry version.
+
+    Uses the resolver's own ``pick_best`` so replay applies the same
+    pre-release eligibility rule: a stable range never selects a pre-release.
+    """
     if not manifest_range or not locked_version:
         return False
-    from apm_cli.deps.registry.semver import is_semver_range, match_version
+    from apm_cli.deps.registry.semver import pick_best
 
-    return bool(is_semver_range(manifest_range) and match_version(manifest_range, locked_version))
+    return pick_best(manifest_range, [locked_version]) == locked_version
+
+
+def registry_selector_mismatch(selector: str | None, locked_version: str | None) -> bool:
+    """True when a registry version selector no longer selects the locked version.
+
+    The manifest carries a selector (for example ``^1.2.0``) while the lock
+    records the exact version it resolved to (for example ``1.5.3``). A semver
+    range drifts only when it stops covering the locked version; any other
+    selector (exact tag or label) is exact-matched by the resolver, so it
+    drifts on a literal mismatch.
+    """
+    from apm_cli.deps.registry.semver import is_semver_range
+
+    if not is_semver_range(selector or ""):
+        return selector != locked_version
+    return not _registry_range_covers_locked_version(selector, locked_version)
+
+
+def has_complete_registry_pin(locked_dep: Any) -> bool:
+    """True when a registry lock row records its exact version, URL and hash.
+
+    These are the registry pin a replay needs (req-lk-003, req-lk-019):
+    the exact version selects the package, ``resolved_hash`` is the trust
+    anchor, and ``resolved_url`` is advisory. No commit is involved.
+    """
+    return bool(
+        getattr(locked_dep, "version", None)
+        and getattr(locked_dep, "resolved_url", None)
+        and getattr(locked_dep, "resolved_hash", None)
+    )
 
 
 def _normalize_dep_source(dep: Any) -> str:
@@ -119,16 +155,51 @@ def revision_pin_mismatch(reference: str | None, locked_dep: LockedDependency) -
     )
 
 
+def _registry_marketplace_mismatch(spec: str | None, locked_dep: Any) -> str | None:
+    """Compare a registry-routed catalog selection to its locked registry evidence.
+
+    A catalog entry routed to a registry locks registry evidence, not a commit
+    (#4009): the exact version, resolved URL and resolved hash.
+    """
+    if not has_complete_registry_pin(locked_dep):
+        return "missing locked registry version, URL or hash evidence"
+    if spec and registry_selector_mismatch(spec, locked_dep.version):
+        return f"manifest version '{spec}' != lockfile registry version '{locked_dep.version}'"
+    return None
+
+
+def _non_git_marketplace_mismatch(
+    spec: str | None, locked_dep: LockedDependency
+) -> tuple[bool, str | None]:
+    """Route registry-locked (#4009) and local-catalog (#4639) entries to their evidence checks.
+
+    Returns ``(True, mismatch)`` when the entry is not Git-locked, else ``(False, None)``.
+    """
+    if getattr(locked_dep, "source", None) == "registry":
+        return True, _registry_marketplace_mismatch(spec, locked_dep)
+    if locked_dep.is_local_source:
+        return True, _local_catalog_mismatch(spec, locked_dep)
+    return False, None
+
+
 def marketplace_ref_mismatch(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency,
 ) -> str | None:
-    """Compare a marketplace selection to locked evidence without catalog I/O."""
+    """Compare a marketplace selection to locked evidence without catalog I/O.
+
+    A plugin from a local catalog is locked by its content (``local_path`` and
+    ``content_hash``), never by a commit, and a local catalog selects no
+    version or ref, so a manifest selector cannot be satisfied (#4639).
+    """
     from apm_cli.deps.revision_pins import is_full_revision_pin
     from apm_cli.marketplace.semver import parse_semver, satisfies_range
     from apm_cli.marketplace.version_resolver import is_version_constraint
 
     spec = dep_ref.marketplace_version_spec
+    handled, mismatch = _non_git_marketplace_mismatch(spec, locked_dep)
+    if handled:
+        return mismatch
     if not is_full_revision_pin(locked_dep.resolved_commit):
         return "missing locked commit evidence"
     if not spec:
@@ -150,7 +221,16 @@ def marketplace_ref_mismatch(
         if version is None or not satisfies_range(version, spec):
             return f"manifest version '{spec}' != lockfile selected version '{locked_dep.version}'"
     elif spec != locked_dep.resolved_ref:
-        return f"manifest ref '{spec}' != lockfile ref '{locked_dep.resolved_ref or '(missing)'}'"
+        shown = display_ref(locked_dep.resolved_ref) or "(missing)"
+        return f"manifest ref '{spec}' != lockfile ref '{shown}'"
+    return None
+
+
+def _local_catalog_mismatch(spec: str | None, locked_dep: LockedDependency) -> str | None:
+    if not locked_dep.local_path or not locked_dep.content_hash:
+        return "missing locked content evidence"
+    if spec:
+        return f"manifest ref '{spec}' cannot select a local catalog plugin"
     return None
 
 
@@ -224,6 +304,7 @@ MARKETPLACE_UNLOCKED = "unlocked"
 MARKETPLACE_UPDATE = "update"
 MARKETPLACE_CATALOG_METADATA = "catalog-metadata"
 MARKETPLACE_ORIGIN_CHANGED = "origin-changed"
+MARKETPLACE_LOCAL_CATALOG = "local-catalog"
 
 
 @dataclass(frozen=True)
@@ -260,12 +341,19 @@ def locked_marketplace_replay(
     whose package owns locked servers replays only while its materialized
     copy under *modules_dir* exists. A cold copy reads the catalog for that
     metadata only; :func:`catalog_metadata_refusal` keeps the lock's pin.
+
+    ``local-catalog`` covers a row locked from a local catalog (#4639): the
+    catalog on disk stays the plugin's live source, so every install reads
+    it again, and ``--frozen`` accepts the row only while the catalog still
+    selects it (:func:`local_catalog_refusal`).
     """
     if update_refs:
         return MarketplaceReplay(MARKETPLACE_UPDATE)
     locked_dep = locked_marketplace_row(dep_ref, lockfile)
     if locked_dep is None:
         return _unlocked_marketplace_replay(dep_ref, lockfile)
+    if locked_dep.is_local_source:
+        return MarketplaceReplay(MARKETPLACE_LOCAL_CATALOG)
     replayed = locked_dep.to_edge_reference(dep_ref)
     if modules_dir is not None and replayed.get_install_path(modules_dir).is_dir():
         return MarketplaceReplay(MARKETPLACE_REPLAYED, replayed)
@@ -332,7 +420,8 @@ def catalog_metadata_refusal(
     ):
         return None
     locked = (
-        f"{locked_dep.get_unique_key()}#{locked_dep.resolved_ref or locked_dep.resolved_commit}"
+        f"{locked_dep.get_unique_key()}#"
+        f"{display_ref(locked_dep.resolved_ref) or locked_dep.resolved_commit}"
         if locked_dep is not None
         else "another selection"
     )
@@ -341,6 +430,33 @@ def catalog_metadata_refusal(
         f"the catalog now selects {current}, but apm.lock.yaml pins {locked}. "
         "Catalog edits do not change what installs; "
         f"{MARKETPLACE_CATALOG_REPINNED.bind(package=dep_ref.get_display_name()).clause()}"
+    )
+
+
+def local_catalog_refusal(
+    dep_ref: DependencyReference,
+    resolved: DependencyReference,
+    lockfile: LockFile | None,
+) -> ValueError | None:
+    """Refuse a ``--frozen`` install whose local catalog no longer selects the lock row.
+
+    A ``local-catalog`` row replays only while the catalog on disk still
+    resolves the declaration to the locked plugin directory; an edited
+    catalog entry needs a plain ``apm install`` to lock its new selection.
+    """
+    locked_dep = locked_marketplace_row(dep_ref, lockfile)
+    if (
+        locked_dep is not None
+        and resolved.is_local
+        and resolved.get_unique_key() == locked_dep.get_unique_key()
+    ):
+        return None
+    locked = locked_dep.local_path if locked_dep is not None else "another selection"
+    current = resolved.local_path if resolved.is_local else resolved.get_unique_key()
+    return ValueError(
+        "declared source differs from apm.lock.yaml: the local catalog now selects "
+        f"{current}, but apm.lock.yaml pins {locked}. "
+        f"{FROZEN_MARKETPLACE_UNLOCKED.sentence()}"
     )
 
 
@@ -417,6 +533,8 @@ def detect_ref_change(
                 _optional_string_attr(selected_locked, "host") or default_host(),
                 host_type=_optional_string_attr(selected_locked, "host_type"),
             )
+        except InvalidGitHubHostError:
+            raise
         except (ValueError, RuntimeError):
             # An unclassifiable lock cannot safely authorize replay.
             return True
@@ -435,15 +553,7 @@ def detect_ref_change(
     # (the user expanded/contracted the range away from the locked
     # version and we need to re-resolve).
     if manifest_source == "registry":
-        from apm_cli.deps.registry.semver import is_semver_range
-
-        ref = dep_ref.reference
-        if not is_semver_range(ref or ""):
-            # Non-semver selector (branch/label/exact tag): the resolver
-            # exact-matches it, so drift is a literal mismatch -- not the
-            # range-coverage test, which only applies to semver ranges.
-            return ref != locked_dep.version
-        return not _registry_range_covers_locked_version(ref, locked_dep.version)
+        return registry_selector_mismatch(dep_ref.reference, locked_dep.version)
 
     if (getattr(dep_ref, "is_insecure", False) is True) != (
         getattr(selected_locked, "is_insecure", False) is True
@@ -470,6 +580,12 @@ def detect_ref_change(
         dep_ref.reference != locked_dep.resolved_ref
         or revision_pin_mismatch(dep_ref.reference, locked_dep) is not None
     )
+
+
+def in_update_scope(dep_ref: DependencyReference, update_keys: Collection[str] | None) -> bool:
+    """Whether a run's update reaches *dep_ref*: every dependency when untargeted, else only
+    the selected subtree's keys. An unselected dependency keeps its locked state (#3649, #6271)."""
+    return update_keys is None or dep_ref.get_unique_key() in update_keys
 
 
 def should_force_ref_recheck(
@@ -506,7 +622,7 @@ def should_force_ref_recheck(
         # reading it would resolve transitive deps from a stale manifest. A
         # targeted run re-reads only its selected subtree; an unselected local
         # package keeps its locked state, even mid-edit (#3649).
-        return update_keys is None or dep_ref.get_unique_key() in update_keys
+        return in_update_scope(dep_ref, update_keys)
     if getattr(dep_ref, "artifactory_prefix", None):
         return False
     if locked_dep is None:
@@ -533,7 +649,9 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            return not is_full_revision_pin(dep_ref.reference)
+            return not is_full_revision_pin(dep_ref.reference) or (
+                dep_ref.is_virtual and _pin_moved_past_lock(dep_ref.reference, locked_dep)
+            )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
         return True
@@ -545,6 +663,19 @@ def should_force_ref_recheck(
 LOCKED_COPY_GIT_HEAD = "git-head"
 LOCKED_COPY_PIN = "pin"
 LOCKED_COPY_CONTENT_HASH = "content-hash"
+
+
+def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
+    """Whether the full-SHA *reference* differs from the commit its lock row records.
+
+    The pinned commit itself never changes, but the pin can: a same-repository
+    child (a virtual package) takes its parent's new commit, while its lock row
+    still names the old one. Rechecking it then reads the manifest at the new
+    commit (#5895). Only virtual packages are rechecked this way; a whole
+    repository keeps its existing update path.
+    """
+    recorded = _locked_commit(locked_dep)
+    return recorded is not None and recorded.lower() != reference.strip().lower()
 
 
 def _locked_commit(locked_dep: Any) -> str | None:
@@ -625,16 +756,19 @@ def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
 def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bool:
     """Return whether an update fetches *dep_ref*'s mutable ref while resolving.
 
-    Only whole-repository Git packages qualify. Registry, marketplace and
-    virtual (subdirectory or file) packages are re-resolved later in the update
-    pipeline; fetching them here would pin the stale selection. Callers have
-    already excluded local and Artifactory-proxied dependencies.
+    Any Git package whose commit carries an ``apm.yml`` qualifies: a whole
+    repository, or a virtual subdirectory, whose manifest at the new commit may
+    add, re-pin or drop children (#5895). Registry and marketplace packages are
+    re-resolved later in the update pipeline, so fetching them here would pin the
+    old selection; a single-file virtual package has no manifest to read. Callers
+    have already excluded local and Artifactory-proxied dependencies.
     """
+    if getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file():
+        return False
     return not (
         dep_ref.source == "registry"
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
-        or getattr(dep_ref, "is_virtual", False)
     )
 
 
@@ -747,9 +881,9 @@ def build_download_ref(
         A :class:`DependencyReference` suitable for
         ``GitHubPackageDownloader.download_package``.
     """
-    if require_locked:
-        from apm_cli.deps.revision_pins import is_full_revision_pin
+    from apm_cli.deps.revision_pins import is_full_revision_pin
 
+    if require_locked:
         locked = (
             existing_lockfile.get_dependency(dep_ref.get_unique_key())
             if existing_lockfile is not None
@@ -758,10 +892,16 @@ def build_download_ref(
         if locked is None or update_refs or ref_changed or locked.source == "local":
             raise ValueError("source has no unchanged remote lock pin")
         if locked.source == "registry":
-            if not (locked.version and locked.resolved_url and locked.resolved_hash):
+            if not has_complete_registry_pin(locked):
                 raise ValueError("registry source has no complete locked version, URL and hash")
         elif not is_full_revision_pin(locked.resolved_commit):
             raise ValueError("remote source has no immutable locked commit")
+
+    fetch_commit = getattr(dep_ref, "fetch_commit", None)
+    if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+        # Resolution (update or --refresh) pinned this package's same-repository
+        # children to this commit (#5525); the package comes from it too.
+        return _dataclass_replace(dep_ref.source_reference, reference=fetch_commit)
 
     if existing_lockfile and not update_refs and not ref_changed:
         locked_dep = existing_lockfile.get_dependency(dep_ref.get_unique_key())

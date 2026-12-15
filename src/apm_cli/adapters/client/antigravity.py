@@ -46,6 +46,12 @@ class AntigravityClientAdapter(GeminiClientAdapter):
     supports_user_scope: bool = True
     target_name: str = "antigravity"
 
+    def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
+        """Each registry argument rendered as before (#5938): Antigravity expands no
+        references, so a variable keeps its resolved value; the shared launcher owner
+        only decides where the package operand goes."""
+        return self._rendered_argument_groups(arguments, resolved_env, runtime_vars)
+
     def _get_config_dir(self) -> Path:
         """Return the ``.agents`` or ``~/.gemini/config`` directory."""
         if self.user_scope:

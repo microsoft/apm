@@ -31,12 +31,17 @@ Journey YAML schema (``schema: 1``)
         scope: project           # project (default) | user: apm lines get the scope flag
         env: {K: V}              # env for this step's commands only
         edit:                    # applied before run (index kind "edit")
-          - {append: <path>, text: <text>}     # creates a missing file
+          - {append: <path>, text: <text>}     # creates a missing file ($HOME/<path>:
+                                               # a user file, as in an outcome below)
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
+          - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
+             dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
+        fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
+        promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         chdir: ../teammate       # after run the project is this directory ("cd")
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
@@ -54,12 +59,28 @@ Journey YAML schema (``schema: 1``)
           output: [<line>]       # O2: consecutive lines of one text fence ("..." ok)
           pins: true             # O13: versions pinned in the fence == current release
         help_docs: reference/cli/install.md  # O7: --help flags == the page's option flags
-        remediate:               # O8 on a red step: follow the printed advice
+        remediate:               # O8a on a red step: follow the printed advice
           - {delete: <regex>}    # delete each project path the regex (group 1) lists
           - {advice: apm install}  # must print as 'apm install'; then it runs
-        rerun: [apm install --frozen]  # O8: must exit 0 after remediate (default:
+            outcome:             # optional: durable state the advice reaches (#6277)
+              has: {apm.lock.yaml: [<line>]}   # project file holds each line
+              lacks: {apm.yml: [<line>]}       # project file (or its absence) lacks each
+              absent: [<path>]                 # project path is gone
+                                 # ("$APM_HOME/config.json": user configuration;
+                                 # "$HOME/.codex/AGENTS.md": a user-scope file)
+        rerun: [apm install --frozen]  # O8a: must exit 0 after remediate (default:
                                  # the step's failing apm commands)
+        diagnose:                # O8b on a red step: printed DIAGNOSTIC advice
+          advice: apm install --verbose <dep>  # must print as '<advice>'; then it runs
+          promises: [<line>]     # lines the advice prints that the step did not
         remediate_from: 4        # apply step 4's remediate to its output, in place
+        hint:                    # run advice an earlier step printed, AS PRINTED (#6277)
+          from: 2                # the step that printed it
+          advice: apm run s --param 'x=<value>'  # the printed command; <value> slots
+                                 # take what the CLI printed there, and a printed
+                                 # placeholder takes the journey value below
+          values: {<value>: a}   # run[0] is the advice with these values
+          outcome: {has: {}}     # optional: durable state after the step (see remediate)
     known_cells:                 # STRICT expected failures on main
       - id: <slug>
         law: FORBID              # I1-I9, O1-O13, KEY (key line missing), FORBID
@@ -67,13 +88,18 @@ Journey YAML schema (``schema: 1``)
         step: 4                  # the step number it fails on
         match: <regex>           # matched against the violation message
 
-Oracles: a step runs the oracles index.yaml assigns to it; O3, O4 and O5 run
+Oracles: a step runs ``effective.effective_oracles`` (each oracle's ``applies``
+predicate plus the oracles index.yaml lists for it); O3, O4 and O5 run
 on every apm command, O13 on every step with ``docs.commands`` and KEY/FORBID
 on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity) needs the real upstream: a step that names it announces a
 ``JourneyDeferredOracle`` warning and the ``live`` node
 ``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 has no
 hermetic implementation yet and fails loudly where the index assigns it.
+
+Harness variants: a journey file's ``harness_variants`` block replays the journey
+for each listed registry target (``test_journey_harness_variant``, release tier;
+schema next to ``journey_variant``).
 
 Tiers: golden journeys (index ``golden: true``) carry ``lifecycle_smoke`` (PR);
 the rest run nightly: ``pytest tests/lifecycle/journeys -m "not
@@ -102,31 +128,46 @@ import pytest
 import yaml
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import normalize as norm
+from tests.lifecycle.journeys.effective import effective_oracles, omitted_commands
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import (
     MUTATING_COMMANDS,
     ORACLE_LAWS,
     Evidence,
     ExpectedCell,
     Observation,
+    audit_warning_exit,
     check_cross_cutting,
     check_obligation,
     operation_for,
 )
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
-from tests.lifecycle.world.clone import remove_tree
+from tests.lifecycle.world.clone import clone, remove_tree
 from tests.lifecycle.world.scopes import use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
+from tests.utils.isolated_apm_environment import DURABLE_ENVIRONMENT_ROOTS
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_scripted_https_proxy import ScriptedResponse
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
-    pytest.mark.promise(*(f"P-INV-I{i}" for i in range(1, 10))),
+    pytest.mark.promise(
+        "P-INV-I1",
+        "P-INV-I2",
+        "P-INV-I3",
+        "P-INV-I4",
+        "P-INV-I5",
+        "P-INV-I6",
+        "P-INV-I7",
+        "P-INV-I8",
+        "P-INV-I9",
+    ),
 ]
 
 HERE = Path(__file__).parent
@@ -140,11 +181,23 @@ _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
-    "remediate_from", "note", "scope", "env", "file_lines",
+    "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
+    "promises", "hint",
 }  # fmt: skip
-_O_LAWS = {f"O{i}" for i in range(1, 14)} | {"KEY", "FORBID"}
+# O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
+_O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
+_O_LAWS = _O_IDS | {"KEY", "FORBID"}
+_ADVICE_LAWS = frozenset({"O8a", "O8b"})
 # HOME paths a project command may write: receipts and bookkeeping (as in rows.py).
-_HOME_ALLOWED = (".apm/deployment-receipts", ".apm-local", ".local/state/gh", ".cache/apm")
+_HOME_ALLOWED = (
+    ".apm/deployment-receipts",
+    ".apm-local",
+    ".local/state/gh",
+    ".cache/apm",
+    # Claude Code's marketplace registry and APM's record of its entry (#5176).
+    ".claude/plugins/known_marketplaces.json",
+    ".apm/claude-known-marketplaces.json",
+)
 # $APM_HOME entries that user-configuration commands own (declared write set for I5).
 _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     "marketplace": ("marketplaces.json", "marketplaces.lock", "cache"),
@@ -163,7 +216,7 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
 # and an applied update refreshes the registered marketplace's metadata cache. A
 # --dry-run writes neither (#4484).
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
-    "install": ("cache/marketplace/version-pins.json",),
+    "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
     "update": ("cache/marketplace/lifecycle-market.meta.json",),
 }
 _UNTRACKED_ROOTS = frozenset({".git", ".apm-local"})
@@ -218,10 +271,26 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
     numbers = [step.get("n") for step in data.get("steps") or []]
     if numbers != [step["n"] for step in entry["steps"]]:
         problems.append(f"{jid}: steps {numbers} differ from the index's {len(entry['steps'])}")
+    oracles = {spec["n"]: set(effective_oracles(entry, spec)) for spec in entry["steps"]}
+    catalog = _promise_catalog()
     for step in data.get("steps") or []:
         unknown = set(step) - _STEP_KEYS
         if unknown:
             problems.append(f"{jid} step {step.get('n')}: unknown keys {sorted(unknown)}")
+        problems += [
+            f"{jid} step {step.get('n')}: promise {promise!r} is not in the promise catalog"
+            for promise in step.get("promises") or ()
+            if promise not in catalog
+        ]
+        problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
+        spec = next((c for c in entry["steps"] if c["n"] == step.get("n")), None)
+        if spec is not None:
+            problems += [
+                f"{jid} step {step['n']}: runs {line!r} but index.yaml derives no command "
+                "for it, so its oracles would be silently omitted (#5510)"
+                for line in omitted_commands(entry, spec, list(step.get("run") or ()))
+            ]
+        problems += [f"{jid} step {step.get('n')}: {p}" for p in _hint_problems(step)]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
             problems.append(f"{jid}: known cell {cell.get('id')} needs tracking '#<n>'")
@@ -229,6 +298,68 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
             problems.append(f"{jid}: known cell {cell.get('id')} has unknown law")
         if cell.get("step") not in numbers:
             problems.append(f"{jid}: known cell {cell.get('id')} names no step")
+    return problems
+
+
+def _hint_problems(step: dict) -> list[str]:
+    """A ``hint`` names an earlier step and an apm command; run[0] is that command filled in."""
+    hint = step.get("hint")
+    if not hint:
+        return []
+    problems = []
+    if not isinstance(hint.get("from"), int) or not 0 < hint["from"] < step.get("n", 0):
+        problems.append("hint.from must name an earlier step")
+    advice = str(hint.get("advice", ""))
+    if not advice.startswith("apm "):
+        problems.append("hint.advice must be an apm command")
+    elif not step.get("run") or step["run"][0] != _hint_filled(advice, hint):
+        problems.append("run[0] must be hint.advice with hint.values filled in")
+    return problems
+
+
+def _slot_regex(before: str) -> str:
+    """A slot inside quoted advice takes a bare word; outside, a quoted value too (#6620)."""
+    return r"([^\s']+)" if before.count("'") % 2 else r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s'\"]+)"
+
+
+def _slot_token(value: str, before: str) -> str:
+    """*value* as printed, quoted for POSIX shlex unless the advice already quotes it.
+
+    A value the CLI printed in quotes ("C:/My Docs/AGENTS.md") is that path: the
+    quotes go, and native separators and spaces stay one argument.
+    """
+    if before.count("'") % 2:
+        return value
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return shlex.quote(value)
+
+
+def _hint_filled(advice: str, hint: Mapping) -> str:
+    for name, value in (hint.get("values") or {}).items():
+        advice = advice.replace(str(name), str(value))
+    return advice
+
+
+def _promise_catalog() -> frozenset[str]:
+    catalog = HERE.parents[1] / "quality" / "promise-catalog.json"
+    return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["promises"])
+
+
+def _advice_problems(step: dict, oracles: Mapping[int, set[str]]) -> list[str]:
+    """Each advice line is either remediation (O8a, ``remediate``) or diagnostic (O8b,
+    ``diagnose`` with the information it promises), as the index marks the step."""
+    laws = oracles.get(step.get("n"), set())
+    diagnose = step.get("diagnose")
+    problems = []
+    if step.get("remediate") and diagnose:
+        problems.append("advice is remediation or diagnostic, not both")
+    if "O8b" in laws and not (diagnose and diagnose.get("advice") and diagnose.get("promises")):
+        problems.append("O8b needs diagnose: {advice, promises}")
+    if diagnose and "O8b" not in laws:
+        problems.append("diagnose advice needs O8b in the index")
+    if step.get("remediate") and "O8a" not in laws and not step.get("remediate_from"):
+        problems.append("remediate advice needs O8a in the index")
     return problems
 
 
@@ -419,7 +550,10 @@ class JourneyRun:
         world = self.journey.get("world") or {}
         self.world.env.update({k: str(v) for k, v in (world.get("env") or {}).items()})
         if world.get("from"):
-            self.replay(journey_by_id(world["from"]))
+            source = journey_by_id(world["from"])
+            if self.journey.get("harness"):
+                source = journey_variant(source, self.journey["harness"])
+            self.replay(source)
         if world.get("project") == "empty":
             (self.world.project / "apm.yml").unlink()
         if world.get("git") == "init":
@@ -447,12 +581,19 @@ class JourneyRun:
             nested.outputs[step["n"]] = commands
             nested._finish(step)
 
-    def _prepare(self, step: dict) -> None:
+    def _prepare(self, step: dict) -> list[str]:
+        """Apply the step's edits and any in-place remediation; return its problems."""
         if step.get("cold_cache"):
             cache = Path(self.world.env["APM_CACHE_DIR"])
             remove_tree(cache)
             cache.mkdir(parents=True)
+        if step.get("fresh_home"):
+            remove_tree(self.world.apm_home)
+            self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
+            if "lockfile" in edit:
+                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                continue
             if "serve" in edit:
                 self._serve(edit["serve"], edit["path"], _sub(edit["text"]), step["n"])
                 continue
@@ -462,7 +603,7 @@ class JourneyRun:
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
                 continue
-            path = self.world.project / (edit.get("append") or edit["replace"])
+            path = _world_path(self.world, edit.get("append") or edit["replace"])
             text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -474,7 +615,8 @@ class JourneyRun:
         if step.get("remediate_from"):
             source = step["remediate_from"]
             spec = next(s for s in self.journey["steps"] if s["n"] == source)
-            self._remediate(self.world, spec["remediate"], self._text(source))
+            return self._remediate(self.world, spec["remediate"], self._text(source))
+        return []
 
     def _serve(self, slug: str, relative: str, text: str, n: int) -> None:
         """Commit *text* as *relative* to the served repository *slug* (an upstream change)."""
@@ -541,6 +683,15 @@ class JourneyRun:
             line, result, self._normalize(result.stdout), self._normalize(result.stderr)
         )
 
+    def _printed(self, n: int) -> str:
+        """What step *n* printed, as a user sees it: ANSI and CRLF removed, nothing else.
+
+        A hint runs the printed command, so its paths and hashes are never
+        normalized (``<PROJECT>``, ``<SHA40>``) as the transcript is.
+        """
+        text = "\n".join(f"{c.result.stdout}\n{c.result.stderr}" for c in self.outputs.get(n, ()))
+        return norm.strip_ansi(text).replace("\r\n", "\n")
+
     def _text(self, n: int) -> str:
         return "\n".join(f"{c.stdout}\n{c.stderr}" for c in self.outputs.get(n, ()))
 
@@ -553,12 +704,17 @@ class JourneyRun:
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         try:
-            self._prepare(step)
+            # An in-place remediation (remediate_from) fails this step when it fails.
+            hinted = [("KEY", problem) for problem in self._prepare(step)]
             # After a chdir the delta is the new project's: snapshot it (maybe absent) first.
             moved = (self.world.project / step["chdir"]).resolve() if step.get("chdir") else None
             start = self._roots(moved)
             commands: list[_Command] = []
             exits: list[tuple[_Command, int]] = []
+            if step.get("hint"):
+                printed, missing = self._hint(step["hint"])
+                hinted += [("KEY", missing)] if missing else []
+                step = {**step, "run": [printed or step["run"][0], *step["run"][1:]]}
             for line, code in zip(step["run"], _exits(step), strict=True):
                 if line.split()[0] != "apm":
                     command = self._execute(line)
@@ -573,6 +729,10 @@ class JourneyRun:
                     commands.append(self._checked(step, "apm install --frozen", cells, command))
             self.outputs[n] = commands
             self._finish(step)
+            if step.get("hint"):
+                advice = step["run"][0]
+                outcome = _outcome_problems(self.world, step["hint"].get("outcome"), advice)
+                hinted += [("KEY", problem) for problem in outcome]
             end = self._roots()
         finally:
             self.world.env.clear()
@@ -590,7 +750,7 @@ class JourneyRun:
                 + "\n",
                 encoding="utf-8",
             )
-        violations = self._step_oracles(facts, oracles)
+        violations = hinted + self._step_oracles(facts, oracles)
         self._pending[n] = self._credits(facts, oracles, violations)
         return violations
 
@@ -608,6 +768,8 @@ class JourneyRun:
         for law in sorted(oracles):
             if law in failed or law in cell_laws or facts.last is None:
                 continue  # a command-less (manual) step has no CLI result to credit
+            if law in _UNKILLABLE_IN_JOURNEYS:
+                continue
             if law in ORACLE_LAWS:
                 # check_cross_cutting checked this invariant around every apm command.
                 credits.append((law, Evidence(exit=facts.last.returncode), facts.last, facts))
@@ -637,6 +799,9 @@ class JourneyRun:
             mutating=mutating,
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
+            paired_output=(
+                {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
+            ),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command
@@ -718,7 +883,8 @@ class JourneyRun:
             "O2": self._o2,
             "O6": self._o6,
             "O7": self._o7,
-            "O8": self._o8,
+            "O8a": self._o8a,
+            "O8b": self._o8b,
             "O9": self._o9,
             "O10": self._o10,
             "O11": self._o11,
@@ -730,8 +896,8 @@ class JourneyRun:
             wanted.add("O2")
         if (step.get("docs") or {}).get("commands"):
             wanted.add("O13")
-        if "O8" in wanted and not any(c.result.returncode for c in facts.apm):
-            wanted.discard("O8")  # O8 applies to red steps only
+        if not any(c.result.returncode for c in facts.apm):
+            wanted -= _ADVICE_LAWS  # O8a and O8b apply to red steps only
         checks.update({law: check for law, check in optional.items() if law in wanted})
         found: list[tuple[str, str]] = []
         for law, check in checks.items():
@@ -907,7 +1073,10 @@ class JourneyRun:
             errors = [line for line in lines if line.lstrip().startswith("[x]")]
             if errors and code == 0:
                 found.append(f"{command.line!r} printed {errors[0].strip()!r} but exited 0")
-            if code != 0 and not errors and not any("Error" in line for line in lines):
+            announced = errors or any("Error" in line for line in lines)
+            verb = driver.command_args(command.line)[0]
+            warned = audit_warning_exit(verb, code, f"{command.stdout}\n{command.stderr}")
+            if code != 0 and not announced and not warned:
                 found.append(f"{command.line!r} exited {code} without an [x] or error line")
             if "Usage:" in command.stderr and "Error:" in command.stderr and code != 2:
                 found.append(f"{command.line!r} usage error exited {code}, not 2")
@@ -982,13 +1151,13 @@ class JourneyRun:
             )
         return self._experimental
 
-    def _o8(self, facts: _StepFacts) -> list[str]:
-        """Follow the printed advice in a copy of the project; the failing command then passes."""
+    def _o8a(self, facts: _StepFacts) -> list[str]:
+        """Remediation: follow the printed advice in a copy; the failing command then passes."""
         step = facts.step
         if not step.get("remediate"):
             if not re.search(r"'apm [^']+'", facts.text):
                 return ["the red step prints no 'apm ...' advice to follow"]
-            return ["red step names O8 but has no remediate actions"]
+            return ["red step names O8a but has no remediate actions"]
         copy = self.world.root / f"o8-{self.journey['id']}-{step['n']}"
         shutil.copytree(self.world.project, copy, symlinks=True)
         probe = replace(self.world, project=copy)
@@ -999,11 +1168,128 @@ class JourneyRun:
                 result = self._execute(line, probe).result
                 if result.returncode != 0:
                     found.append(f"after the advice {line!r} still exits {result.returncode}")
-                facts.record("O8", Evidence(exit=0), result)
+                facts.record("O8a", Evidence(exit=0), result)
         finally:
             with contextlib.suppress(OSError):
                 remove_tree(copy)
         return found
+
+    def _o8b(self, facts: _StepFacts) -> list[str]:
+        """Diagnostic: the printed advice reveals why the step failed; it does not fix it.
+
+        In a clone of the world the advice runs, writes no durable state and exits 0
+        or with the failing command's exit; it prints every promised line, none of
+        which the failing step printed (strictly more information); and the failing
+        command still exits as it did (the advice keeps the exit class).
+        """
+        spec = facts.step.get("diagnose")
+        if not spec:
+            return ["red step names O8b but has no diagnose advice"]
+        failing = [c for c in facts.apm if c.result.returncode]
+        code = failing[-1].result.returncode
+        advice = _sub(spec["advice"])
+        promises = [_sub(line) for line in spec.get("promises") or ()]
+        found = [] if promises else ["diagnose names no promised information"]
+        if f"'{advice}'" not in facts.text:
+            found.append(f"advice '{advice}' is not printed")
+        found += [f"the failing step already prints {p!r}" for p in promises if p in facts.text]
+        # The same state as the failing step: a full clone of the world (project, HOME,
+        # APM_HOME and caches) under the step's own environment.
+        env = {**self.world.env, **{k: str(v) for k, v in (facts.step.get("env") or {}).items()}}
+        destination = self.world.root.parent / f"o8b-{self.world.root.name}-{facts.step['n']}"
+        probe = clone(replace(self.world, env=env), destination)
+        try:
+            before = self._durable(probe)
+            ran = self._execute(advice, probe)
+            after = self._durable(probe)
+            if ran.result.returncode not in (0, code):
+                found.append(f"advice {advice!r} exited {ran.result.returncode}, not 0 or {code}")
+            text = f"{ran.stdout}\n{ran.stderr}"
+            found += [f"advice {advice!r} does not print {p!r}" for p in promises if p not in text]
+            found += [f"diagnostic advice changed {path}" for path in _raw_changes(before, after)]
+            # The step's forbidden lines hold for the advice and the reruns too.
+            forbidden = [_sub(str(line)) for line in facts.step.get("forbidden_lines") or ()]
+            raw = f"{ran.result.stdout}\n{ran.result.stderr}"
+            found += [f"advice {advice!r} prints forbidden {f!r}" for f in forbidden if f in raw]
+            for command in failing:
+                again = self._execute(command.line, probe).result
+                if again.returncode != command.result.returncode:
+                    found.append(
+                        f"after the advice {command.line!r} exits {again.returncode}, "
+                        f"not {command.result.returncode}"
+                    )
+                rerun = f"{again.stdout}\n{again.stderr}"
+                found += [
+                    f"rerun {command.line!r} prints forbidden {f!r}"
+                    for f in forbidden
+                    if f in rerun
+                ]
+            facts.record(
+                "O8b",
+                Evidence(
+                    exit=ran.result.returncode,
+                    output_matches=[re.escape(p) for p in promises],
+                    output_forbids=[re.escape(f) for f in forbidden],
+                ),
+                ran.result,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                remove_tree(probe.root)
+        return found
+
+    @staticmethod
+    def _durable(world) -> ArtifactSnapshotSet:
+        """Every durable root a diagnostic command could write.
+
+        The project, HOME, APM_HOME, the cache and every durable root the
+        environment selects (tests/utils/isolated_apm_environment.py
+        DURABLE_ENVIRONMENT_ROOTS: XDG, cache, GitHub and Azure config). A root
+        inside another is covered by it.
+        """
+        candidates = {"project": world.project, "home": world.home, "apm_home": world.apm_home}
+        if world.cache_root is not None:
+            candidates["cache"] = world.cache_root
+        for name in DURABLE_ENVIRONMENT_ROOTS:
+            if world.env.get(name):
+                candidates[name.lower()] = Path(world.env[name])
+        resolved = {name: path.resolve() for name, path in candidates.items()}
+        roots: dict[str, Path] = {}
+        for name, path in sorted(resolved.items(), key=lambda item: len(item[1].parts)):
+            if not any(path.is_relative_to(kept) for kept in roots.values()):
+                roots[name] = path
+        return ArtifactSnapshotSet.capture(roots)
+
+    def _hint(self, hint: Mapping) -> tuple[str | None, str]:
+        """The command an earlier step printed for *hint*, as printed (#6277 lane 3).
+
+        Each placeholder slot of ``hint.advice`` takes what the CLI printed there; a
+        placeholder the CLI printed (``<value>``) takes the journey's value, and
+        anything else (``[REDACTED]``) runs as printed, as a user would run it.
+        """
+        advice = _sub(hint["advice"])
+        values = {str(k): str(v) for k, v in (hint.get("values") or {}).items()}
+        slots = "|".join(re.escape(name) for name in values)
+        parts = re.split(f"({slots})", advice) if slots else [advice]
+        regex = "".join(
+            _slot_regex("".join(parts[:index])) if part in values else re.escape(part)
+            for index, part in enumerate(parts)
+        )
+        # The whole printed command: it ends at a closing quote, or at the end of the
+        # line or a " (" aside, so 'apm install' is not the head of 'apm install
+        # --no-frozen' and no trailing argument is dropped.
+        regex = rf"(?<![\w./-]){regex}(?=['\"`]|[.,;)]?(?:[ \t]*$|[ \t]+\())"
+        found = re.search(regex, self._printed(hint["from"]), re.M)
+        if found is None:
+            return None, f"step {hint['from']} does not print the advice {advice!r}"
+        # The line is shlex-split later: an unquoted slot value is quoted so it
+        # stays one argv token, native separators included (C:\\...\\AGENTS.md).
+        captured = iter(found.groups())
+        line = "".join(
+            _slot_token(next(captured), "".join(parts[:index])) if part in values else part
+            for index, part in enumerate(parts)
+        )
+        return _hint_filled(line, hint), ""
 
     def _remediate(self, world, actions, text: str) -> list[str]:
         found = []
@@ -1020,7 +1306,9 @@ class JourneyRun:
                     found.append(f"advice '{advice}' is not printed")
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
-                    found.append(f"advice {advice!r} exited {result.returncode}")
+                    tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
+                    found.append(f"advice {advice!r} exited {result.returncode}:\n{tail}")
+                found += _outcome_problems(world, action.get("outcome"), advice)
         return found
 
     def _o9(self, facts: _StepFacts) -> list[str]:
@@ -1054,7 +1342,8 @@ class JourneyRun:
     def _o12(self, facts: _StepFacts) -> list[str]:
         log = self.world.services.egress_log()
         refused = sorted({entry["host"] for entry in log if entry["status"] == 502})
-        facts.record("O12", Evidence(egress=tuple(log), egress_absent_hosts=refused))
+        # The fact: no request went to a host the world refuses (502).
+        facts.record("O12", Evidence(egress=tuple(log), expected=[], observed=refused))
         return [f"contacted a host the world does not serve: {host}" for host in refused]
 
     def _o13(self, facts: _StepFacts) -> list[str]:
@@ -1099,11 +1388,13 @@ class JourneyRun:
                 for c in self.outputs.get(n, ())
             )
             pytest.fail(
-                f"{self.journey['id']} step {n}:\n" + "\n".join(unexpected) + f"\n---\n{evidence}"
+                f"{_journey_label(self.journey)} step {n}:\n"
+                + "\n".join(unexpected)
+                + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
             check_obligation(
-                f"J|{self.journey['id']}|{n}|{law}",
+                f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
                 before=facts.before,
                 after=facts.after,
@@ -1258,6 +1549,170 @@ def _label(cell: Mapping) -> str:
     return f"{cell['id']} (tracking {cell['tracking']})"
 
 
+def _edit_lockfile(path: Path, edit: Mapping) -> None:
+    """Restamp a lockfile and add fields to it and to every row (a newer writer's file)."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    data = load_yaml(path)
+    assert isinstance(data, dict), path
+    if "apm_version" in edit:
+        assert "apm_version" in data, f"edit: {path.name} records no apm_version"
+        data["apm_version"] = str(edit["apm_version"])
+    data.update(edit.get("top") or {})
+    for section in ("dependencies", "deployments"):
+        rows = data.get(section) or []
+        assert rows or not edit.get(section), f"edit: {path.name} has no {section} rows"
+        for row in rows:
+            row.update(edit.get(section) or {})
+    dump_yaml(data, path)
+
+
+# -- harness variants ----------------------------------------------------------
+# A journey whose lines name a harness set declares ``harness_variants`` in its file:
+#   targets: [<registry key>]       # data: each one replays the journey on the release tier
+#   replace: {<old text>: <new>}    # applied to every string of the world and the steps
+#   steps: {<n>: {<step key>: ...}} # per-step fields that differ for a variant
+#   known_cells: [...]              # the variant's own strict expected failures
+# ``{harness}``, ``{harness_root}``, ``{harness:<primitive>}`` (that primitive's
+# project deploy dir) and ``{harness_user:<primitive>}`` (its user-scope dir, relative
+# to HOME) in ``replace`` values and step overrides come from the variant's
+# registry profile (KNOWN_TARGETS), so no harness name or path lives in code.
+# A variant drops the oracles bound to the baseline's docs and goldens (O1, O2, O13).
+
+_VARIANT_DROPPED = frozenset({"O1", "O2", "O13"})
+_VARIANT_KEYS = frozenset({"targets", "replace", "steps", "known_cells"})
+
+
+_HARNESS_PRIMITIVE = re.compile(r"\{harness(_user)?:(\w+)\}")
+
+
+def _deploy_dir(profile, primitive: str) -> str:
+    """Project directory *profile* deploys *primitive* to (``{harness:<primitive>}``)."""
+    mapping = profile.primitives[primitive]
+    return f"{mapping.deploy_root or profile.root_dir}/{mapping.subdir}"
+
+
+def _journey_label(journey: dict) -> str:
+    harness = journey.get("harness")
+    return f"{journey['id']}@{harness}" if harness else journey["id"]
+
+
+def _fill(value: object, harness: str, pairs: tuple[tuple[str, str], ...] = ()) -> object:
+    """*value* with each *pairs* substitution, then the harness placeholders, applied."""
+    if isinstance(value, str):
+        for old, new in pairs:
+            value = value.replace(old, new)
+        profile = KNOWN_TARGETS[harness]
+        value = _HARNESS_PRIMITIVE.sub(
+            lambda m: _deploy_dir(profile.for_scope(user_scope=bool(m.group(1))), m.group(2)),
+            value,
+        )
+        return value.replace("{harness_root}", profile.root_dir).replace("{harness}", harness)
+    if isinstance(value, list):
+        return [_fill(item, harness, pairs) for item in value]
+    if isinstance(value, dict):
+        return {key: _fill(item, harness, pairs) for key, item in value.items()}
+    return value
+
+
+def journey_variant(journey: dict, harness: str) -> dict:
+    """*journey* replayed for *harness*: its declared substitutions and step overrides."""
+    spec = journey.get("harness_variants") or {}
+    if harness not in (spec.get("targets") or ()):
+        return journey
+    pairs = tuple(
+        (str(old), str(_fill(new, harness))) for old, new in (spec.get("replace") or {}).items()
+    )
+    overrides = spec.get("steps") or {}
+    steps = []
+    for step in journey["steps"]:
+        derived = {k: _fill(v, harness, pairs) for k, v in step.items() if k != "docs"}
+        derived.update(_fill(overrides.get(step["n"]) or {}, harness))
+        steps.append(derived)
+    return {
+        **journey,
+        "harness": harness,
+        "world": _fill(journey.get("world") or {}, harness, pairs),
+        "steps": steps,
+        "known_cells": list(spec.get("known_cells") or ()),
+    }
+
+
+def harness_variant_problems(journey: dict) -> list[str]:
+    """Schema problems of a journey's ``harness_variants`` block."""
+    spec = journey.get("harness_variants")
+    if spec is None:
+        return []
+    jid = journey["id"]
+    unknown_keys = sorted(set(spec) - _VARIANT_KEYS)
+    problems = [f"{jid}: harness_variants keys {unknown_keys} unknown"] if unknown_keys else []
+    problems += [
+        f"{jid}: harness variant {t!r} is not a registered target"
+        for t in spec.get("targets") or ()
+        if t not in KNOWN_TARGETS
+    ]
+    numbers = {step["n"] for step in journey["steps"]}
+    for n, override in (spec.get("steps") or {}).items():
+        if n not in numbers:
+            problems.append(f"{jid}: harness_variants overrides unknown step {n}")
+        unknown = set(override) - _STEP_KEYS
+        if unknown:
+            problems.append(f"{jid}: harness_variants step {n}: unknown keys {sorted(unknown)}")
+    return problems
+
+
+def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
+    """The durable state a remediation advice promises, checked after it runs (#6277).
+
+    Paths are project-relative; ``$APM_HOME/<path>`` names user configuration and
+    ``$HOME/<path>`` a user-scope file outside it (``~/.codex/AGENTS.md``).
+    """
+    if outcome is None:
+        return []
+    lines = [
+        line for key in ("has", "lacks") for v in (outcome.get(key) or {}).values() for line in v
+    ]
+    if not lines and not outcome.get("absent"):
+        return [f"the outcome of {advice!r} asserts nothing"]
+
+    def resolve(path: str) -> Path:
+        return _world_path(world, path)
+
+    found = [
+        f"after {advice!r} {path} still exists"
+        for path in outcome.get("absent") or ()
+        if os.path.lexists(resolve(path))  # a dangling symlink is still an entry
+    ]
+    for path, lines in (outcome.get("has") or {}).items():
+        target = resolve(path)
+        if not target.is_file():
+            found.append(f"after {advice!r} {path} is missing")
+            continue
+        text = target.read_text(encoding="utf-8")
+        found += [
+            f"after {advice!r} {path} lacks {line!r}"
+            for line in map(_sub, lines)
+            if line not in text
+        ]
+    for path, lines in (outcome.get("lacks") or {}).items():
+        target = resolve(path)
+        text = target.read_text(encoding="utf-8") if target.is_file() else ""
+        found += [
+            f"after {advice!r} {path} still has {line!r}"
+            for line in map(_sub, lines)
+            if line in text
+        ]
+    return found
+
+
+def _world_path(world, path: str) -> Path:
+    """A journey path: project-relative, ``$APM_HOME/<path>`` or ``$HOME/<path>``."""
+    for prefix, root in (("$APM_HOME/", "apm_home"), ("$HOME/", "home")):
+        if path.startswith(prefix):
+            return getattr(world, root) / path.removeprefix(prefix)
+    return world.project / path
+
+
 def _sub(text: str) -> str:
     return str(text).replace("{release}", RELEASE_TAG)
 
@@ -1304,6 +1759,20 @@ def _kind_destination(child: str) -> tuple[str, str] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
+def _raw_changes(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:
+    """Every entry added, removed or changed in any root, unfiltered (no bookkeeping exempt)."""
+    found = []
+    for root_id, snapshot in before.snapshots:
+        end = after.snapshot(root_id)
+        if snapshot.root_existed != end.root_existed:
+            # An empty root created or removed has no entries for diff() to report.
+            found.append(f"{root_id}:<root {'created' if end.root_existed else 'removed'}>")
+            continue
+        diff = snapshot.diff(end)
+        found += [f"{root_id}:{path}" for path in diff.added | diff.removed | diff.changed]
+    return sorted(found)
+
+
 def _delta(start: ArtifactSnapshot, end: ArtifactSnapshot) -> set[str]:
     """Changed project files; ``apm_modules`` collapses to one entry.
 
@@ -1343,20 +1812,24 @@ def _declared(path: str, step: dict) -> bool:
 
 # Index oracles the runner never credits: O10 runs only in the live node.
 _NEVER_CREDITED = frozenset({"O10"})
+# Oracles a journey step checks but cannot turn red, so it earns no credit (#5511):
+# journey observations carry no deployed surfaces, so I4 sees nothing to widen.
+# The seeded #5453 fault survives (tests/lifecycle/journeys/controls.py).
+_UNKILLABLE_IN_JOURNEYS = frozenset({"I4"})
 _ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED or not step.get("run"):
+    if law in _NEVER_CREDITED | _UNKILLABLE_IN_JOURNEYS or not step.get("run"):
         return False
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:
         return True
     if law == "O2":
         return any(str(line).strip() != "..." for line in docs.get("output") or ())
-    if law == "O8":
+    if law in _ADVICE_LAWS:
         return any(
             line.split()[0] == "apm" and code != 0
             for line, code in zip(step["run"], _exits(step), strict=True)
@@ -1384,7 +1857,7 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
         for step, spec in zip(journey["steps"], index[jid]["steps"], strict=True):
             n = step["n"]
             cell_laws = {c["law"] for c in cells if c["step"] == n}
-            for law in spec["oracles"]:
+            for law in sorted(effective_oracles(index[jid], spec)):
                 key = f"J|{jid}|{n}|{law}"
                 owners = [c for c in cells if c["step"] == n and c["law"] == law]
                 public = [
@@ -1398,7 +1871,17 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
 
 
 # Strict Windows-only expected failures of whole journeys, each tracked by an issue.
-_WINDOWS_KNOWN: dict[str, str] = {}
+_WINDOWS_KNOWN: dict[str, KnownFailure] = {}
+
+
+def _variant_params() -> list:
+    """One node per (journey, declared harness variant); release tier, never lifecycle_smoke."""
+    params = []
+    for path in journey_files():
+        journey = load_journey(path)
+        for harness in (journey.get("harness_variants") or {}).get("targets") or ():
+            params.append(pytest.param(path, harness, id=f"{journey['id']}-{harness}"))
+    return params
 
 
 def _params() -> list:
@@ -1408,7 +1891,7 @@ def _params() -> list:
         jid = load_journey(path)["id"]
         marks = [pytest.mark.lifecycle_smoke] if jid in golden else []
         if jid in _WINDOWS_KNOWN and os.name == "nt":
-            marks.append(pytest.mark.xfail(strict=True, reason=_WINDOWS_KNOWN[jid]))
+            marks.append(_WINDOWS_KNOWN[jid].mark())
         params.append(pytest.param(path, id=jid, marks=marks))
     return params
 
@@ -1437,6 +1920,9 @@ def journey_twins(lifecycle_template, tmp_path_factory) -> Mapping[str, Path]:
 def test_journey_files_agree_with_the_index() -> None:
     index = load_index()
     problems = [p for path in journey_files() for p in check_journey_file(path, index)]
+    problems += [
+        p for path in journey_files() for p in harness_variant_problems(load_journey(path))
+    ]
     for path in journey_files():
         for step in load_journey(path)["steps"]:
             if step.get("docs"):
@@ -1444,6 +1930,94 @@ def test_journey_files_agree_with_the_index() -> None:
                     f"{path.stem} step {step['n']}: {p}" for p in docs_problems(step["docs"])
                 ]
     assert problems == []
+
+
+@pytest.mark.parametrize("variable", ["APM_CACHE_DIR", "XDG_CONFIG_HOME", "GH_CONFIG_DIR"])
+def test_o8b_sees_a_write_under_an_environment_root_outside_home(
+    lifecycle_world, variable: str
+) -> None:
+    """O8b's no-write check covers every durable root the environment selects.
+
+    The probe selects its own root outside HOME: the world's XDG_CONFIG_HOME is
+    the HOME default (#5844), so a world value cannot show an outside root.
+    """
+    world = lifecycle_world
+    selected = world.root / variable.lower()
+    selected.mkdir(parents=True, exist_ok=True)
+    probe = replace(world, env={**world.env, variable: str(selected)})
+    assert not selected.resolve().is_relative_to(world.home.resolve()), "a root outside HOME"
+    written = selected / "written-by-advice.txt"
+    assert not written.exists(), "the root starts without the file"
+    before = JourneyRun._durable(probe)
+    written.write_text("x\n", encoding="ascii")
+    after = JourneyRun._durable(probe)
+
+    changes = _raw_changes(before, after)
+    assert any(path.endswith("written-by-advice.txt") for path in changes), changes
+
+
+@pytest.mark.lifecycle_smoke
+def test_o8b_no_write_check_sees_an_empty_durable_root_created(lifecycle_world) -> None:
+    """Creating an empty durable root is a write, though it adds no entry."""
+    world = lifecycle_world
+    selected = world.root / "gh-config-created-by-advice"
+    probe = replace(world, env={**world.env, "GH_CONFIG_DIR": str(selected)})
+    assert not selected.exists(), "the root starts absent"
+    before = JourneyRun._durable(probe)
+    selected.mkdir()
+    after = JourneyRun._durable(probe)
+
+    changes = _raw_changes(before, after)
+    assert any(path.endswith(":<root created>") for path in changes), changes
+
+
+def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path) -> None:
+    """remediate_from runs the source step's advice in place; its failed outcome is reported."""
+    from types import SimpleNamespace
+
+    (tmp_path / "kept.txt").write_text("x\n", encoding="ascii")
+    ran = SimpleNamespace(result=SimpleNamespace(returncode=0, stdout="", stderr=""))
+    stub = SimpleNamespace(
+        world=SimpleNamespace(project=tmp_path, apm_home=tmp_path / "apm-home", env={}),
+        journey={
+            "steps": [
+                {
+                    "n": 1,
+                    "remediate": [{"advice": "apm install", "outcome": {"absent": ["kept.txt"]}}],
+                }
+            ]
+        },
+        _text=lambda n: "run 'apm install' to restore it",
+        _execute=lambda line, world=None: ran,
+    )
+    stub._remediate = lambda world, actions, text: JourneyRun._remediate(stub, world, actions, text)
+    problems = JourneyRun._prepare(stub, {"n": 2, "remediate_from": 1})
+    # The outcome failed on disk, and the step reports it instead of discarding it.
+    assert (tmp_path / "kept.txt").read_text(encoding="ascii") == "x\n"
+    assert problems == ["after 'apm install' kept.txt still exists"]
+
+
+def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
+    """A hint slot takes what the CLI printed; ``<PROJECT>`` would run a path that does not exist."""
+    from types import SimpleNamespace
+
+    root = str(tmp_path / "work" / "project")
+    printed = f"\x1b[1m[i] Run 'apm install --root {root} --no-frozen' to re-lock.\x1b[0m\r\n"
+    command = SimpleNamespace(
+        result=SimpleNamespace(stdout=printed, stderr=""),
+        stdout=printed.replace(root, "<PROJECT>"),  # the normalized transcript
+        stderr="",
+    )
+    stub = SimpleNamespace(outputs={1: [command]})
+    stub._printed = lambda n: JourneyRun._printed(stub, n)
+    stub._text = lambda n: JourneyRun._text(stub, n)
+    hint = {"from": 1, "advice": "apm install --root <root> --no-frozen", "values": {"<root>": "x"}}
+    assert "--root <PROJECT>" in command.stdout  # what the transcript holds
+    assert f"--root {root} --no-frozen'" in command.result.stdout  # what the CLI printed
+    line, missing = JourneyRun._hint(stub, hint)
+    assert missing == ""
+    # Parsed, as the runner runs it: a native path is quoted (#6575), the argv is the same.
+    assert driver.command_args(line) == ("install", "--root", root, "--no-frozen")
 
 
 @pytest.mark.parametrize("path", _params())
@@ -1458,8 +2032,27 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
-            oracles = set(spec["oracles"])
-            run.settle(step["n"], run.run_step(step, oracles))
+            run.settle(step["n"], run.run_step(step, set(effective_oracles(entry, spec))))
+        run.check_seen()
+    finally:
+        run.close()
+
+
+@pytest.mark.parametrize(("path", "harness"), _variant_params())
+def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, journey_twins) -> None:
+    """The journey replayed for another registered harness (contract section 4, step 5)."""
+    del journey_twins
+    index = load_index()
+    journey = journey_variant(load_journey(path), harness)
+    entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
+    run = JourneyRun(lifecycle_world, journey, entry, None)
+    try:
+        run.start()
+        for step, spec in zip(journey["steps"], entry["steps"], strict=True):
+            run.settle(
+                step["n"],
+                run.run_step(step, set(effective_oracles(entry, spec)) - _VARIANT_DROPPED),
+            )
         run.check_seen()
     finally:
         run.close()

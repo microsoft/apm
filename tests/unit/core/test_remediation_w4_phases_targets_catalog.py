@@ -50,6 +50,11 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "package-file-not-regular": "executed as printed by "
+    "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
+    "apm install)",
+    "native-plugin-update-held": "needs a native plugin whose locked version changed while "
+    "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "
     "covered by the install not-found lifecycle tests",
     "security-findings-review": "needs the external-scanners flag and a block audit mode; covered "
@@ -58,13 +63,19 @@ COMPONENT_ONLY: dict[str, str] = {
     "codex-native-loose-files": _CODEX,
     "root-context-compile": _HINT,
     "user-root-context-compile": _HINT,
+    "user-root-context-declare": "executed as printed by journey J10 step 7 (#6572): add the "
+    "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,
+    "agent-source-not-utf8": "executed by tests/lifecycle/scenarios/test_uncarried_agent_read.py::"
+    "test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it",
     "casing-migration-source-missing": _FAULT,
     "claude-native-switch-loose-hooks": "needs a real Claude native plugin switch over "
+    "deployed loose hooks",
+    "claude-native-switch-loose-hooks-project": "needs a real Claude native plugin switch over "
     "deployed loose hooks",
     "skill-path-migration-conflict": _LEGACY_SKILLS,
     "skill-path-migration-legacy": _LEGACY_SKILLS,
@@ -74,9 +85,15 @@ COMPONENT_ONLY: dict[str, str] = {
     "materialized-manifest-invalid": "needs an acquired package whose apm.yml turns invalid "
     "after resolution",
     "hook-reconcile-incomplete": _FAULT,
+    "sealed-image-changed": "needs a sealed image member swapped between its verification "
+    "and its copy in one install (fault-injected in test_local_plugin_repass_cost.py)",
     "hooks-skipped-unapproved": "install reports skipped hooks through exec_gate.log_hooks_skip; "
     "target_warnings.log_hooks_skip has no install caller",
     "local-bundle-update": "full sentence, both scopes, asserted by test_remediation_gate9_call_sites (#4318)",
+    "local-bundle-uninstall-apart": "printed command run by the bundle-only uninstall in "
+    "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
+    "local-bundle-uninstall-by-name": "printed command run by the alias uninstall in "
+    "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
 }
 
 

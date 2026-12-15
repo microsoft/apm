@@ -43,6 +43,20 @@ dependencies:
     - ../sibling-repo/my-package
 ```
 
+`apm install` also takes the web URL of a folder: GitHub
+`https://github.com/o/r/tree/<ref>/<path>`, GitLab
+`https://gitlab.com/g/sub/r/-/tree/<ref>/<path>` and Azure Repos
+`https://dev.azure.com/org/proj/_git/repo?path=/<path>&version=GB<branch>`
+(`GT<tag>`, `GC<full SHA>`). It saves the result as `git:` + `path:` + `ref:`.
+A ref containing `/` is resolved with one listing of the remote's refs. Only
+`apm install <url>` reads these URLs: as a dependency string in `apm.yml`
+they are refused, so write the object form there. `github:`/`gitlab:`
+prefixes and `/blob/` file URLs are refused.
+
+Local paths written with backslashes (`.\pkg`, `..\pkg`, `~\pkg`) are
+normalised to `/` on read and behave exactly like `./pkg`, `../pkg` and
+`~/pkg`. Windows drive-letter and UNC paths are not normalised.
+
 Bare `owner/repo` shorthand resolves against the manifest's top-level
 `default_host:` (bare hostname, e.g. `default_host: gitlab.com`), else
 `GITHUB_HOST`, else `github.com`. Each manifest uses its own value, and
@@ -68,7 +82,8 @@ ones are rejected. Links inside a local package must stay inside it.
 
 Remote-cloned packages may declare a relative `path:` only when it resolves
 inside the same authenticated remote repo root. APM expands that path to the
-parent's remote host/repo/ref and fetches the sibling from the same origin.
+parent's remote host/repo and fetches the sibling from the same origin at the
+commit the parent resolved at; the lockfile pins it to that commit.
 Absolute paths, paths that escape the repo root, and cross-repo local paths
 are rejected.
 
@@ -212,7 +227,7 @@ instead so `@` remains reserved for git usernames and version syntax.
 |-------|----------|-------------|
 | `git` | REQUIRED | Clone URL (HTTPS, SSH, or FQDN shorthand). The literal `parent` inherits the consuming package's repo. |
 | `path` | OPTIONAL | Subdirectory or file within the repo (virtual package). |
-| `ref` | OPTIONAL | Branch, tag, or commit SHA. |
+| `ref` | OPTIONAL | Branch, tag, or commit SHA. Matches a branch or tag exactly (use `refs/heads/` or `refs/tags/` when a name is both). For Git-origin dependencies, APM verifies that a pinned SHA, including a lockfile commit, is reachable from an origin branch or tag (checked once, online; an offline first install fails closed). On explicit or transparent Artifactory routes, APM does not perform this check; it trusts the proxy's upstream configuration. Refused: a tail match (`feature` for `team/feature`) and refs that are not a branch or tag, such as `head` or `pull/7/head`. |
 | `alias` | OPTIONAL | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
 | `type` | OPTIONAL | Set to `gitlab` for self-managed GitLab on a bespoke hostname. Generic hosts do not receive APM-managed PATs on HTTP file reads. See the [lockfile spec](https://microsoft.github.io/apm/reference/lockfile-spec/#lockfile-identity-keys) for keying rules. |
 | `allow_insecure` | OPTIONAL | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
@@ -225,6 +240,12 @@ asks for `alpha` on `claude`, another for `gamma` on `copilot`; `alpha` deploys
 only for Claude and `gamma` only for Copilot, in any declaration order.
 `apm.lock.yaml` records this as `subset_pairings`, and `--frozen` fails if the
 pairing changed.
+
+When a repository's skills live outside a root `SKILL.md` and `skills/<name>/`
+(for example in `.agents/skills/`), `apm.lock.yaml` records each skill's folder
+as `skill_paths`. `apm install` and `--frozen` deploy exactly those folders,
+even if the repository adds skills later; `apm update` looks again and prints
+`[+] new skill <name> from <folder>` for each one it adds.
 
 `apm_modules/` paths do not include the host, so `acme/tool` and
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
@@ -243,8 +264,23 @@ and records each copy under `carried_licenses` in `apm.lock.yaml`. Whole-repo
 skills below the root get the root licence the same way. Uninstall removes the
 copies; `apm audit` flags missing or edited ones.
 
-Git [skill collections](../../../../../docs/src/content/docs/reference/package-types.md)
+Git [skill collections](https://microsoft.github.io/apm/reference/package-types/)
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
+A package without `apm.yml` is searched where `npx skills add` searches: top-level
+folders, `skills/` and agent folders such as `.claude/skills/` up to three levels, then any
+folder up to five levels. Without a selection, a package with `skills/<name>/` folders
+installs exactly those and names the skills found elsewhere. Same-name skills in one folder
+tree install only when picked with `--skill <path>`; `metadata.internal: true` skills outside
+`skills/<name>/` only when named.
+
+`skills: ["*"]` installs every skill the package ships, including skills added
+in later releases. `"*"` is a whole-list token: `["*", "name"]` is refused, and
+no glob matching applies. At project scope a `skills:` selection deploys a
+Claude-format plugin's skills loose instead of as a native plugin; use `["*"]`
+there where native plugins do not load (git worktrees, non-interactive
+`claude -p` / claude-code-action, Copilot CLI 1.0.106). It does not help with
+`-g` (the plugin parks), for Agent Plugins (they stay native) or for a plugin
+without skills.
 
 Unknown fields are rejected. A Git `version` field reports an actionable error
 to use `ref` for a branch, tag, or commit; `version` belongs to registry and
@@ -277,7 +313,12 @@ and `alias`.
 | `targets` | OPTIONAL | Consumer-side harness subset for that dependency's target-scoped primitives. Non-empty list of target names. |
 
 Local-path deps inside another local package resolve relative to that
-package's directory, not the project root.
+package's directory, not the project root. The lockfile records such a
+package relative to the project root (`../` for a monorepo sibling in the same
+Git repository, or, outside any repository, for a sibling sharing a parent
+directory other than `/`, a drive root, or your home directory or its parents),
+so clones at different paths write the same lockfile. Anything else records an
+absolute path.
 
 Local strings and `path:` objects can select one `.agent.md`, `.instructions.md`,
 or `.prompt.md` file as well as a directory package. The selected file goes
@@ -371,29 +412,47 @@ is a semver range or bare version number, the resolver lists the package
 repository's git tags (the catalog's tags only for in-catalog packages)
 using the `source.tag_pattern` emitted by `apm pack`. The package-level
 `tag_pattern` overrides `marketplace.build.tagPattern`. APM filters by the
-constraint and picks the highest matching tag. Old `marketplace.json` files
-that omit `source.tag_pattern` fall back to `{name}--v{version}`. Patterns
+constraint and picks the highest matching tag. A source without
+`source.tag_pattern` (the Copilot CLI catalog has no such key) derives it from
+its rendered `ref` and the plugin `version` (`review-v1.0.0` + `1.0.0` ->
+`review-v{version}`) only when the ref is a tag that ends with that exact version;
+otherwise it falls back to `{name}--v{version}`. Patterns
 must contain exactly one `{version}` placeholder, and a no-match does not
 silently become a raw ref or consult a different repository. Use
 object-form `version: v1.0.1` or `apm install pkg@catalog#v1.0.1` for a literal
 ref; CLI marketplace suffixes do not accept ranges. Raw refs bypass tag resolution. The lockfile records the resolved ref, not the marketplace
 placeholder. Semver selections also record the existing advisory `resolved_at`
 UTC timestamp; audit and replay do not use it to choose a version.
+A catalog entry with `registry:` resolves through that package registry
+instead: `apm install pkg@catalog` writes `{id, registry, version}` to
+`apm.yml`, and the lockfile records the exact `version`, `resolved_url` and
+`resolved_hash` with no commit. Locked entries replay, including `--frozen`,
+without the catalog, through a registry declared in `apm.yml`, like any
+registry dependency.
 Unknown keys in a marketplace entry are rejected.
+Two root marketplace entries that resolve to the same Git source are refused
+by `apm install` before any write (the lockfile records one marketplace per
+source); keep one. `apm update` names the same cause for a project already
+installed that way: keep one entry, run `apm install`, then `apm update`.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
-version). If the catalog later points that version at another ref, install
-refuses (exit 1) and names both refs; `apm update`
-accepts the new ref. A raw
+version). If the catalog later points that version at another commit, install
+refuses (exit 1) and names both refs; `apm update`, or
+`apm install <package> --accept-ref-change` for a plugin a new package brings,
+accepts the new ref. A catalog SHA that the pinned tag peels to is the same
+commit: it is accepted and the pin moves to the SHA; if the commit cannot be
+read, install still refuses. A raw
 ref override (`version: main`) never checks or records a pin, and a failed or
-`--dry-run` install records nothing.
+`--dry-run` install records nothing. Pins are scoped to the catalog (origin
+and path), not the marketplace name: re-adding a name for another catalog
+starts without pins, and removing a marketplace keeps its catalog pinned.
 On a `*.ghe.com` marketplace, a plugin source of any type (`github`,
 `git-subdir`, `gitlab`, `url`) with a bare cross-repo `owner/repo` is refused
 as a dependency-confusion risk (#1326)
 before APM contacts the package repository or writes any file. This applies to
 `apm install name@marketplace`, `apm.yml` entries, transitive declarations, and
 `apm update`. Bare entries are admitted when `GITHUB_HOST` is the marketplace
-host. Locked entries replay without the catalog; run
+host; a manifest `default_host:` does not admit them. Locked entries replay without the catalog; run
 `apm update` to re-check entries an older APM locked.
 
 Once the lockfile records an entry, `apm install` and `apm install --frozen`
@@ -402,10 +461,9 @@ marketplace registration; catalog edits do not move it. New entries, entries
 whose `name`, `marketplace` or `version` changed, and `apm update` resolve
 through the catalog, and `--frozen` fails for an unlocked entry.
 `apm install --refresh`, `apm update` and `apm marketplace update` revalidate
-the marketplace and fail rather than use stale cached data. Exceptions
-until 0.38 (#2903): registry-routed catalog entries still resolve through the
-catalog (the lockfile has no registry binding), and the lockfile does not
-record catalog-inline MCP/LSP servers, so a package with locked servers and no
+the marketplace and fail rather than use stale cached data. Exception
+until 0.38 (#2903): the lockfile does not record catalog-inline MCP/LSP
+servers, so a package with locked servers and no
 `apm_modules/` copy reads the catalog for server metadata only, also under
 `--frozen` (the locked commit still pins it; a catalog that now selects
 another commit fails until `apm update <name>@<marketplace>`); one with no
@@ -469,7 +527,7 @@ marketplace dependencies when downloaded source has no package manifest. Keep
 the consumer declaration in the object form above; catalog server fields do not
 belong in `dependencies.apm`. APM ignores unrelated catalog dependency fields
 and rejects the package if any declared server is invalid. See
-[Catalog-only marketplace packages](../../../../../docs/src/content/docs/reference/package-types.md#catalog-only-marketplace-package).
+[Catalog-only marketplace packages](https://microsoft.github.io/apm/reference/package-types/#catalog-only-marketplace-package).
 
 If the marketplace plugin entry declares `registry`, APM creates a
 registry-sourced dependency instead of Git coordinates. Enable registry support
@@ -489,7 +547,7 @@ registry intent fails closed and never falls back to Git.
 ## Registry-sourced APM dependencies (experimental)
 
 Behind `apm experimental enable registries`. Registry deps resolve over the
-REST [Registry HTTP API](../../../../../docs/src/content/docs/reference/registry-http-api.md)
+REST [Registry HTTP API](https://microsoft.github.io/apm/reference/registry-http-api/)
 alongside the Git resolver -- declare registries in `apm.yml` (or in
 `~/.apm/config.json`) and reference them from `dependencies.apm`. See
 `authentication.md` (Registry tokens) for the required user-owned URL
@@ -618,7 +676,7 @@ records without source-pin provenance are not adopted. Save the pinned declarati
 run `apm uninstall -g <dependency>`, then
 `apm install -g <saved-pinned-dependency> --target codex`.
 
-**Gitea and Gogs (self-hosted or vendor-hosted):** virtual packages resolve via the host's `/{owner}/{repo}/raw/{ref}/{path}` URL first, then fall back to the Contents API (v1 native, v3 Gogs-compat). Direct GitLab nested-group repos (`group/subgroup/repo`) require the object form (`git: <full-url>`, `path: <virtual>`) -- shorthand is ambiguous on >2-segment paths. **Exception:** when the dep routes through a registry proxy (explicit `host/artifactory/<key>/...` FQDN, or bare shorthand under `PROXY_REGISTRY_URL` + `PROXY_REGISTRY_ONLY=1`), the install-time boundary probe HEAD-walks the candidate splits against the proxy and locks in the first one whose archive responds, so nested-group shorthand works without the object form (#1472).
+**Gitea and Gogs (self-hosted or vendor-hosted):** virtual packages resolve via the host's `/{owner}/{repo}/raw/{ref}/{path}` URL first, then fall back to the Contents API (v1 native, v3 Gogs-compat). Direct GitLab nested-group repos (`group/subgroup/repo`) require the object form (`git: <full-url>`, `path: <virtual>`) -- shorthand is ambiguous on >2-segment paths. **Exception:** when the dep routes through a registry proxy (explicit `host/artifactory/<key>/...` FQDN, or bare shorthand under `PROXY_REGISTRY_URL` + `PROXY_REGISTRY_ONLY=1`), the install-time boundary probe HEAD-walks the candidate splits against the proxy and locks in the first one whose archive responds, so nested-group shorthand works without the object form (#1472). Proxy paths are case-sensitive: for a github.com or `*.ghe.com` dependency the proxy route also tries the lowercase owner/repo after every path as written returns 404; other hosts keep the path as written (#5984).
 
 > **Removed (#1094):** the legacy `.collection.yml` / `.collection.yaml` virtual-package form is no longer supported. Convert any `.collection.yml` to an `apm.yml` with a `dependencies:` section, then reference the resulting subdirectory as a regular subdirectory virtual package.
 
@@ -654,7 +712,7 @@ dependency's target-scoped primitives. They compose via intersection. See
 
 - Type: list of target keys. Stable targets are `copilot`, `claude`, `grok-build`,
   `cursor`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`,
-  `opencode`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
+  `opencode`, `pi`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
   `copilot-cowork`, `copilot-app`, and `grok-cloud`. `vscode` is a
   deprecated alias of `copilot` (recorded as `copilot` in the lockfile; the
   consumer manifest warns); use `copilot`.
@@ -699,7 +757,7 @@ use different `alias:` values, the shallowest declaration wins with a warning.
 
 ## MCP dependency formats
 
-See also: [MCP Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md) for the CLI-first `apm install --mcp` workflow.
+See also: [MCP Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/) for the CLI-first `apm install --mcp` workflow.
 
 ```yaml
 dependencies:
@@ -723,26 +781,29 @@ dependencies:
         #                            JetBrains: rewritten to ${env:VAR}
         #                            and resolved at runtime.
         #                            Kiro: preserved as ${VAR} and resolved at runtime.
+        #                            Pi: env values are written as ${VAR} placeholders;
+        #                            define them in your environment.
         #                            Cursor: translated to ${env:VAR} and resolved at runtime.
         #                            OpenCode: translated to {env:VAR}; export variables at runtime.
-        #                            Claude Code project .mcp.json: kept as ${VAR}
-        #                            (${VAR:-default} too) in command, args, env,
-        #                            url and headers; Claude Code expands them.
-        #                            Reinstall replaces values APM wrote earlier.
-        #                            Claude user scope (-g)/Windsurf/Gemini:
-        #                            resolved at install time.
-        #                            Codex project scope: a stdio env value that is
-        #                            exactly KEY: ${KEY} or KEY: ${env:KEY} becomes
-        #                            env_vars = ["KEY"], read from the environment
-        #                            that launches Codex and never written. Other
-        #                            references are still resolved at install time
-        #                            and written, with a names-only warning.
+        #                            Claude Code (.mcp.json and -g ~/.claude.json):
+        #                            kept as ${VAR} (${VAR:-default} too) in
+        #                            command, args, env, url and headers; Claude
+        #                            Code expands them. Reinstall replaces values
+        #                            APM wrote earlier.
+        #                            Gemini: kept as ${VAR}; Gemini expands it.
+        #                            Windsurf: resolved at install time.
+        #                            Codex (project and -g): a stdio env value that
+        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            becomes env_vars = ["KEY"], read from the
+        #                            environment that launches Codex and never
+        #                            written. Any other env reference cannot be
+        #                            forwarded: the server is skipped for Codex
+        #                            with a warning naming the keys.
         #                            Reinstall replaces an APM-written value only for
         #                            an unchanged managed entry; otherwise it keeps
         #                            the entry, exits 1, and asks you to reconcile
         #                            by hand and rotate any committed credential.
-        #                            Codex user scope (-g): env resolved at install
-        #                            time as before; a remote
+        #                            Codex remote
         #                            server's headers are written as
         #                            bearer_token_env_var / env_http_headers and
         #                            resolved by Codex at server-start.
@@ -754,6 +815,8 @@ dependencies:
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
         #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        # A server a DEPENDENCY declares with a value starting with "!" is not
+        # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
         # see manifest-schema section 4.2.4 for reinstall preservation semantics.
         Authorization: "Bearer ${MY_TOKEN}"
@@ -821,11 +884,11 @@ provenance; this compatibility is not upstream registry schema certification.
 Follow [Repairing existing credentials](https://microsoft.github.io/apm/consumer/install-mcp-servers/#repairing-existing-credentials)
 to replace previously written credentials without losing custom fields.
 See the [MCP
-Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md#token-injection-github-mcp-server)
+Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/#token-injection-github-mcp-server)
 for token selection details.
 
 OpenCode requires referenced variables in its launch environment. See the
-[variable reference rules](../../../../../docs/src/content/docs/reference/manifest-schema.md#424-variable-references-in-headers-and-env)
+[variable reference rules](https://microsoft.github.io/apm/reference/manifest-schema/#424-variable-references-in-headers-and-env)
 for supported fields and literal-value handling.
 
 For OpenCode, top-level `enabled` passes the supplied value and JSON type
@@ -963,6 +1026,9 @@ fail with both dependency paths and requested refs; unequal ref strings alone
 are not a conflict when they resolve to the same commit. Align the root or
 parent manifest refs, then run `apm install` to regenerate the lockfile.
 `--frozen` rejects locked commits that drop an immutable transitive requirement.
+Semver ranges keep the release the shallowest declaration selects; when that
+release misses another declared range, install and `--frozen` fail naming both
+chains. APM does not search for a release that satisfies every range.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
 use recorded commits without ref discovery, including moved or deleted tags.
 New named refs may need a Git lookup to establish equivalence.

@@ -145,7 +145,8 @@ def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
     allow_map = closed_exec_map(None)
     allow_resolved = False
     for dep_ref in dependencies:
-        manifest = manifest_file(dep_ref.get_install_path(ctx.apm_modules_dir))
+        install_path = dep_ref.get_install_path(ctx.apm_modules_dir)
+        manifest = manifest_file(install_path)
         try:
             declared = (
                 manifest.is_file() and APMPackage.from_apm_yml(manifest).get_lsp_dependencies()
@@ -157,7 +158,9 @@ def _graph_declares_trusted_lsp(ctx: "InstallContext") -> bool:
             continue
         if not allow_resolved:
             allow_map, allow_resolved = effective_allow_map(ctx), True
-        package_info = SimpleNamespace(dependency_ref=dep_ref)
+        # Pinned-hook admission reads the package's files, so the approval owner
+        # needs its install path as well as its identity (#4658).
+        package_info = SimpleNamespace(dependency_ref=dep_ref, install_path=install_path)
         if check_executable_approval(dep_ref.get_unique_key(), package_info, allow_map)[4]:
             return True
     return False
@@ -219,6 +222,35 @@ def _dependency_provenance(dependencies: list["LSPDependency"]) -> dict[str, str
         )
         for dependency in dependencies
     }
+
+
+def _locked_plugin_roots(
+    lockfile, provenance: Mapping[str, str], modules_dir, project_root
+) -> dict[str, str]:
+    """Each regular LSP server's declaring package root, as install bound it (#5263).
+
+    A package's root is its materialized directory, from its lock row or, once
+    the row is gone, from the recorded reference itself; the project's own
+    declarations bind the project root. A root derived wrongly only makes the
+    render differ, which keeps the entry: never a guess that deletes. Roots
+    resolve like ``bind_plugin_roots``, keeping the stored spelling (#5437).
+    """
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.utils.realpath import resolve_path
+
+    roots: dict[str, str] = {}
+    for name, owner in provenance.items():
+        try:
+            if owner == _PROJECT_LSP_OWNER:
+                roots[name] = str(resolve_path(Path(project_root)))
+            elif owner.startswith(_PACKAGE_LSP_OWNER_PREFIX) and modules_dir is not None:
+                key = owner.removeprefix(_PACKAGE_LSP_OWNER_PREFIX)
+                row = lockfile.get_dependency(key) if lockfile is not None else None
+                ref = row.to_dependency_ref() if row is not None else DependencyReference.parse(key)
+                roots[name] = str(resolve_path(ref.get_install_path(Path(modules_dir))))
+        except (OSError, ValueError, TypeError):
+            continue
+    return roots
 
 
 def _is_regular_owner(owner: str) -> bool:
@@ -310,21 +342,32 @@ def _clean_target_differences(
     user_scope: bool,
     logger,
     fail_on_write_error: bool,
+    locked_configs: dict[str, dict] | None = None,
+    plugin_roots: Mapping[str, str] | None = None,
 ) -> None:
-    """Remove only target-scoped LSP entries whose recorded ownership was dropped."""
+    """Remove only target-scoped LSP entries whose recorded ownership was dropped.
+
+    Every target config is read before the first change, and an entry edited
+    since APM wrote it from *locked_configs* is kept (#5263).
+    """
     from apm_cli.integration.lsp_integrator import LSPIntegrator
 
-    for runtime, old_names in old_targets.items():
-        stale = old_names - new_targets.get(runtime, set())
-        if stale:
-            LSPIntegrator.remove_stale(
-                stale,
-                project_root=project_root,
-                user_scope=user_scope,
-                logger=logger,
-                target_runtimes=[runtime],
-                fail_on_write_error=fail_on_write_error,
-            )
+    stale = {
+        runtime: old_names - new_targets.get(runtime, set())
+        for runtime, old_names in old_targets.items()
+    }
+    stale = {runtime: names for runtime, names in stale.items() if names}
+    if not stale:
+        return
+    LSPIntegrator.remove_stale_targets(
+        stale,
+        project_root=project_root,
+        user_scope=user_scope,
+        logger=logger,
+        fail_on_write_error=fail_on_write_error,
+        locked_configs=locked_configs,
+        plugin_roots=plugin_roots,
+    )
 
 
 def run_owned_lsp_integration(
@@ -341,7 +384,7 @@ def run_owned_lsp_integration(
 ) -> int:
     """Reconcile one bundle owner's LSP servers and persist ownership."""
     from apm_cli.deps.lockfile import LockFile
-    from apm_cli.integration.lsp_integrator import LSPIntegrator
+    from apm_cli.integration.lsp_integrator import LspInstallRecord, LSPIntegrator
 
     lockfile = LockFile.read(lock_path) or LockFile()
     owner_token = f"{_BUNDLE_LSP_OWNER_PREFIX}{owner}"
@@ -373,45 +416,61 @@ def run_owned_lsp_integration(
     if not dependencies and not old_owned:
         return 0
 
+    from apm_cli.install.errors import LSPUserEntryConflictError
+
     old_targets = _target_server_sets(lockfile)
+    supported_target_runtimes = LSPIntegrator.supported_target_runtimes(target_runtimes)
+    count = 0
+    user_conflict = None
+    record = LspInstallRecord()
+    kept = record.kept_unowned
+    if dependencies:
+        require_lsp_capable_target(supported_target_runtimes, bundle=True)
+        try:
+            count = LSPIntegrator.install(
+                dependencies,
+                project_root=project_root,
+                user_scope=user_scope,
+                logger=logger,
+                target_runtimes=supported_target_runtimes,
+                fail_on_write_error=fail_on_write_error,
+                managed_target_servers=old_targets,
+                force=force,
+                record=record,
+            )
+        except LSPUserEntryConflictError as exc:
+            # The other servers were written; record them, then fail (#4628).
+            user_conflict = exc
     new_targets = {runtime: set(names) for runtime, names in old_targets.items()}
     for names in new_targets.values():
         names.difference_update(old_owned)
-    supported_target_runtimes = LSPIntegrator.supported_target_runtimes(target_runtimes)
-    if dependencies:
-        require_lsp_capable_target(supported_target_runtimes, bundle=True)
     for runtime in supported_target_runtimes:
         new_targets.setdefault(runtime, set()).update(
-            LSPIntegrator.expressible_server_names(dependencies, runtime)
-        )
-
-    count = 0
-    if dependencies:
-        count = LSPIntegrator.install(
-            dependencies,
-            project_root=project_root,
-            user_scope=user_scope,
-            logger=logger,
-            target_runtimes=supported_target_runtimes,
-            fail_on_write_error=fail_on_write_error,
-            managed_target_servers=old_targets,
-            force=force,
+            LSPIntegrator.expressible_server_names(dependencies, runtime) - kept.get(runtime, set())
         )
     _clean_target_differences(
         old_targets=old_targets,
         new_targets=new_targets,
         project_root=project_root,
         user_scope=user_scope,
+        locked_configs=dict(lockfile.lsp_configs),
         logger=logger,
         fail_on_write_error=fail_on_write_error,
     )
 
+    recorded = new_names - _unowned_everywhere(kept, new_targets)
     for name in old_owned:
         lockfile.lsp_configs.pop(name, None)
         lockfile.lsp_config_provenance.pop(name, None)
-    lockfile.lsp_servers = sorted((set(lockfile.lsp_servers) - old_owned) | new_names)
-    lockfile.lsp_configs.update(LSPIntegrator.get_server_configs(dependencies))
-    lockfile.lsp_config_provenance.update(dict.fromkeys(new_names, owner_token))
+    lockfile.lsp_servers = sorted((set(lockfile.lsp_servers) - old_owned) | recorded)
+    lockfile.lsp_configs.update(
+        {
+            name: config
+            for name, config in LSPIntegrator.get_server_configs(dependencies).items()
+            if name in recorded
+        }
+    )
+    lockfile.lsp_config_provenance.update(dict.fromkeys(recorded, owner_token))
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
     DeploymentLedgerCodec.replace_lsp_target_servers(
@@ -423,6 +482,8 @@ def run_owned_lsp_integration(
         },
     )
     lockfile.write(lock_path)
+    if user_conflict is not None:
+        raise user_conflict
     return count
 
 
@@ -623,6 +684,32 @@ def prepare_lsp_integration(  # noqa: PLR0913
     return PreparedLspIntegration(lsp_deps, target_runtimes)
 
 
+def _legacy_lsp_owner_names(names: set[str], targets_recorded: bool) -> dict:
+    """Server names a lockfile without per-target ownership says APM wrote (#4628).
+
+    They only keep install from preserving an entry APM itself wrote earlier
+    as if it were the user's; they never authorize a protected-plugin overwrite.
+    """
+    return {} if targets_recorded or not names else {"legacy_server_names": set(names)}
+
+
+def _refusal(conflict):
+    """*conflict* as a refusal: it wrote no server, so the install commits nothing (#4697).
+
+    Like an MCP native conflict that wrote no connection, nothing is recorded;
+    the transaction discards the staged lockfile, so a failed install leaves
+    ``apm.lock.yaml`` byte-identical.
+    """
+    from apm_cli.install.errors import LSPUserEntryRefusal
+
+    return LSPUserEntryRefusal(str(conflict), preserved=conflict.preserved, wrote_servers=False)
+
+
+def _unowned_everywhere(kept: dict[str, set[str]], new_targets: dict[str, set[str]]) -> set[str]:
+    """User entries APM owns on no target, so the lock never claims them (#4628)."""
+    return set().union(*kept.values(), set()) - set().union(*new_targets.values(), set())
+
+
 def run_lsp_integration(  # noqa: PLR0913
     *,
     apm_package: "APMPackage",
@@ -647,6 +734,7 @@ def run_lsp_integration(  # noqa: PLR0913
     force: bool = False,
     no_policy: bool = False,
     persist: bool = True,
+    refuse_unwritten_conflict: bool = True,
     prepared: PreparedLspIntegration | None = None,
 ) -> int:
     """Run LSP server integration after APM package installation.
@@ -676,11 +764,17 @@ def run_lsp_integration(  # noqa: PLR0913
         scope: Optional InstallScope for user/project filtering.
         target_context: Compact `(apm_config, explicit_target, scope)` tuple
             used by the install command to keep entry-point glue small.
+        persist: False when an uninstall reconciles survivors in memory; a
+            user-entry conflict then finishes reconciliation before failing.
+        refuse_unwritten_conflict: Whether a user-entry conflict that wrote no
+            server refuses the commit (#4697). False when this command already
+            staged other service writes (an MCP connection) that must be recorded.
 
     Returns:
         Number of LSP servers configured.
     """
-    from apm_cli.integration.lsp_integrator import LSPIntegrator
+    from apm_cli.install.errors import LSPUserEntryConflictError
+    from apm_cli.integration.lsp_integrator import LspInstallRecord, LSPIntegrator
 
     if target_context is not None:
         apm_config, explicit_target, scope = target_context
@@ -759,20 +853,34 @@ def run_lsp_integration(  # noqa: PLR0913
                 "the owning bundle; --force does not transfer ownership."
             )
 
+        conflict = None
+        locked_roots = _locked_plugin_roots(
+            existing_lock, old_lsp_provenance, apm_modules_path, project_root
+        )
+        record = LspInstallRecord(locked_configs=old_lsp_configs, locked_roots=locked_roots)
+        kept, kept_servers = record.kept_unowned, record.kept_edits
         if lsp_deps:
             if fail_on_write_error:
                 require_lsp_capable_target(target_runtimes)
-            lsp_count = LSPIntegrator.install(
-                lsp_deps,
-                project_root=project_root,
-                user_scope=user_scope,
-                logger=logger,
-                diagnostics=diagnostics,
-                target_runtimes=target_runtimes,
-                fail_on_write_error=fail_on_write_error,
-                managed_target_servers=old_lsp_targets,
-                force=force,
-            )
+            try:
+                lsp_count = LSPIntegrator.install(
+                    lsp_deps,
+                    project_root=project_root,
+                    user_scope=user_scope,
+                    logger=logger,
+                    diagnostics=diagnostics,
+                    target_runtimes=target_runtimes,
+                    fail_on_write_error=fail_on_write_error,
+                    managed_target_servers=old_lsp_targets,
+                    force=force,
+                    record=record,
+                    **_legacy_lsp_owner_names(old_lsp_servers, old_lsp_targets_present),
+                )
+            except LSPUserEntryConflictError as exc:
+                if not exc.wrote_servers and persist and refuse_unwritten_conflict:
+                    raise _refusal(exc) from None
+                # The other servers were written; record them, then fail (#4628).
+                conflict = exc
 
         new_targets = {
             runtime_name: set(server_names)
@@ -783,6 +891,9 @@ def run_lsp_integration(  # noqa: PLR0913
         for target_runtime in target_runtimes or []:
             new_targets.setdefault(target_runtime, set()).update(
                 LSPIntegrator.expressible_server_names(lsp_deps, target_runtime)
+                - kept.get(target_runtime, set()),
+                # A target held at the locked render keeps its claim (#4871).
+                record.held_claims.get(target_runtime, set()),
             )
         if old_lsp_targets_present:
             _clean_target_differences(
@@ -790,11 +901,21 @@ def run_lsp_integration(  # noqa: PLR0913
                 new_targets=new_targets,
                 project_root=project_root,
                 user_scope=user_scope,
+                locked_configs=old_lsp_configs,
+                plugin_roots=locked_roots,
                 logger=logger,
                 fail_on_write_error=fail_on_write_error,
             )
 
+        # A server kept as the user's on every target is not APM's: record nothing for it.
+        unwritten = _unowned_everywhere(kept, new_targets)
         new_regular_configs = LSPIntegrator.get_server_configs(lsp_deps)
+        # A kept entry keeps its locked config: an edit never becomes APM's baseline (#4626).
+        for name in kept_servers:
+            if name in old_lsp_configs:
+                new_regular_configs[name] = old_lsp_configs[name]
+            else:
+                new_regular_configs.pop(name, None)
         new_configs = {
             name: config for name, config in old_lsp_configs.items() if name in bundle_names
         }
@@ -803,7 +924,10 @@ def run_lsp_integration(  # noqa: PLR0913
             name: owner for name, owner in old_lsp_provenance.items() if name in bundle_names
         }
         new_provenance.update(_dependency_provenance(lsp_deps))
-        all_names = bundle_names | new_regular_names
+        for name in unwritten:
+            new_configs.pop(name, None)
+            new_provenance.pop(name, None)
+        all_names = (bundle_names | new_regular_names) - unwritten
         LSPIntegrator.update_lockfile(
             all_names,
             lock_path,
@@ -814,6 +938,8 @@ def run_lsp_integration(  # noqa: PLR0913
             persist=persist,
             fail_on_write_error=fail_on_write_error,
         )
+        if conflict is not None:
+            raise conflict
         if not lsp_deps:
             logger.verbose_detail("No LSP dependencies found in apm.yml")
 

@@ -71,6 +71,13 @@ PR triage may recommend deferral in its advisory comment, but applying
 also stop and report missing active companion personas under
 `.github/agents/` rather than silently omitting a required lens.
 
+A maintainer applies the `regression` label only after a human confirms the
+issue worked in the previous release and broke in this one, with an evidence
+link in the issue; automated triage never applies it. The 1.0 scorecard
+(`scripts/release_scorecard.py`) counts only labelled issues as regressions.
+A filled "Last working release" line makes an issue a candidate, not a
+regression.
+
 The scheduled Triage Panel (also used by a blank manual dispatch) fetches
 labels and complete comments before selecting at most five issues. It
 excludes accepted/declined issues and any issue with an `apm-scope:v1`
@@ -143,11 +150,14 @@ is pending.
 Other manual automation still requires fresh responsible-human
 confirmation of the bounded issue scope. No historical acceptance is restored.
 
-Each assessment is bounded: 25 visible unique issue references per PR, 10
-metadata pages per collection, 100 matched PR targets, 500 total metadata reads,
-and 32 MiB of metadata per operation. Issue events may inspect more than 100
+Each assessment is bounded: 100 visible unique issue references per PR (enough
+for a landing train's member table), 10 metadata pages per collection, 100
+matched PR targets, 500 total metadata reads, and 32 MiB of metadata per
+operation. Issue events may inspect more than 100
 open PRs; only matched targets count toward that cap. A full final page is incomplete evidence.
-Exceeding a bound reports `error`, never a truncated `record-present` result.
+Exceeding a bound reports `error`, never a truncated `record-present` result,
+and names the limit hit in `budget` and in the check failure ("budget exceeded").
+Only a genuine metadata read failure reports that evidence is unknown.
 Reads are cached only within one operation; the final PR head/body refresh
 bypasses that cache. This accommodates the current 62-PR policy refresh while
 bounding genuinely oversized operations. Hidden HTML comments are not issue
@@ -217,6 +227,12 @@ uv run pytest tests/unit -x -v
 to force serial execution. The default selection in `pyproject.toml` excludes
 `benchmark` and `live` tests.
 
+Every pytest session fails if it changes your real home's harness
+directories (`~/.copilot`, `~/.claude`, `~/.apm` and the other user-scope
+roots). The guard only reads them, and its report names paths, never file
+contents. If a CLI you run alongside the suite writes those files, set
+`APM_REAL_HOME_GUARD=0` for that local run. CI ignores the opt-out.
+
 For performance changes, prefer deterministic operation-count regressions over
 wall-clock thresholds. Run the consolidated scan regressions with
 `uv run --extra dev pytest -q tests/unit/test_performance_scan_regressions.py tests/integration/test_performance_scan_regressions.py`.
@@ -225,6 +241,14 @@ and uninstall deduplication without comparing previously selected entries.
 Archive parsing and canonical dependency matching retain their existing costs.
 Deferring a direct import does not prove a cold-start speedup: other modules may
 still load the same dependency transitively.
+
+To measure end-to-end user journeys (install cold, warm and `--frozen`, update,
+compile, audit, pack) on realistic dependency trees and monorepos, use the
+seeded fixtures and the harness described in
+[`tests/fixtures/perf/README.md`](https://github.com/microsoft/apm/blob/main/tests/fixtures/perf/README.md).
+For example, `uv run python -m tests.benchmarks.journeys run --fixtures tree-10 --runs 1 --rtt 0`.
+The harness runs offline against a local mirror with an injectable round-trip
+time and counts requests per command.
 
 Without `uv`, use a standard Python venv and pip:
 
@@ -278,51 +302,61 @@ Gates only move upward. When actual coverage exceeds the gate by at least
 CI's coverage summaries include a "Lowest-coverage files" section, rendered by
 `scripts/coverage-summary.py`, to identify where new tests would help.
 
-### Running the bounded mutation pilot
+### Mutation testing owner modules
 
-The advisory mutation pilot covers five stable owners: dependency subset
-selection, update-plan construction, cached-policy serialization, canonical
-in-package link projection, and lockfile field normalization (the fail-closed
-`host_type`/`exec_status` normalizers, not the `@dataclass` reconstruction
-methods `to_dict`/`from_dict`/`to_dependency_ref` -- mutmut cannot mutate
-`@dataclass` methods; those are defended by PR #2246's manual mutation-break
-twins instead). It runs nightly or by manual workflow
-dispatch, not as required PR CI, and has a 20-minute hosted job budget.
+`scripts/run_mutation_pilot.py` mutation-tests canonical owner modules. Each
+owner names one source file, the functions to mutate and the unit-test seams
+that must kill them (`OWNERS`). The five original pilot owners (subset
+selection, update plans, policy serialization, link projection, lockfile
+normalization) are joined by the 0.37 owner moves: policy-outcome routing,
+executable trust context, install entry routing, install commit order,
+lockfile write authority, APM home resolution, egress routing and
+remediation advice (#4121). mutmut 3.6.0 cannot mutate a method of a
+`@dataclass` or any function with a decorator other than `staticmethod` or
+`classmethod`, so those owners cover the plain functions their decorated
+entry points call.
 
-Run the exact-function allowlist locally:
-
-```bash
-uv run --frozen --extra dev python scripts/run_mutation_pilot.py \
-  --output mutation-pilot-report.json
-```
-
-The command fails on new survivors, timeouts, suspicious results, unchecked
-mutants, and incomplete outcomes. It writes a sorted, timestamp-free JSON
-report even when survivor comparison fails. Pass `--reuse-cache` only when
-the allowlisted source, test seams, configuration, runner, and lockfile
-are unchanged.
-
-To inspect existing mutmut metadata without executing mutants:
+`.github/workflows/mutation-pilot.yml` runs nightly, or by manual dispatch,
+with one shard per owner. It is not required PR CI. Run one owner locally:
 
 ```bash
 uv run --frozen --extra dev python scripts/run_mutation_pilot.py \
-  --report-only --output mutation-pilot-report.json
+  --owner egress-route-policy --negative-control --output mutation-report.json
 ```
 
-The reviewed survivor allowlist lives in
-[`tests/mutation/baseline.json`](https://github.com/microsoft/apm/blob/main/tests/mutation/baseline.json).
-Do not update it to make a run green. Review every surviving diff with
-`mutmut show` and add behavioral tests for real contract gaps.
-Mutant numbers can shift when a function changes. Compare the old and new
-diffs before replacing an accepted ID; a renamed survivor is not a newly
-killed behavior. Add missing coverage to the owner's configured test seam,
-not only to tests outside the pilot.
-Use `--update-baseline` only when the baseline change itself has been reviewed:
+Omit `--owner` to run every owner. A run fails on a mutant that survives
+without being recorded, on a kill rate below the owner's floor, and on
+timeouts, suspicious results, unchecked mutants or other incomplete outcomes.
+`--negative-control` also proves that losing one killed mutant would fail
+the floor. The report is sorted and timestamp-free, and it is written even
+when the comparison fails. Use `--report-only` to read existing mutmut
+metadata, and `--reuse-cache` only when the owner source, seams,
+configuration, runner and lockfile are unchanged.
+
+[`tests/mutation/baseline.json`](https://github.com/microsoft/apm/blob/main/tests/mutation/baseline.json)
+records, per owner, its `kill_rate_floor` and its survivors:
+
+- `equivalent_survivors` maps each mutant no test can kill to the reason it
+  behaves like the original code.
+- `accepted_survivors` is an unexplained allowlist kept only for the five
+  original pilot owners; every other owner must leave it empty.
+
+Do not update the baseline to make a run green. Review each surviving diff
+with `mutmut show <name>`, then add a behavioral test to the owner's seam, or
+record the mutant as equivalent with its reason. Seams must not `chdir`: mutmut
+resolves its source paths against the process working directory, so patch
+`Path.cwd` and `HOME` instead. Mutant numbers shift when a function changes;
+compare old and new diffs before replacing an ID. `--update-baseline` runs
+every owner, keeps recorded reasons, refuses a new owner's survivor that has
+neither a test nor a reason, and resets each floor to the measured rate:
 
 ```bash
 uv run --frozen --extra dev python scripts/run_mutation_pilot.py \
-  --update-baseline --output mutation-pilot-report.json
+  --update-baseline --output mutation-report.json
 ```
+
+Other fault-injection harnesses (#4514) reuse `run_owners()` with their own
+`Owner` entries.
 
 ## Coding Style
 
@@ -397,7 +431,9 @@ bash scripts/lint-architecture-boundaries.sh
 ```
 
 The check fails closed when metadata is malformed, missing, or not listed in the
-index.
+index. It runs the rule groups in up to four worker processes (half the CPU
+count) and prints the same findings as one process; set
+`APM_ARCH_LINT_WORKERS=1` to force a single process.
 
 Every module under `src/apm_cli/` must match one owner's `selectors` or appear in
 `.apm/architecture/unowned-modules.json`. That list only shrinks: a new module
@@ -430,6 +466,8 @@ uvx pre-commit install
 ```
 
 This is optional -- CI is the authoritative gate. The pre-commit hook rev may lag behind the CI version; check `.pre-commit-config.yaml` against `uv.lock` if you see discrepancies.
+
+The `restored-backup` hook refuses a staged `src/` or `tests/` change that is a byte copy of another tracked file or of a fixed-name `/tmp` backup (`*.bak`, `*.orig`, `*.o`), and refuses any commit while `refs/stash` holds an entry, since every worktree shares one stash; CI runs the tracked-file half. Back files up with `mktemp` or `git checkout <sha> -- <paths>`, never a fixed `/tmp` name or `git stash`.
 
 ## CI and merging
 
@@ -479,6 +517,29 @@ configuration on the base branch belongs to a separate upload producer;
 rerunning this workflow cannot supply that producer's results. Coordinate
 matching PR and queue uploads with its owner rather than deleting findings,
 renaming categories, or weakening the code-scanning ruleset.
+
+### Release scorecard
+
+`scripts/release_scorecard.py` measures each release against the 1.0 criteria
+(#6272). It reads `CHANGELOG.md`, the `vX.Y.Z` tags and, unless `--offline`,
+GitHub through an authenticated `gh`:
+
+```bash
+python scripts/release_scorecard.py --from v0.38.0 --to v0.40.3   # per-release table
+python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
+```
+
+- B: bullets under a breaking-change or upgrade-note heading.
+- F: Added, Changed or Deprecated bullets in a patch release.
+- K: rollbacks in the next patch (revert PRs and "as in X.Y.Z" restores,
+  checked against tag ancestry).
+- R: issues labelled `regression`, each linked on the scorecard. Bug reports
+  whose "Last working release" line names a release are listed separately as
+  candidates and never counted. R confirmed 0 does not mean no regressions:
+  a regression without a labelled issue shows only as K.
+
+After each release, post the `--scorecard` table on #6272. It marks each
+criterion met, not met, pending or not yet measurable, with an evidence link.
 
 ## Documentation
 
@@ -537,7 +598,7 @@ state only in `~/.apm/config.json` through `update_config`.
 When a flag graduates to the default, remove its gate and `FLAGS` entry in the
 same PR. Add one changelog fragment: `changelog.d/<pr>.changed.md`, or, if users
 must act because the previous default differed, only
-`changelog.d/<pr>.breaking-changes-and-upgrade-notes.md` with the migration.
+`changelog.d/<pr>.upgrade-notes.md` with the migration.
 
 ## Adding or changing a normative requirement (OpenAPM v0.1)
 

@@ -8,6 +8,7 @@ Real ``apm`` binary, local path fixtures, no network. Each scenario fails on
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -87,7 +88,8 @@ def test_two_clones_reproduce_an_approved_transitive_server(
     first.ok("install")
     assert SERVER not in first.servers("claude")
     listing = _approve(first)
-    assert "npx -y leaf@1" in listing, "approve lists what the server runs"
+    # The server's program and flags, its values masked (#5990).
+    assert "npx -y [REDACTED]" in listing and "leaf@1" not in listing, listing
     manifest = yaml.safe_load((first.project / "apm.yml").read_text(encoding="utf-8"))
     pin = manifest["executables"]["allow"][LEAF]["mcp"][SERVER]
     assert pin.startswith("sha256:") and len(pin) == 71
@@ -104,6 +106,50 @@ def test_two_clones_reproduce_an_approved_transitive_server(
     assert _comparable_lock(second) == _comparable_lock(first)
     second.ok("install", "--frozen")
     assert _audit(second)["passed"]
+
+
+def test_audit_accepts_a_frozen_rewrite_in_a_moved_clone_and_names_an_edit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#4757: --frozen in a moved clone renders ${CLAUDE_PLUGIN_ROOT} at the new package
+    root but keeps the lock's fingerprint; audit --ci binds the same root, so it passes,
+    and still names a hand edit of that entry with its file."""
+    first = Chain(tmp_path / "world", apm_binary_path, dirs=(".codex",))
+    server = {
+        "name": "root-srv",
+        "registry": False,
+        "transport": "stdio",
+        "command": "${CLAUDE_PLUGIN_ROOT}/bin/srv",
+    }
+    _write(
+        first.project / "pkgs" / "srv" / "apm.yml",
+        {"name": "srv", "version": "1.0.0", "dependencies": {"mcp": [server]}},
+    )
+    first.write_manifest([], apm=["./pkgs/srv"], targets=["codex"])
+    first.ok("install")
+    first.ok("approve", "srv")
+    first.ok("install")
+    assert "root-srv" in first.codex_servers()
+
+    second = Chain(tmp_path / "clone", apm_binary_path)
+    shutil.rmtree(second.project)
+    shutil.copytree(first.project, second.project)
+    config = second.project / ".codex" / "config.toml"
+    second.ok("install", "--frozen")
+    rewritten = config.read_text(encoding="utf-8")
+    assert re.search(r"[\\/]clone[\\/]", rewritten), rewritten
+    assert not re.search(r"[\\/]world[\\/]", rewritten), rewritten
+    audit = second.run("audit", "--ci")
+    assert audit.returncode == 0, _text(audit)
+    assert "native-mcp-drift" not in _text(audit)
+
+    config.write_text(
+        re.sub(r'command = "[^"]*"', 'command = "/usr/bin/personal"', rewritten),
+        encoding="utf-8",
+    )
+    audit = second.run("audit", "--ci")
+    assert audit.returncode == 1, _text(audit)
+    assert re.search(r"native-mcp-drift.*'root-srv' in \S*config\.toml", _text(audit))
 
 
 def test_frozen_applies_the_executables_gate_like_install(
@@ -154,7 +200,7 @@ def test_changed_definition_is_parked_until_reapproved(
     assert check["passed"] and "definition changed" in check["message"]
 
     pending = _text(chain.ok("approve", "--pending"))
-    assert "leaf@2" in pending and "changed since approval" in pending
+    assert "npx -y [REDACTED]" in pending and "changed since approval" in pending
     _approve(chain)
     chain.ok("install")
     assert SERVER in chain.servers("claude")
@@ -417,8 +463,12 @@ def _native_plugin(chain: Chain) -> None:
 
 
 def _registered(chain: Chain) -> bool:
-    settings = chain.project / ".github" / "copilot" / "settings.local.json"
-    return settings.exists() and _PLUGIN in settings.read_text(encoding="utf-8")
+    """Copilot enables the plugin from the committed project settings (#3921)."""
+    settings = chain.project / ".github" / "copilot" / "settings.json"
+    if not settings.exists():
+        return False
+    enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins", {})
+    return any(key.startswith(f"{_PLUGIN}@") and value is True for key, value in enabled.items())
 
 
 def _native_chain(tmp_path: Path, binary: Path, executables: dict) -> Chain:
@@ -731,3 +781,41 @@ def test_uninstalling_a_sibling_keeps_a_survivors_pinned_hooks(
     text = settings.read_text(encoding="utf-8")
     assert "lint.sh" in text and "echo o" not in text
     assert _deployed_script(chain).read_text(encoding="utf-8") == "echo lint\n"
+
+
+def _durable(chain: Chain) -> dict[str, bytes]:
+    """Every file under the project and APM_HOME (the legacy approvals store included)."""
+    return {
+        f"{label}:{path.relative_to(root).as_posix()}": path.read_bytes()
+        for label, root in (("project", chain.project), ("apm_home", chain.isolated.config_root))
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_uninstall_dry_run_never_migrates_a_legacy_approvals_store(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I5 (#5699 review of #5602): a surviving approved stdio server makes the uninstall
+    preflight read the MCP gates; a --dry-run must read a legacy ``approvals.yml``
+    without migrating it, so the config, the lock and APM_HOME stay byte-identical."""
+    chain = _transitive(tmp_path, apm_binary_path)
+    _write(
+        chain.project / "pkgs" / "other" / "apm.yml",
+        {"name": "other", "version": "1.0.0"},
+    )
+    chain.write_manifest([], apm=["./pkgs/parent", "./pkgs/other"], targets=["claude"])
+    chain.ok("install")
+    _approve(chain)
+    chain.ok("install")
+    assert SERVER in chain.servers("claude")
+    legacy = chain.isolated.config_root / "approvals.yml"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("acme/unrelated:\n  hooks: true\n", encoding="ascii")
+    before = _durable(chain)
+
+    preview = chain.run("uninstall", "--dry-run", "./pkgs/other")
+
+    assert preview.returncode == 0, _text(preview)
+    assert _durable(chain) == before, f"a dry run changed bytes: {_text(preview)}"
+    assert legacy.read_text(encoding="ascii") == "acme/unrelated:\n  hooks: true\n"

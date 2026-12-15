@@ -12,7 +12,7 @@ once per repo instead of once per dep.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -473,16 +473,31 @@ def annotate_update_plan_refs(
     *,
     update_refs: bool,
     failed_keys: Collection[str] = (),
+    update_keys: Collection[str] | None = None,
+    existing_lockfile: Any = None,
+    semver_resolutions: Mapping[str, Any] | None = None,
 ) -> list[DependencyReference]:
     """Resolve Git refs needed by the update plan through the downloader owner.
 
-    Dependencies listed in ``failed_keys`` already failed resolution and
-    are skipped so their original diagnostic is not masked by a re-query.
+    Dependencies listed in ``failed_keys`` (failed resolution, or refused by
+    identity) are skipped: never contacted, not even for their ref, so their
+    original diagnostic is not masked by a re-query. A targeted run
+    (*update_keys*) resolves only its selected subtree: an unselected dependency
+    whose lock row records a commit keeps that row, may still carry its raw
+    semver range, and is never contacted (#6271). One without such a row is
+    resolved as before, so no lock row is ever written without a commit. A plan
+    copy still carrying a semver range takes the tag this run's semver owner
+    already chose for its key (*semver_resolutions*), so a package-scoped tag
+    never reaches the plain resolver's range branch (#6271).
     """
+    from apm_cli.drift import in_update_scope
+
     if not update_refs:
         return deps_to_install
     for dep_ref in deps_to_install:
         if (
+            not in_update_scope(dep_ref, update_keys) and _locked_commit(existing_lockfile, dep_ref)
+        ) or (
             dep_ref.get_unique_key() in failed_keys
             or getattr(dep_ref, "resolved_reference", None) is not None
             or dep_ref.is_local
@@ -490,6 +505,17 @@ def annotate_update_plan_refs(
             or getattr(dep_ref, "artifactory_prefix", None)
         ):
             continue
+        replayed = (semver_resolutions or {}).get(dep_ref.get_unique_key())
+        if replayed is not None:
+            dep_ref.reference = replayed.resolved_tag
         resolved = downloader.resolve_git_reference(dep_ref)
         dep_ref.resolved_reference = resolved
     return deps_to_install
+
+
+def _locked_commit(existing_lockfile: Any, dep_ref: DependencyReference) -> str | None:
+    """The commit *dep_ref*'s lock row records, or None when there is no such row."""
+    locked = (
+        existing_lockfile.get_dependency(dep_ref.get_unique_key()) if existing_lockfile else None
+    )
+    return getattr(locked, "resolved_commit", None) or None

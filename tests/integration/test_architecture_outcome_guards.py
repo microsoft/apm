@@ -8,12 +8,18 @@ from unittest.mock import MagicMock
 import pytest
 
 
-def _write_plugin_consumer(tmp_path: Path, plugin_manifest: dict) -> tuple[Path, Path]:
-    """Create a local plugin and a consumer that installs it."""
+def _write_plugin_consumer(
+    tmp_path: Path, plugin_manifest: dict, *, root_manifest: bool = False
+) -> tuple[Path, Path]:
+    """Create a local plugin and a consumer that installs it.
+
+    A ``.claude-plugin`` plugin installs whole at project scope (#3921); a root
+    ``plugin.json`` (*root_manifest*) keeps the loose, split route.
+    """
     import json
 
     plugin = tmp_path / "plugin"
-    manifest_dir = plugin / ".claude-plugin"
+    manifest_dir = plugin if root_manifest else plugin / ".claude-plugin"
     manifest_dir.mkdir(parents=True)
     (manifest_dir / "plugin.json").write_text(
         json.dumps(plugin_manifest),
@@ -253,6 +259,7 @@ def test_plugin_skill_links_leaving_the_bundle_survive_declaration_filtering(
     plugin, consumer = _write_plugin_consumer(
         tmp_path,
         {"name": "linked-skills", "version": "1.0.0", "skills": ["./skills/"]},
+        root_manifest=True,
     )
     (plugin / "docs").mkdir()
     (plugin / "docs" / "guide.md").write_text("# guide\n", encoding="utf-8")
@@ -352,6 +359,7 @@ def test_plugin_declaring_no_skills_says_which_ones_it_shadowed(
     plugin, consumer = _write_plugin_consumer(
         tmp_path,
         {"name": "quiet-skills", "version": "1.0.0", "skills": []},
+        root_manifest=True,
     )
     for name in ("alpha", "beta"):
         skill = plugin / "skills" / name
@@ -368,6 +376,13 @@ def test_plugin_declaring_no_skills_says_which_ones_it_shadowed(
     assert "declares no deployable skills" in result.output
     assert "alpha, beta" in result.output
     # The declaration is still authoritative -- the note explains, not undoes.
+    assert not (consumer / ".claude" / "skills" / "alpha").exists()
+
+    # A re-pass over the unchanged plugin says the same thing (#5838).
+    again = CliRunner().invoke(cli, ["install"])
+    assert again.exit_code == 0, again.output
+    assert "declares no deployable skills" in again.output
+    assert "alpha, beta" in again.output
     assert not (consumer / ".claude" / "skills" / "alpha").exists()
 
 
@@ -549,7 +564,11 @@ def test_failed_install_does_not_fire_post_install_hook(
     )
 
     assert result.disposition is InstallDisposition.FAILED
-    assert [call.args[0] for call in runner.fire.call_args_list] == ["pre-install"]
+    # pre-install goes through the runner's deferrable entry point (#6425); a
+    # plain install is not deferrable. post-install never fires.
+    runner.fire_pre_install.assert_called_once()
+    assert runner.fire_pre_install.call_args.kwargs == {"deferrable": False}
+    assert runner.fire.call_args_list == []
 
 
 def test_cancelled_install_skips_mcp_and_lsp(

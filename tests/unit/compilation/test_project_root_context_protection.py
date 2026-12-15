@@ -96,6 +96,33 @@ def test_partial_compile_reports_generated_and_retained_outputs(
     assert "retained 1 hand-authored context file" in " ".join(result.output.split())
 
 
+def test_validate_without_apm_content_explains_native_context_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Native root files are not APM content; the exit stays 1 and the file stays."""
+    (tmp_path / "apm.yml").write_text(
+        "name: native-only\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    (tmp_path / "CLAUDE.md").write_text(_MANUAL_CLAUDE, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["compile", "--validate"])
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "No APM content found to compile" in output
+    assert "root context files (" in output
+    assert "CLAUDE.md" in output
+    assert (
+        "Hand-authored root context files (AGENTS.md, CLAUDE.md, GEMINI.md) are never overwritten."
+        in output
+    )
+    assert "apm init --discover" in output
+    assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8") == _MANUAL_CLAUDE
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["CLAUDE.md", "apm.yml"]
+
+
 def test_watch_reporting_surfaces_retained_outputs_and_warnings(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -783,7 +810,8 @@ def test_distributed_compile_retains_hand_authored_nested_context(
         assert result.exit_code == 0, result.output
         output = " ".join(result.output.split())
         assert "Protected docs/AGENTS.md: hand-authored file will not be overwritten" in output
-        assert "Protected docs/CLAUDE.md: hand-authored file will not be overwritten" in output
+        # No generated docs/AGENTS.md means no docs/CLAUDE.md import to write (#3939).
+        assert "docs/CLAUDE.md" not in output
         assert "Orphaned" not in output
         assert (tmp_path / "docs" / "AGENTS.md").read_text(encoding="utf-8") == _MANUAL_AGENTS
         assert (tmp_path / "docs" / "CLAUDE.md").read_text(encoding="utf-8") == _MANUAL_CLAUDE
@@ -807,7 +835,7 @@ def test_distributed_compile_replaces_generated_nested_context(
     assert result.exit_code == 0, result.output
     assert "Protected" not in result.output
     assert "Docs rule v2." in (tmp_path / "docs" / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Docs rule v2." in (tmp_path / "docs" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "@AGENTS.md" in (tmp_path / "docs" / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_nested_git_skip_precedes_hand_authored_protection(tmp_path: Path) -> None:

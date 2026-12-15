@@ -396,7 +396,8 @@ def test_pins_list_hooks_and_gated_servers(tmp_path: Path) -> None:
         ("mcp", "search-index"),
     ]
     summary = pins[1].summary
-    assert "NODE_OPTIONS=--require x" in summary, "code-loading values are shown"
+    # Names only, unless a value is a pure $NAME reference (#5990 G1-c, regent 21:13).
+    assert "NODE_OPTIONS" in summary and "--require" not in summary
     assert "SECRET" in summary and "=v" not in summary, "other values stay hidden"
 
 
@@ -672,6 +673,22 @@ def test_native_plugin_hash_equals_bundle_hash_of_the_deployed_file_set(tmp_path
         (deployed / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / relative, deployed / relative)
     assert compute_native_plugin_hash(source) == compute_native_bundle_hash(deployed)
+
+
+def test_native_payload_membership_matches_the_deployed_file_set(tmp_path: Path) -> None:
+    """The O(1) membership test agrees with the native_plugin_files() walk, file by file."""
+    from apm_cli.install.cache_pin import MARKER_FILENAME
+    from apm_cli.utils.content_hash import in_native_plugin_files, native_plugin_files
+
+    source = _superpowers_plugin(tmp_path / "source")
+    extra = ("apm.yml", ".apm/hooks/x.json", ".git/HEAD", MARKER_FILENAME, "assets/apm.yml")
+    for relative in extra:
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text("x\n", encoding="utf-8")
+    files = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
+    members = {rel for rel in files if in_native_plugin_files(rel)}
+    assert members == set(native_plugin_files(source)), sorted(files - members)
+    assert Path("assets/apm.yml") in members and Path("apm.yml") not in members
 
 
 def test_type_verdicts_report_pins_as_allowed_and_legacy_as_any_content(tmp_path: Path) -> None:
@@ -1035,3 +1052,88 @@ def test_receipt_written_by_normalization_is_exempt(tmp_path: Path) -> None:
 
     assert (root / ".apm/.plugin-skill-sources.json").is_file()
     assert unpinned_apm_copy(root) is None
+
+
+def _bundled_hook_package(root: Path) -> Path:
+    """A hook whose script imports a helper and runs under a package module type."""
+    hooks = root / ".apm" / "hooks"
+    (hooks / "lib").mkdir(parents=True)
+    (hooks / "run.mjs").write_text("import './lib/helper.mjs';\n", encoding="utf-8")
+    (hooks / "lib" / "helper.mjs").write_text("export const ok = 1;\n", encoding="utf-8")
+    (hooks / "lib" / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
+    (root / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
+    (root / "README.md").write_text("docs\n", encoding="utf-8")
+    hook = hooks / "run.json"
+    command = "node ./run.mjs"
+    document = {"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": command}]}]}}
+    hook.write_text(json.dumps(document), encoding="utf-8")
+    return hook
+
+
+@pytest.mark.parametrize(
+    ("relative", "content"),
+    [
+        (".apm/hooks/lib/helper.mjs", "export const ok = 2;\n"),
+        (".apm/hooks/lib/package.json", '{"type": "commonjs"}\n'),
+        ("package.json", '{"type": "commonjs"}\n'),
+        (".apm/hooks/lib/extra.mjs", "export const added = 1;\n"),
+    ],
+)
+def test_hook_fingerprint_binds_the_deployed_hook_bundle(
+    tmp_path: Path, relative: str, content: str
+) -> None:
+    """Any file the hook bundle deploys, and the module type it runs under, re-gate approval."""
+    hook = _bundled_hook_package(tmp_path)
+    original = hook_file_fingerprint(tmp_path, hook)
+
+    (tmp_path / "README.md").write_text("changed\n", encoding="utf-8")
+    assert hook_file_fingerprint(tmp_path, hook) == original, "files outside the bundle stay out"
+
+    (tmp_path / relative).write_text(content, encoding="utf-8")
+    assert hook_file_fingerprint(tmp_path, hook) != original, relative
+    assert (tmp_path / relative).read_text(encoding="utf-8") == content, "pinning is read-only"
+
+
+def test_hook_fingerprint_ignores_a_sibling_hook_document(tmp_path: Path) -> None:
+    hook = _bundled_hook_package(tmp_path)
+    sibling = hook.with_name("other.json")
+    sibling.write_text(hook.read_text(encoding="utf-8"), encoding="utf-8")
+    original = hook_file_fingerprint(tmp_path, hook)
+
+    sibling.write_text(sibling.read_text(encoding="utf-8").replace("run", "go"), encoding="utf-8")
+
+    assert hook_file_fingerprint(tmp_path, hook) == original
+    assert "go" in sibling.read_text(encoding="utf-8"), "pinning is read-only"
+
+
+def test_hook_fingerprint_matches_a_copy_that_dereferenced_an_in_package_link(
+    tmp_path: Path,
+) -> None:
+    """Approving the source tree and installing its local copy agree on the pin."""
+    import shutil
+
+    source = tmp_path / "source"
+    hook = _bundled_hook_package(source)
+    shared = source / "shared" / "helper.mjs"
+    shared.parent.mkdir()
+    shared.write_text("export const shared = 1;\n", encoding="utf-8")
+    link = hook.parent / "lib" / "shared.mjs"
+    link.symlink_to(Path("..") / ".." / ".." / "shared" / "helper.mjs")
+    copy = tmp_path / "copy"
+    shutil.copytree(source, copy, symlinks=False)
+
+    assert not (copy / ".apm/hooks/lib/shared.mjs").is_symlink()
+    assert hook_file_fingerprint(source, hook) == hook_file_fingerprint(
+        copy, copy / ".apm/hooks/run.json"
+    )
+
+
+def test_hook_bundle_link_leaving_the_package_cannot_be_pinned(tmp_path: Path) -> None:
+    hook = _bundled_hook_package(tmp_path / "pkg")
+    outside = tmp_path / "outside.mjs"
+    outside.write_text("export const x = 1;\n", encoding="utf-8")
+    (hook.parent / "lib" / "out.mjs").symlink_to(outside)
+
+    with pytest.raises(ValueError, match=r"escapes|outside"):
+        hook_file_fingerprint(tmp_path / "pkg", hook)
+    assert outside.read_text(encoding="utf-8") == "export const x = 1;\n"

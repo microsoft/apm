@@ -21,6 +21,7 @@ __all__ = [
     "DEFAULT_TAG_PATTERNS",
     "TagPatternError",
     "build_tag_regex",
+    "derive_tag_pattern",
     "infer_tag_pattern",
     "infer_tag_pattern_from_refs",
     "is_version_tag_ref",
@@ -202,6 +203,32 @@ def parse_tag_version(tag: str, pattern: str, *, name: str | None = None) -> str
     if match is None:
         return None
     return match.groupdict().get("version")
+
+
+def derive_tag_pattern(ref: object, version: object) -> str | None:
+    """Recover a tag pattern from a rendered release tag *ref* and its exact *version*.
+
+    A Copilot CLI catalog has no ``tag_pattern`` key, so its source keeps the
+    rendered ``ref`` (``review-v1.0.0``) and the plugin keeps the resolved
+    ``version`` (``1.0.0``) (#5963). Returns ``None`` -- the caller keeps the
+    legacy default -- unless *ref* is tag-shaped (no ``/``), ENDS with
+    *version* as a whole version token (no digit or ``<digit>.`` before it),
+    and the result is a valid pattern. Anything after the version (``-rc.1``,
+    ``rc1``, ``.rc1``, ``+build``, ``.release``) keeps the fallback, so a
+    prerelease tag can never read as a stable release.
+    """
+    if not isinstance(ref, str) or not isinstance(version, str) or "/" in ref:
+        return None
+    if version.startswith("v") or not _PLAIN_SEMVER_RE.match(version):
+        return None
+    token = re.compile(r"(?<![0-9])(?<![0-9]\.)" + re.escape(version) + r"$")
+    if token.search(ref) is None:
+        return None
+    try:
+        # Exactly one {version}: a second occurrence fails validation.
+        return validate_tag_pattern(ref.replace(version, _PLACEHOLDER_VERSION))
+    except TagPatternError:
+        return None
 
 
 def is_version_tag_ref(ref: str, package_name: str | None = None) -> bool:

@@ -20,7 +20,7 @@ apm prune [--dry-run]
 `apm prune` mirrors `npm prune`: it removes installed packages that are not in
 the manifest's resolved dependency graph. Unlike npm, it also removes the
 harness-deployed files those packages produced (prompts, agents, hooks, MCP
-wiring) and rewrites the lockfile.
+and LSP wiring) and rewrites the lockfile.
 :::
 
 ## Description
@@ -38,9 +38,24 @@ dependencies, bundled skills, and whole roots containing a needed nested
 package. An unrelated sibling root can still be pruned.
 
 A package removed from `apm.yml` by hand that another installed package still
-declares is kept; the next `apm install` records it as transitive. If a
-retained package's manifest cannot be read, prune keeps such packages rather
-than guess.
+declares is kept; the next `apm install` records it as transitive. A
+transitive local package that no remaining package declares is orphaned: its
+lock entry goes, and its deployed files go only where APM can prove it wrote
+them. If a retained package's manifest cannot be read, prune keeps such
+packages rather than guess, and names each one it kept.
+
+When prune removes the package a survivor was recorded under, and the
+survivor now resolves under another identity (`apm.yml` declares it directly,
+its remaining parent reaches it through a symlinked directory name, or the
+lock keys it by an older absolute path), prune moves its lock entry,
+`apm_modules/` copy and deployment owners to the identity `apm install`
+records, so `apm install --frozen` accepts the result. Its former parents that no
+remaining package declares or needs are then orphans and are pruned with it.
+
+When prune removes anything, a package `apm.yml` now declares directly is
+recorded as a direct dependency even if its former parent stays, and the
+packages it is now the nearest parent of move under it, as `apm install`
+records them. A following `apm install` leaves `apm.lock.yaml` unchanged.
 
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or
@@ -67,7 +82,19 @@ owned harness deployments using the protections below, removes its entry from
 `apm.lock.yaml`, and cleans up empty parent directories. A deployed file is
 deleted only with evidence that APM wrote its current bytes: a local deployment
 receipt, or byte equality with the locked version's render, taken before the
-package directory is removed. Files without evidence are kept with a warning.
+package directory is removed. Files without evidence are kept and each is named once in a `[!]` line with a next step; prune still exits 0.
+The orphan's MCP and LSP server entries go in the same run, through the same
+cleanup `apm uninstall` uses: only entries the lockfile records as APM-owned
+are removed, and user-authored entries stay. If an LSP config cannot be
+updated, it is left as is, its lockfile records stay, and prune exits 1; fix
+the config, then run `apm install`.
+
+Prune also removes deployed files that this machine's deployment receipt
+lists but no lock entry claims any more, for example after a `git pull`
+dropped their package from `apm.yml` and `apm.lock.yaml`, when they still hold
+the bytes APM wrote. Only the targets `apm.yml` deploys are cleaned, and a hook
+script a merged hook config still runs stays. An edited file is kept with a
+warning naming it; delete it manually if no longer needed.
 
 `apm prune` also parses and reconciles the lockfile's canonical deployment
 ownership metadata on every run, even when `apm_modules/` does not exist or
@@ -78,11 +105,19 @@ source content does not preserve an undeclared package's deployment ownership.
 A stale dependency or owner reference is not
 "nothing to prune." If `apm.yml` is missing, the command exits with an error.
 
+Before it changes anything, prune checks that the lockfile it would write is
+valid. Removing the only package that declares a dependency redirected by a
+`replace` entry would leave that dependency without its parent, so prune (and
+`apm prune --dry-run`) exits 1, names the package and the dependency, and
+changes nothing. To prune it, remove the `replace` entry from `apm.yml` (or
+keep the declaring package), run `apm install` to rebuild the lockfile, then
+run `apm prune` again.
+
 ## Options
 
 | Option      | Description                                       |
 |-------------|---------------------------------------------------|
-| `--dry-run` | List orphaned packages without removing anything. |
+| `--dry-run` | List orphaned packages, ownership repairs and native plugins that would be removed, without changing anything. |
 
 ## Examples
 
@@ -148,13 +183,29 @@ packages that remain in the post-prune lockfile -- direct *and*
 transitive -- and any manually authored entries are preserved and
 rewritten back. This orchestrates the same ownership-aware cleanup
 `apm uninstall` uses; it does not duplicate the filtering logic.
-Hook reconciliation is best-effort: a failure is logged as a warning but
-does not abort the run, since package and lockfile cleanup has already
-completed by that point. If reconciliation logs a warning, run `apm
+Before any change, prune refuses (exit 1, nothing changed) when a merged
+hook config it would rewrite, or a directory above it in the project, is a
+symlink, naming the link and its target; project scope never writes through
+a link, including a project rooted at your home directory. Prune also refuses
+before any change (exit 1) when such a config cannot be read as a hook config:
+malformed JSON, a directory, a FIFO, or permission denied. Each refused config
+is named on its own line with the remedy: repair the hook config, or replace a
+linked one with a regular file, then rerun `apm prune`. Otherwise hook
+reconciliation is best-effort: a failure is logged as a warning but does not
+abort the run, since package and lockfile cleanup has already completed by
+that point. If reconciliation logs a warning, run `apm
 install` to rebuild hook configuration from the current dependency set.
 To clean up hooks left by a target removed from `targets:` in `apm.yml`,
 run `apm install` (or `apm compile` / `apm update`); `apm prune` only
 reconciles hooks for packages and targets still declared.
+
+A native plugin under `.agents/plugins/` that the current approvals or policy
+no longer allow (for example, after its `executables.allow` entry is removed)
+is retired as one unit: prune removes its root and its declarations in the
+harness settings files; a root edited since deploy is kept for you to remove.
+`--dry-run` lists each such plugin with its root and settings files and
+changes nothing, including your personal approvals. If prune cannot evaluate approvals and policy for locked native
+plugins, it exits `1` with an error before removing packages or native plugins.
 
 Notes:
 
@@ -175,7 +226,7 @@ Notes:
 | Code | Meaning                                                                       |
 |------|--------------------------------------------------------------------------------|
 | 0    | Prune completed with no orphan deletion failures (including "nothing to prune"). |
-| 1    | An orphan deletion failed, `apm.yml` is missing, `apm.lock.yaml` was written by a newer APM (refused before any change), parsing or lockfile writing failed, or an unhandled error occurred. |
+| 1    | An orphan deletion failed, the native plugin approval check could not run, `apm.yml` is missing, `apm.lock.yaml` is in an unsupported lockfile format (refused before any change), parsing or lockfile writing failed, or an unhandled error occurred. |
 
 Orphan deletion failures are logged without stopping the remaining packages.
 The final error reports how many packages were removed and how many failed.

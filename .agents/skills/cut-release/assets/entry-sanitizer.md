@@ -26,11 +26,22 @@ first, including its good/bad examples. This rubric applies it:
    `-- by @username (#NNNN)`. Keep every existing credit variant
    (`-- reported by`, `-- thanks`, `-- with`). Internal
    contributors are not named.
-5. BREAKING and must-act changes (including deprecations that
-   need action) go ONLY under `### Breaking changes and upgrade
-   notes`, one line each with the migration. Prefix true
-   breakings with `**BREAKING:**`. Never restate them under
-   Added, Changed or Deprecated.
+5. A true breaking change goes ONLY under `### Breaking changes`,
+   starting with `**BREAKING:**`, migration in the line; a patch
+   release never has this section. A fix that restores promised
+   behaviour is `Fixed` (a security fix `Security`), even if wrong
+   input now fails or users have a one-time step; put the step in
+   the line.
+   For a `Security` line, an exposure remedy is a user step and
+   stays in the line, stated neutrally: for example, rotate a
+   credential that an earlier version could have printed or
+   deployed, and name the command that removes what it left behind.
+   Only the history of how the bug happened moves to the PR.
+   A patch release has no Upgrade notes section; a fix with a user
+   step goes under Fixed or Changed with the step inline, dropping no
+   step. In a minor or major release, only a must-act change that is
+   not a fix goes under `### Upgrade notes` (rare).
+   Never restate any of them under Added, Changed or Deprecated.
 6. CONCRETE LANGUAGE. Use the exact CLI surface affected:
    ``\`apm install -g\` now ...`` not "global install is now ...".
 7. NO REPO INTERNALS. The reader is a user, not a maintainer.
@@ -44,16 +55,26 @@ first, including its good/bad examples. This rubric applies it:
 | Diff shape | Section |
 |------------|---------|
 | New CLI command, new flag with new default ON, new manifest field, new spec, new policy, new feature | **Added** |
-| BREAKING change, or any change / deprecation users must act on | **Breaking changes and upgrade notes** (only there) |
+| BREAKING change (released only in a minor or major) | **Breaking changes** (only there, `**BREAKING:**` first) |
+| Change or deprecation users must act on that breaks nothing and is not a fix | **Upgrade notes** (only there; minor or major releases only; rare) |
 | Behavior change to existing surface that needs no user action (output format, message wording) | **Changed** |
-| Bug fix to existing surface (was wrong, now right) | **Fixed** |
+| Bug fix to existing surface (was wrong, now right), even if wrong input now fails or users have a one-time step | **Fixed** (step in the line) |
 | Surface marked for removal, no action needed yet | **Deprecated** |
 | Surface removed from the CLI / config / manifest | **Removed** |
-| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** |
+| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** (exposure remedy inline) |
 | Measurable speedup / memory reduction on a user-visible path | **Changed** |
 
-If a change fits two sections, pick one: upgrade notes if users
-must act, otherwise the user-MOST-VISIBLE type. Never double-list.
+If a change fits two sections, pick one: Breaking changes if it
+is a true breaking change, Fixed or Security if it fixes promised
+behaviour (even with a user step), Upgrade notes only if users must
+act on a change that is not a fix, otherwise the user-MOST-VISIBLE
+type.
+
+For a `Security` line, an exposure remedy is a user step and stays
+in the line, stated neutrally: for example, rotate a credential
+that an earlier version could have printed or deployed, and name
+the command that removes what it left behind. Only the history of
+how the bug happened moves to the PR. Never double-list.
 
 ## DROP list (do NOT include in changelog)
 
@@ -91,7 +112,7 @@ was written PR by PR and drifts.
 Treat every line as a draft and re-sanitize the whole block:
 
 - DEDUPE ACROSS SECTIONS. If a change appears in more than one
-  section (Highlights + upgrade notes + Changed is the usual
+  section (Highlights + Upgrade notes + Changed is the usual
   pattern) or twice in one, keep ONE line in the right section and
   fold any caveat or migration from the others into it.
 - REMOVE PR-written Highlights; they are rebuilt below.
@@ -115,7 +136,7 @@ Treat every line as a draft and re-sanitize the whole block:
 Only cut-release writes `### Highlights`, and only for the
 released version: 2-4 short pointers to the changes a user would
 most want to hear about (new capability, broad fix, anything in
-the upgrade notes), each with its PR refs. This is the one allowed
+the Breaking changes or Upgrade notes), each with its PR refs. This is the one allowed
 repeat of a change.
 
 ## Output shape
@@ -132,9 +153,12 @@ rewritten block keeps that place:
 
 - <headline change>. (#NNNN)
 
-### Breaking changes and upgrade notes
+### Breaking changes
 
 - **BREAKING:** <change>; <one-line migration>. (#NNNN)
+
+### Upgrade notes
+
 - <must-act note>; <what to do>. (#NNNN)
 
 ### Added
@@ -151,9 +175,10 @@ rewritten block keeps that place:
 - <entry>. (#NNNN)
 ```
 
-Omit empty sections. Section order: Highlights, Breaking changes
-and upgrade notes, Added, Changed, Deprecated, Removed, Fixed,
-Security.
+Omit empty sections. Section order: Highlights, Breaking changes,
+Upgrade notes, Added, Changed, Deprecated, Removed, Fixed,
+Security. `render` and `assemble` refuse a patch release that has
+Breaking changes.
 
 An empty `[Unreleased]` placeholder stays above the new version
 heading -- the next release cycle adds entries to it.

@@ -20,12 +20,11 @@ from dataclasses import dataclass
 
 import yaml
 
-from ..utils.path_security import PathTraversalError, validate_path_segments
 from ..utils.yaml_io import load_yaml_str
 from .client import fetch_raw
 from .errors import MarketplaceError
 from .models import MarketplaceManifest, MarketplacePlugin, MarketplaceSource
-from .resolver import parse_marketplace_ref, resolve_local_plugin_path
+from .resolver import _source_subdirectory, parse_marketplace_ref, resolve_local_plugin_path
 
 logger = logging.getLogger(__name__)
 
@@ -196,16 +195,32 @@ def _resolve_plugin_github_coords(
         return None
     ref = source.get("ref") or "HEAD"
     host = source.get("host") or fallback_host or "github.com"
-    path = (source.get("path") or "").strip("/")
-    if path:
-        try:
-            validate_path_segments(path, context="plugin source path")
-        except PathTraversalError:
-            return None
-        apm_yml_path = f"{path}/apm.yml"
-    else:
-        apm_yml_path = "apm.yml"
+    try:
+        path = _github_subdirectory(plugin)
+    except ValueError:
+        return None
+    apm_yml_path = f"{path}/apm.yml" if path else "apm.yml"
     return host, owner, name, ref, apm_yml_path
+
+
+def _github_subdirectory(plugin: MarketplacePlugin) -> str:
+    """The github source subdirectory through install's one validator (#5635).
+
+    Audit and install read ``subdir`` then ``path``, collapse empty segments
+    and refuse the same values with the same message.
+    """
+    return _source_subdirectory(plugin.source, "github", plugin.name)
+
+
+def _github_path_refusal(plugin: MarketplacePlugin) -> str | None:
+    """Install's refusal message for a github source path, or ``None``."""
+    if not isinstance(plugin.source, dict) or plugin.source.get("type") != "github":
+        return None
+    try:
+        _github_subdirectory(plugin)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +274,7 @@ def fetch_plugin_apm_yml(
         return (
             FetchStatus.UNSUPPORTED_SOURCE,
             None,
-            "plugin source is not an addressable github manifest",
+            _github_path_refusal(plugin) or "plugin source is not an addressable github manifest",
         )
 
     host, owner, name, ref, apm_yml_path = coords

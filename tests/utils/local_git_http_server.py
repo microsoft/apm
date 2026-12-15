@@ -29,6 +29,11 @@ class GitHttpObservation:
     accepted: bool
 
 
+def _served_name(root: Path, repository: LocalGitRepository) -> str:
+    """Return the origin's URL path below the served root, e.g. ``acme/widgets.git``."""
+    return repository.origin.resolve().relative_to(root.resolve()).as_posix()
+
+
 class _GitHttpServer(ThreadingHTTPServer):
     """HTTP server state shared with request handlers."""
 
@@ -101,6 +106,9 @@ class _GitHttpHandler(SimpleHTTPRequestHandler):
 
     def _repository_name(self) -> str:
         path = unquote(urlparse(self.path).path).lstrip("/")
+        for name in self.server.private_repositories:
+            if path == name or path.startswith(f"{name}/"):
+                return name
         return path.split("/", 1)[0]
 
     def _record(self, *, accepted: bool) -> None:
@@ -135,8 +143,8 @@ class LocalGitHttpServer:
             return tuple(self._server.observations)
 
     def remote_url(self, repository: LocalGitRepository) -> str:
-        """Return the local dumb-HTTP URL for *repository*."""
-        return f"{self.proxy_url}/{repository.origin.name}"
+        """Return the local dumb-HTTP URL for *repository* (nested owners kept)."""
+        return f"{self.proxy_url}/{_served_name(self._server.fixture_root, repository)}"
 
     def close(self) -> None:
         """Stop the server and release its loopback socket."""
@@ -180,8 +188,10 @@ class LocalGitHttpServerFactory:
         """Prepare and serve repositories with optional Basic-auth and TLS policy."""
         if not repositories:
             raise ValueError("At least one repository is required")
-        private_names = {repository.origin.name for repository in private_repositories}
-        repository_names = {repository.origin.name for repository in repositories}
+        private_names = {
+            _served_name(self._root, repository) for repository in private_repositories
+        }
+        repository_names = {_served_name(self._root, repository) for repository in repositories}
         if not private_names <= repository_names:
             raise ValueError("Private repositories must be included in repositories")
 

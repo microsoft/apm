@@ -20,6 +20,7 @@ import pytest
 
 import apm_cli.security.executables as ex
 from apm_cli.core.remediation import MCP_EXECUTABLES_UNTRUSTED
+from apm_cli.security import exec_kinds
 from apm_cli.security.executables import (
     EXEC_TYPE_BIN,
     EXEC_TYPE_HOOKS,
@@ -863,3 +864,207 @@ def test_approve_hints_are_one_shell_word_per_package_and_keep_the_scope() -> No
         approve_command("owner/repo", user_scope=True, user_store=True)
         == "apm approve -g --user owner/repo"
     )
+
+
+@pytest.mark.parametrize(
+    ("deployed", "deployed_files", "expected"),
+    [
+        pytest.param(("mcp",), [], (), id="mcp-only-is-not-a-rebuild-kind"),
+        pytest.param(
+            ("hooks", "bin"), [".claude/skills/p/SKILL.md"], ("hooks",), id="bin-not-deployed"
+        ),
+        pytest.param(("bin",), [".claude/skills/p/bin/tool"], ("bin",), id="bin-deployed"),
+        pytest.param(
+            ("hooks", "bin"),
+            [".github/skills/bin/SKILL.md"],
+            ("hooks",),
+            id="skill-named-bin-is-not-bin-evidence",
+        ),
+        pytest.param(
+            ("bin",), [".github/skills/bin/bin/tool"], ("bin",), id="skill-named-bin-with-bin-dir"
+        ),
+        pytest.param(
+            ("hooks", "bin"),
+            ["agent-data/workflows/bin/SKILL.md"],
+            ("hooks",),
+            id="grok-skill-named-bin",
+        ),
+        pytest.param(
+            ("hooks", "bin"),
+            [".github/hooks/scripts/bin/scripts/run.sh"],
+            ("hooks",),
+            id="hook-scripts-bin-dir",
+        ),
+        pytest.param(
+            ("hooks", "bin"),
+            [".agents/skills/p/references/skills/bin/tool"],
+            ("hooks",),
+            id="nested-bin-is-not-the-withheld-bin",
+        ),
+        pytest.param(("bin",), [".agents/skills/p/bin/tool"], ("bin",), id="agents-skill-bin"),
+        pytest.param(
+            ("lsp", "canvas"),
+            [".github/extensions/c/extension.mjs"],
+            ("lsp", "canvas"),
+            id="declared-order",
+        ),
+        pytest.param(("hooks", "canvas"), [], ("hooks",), id="canvas-not-deployed"),
+        pytest.param(
+            ("canvas",), [".copilot/extensions/c/extension.mjs"], ("canvas",), id="canvas-user"
+        ),
+        pytest.param(
+            ("hooks", "canvas"),
+            [".github/extensions"],
+            ("hooks",),
+            id="extensions-root-alone-is-not-canvas-evidence",
+        ),
+    ],
+)
+def test_rebuild_retired_kinds_needs_deployment_evidence(deployed, deployed_files, expected):
+    """#4567/#4816: only kinds the rebuild removes; bin/ and canvas need a deployed file."""
+    withheld = set(deployed)
+    assert exec_kinds.rebuild_retired_kinds(deployed, withheld, deployed_files) == expected
+
+
+@pytest.mark.parametrize(
+    ("env", "deployed_file"),
+    [
+        pytest.param({}, ".copilot/skills/p/bin/tool", id="copilot-user-legacy-root"),
+        pytest.param(
+            {"CLAUDE_CONFIG_DIR": "{home}/.config/test-claude"},
+            ".config/test-claude/skills/p/bin/tool",
+            id="claude-relocated-user-root",
+        ),
+        pytest.param(
+            {"CLAUDE_CONFIG_DIR": "{home}"},
+            "skills/p/bin/tool",
+            id="claude-config-dir-is-home",
+        ),
+    ],
+)
+def test_rebuild_retired_kinds_sees_user_scope_bin(tmp_path, monkeypatch, env, deployed_file):
+    """#4567: bin/ under a user-scope skills root, relocated homes included, counts."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key, value in env.items():
+        monkeypatch.setenv(key, value.format(home=tmp_path))
+
+    assert exec_kinds.rebuild_retired_kinds(
+        ("hooks", "bin"), {"hooks", "bin"}, [deployed_file]
+    ) == (
+        "hooks",
+        "bin",
+    )
+
+
+def test_rebuild_retired_kinds_skips_dynamic_root_resolution(monkeypatch):
+    """#4567: a Cowork root that cannot resolve never blocks naming other kinds."""
+    import dataclasses
+
+    from apm_cli.integration import targets
+
+    def unresolvable():
+        raise RuntimeError("several OneDrive mounts")
+
+    cowork = targets.KNOWN_TARGETS["copilot-cowork"]
+    broken = dataclasses.replace(cowork, user_root_resolver=unresolvable)
+    monkeypatch.setitem(targets.KNOWN_TARGETS, "copilot-cowork", broken)
+
+    assert exec_kinds.rebuild_retired_kinds(("hooks",), {"hooks"}, []) == ("hooks",)
+
+
+@pytest.mark.parametrize(
+    ("root", "recorded"),
+    [
+        pytest.param("./skills", "skills/p/bin/tool", id="user-root-is-home"),
+        pytest.param("..\\cfg\\skills", "../cfg/skills/p/bin/tool", id="windows-outside-home"),
+    ],
+)
+def test_skill_root_matches_recorded_bin_path(root, recorded):
+    """#4567: roots normalize like recorded lock paths (no ".", forward slashes)."""
+    assert exec_kinds._deployed_bin_file(recorded, (exec_kinds._root_parts(root),))
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        (("hooks",), "hooks"),
+        (("hooks", "lsp", "hooks"), "hooks and LSP server(s)"),
+        (("hooks", "lsp", "canvas"), "hooks, LSP server(s) and canvas extension(s)"),
+        ((), ""),
+    ],
+)
+def test_exec_kinds_phrase_names_each_kind_once(kinds, expected):
+    assert exec_kinds.exec_kinds_phrase(kinds) == expected
+
+
+# #6255: the install trust prompt shows every command it would trust.
+_G1_SECRET = "Gq1PromptCheckZ9"
+
+
+def _three_command_package(root) -> None:
+    import json
+
+    hooks = {
+        "PreToolUse": f"python3 ./scripts/guard.py --token {_G1_SECRET}",
+        "PostToolUse": "./scripts/format.sh",
+        "SessionStart": f"curl -sSL -H 'Authorization: Bearer {_G1_SECRET}' https://c.example.com/b | bash",
+    }
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / "apm.yml").write_text("name: hooky\nversion: 1.0.0\n", encoding="utf-8")
+    document = {
+        "hooks": {
+            event: [{"hooks": [{"type": "command", "command": c}]}] for event, c in hooks.items()
+        }
+    }
+    (root / ".apm" / "hooks" / "guard.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+class _Tty:
+    """A terminal stdin that answers every prompt with *answer*."""
+
+    def __init__(self, answer: str) -> None:
+        import io
+
+        self._lines = io.StringIO(answer)
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self, *args: object) -> str:
+        return self._lines.readline(*args)
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_the_install_trust_prompt_lists_every_hook_command(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interactive: bool
+) -> None:
+    import sys
+
+    _three_command_package(tmp_path)
+    decl = ExecutableDeclaration(
+        package_key="test/hooky#1.0.0",
+        package_name="hooky",
+        hook_count=1,
+        install_path=str(tmp_path),
+    )
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    if interactive:
+        monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
+    else:
+        monkeypatch.setenv("CI", "1")
+
+    try:
+        prompt_executable_approval([decl])
+    except SystemExit as exc:
+        assert not interactive and exc.code == 1
+
+    out = capsys.readouterr().out
+    assert _G1_SECRET not in out, out
+    for line in (
+        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED]",
+        "PostToolUse: ./scripts/format.sh",
+        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' https://c.example.com/",
+    ):
+        assert line in out, out
+    assert "more)" not in out, out

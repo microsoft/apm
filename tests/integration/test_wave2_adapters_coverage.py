@@ -124,6 +124,7 @@ from apm_cli.utils.reflink import (
     clone_file,
     reflink_supported,
 )
+from tests.utils.checkout_trust import trust_checkout_contents
 
 # ===========================================================================
 # 1. adapters/client/base.py  -- pure helper functions
@@ -3079,6 +3080,7 @@ class TestMarketplaceClientFetchPaths:
         assert result is not None
         assert result["name"] == "file-market"
 
+    @trust_checkout_contents()
     def test_fetch_git_with_mocked_git_cache(self, tmp_path: Path) -> None:
         """_fetch_git calls GitCache and reads the marketplace file."""
         from apm_cli.marketplace.client import _fetch_git
@@ -3185,26 +3187,6 @@ class TestMarketplaceClientHTTP:
         mock_resp.iter_content.return_value = [b"hello", b" ", b"world"]
         result = _read_bounded_response_bytes(mock_resp, "https://example.com/small", 1000000)
         assert result == b"hello world"
-
-    def test_fetch_url_direct_digest_mismatch_raises(self) -> None:
-        """_fetch_url_direct raises when expected digest doesn't match."""
-        from apm_cli.marketplace.client import _fetch_url_direct
-
-        payload = json.dumps({"name": "test"}).encode()
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.url = "https://cdn.example.com/marketplace.json"
-        mock_resp.headers = {}
-        mock_resp.iter_content.return_value = [payload]
-        mock_resp.close = MagicMock()
-
-        with patch("apm_cli.marketplace.client._http_get", return_value=mock_resp):
-            with pytest.raises(MarketplaceFetchError, match="digest mismatch"):
-                _fetch_url_direct(
-                    "https://cdn.example.com/marketplace.json",
-                    credential=_anonymous("https://cdn.example.com/marketplace.json"),
-                    expected_digest="sha256:wrongdigest",
-                )
 
     def test_fetch_url_direct_not_object_raises(self) -> None:
         """_fetch_url_direct raises when response root is not a JSON object."""
@@ -4276,6 +4258,7 @@ class TestDriftHelpers:
             intended=intended,
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(live_files=None, retained={}),
         )
         return {path for files in decision.removed_files.values() for path in files}

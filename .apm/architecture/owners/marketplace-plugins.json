@@ -9,11 +9,19 @@
       "guards": ["marketplace-integrations-authoring-source"]
     },
     {
+      "id": "marketplace-shared-source",
+      "decision": "Two root marketplace declarations resolving to one Git source: install refuses before fetching any package and update names the same cause, because apm.lock.yaml records one marketplace per Git source (#6406)",
+      "owner": "marketplace/shared_source.py (shared_source_message, declaration_label); deps/dependency_graph.py DependencyTree.claim_marketplace_source records the refusal for deps/apm_resolver.py; marketplace/catalog_origin.py _declared_row_keeps_provenance names it on update",
+      "selectors": ["src/apm_cli/marketplace/shared_source.py"],
+      "guards": ["marketplace-integrations-shared-source"]
+    },
+    {
       "id": "marketplace-locked-selection",
       "decision": "Requested-ref consistency against locked selection evidence: marketplace selections and full-SHA manifest pins (install drift, install --frozen, audit ref consistency), and lock-first replay vs re-resolve of marketplace declarations",
-      "owner": "drift.py (marketplace_ref_mismatch, revision_pin_mismatch, locked_marketplace_row, locked_marketplace_replay); consumes deps/lockfile.py declaration association and marketplace/resolver.py selected-version evidence; deps/apm_resolver.py (_resolve_marketplace_dep) asks locked_marketplace_replay before any catalog I/O",
+      "owner": "drift.py (marketplace_ref_mismatch, revision_pin_mismatch, locked_marketplace_row, locked_marketplace_replay, local_catalog_refusal; a local catalog row is locked by its content and re-read from disk, #4639); consumes deps/lockfile.py declaration association and marketplace/resolver.py selected-version evidence; deps/apm_resolver.py (_resolve_marketplace_dep) asks locked_marketplace_replay before any catalog I/O",
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
+        "src/apm_cli/policy/ci_checks_support.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
@@ -24,11 +32,15 @@
     {
       "id": "marketplace-catalog-origin",
       "decision": "Which catalog a marketplace alias names: canonical origin recorded as lock source_url/source_digest for every remote catalog kind, fail-closed alias rebind against the lock, and duplicate-origin registration warning",
-      "owner": "marketplace/source_identity.py (marketplace_origin, same_marketplace_origin) owns the origin key; marketplace/models.py (catalog_digest), applied for Git kinds by marketplace/client.py _parse_catalog, owns the Git catalog digest; deps/lockfile.py (marketplace_rows) selects the locked rows for an alias/plugin pair; marketplace/catalog_origin.py (require_locked_catalog_origin, require_locked_row_origin, registrations_sharing_origin) compares lock and registrations, and reverify_locked_provenance re-verifies every locked row against its catalog before apm update plans (#4228); every marketplace resolution entry point checks the origin before catalog I/O (deps/apm_resolver.py _resolve_marketplace_dep, commands/install.py plugin@alias intercept, commands/outdated.py, uninstall registry fallback; apm view is a listed read-only exemption); also marketplace/resolver.py, apm marketplace add, user-manifest reconcile",
+      "owner": "marketplace/source_identity.py (marketplace_origin, same_marketplace_origin) owns the origin key; marketplace/catalog_ref_pins.py (check_catalog_ref, require_origin_pin, origin_ref_tips) keeps a catalog ref on the origin's own branches and tags, checked by marketplace/registration.py parse_registration_source and before every catalog contents request in marketplace/client.py _fetch_file; marketplace/models.py (catalog_digest), applied for Git kinds by marketplace/client.py _parse_catalog, owns the Git catalog digest; deps/lockfile.py (marketplace_rows) selects the locked rows for an alias/plugin pair; marketplace/catalog_origin.py (require_locked_catalog_origin, require_locked_row_origin, registrations_sharing_origin) compares lock and registrations, and reverify_locked_provenance re-verifies every locked row against its catalog before apm update plans (#4228); every marketplace resolution entry point checks the origin before catalog I/O (deps/apm_resolver.py _resolve_marketplace_dep, commands/install.py plugin@alias intercept, commands/outdated.py, uninstall registry fallback; apm view is a listed read-only exemption); also marketplace/resolver.py, apm marketplace add, user-manifest reconcile",
       "selectors": [
-        "src/apm_cli/marketplace/catalog_origin.py"
+        "src/apm_cli/marketplace/catalog_origin.py",
+        "src/apm_cli/marketplace/catalog_ref_pins.py"
       ],
       "guards": [
+        "marketplace-catalog-origin-fetch-pin",
+        "marketplace-catalog-origin-pin-tips",
+        "marketplace-catalog-origin-registration-pin",
         "marketplace-integrations-catalog-origin"
       ]
     },
@@ -42,10 +54,11 @@
     {
       "id": "marketplace-source-admission",
       "decision": "Marketplace source admission, transport identity, and repository-relative catalog path",
-      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile",
+      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile; whether a locked marketplace root migrates to the catalog's subdirectory (same host and repository, provenance rows only, apm update only) is marketplace/subdir_migration.py (plan_subdir_migrations, #5669)",
       "selectors": [
         "src/apm_cli/marketplace/source_identity.py",
-        "src/apm_cli/marketplace/registration.py"
+        "src/apm_cli/marketplace/registration.py",
+        "src/apm_cli/marketplace/subdir_migration.py"
       ],
       "guards": ["marketplace-integrations-source-admission"]
     },
@@ -84,6 +97,13 @@
       "owner": "marketplace/version_check.py (_read_local_version)",
       "selectors": ["src/apm_cli/marketplace/version_check.py"],
       "guards": ["marketplace-integrations-version-precedence"]
+    },
+    {
+      "id": "prerelease-eligibility",
+      "decision": "Whether a pre-release version may be selected for a version constraint (OpenAPM v0.1 section 7.3.1)",
+      "owner": "marketplace/semver.py (prerelease_allowed): a pre-release is eligible only when the constraint names a pre-release on its major.minor.patch; git-tag (deps/git_semver_resolver.py), registry (deps/registry/semver.py pick_best) and marketplace version: (marketplace/version_resolver.py) selection all ask it (#3466, #5982); SHA-pin auto-update and marketplace publishing read is_prerelease outside a constraint",
+      "selectors": ["src/apm_cli/marketplace/semver.py"],
+      "guards": ["marketplace-integrations-prerelease-eligibility"]
     },
     {
       "id": "effective-marketplace-output-path",
@@ -179,7 +199,8 @@
       "owner": "deps/plugin_parser.py (_map_plugin_artifacts, normalized_plugin_skill_sources, resolve_plugin_root_placeholders)",
       "selectors": [
         "src/apm_cli/deps/plugin_parser.py",
-        "src/apm_cli/integration/skill_integrator.py"
+        "src/apm_cli/integration/skill_integrator.py",
+        "src/apm_cli/integration/skill_bundle_routes.py"
       ],
       "guards": ["marketplace-integrations-legacy-skill-membership"]
     },
@@ -192,16 +213,24 @@
     },
     {
       "id": "claude-native-plugin-registration",
-      "decision": "Intact Claude plugin admission, lockfile-derived native ownership (native_plugin records), deployment to ~/.agents/plugins, and settings-only declaration through the shared native settings writer without any vendor CLI",
-      "owner": "claude_plugins/admission.py (plan_native_claude_plugin); claude_plugins/registrar.py (reconcile_claude_plugins, verify_claude_native_cache); native_plugins/ (record, layout, settings)",
+      "decision": "Intact native plugin admission, lockfile-derived native ownership (native_plugin records), deployment to .agents/plugins (user home or committed project), and settings-only declaration to Claude Code and GitHub Copilot through the shared native settings writer without any vendor CLI",
+      "owner": "claude_plugins/admission.py (plan_native_claude_plugin); claude_plugins/registrar.py (reconcile_native_plugins, verify_claude_native_cache) for Claude Code and GitHub Copilot at both scopes; native_plugins/ (record, layout, settings, scopes, uninstall, carry, claude_managed_policy: read-only Claude managed marketplace allowlist, #6411)",
       "selectors": [
         "src/apm_cli/claude_plugins/admission.py",
         "src/apm_cli/claude_plugins/registrar.py",
+        "src/apm_cli/native_plugins/carry.py",
+        "src/apm_cli/native_plugins/claude_managed_policy.py",
+        "src/apm_cli/native_plugins/claude_marketplaces.py",
         "src/apm_cli/native_plugins/layout.py",
         "src/apm_cli/native_plugins/record.py",
-        "src/apm_cli/native_plugins/settings.py"
+        "src/apm_cli/native_plugins/scopes.py",
+        "src/apm_cli/native_plugins/settings.py",
+        "src/apm_cli/native_plugins/uninstall.py"
       ],
-      "guards": ["marketplace-integrations-claude-ownership"]
+      "guards": [
+        "marketplace-integrations-claude-ownership",
+        "registry-delegation-native-settings-writer"
+      ]
     },
     {
       "id": "codex-native-plugin-lifecycle",
@@ -210,6 +239,7 @@
       "selectors": [
         "src/apm_cli/codex_plugins/admission.py",
         "src/apm_cli/codex_plugins/client.py",
+        "src/apm_cli/codex_plugins/ledger.py",
         "src/apm_cli/codex_plugins/manifest.py",
         "src/apm_cli/codex_plugins/registrar.py",
         "src/apm_cli/codex_plugins/snapshot.py",
@@ -224,12 +254,11 @@
     },
     {
       "id": "copilot-marketplace-ownership",
-      "decision": "APM-owned Copilot marketplace catalog, settings entries, and ownership ledger",
-      "owner": "copilot_plugins/registrar.py (synchronize_copilot_plugins, resync_native_plugins)",
+      "decision": "Migration of the legacy apm_modules Copilot registration (apm marketplace, catalog and apm-registration.json ledger); declarations go through the shared native owner",
+      "owner": "copilot_plugins/registrar.py (plan_legacy_copilot_retirement), applied inside claude_plugins/registrar.py reconcile_native_plugins",
       "selectors": [
         "src/apm_cli/copilot_plugins/registrar.py",
-        "src/apm_cli/copilot_plugins/settings.py",
-        "src/apm_cli/copilot_plugins/catalog.py"
+        "src/apm_cli/copilot_plugins/settings.py"
       ],
       "guards": ["marketplace-integrations-copilot-ownership"]
     },
@@ -261,6 +290,15 @@
         "src/apm_cli/marketplace/version_pins.py"
       ],
       "guards": ["marketplace-integrations-ref-pin-commit"]
+    },
+    {
+      "id": "pack-catalog-lock-commit-check",
+      "decision": "Whether each remote Git commit apm pack writes to a marketplace catalog is the one apm.lock.yaml records for the same host, repository and subdirectory, and which entries --strict-lock refuses (#5763)",
+      "owner": "marketplace/lock_check.py (check_catalog_against_lock, LockCheckReport); core/build_orchestrator.py MarketplaceProducer.prepare is the single caller and validate_strict_lock the single refusal, before any pack output is written",
+      "selectors": [
+        "src/apm_cli/marketplace/lock_check.py"
+      ],
+      "guards": ["marketplace-integrations-pack-lock-check"]
     }
   ]
 }

@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "http-key": {
+      "type": "http",
+      "url": "https://example.invalid/mcp/",
+      "headers": {
+        "x-api-key": "${K5883}"
+      }
+    },
+    "stdio-env": {
+      "type": "stdio",
+      "command": "/bin/true",
+      "env": {
+        "T5883": "${T5883}"
+      },
+      "args": []
+    }
+  }
+}

@@ -23,7 +23,6 @@ from apm_cli.commands.uninstall.cli import uninstall
 from apm_cli.commands.uninstall.engine import (
     _preflight_uninstall_survivors,
 )
-from apm_cli.copilot_plugins.registrar import catalog_path_for
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.outcome import finalize_install_result
 from apm_cli.install.services import (
@@ -679,7 +678,7 @@ def test_dry_run_target_exclusion_is_non_fatal_preview(
     monkeypatch: pytest.MonkeyPatch,
     include_ordinary: bool,
 ) -> None:
-    """``--dry-run`` must not fatal-fail while previewing target exclusion.
+    """``--dry-run`` previews target exclusion as a skip and never fatal-fails.
 
     Admission is a pure function of resolved target names. Issue #2796 makes a
     real no-op fail, but dry-run still previews without mutating targets. The
@@ -753,8 +752,10 @@ def test_dry_run_target_exclusion_is_non_fatal_preview(
     output = " ".join(result.output.split())
 
     assert native_integrator_calls == []
-    # The dry-run preflight is reject-only and does not render diagnostics.
-    assert output.count("Re-run with --target copilot") == 0
+    # #5781: the preview reports each skip a real install makes, with its one diagnostic.
+    assert output.count("Re-run with --target copilot") == len(native_sources)
+    assert output.count("-> skip") == len(native_sources)
+    assert ("-> install" in output) is include_ordinary
 
 
 def test_dry_run_target_exclusion_uses_the_explicit_target(
@@ -1034,8 +1035,8 @@ def test_uninstall_honors_declared_non_copilot_target_despite_github_directory(
     result = CliRunner().invoke(uninstall, ["owner/removed"], catch_exceptions=False)
 
     assert result.exit_code == 0, result.output
-    assert not catalog_path_for(project / "apm_modules").exists()
-    assert not (project / ".github" / "copilot" / "settings.local.json").exists()
+    assert not (project / ".agents" / "plugins").exists()
+    assert not (project / ".github" / "copilot" / "settings.json").exists()
 
 
 def test_uninstall_allows_native_transitive_orphan_removal(

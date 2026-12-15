@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -115,6 +116,29 @@ class TestOutdatedCommand:
 
             assert result.exit_code == 1
             assert "No lockfile" in result.output
+
+    @patch(_PATCH_MIGRATE)
+    @patch(_PATCH_GET_LOCKFILE_PATH)
+    @patch(_PATCH_GET_APM_DIR)
+    @patch(_PATCH_LOCKFILE)
+    def test_unreadable_lockfile_json_is_one_error_document(
+        self, mock_lf_cls, mock_get_apm_dir, mock_get_path, mock_migrate
+    ):
+        """#2070: a lockfile that raises still prints one sanitized JSON document."""
+        import json
+
+        with self._chdir_tmp() as tmp:
+            mock_get_apm_dir.return_value = tmp
+            mock_get_path.return_value = tmp / "apm.lock.yaml"
+            mock_lf_cls.read.side_effect = ValueError("bad lockfile /home/alice/p/apm.lock.yaml")
+
+            result = self.runner.invoke(cli, ["outdated", "--format", "json"])
+
+            assert result.exit_code == 1
+            doc = json.loads(result.stdout)
+            assert doc["ok"] is False
+            assert doc["errors"][0]["code"] == "outdated-failed"
+            assert "/home/alice" not in result.stdout
 
     # --- Empty lockfile (no deps) ---
 
@@ -546,7 +570,7 @@ class TestOutdatedCommand:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"registries": True}},
+            config_cache_for({"experimental": {"registries": True}}),
         )
 
         with self._chdir_tmp() as tmp:
@@ -1315,3 +1339,175 @@ class TestOutdatedCommand:
             assert remote.scheme == "https"
             assert remote.hostname == "dev.azure.com"
             assert remote.path == "/myorg/myproject/_git/myrepo"
+
+
+def _write_lock(project: Path, text: str) -> None:
+    (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text(text, encoding="utf-8")
+
+
+def test_outdated_json_projection_failure_is_one_error_document(tmp_path, monkeypatch):
+    """#2070: a lock row the projection cannot render still yields one document, exit 1."""
+    import json
+
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies:\n"
+        "- repo_url: _local/pkg\n  resolved_ref: 123\n  source: local\n  local_path: ./pkg\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "outdated-failed"
+
+
+def test_outdated_json_excludes_the_projects_own_deployments(tmp_path, monkeypatch):
+    """#2070: the lockfile's synthetic self-entry is neither listed nor counted."""
+    import json
+
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies: []\n"
+        "local_deployed_files:\n- .github/instructions/a.instructions.md\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["packages"] == []
+    assert data["coverage"] == {"locked": 0, "compared": 0, "not_compared": 0, "complete": True}
+
+
+_PATH_SEGMENTS = ("Alice", "Smith", "Qx", "zqtool")
+
+
+def _local_dep_world(tmp_path: Path, monkeypatch, form: str) -> None:
+    """A real lockfile whose local dependency is keyed by its bare path, spaces included."""
+    import json
+
+    home = tmp_path / "Zq Alice Smith"
+    target = home / "Client Qx" / "zqtool"
+    target.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    local_path = "~/Client Qx/zqtool" if form == "home" else str(target)
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies:\n"
+        f"- repo_url: _local/pkg\n  source: local\n  local_path: {json.dumps(local_path)}\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize("form", ["absolute", "home"])
+def test_outdated_json_shows_no_segment_of_a_local_dependency_path(tmp_path, monkeypatch, form):
+    """#2070: a local dependency keyed by its bare absolute or ~ path, with spaces, is
+    reported as [local-path] in package and lock_key; no path segment reaches stdout."""
+    import json
+
+    _local_dep_world(tmp_path, monkeypatch, form)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.stdout)["data"]["packages"][0]
+    assert row["status"] == "skipped"
+    assert row["package"] == row["lock_key"] == "[local-path]", row
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.stdout, result.stdout
+
+
+def test_outdated_verbose_skip_line_shows_no_local_dependency_path(tmp_path, monkeypatch):
+    """#2070: the -v "Skipping local dep" line names the dependency through the same owner."""
+    _local_dep_world(tmp_path, monkeypatch, "absolute")
+
+    result = CliRunner().invoke(cli, ["outdated", "-v"])
+
+    output = " ".join(result.output.split())
+    assert "Skipping local dep: [local-path]" in output, output
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.output, result.output
+
+
+@pytest.mark.parametrize("ci", ["", "true"], ids=["local", "ci"])
+def test_outdated_json_shows_no_segment_of_a_replacement_path(tmp_path, monkeypatch, ci):
+    """#2070: a remote dependency replaced with a local path under a spaced home is
+    reported with ``replacement: [local-path]``; no path segment reaches the JSON.
+    #6518: in CI too, the JSON keeps the bare label (the text form adds the folder name)."""
+    import json
+
+    monkeypatch.setenv("CI", ci)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.replacement import (
+        ReplacementBinding,
+        parse_replace_block,
+        project_effective_reference,
+    )
+
+    target = tmp_path / "Zq Alice Smith" / "Client Qx" / "zqtool"
+    target.mkdir(parents=True)
+    (target / "apm.yml").write_text("name: zqtool\nversion: 1.0.0\n", encoding="utf-8")
+    block = [{"for": {"git": "https://github.com/acme/base"}, "with": {"path": str(target)}}]
+    original = DependencyReference(repo_url="acme/base", host="github.com", reference="v1")
+    rule = parse_replace_block(block)[0]
+    binding = ReplacementBinding(original, rule)
+    binding.record(original, None, False)
+    effective = project_effective_reference(original, rule)
+    effective.replacement = binding
+    lockfile = LockFile()
+    lockfile.replacements = block
+    lockfile.add_dependency(
+        LockedDependency.from_dependency_ref(
+            dep_ref=effective, resolved_commit=None, depth=1, resolved_by=None
+        )
+    )
+    _write_lock(tmp_path, lockfile.to_yaml())
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.stdout)["data"]["packages"][0]
+    assert row["source"] == "replacement: [local-path]", row
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.stdout, result.stdout
+
+
+_MALFORMED_MANIFEST = (
+    "name: demo\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: srv\n      env:\n"
+    "        CUSTOM: q9McpValueInternalOnly: oops\n"
+)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "- repo_url: acme/tool\n  resolved_ref: main\n  resolved_commit: " + "a" * 40 + "\n",
+        "- repo_url: acme/tool\n  source: registry\n  version: 1.0.0\n",
+    ],
+    ids=["git-dependency", "registry-dependency"],
+)
+def test_outdated_json_parse_errors_never_echo_manifest_source(tmp_path, monkeypatch, row):
+    """#2070: a malformed apm.yml is reported by class, file and line, never by excerpt."""
+    import json
+
+    (tmp_path / "apm.yml").write_text(_MALFORMED_MANIFEST, encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ndependencies:\n" + row, encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False
+    assert "q9McpValueInternalOnly" not in result.stdout
+    assert "CUSTOM" not in result.stdout

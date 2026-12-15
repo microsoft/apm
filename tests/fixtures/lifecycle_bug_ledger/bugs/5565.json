@@ -1,0 +1,23 @@
+{
+  "issue": 5565,
+  "fixed_in": "Unreleased",
+  "summary": "apm install warned that a hook script path escaped the package but still wrote the entry, command text unexpanded, into every target's hook config (a ./../.. path was written with no warning); an entry whose script path resolves outside the package root (.., a link, an absolute or drive-letter script, in any compound segment or run directly) is now refused for every target with one warning, and the package's other entries still deploy. The law binds targets whose loaders reject such items (Claude, Antigravity); Copilot .github/hooks, which ignores unknown events, is refused too but is not the law's subject.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.untranslatable_fail_closed"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_local_package_linked_out_of_the_package_fails_closed",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_project_hook_linked_out_of_the_project_reaches_the_owner",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_release_whose_script_starts_escaping_retires_its_entry",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_script_linked_out_of_the_package_is_never_written_raw",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_install_refuses_an_entry_whose_script_escapes_the_package",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_install_refuses_every_escaping_script_shape",
+    "tests/lifecycle/machines/test_m_spine.py::test_generated_transition_catalog_covers_phase_one_properties",
+    "tests/unit/integration/test_hook_escaping_script_paths.py::test_escaping_reference_names_the_script_path_outside_the_package",
+    "tests/unit/integration/test_hook_escaping_script_paths.py::test_refused_entries_leave_siblings_and_warn_once"
+  ]
+}

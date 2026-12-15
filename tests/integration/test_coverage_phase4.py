@@ -5,7 +5,8 @@ Covers the following high-miss files:
 2. ``src/apm_cli/models/plugin.py``                 (PluginMetadata, Plugin)
 3. ``src/apm_cli/commands/_apm_yml_writer.py``      (set_skill_subset_for_entry)
 4. ``src/apm_cli/install/mcp/command.py``           (run_mcp_install)
-5. ``src/apm_cli/commands/list_cmd.py``             (list Click command)
+5. (removed: the 0.39 scripts renderer moved to ``commands/run.py``; its cases
+   live in ``tests/unit/commands/test_run_list.py``)
 6. ``src/apm_cli/deps/verifier.py``                 (load_apm_config, verify_dependencies,
                                                       install_missing_dependencies)
 7. ``src/apm_cli/commands/marketplace/plugin/set.py``  (set_cmd)
@@ -1008,133 +1009,6 @@ class TestRunMcpInstall:
 
         mock_integrator.update_lockfile.assert_called_once()
         logger.success.assert_called_once()
-
-
-# ===========================================================================
-# 5. commands/list_cmd.py
-# ===========================================================================
-
-
-class TestListCmd:
-    """Tests for the ``list`` Click command."""
-
-    def test_no_scripts_shows_warning_and_example(self) -> None:
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        runner = CliRunner()
-        with patch(
-            "apm_cli.commands.list_cmd._list_available_scripts",
-            return_value={},
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-
-    def test_scripts_shown_via_fallback_no_console(self) -> None:
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        runner = CliRunner()
-        scripts = {"start": "codex run main.prompt.md", "fast": "llm -m gpt-4o"}
-        with (
-            patch(
-                "apm_cli.commands.list_cmd._list_available_scripts",
-                return_value=scripts,
-            ),
-            patch("apm_cli.commands.list_cmd._get_console", return_value=None),
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-        assert "start" in result.output
-        assert "fast" in result.output
-
-    def test_start_script_marked_as_default(self) -> None:
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        runner = CliRunner()
-        scripts = {"start": "codex run main.prompt.md"}
-        with (
-            patch(
-                "apm_cli.commands.list_cmd._list_available_scripts",
-                return_value=scripts,
-            ),
-            patch("apm_cli.commands.list_cmd._get_console", return_value=None),
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-        assert "start" in result.output
-
-    def test_scripts_shown_via_rich_console(self) -> None:
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        mock_console = MagicMock()
-        runner = CliRunner()
-        scripts = {"start": "codex run main.prompt.md", "build": "make build"}
-        with (
-            patch(
-                "apm_cli.commands.list_cmd._list_available_scripts",
-                return_value=scripts,
-            ),
-            patch(
-                "apm_cli.commands.list_cmd._get_console",
-                return_value=mock_console,
-            ),
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-        # console.print should have been called with the table
-        mock_console.print.assert_called()
-
-    def test_exception_in_list_scripts_exits_1(self) -> None:
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        runner = CliRunner()
-        with patch(
-            "apm_cli.commands.list_cmd._list_available_scripts",
-            side_effect=RuntimeError("boom"),
-        ):
-            result = runner.invoke(list_cmd, [])
-        assert result.exit_code == 1
-
-    def test_no_scripts_rich_panel_import_error_fallback(self) -> None:
-        """Cover the except(ImportError, NameError) branch when _rich_panel fails."""
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        runner = CliRunner()
-        with (
-            patch(
-                "apm_cli.commands.list_cmd._list_available_scripts",
-                return_value={},
-            ),
-            patch(
-                "apm_cli.commands.list_cmd._rich_panel",
-                side_effect=ImportError("no rich"),
-            ),
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-        # Should have printed the fallback text
-        assert "scripts" in result.output.lower() or result.exit_code == 0
-
-    def test_rich_console_exception_falls_back_to_simple(self) -> None:
-        """Cover the except Exception fallback inside the rich table branch."""
-        from apm_cli.commands.list_cmd import list as list_cmd
-
-        mock_console = MagicMock()
-        mock_console.print.side_effect = Exception("render error")
-        runner = CliRunner()
-        scripts = {"build": "make build"}
-        with (
-            patch(
-                "apm_cli.commands.list_cmd._list_available_scripts",
-                return_value=scripts,
-            ),
-            patch(
-                "apm_cli.commands.list_cmd._get_console",
-                return_value=mock_console,
-            ),
-        ):
-            result = runner.invoke(list_cmd, [], catch_exceptions=False)
-        assert result.exit_code == 0
-        assert "build" in result.output
 
 
 # ===========================================================================

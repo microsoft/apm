@@ -610,3 +610,46 @@ class TestNoRollbackWithoutPackages:
             assert (tmp_dir / "apm.yml").read_bytes() == raw
             # No rollback notice (snapshot was never taken)
             assert "restored to its previous state" not in result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_rollback_never_restores_through_a_repointed_manifest_link(tmp_path: Path) -> None:
+    """#5707 G11: dotfiles re-pointed apm.yml during the install. Rollback leaves the
+    new referent byte-identical and keeps the snapshot as recovery data."""
+    from apm_cli.install.manifest_journal import manifest_link_identity, rollback_manifest
+
+    original = tmp_path / "dotfiles" / "apm-old.yml"
+    repointed = tmp_path / "dotfiles" / "apm-new.yml"
+    original.parent.mkdir()
+    original.write_bytes(b"name: old\n")
+    repointed.write_bytes(b"name: new, unrelated\n")
+    manifest = tmp_path / "apm.yml"
+    manifest.symlink_to(original)
+    snapshot = manifest.read_bytes()
+    link = manifest_link_identity(manifest)
+    original.write_bytes(b"name: old\nchanged-by-install: true\n")
+    manifest.unlink()
+    manifest.symlink_to(repointed)
+    logger = MagicMock()
+
+    rollback_manifest(manifest, snapshot, logger, True, link=link)
+
+    assert repointed.read_bytes() == b"name: new, unrelated\n"
+    assert os.readlink(manifest) == str(repointed)
+    [kept] = list(tmp_path.glob("apm-yml-before-install-*"))
+    assert kept.read_bytes() == snapshot
+    assert "was not restored" in logger.warning.call_args.args[0]
+
+
+def test_a_rollback_through_the_same_link_still_restores_its_referent(tmp_path: Path) -> None:
+    from apm_cli.install.manifest_journal import manifest_link_identity, rollback_manifest
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_bytes(b"name: old\n")
+    link = manifest_link_identity(manifest)
+    snapshot = manifest.read_bytes()
+    manifest.write_bytes(b"name: old\nadded: x\n")
+
+    rollback_manifest(manifest, snapshot, MagicMock(), True, link=link)
+
+    assert manifest.read_bytes() == snapshot

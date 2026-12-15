@@ -24,6 +24,14 @@ from urllib.parse import urlparse
 
 import pytest
 
+
+@pytest.fixture
+def _helpers_on_path():
+    """Resolve every helper to its bare name; these cases mock the launch itself."""
+    with patch("apm_cli.utils.git_env.trusted_executable", side_effect=lambda name: name):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Module 1: marketplace/yml_schema.py
 # ---------------------------------------------------------------------------
@@ -718,6 +726,7 @@ class TestMakeDependencySourceFactory:
     def _make_ctx(self, tmp_path: Path) -> Any:
         """Build a minimal mock InstallContext."""
         ctx = MagicMock()
+        ctx.resolved_local_plugins = {}
         ctx.project_root = tmp_path
         ctx.targets = ["copilot"]
         ctx.apm_modules_dir = tmp_path / "apm_modules"
@@ -821,6 +830,7 @@ class TestLocalDependencySourceUserScope:
         from apm_cli.core.scope import InstallScope
 
         ctx = MagicMock()
+        ctx.resolved_local_plugins = {}
         ctx.project_root = tmp_path
         ctx.scope = InstallScope.USER
         ctx.targets = ["copilot"]
@@ -1113,6 +1123,7 @@ class TestRuntimeManagerListRuntimes:
         assert runtimes["llm"].get("version") == "2.3.4"
 
 
+@pytest.mark.usefixtures("_helpers_on_path")
 class TestRuntimeManagerRemoveRuntime:
     """Tests for remove_runtime."""
 

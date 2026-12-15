@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-user-facing-output-di
 
 _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 _VERSION = re.compile(r"\d+(\.\d+){1,2}")
-_ANNOUNCED_VERSION = re.compile(r"[Rr]emov(?:ed|al) in v(\d+\.\d+(?:\.\d+)?)\b")
+_ANNOUNCED_VERSION = re.compile(r"(?:[Rr]emov(?:ed|al)|stop working) in v(\d+\.\d+(?:\.\d+)?)\b")
 
 
 def test_keys_are_unique() -> None:
@@ -43,6 +43,9 @@ def test_removal_horizon_matches_what_the_warning_announces(entry) -> None:
     announced = {match.group(1) for match in _ANNOUNCED_VERSION.finditer(entry.template)}
 
     assert announced == ({entry.removal} if entry.removal else set())
+    if entry.removal_floor:
+        horizon = f"v{entry.removal} or later (not before {entry.removal_floor})"
+        assert horizon in entry.template
 
 
 @pytest.mark.parametrize("entry", _CATALOG, ids=lambda entry: entry.key)

@@ -1,10 +1,11 @@
 {
   "issue": 4279,
   "fixed_in": "Unreleased",
-  "summary": "Org policy discovery read only the origin remote: a project whose single remote had another name was treated as having none, and several remotes without origin were not reported.",
+  "summary": "Org policy discovery read only the origin remote: a project whose single remote had another name was treated as having none, and several remotes without origin were not reported. A remote git could not read (a timeout, a repository git refuses for dubious ownership, a missing git) was also reported as no remote; it is now remote_unreadable, which names the git error and follows policy.fetch_failure_default.",
   "failure_modes": [
     "outcome",
-    "routing"
+    "routing",
+    "observation"
   ],
   "properties": [
     "outcome.status_matches_state",
@@ -14,6 +15,12 @@
     "tests/integration/test_policy_remote_selection_lifecycle.py::test_several_remotes_without_origin_fail_closed",
     "tests/integration/test_policy_remote_selection_lifecycle.py::test_single_non_origin_remote_is_used_for_discovery",
     "tests/spec_conformance/test_policy_behavior_reqs.py::test_single_non_origin_remote_identifies_the_project",
-    "tests/spec_conformance/test_policy_behavior_reqs.py::test_several_non_origin_remotes_fail_closed_naming_candidates"
+    "tests/spec_conformance/test_policy_behavior_reqs.py::test_several_non_origin_remotes_fail_closed_naming_candidates",
+    "tests/integration/policy/test_remote_reads.py::test_a_repository_git_refuses_is_an_error_naming_the_remedy_that_clears_it",
+    "tests/integration/policy/test_remote_reads.py::test_a_git_that_times_out_is_an_error_never_no_remote_nor_ambiguous",
+    "tests/integration/test_policy_outcome_routing_lifecycle.py::test_an_unreadable_remote_warns_with_the_git_error_and_its_remedy_restores_policy",
+    "tests/integration/test_policy_outcome_routing_lifecycle.py::test_a_git_timeout_during_discovery_refuses_under_fetch_failure_default_block",
+    "tests/integration/test_explicit_policy_source_lifecycle.py::test_an_unreadable_remote_with_a_loadable_explicit_follows_the_default",
+    "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_remote_git_cannot_read_is_never_treated_as_no_remote"
   ]
 }

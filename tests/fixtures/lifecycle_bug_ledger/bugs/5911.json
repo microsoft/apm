@@ -1,0 +1,20 @@
+{
+  "issue": 5911,
+  "fixed_in": "Unreleased",
+  "summary": "apm install wrote MCP env and header values resolved from the environment into the Antigravity project file .agents/mcp_config.json, which Antigravity does not expand references in; such a server is now skipped for antigravity with one warning naming the server and the fix (apm install -g, or Antigravity's own settings), literal values are still written, and the next install removes an entry an earlier release wrote while hand-authored entries keep their bytes.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_an_env_sourced_server_is_skipped_for_the_project_file",
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_next_install_heals_an_entry_an_earlier_release_wrote",
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_an_authored_literal_is_still_written",
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_lock_holds_no_hash_of_a_resolved_value",
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_printed_user_scope_hint_installs_the_server"
+  ]
+}

@@ -76,6 +76,6 @@ apm preview start -p name=Alice --verbose
 ## Related
 
 - [`apm run`](../run/) -- execute the same script after previewing.
-- [`apm list`](../list/) -- list every script defined in `apm.yml`.
+- [`apm run --list`](../run/) -- list every script defined in `apm.yml`.
 - [`apm compile`](../compile/) -- compile primitives into `AGENTS.md` and harness files (different surface from script-prompt compilation).
 - [Manifest schema](../../manifest-schema/) -- field reference for `scripts:` in `apm.yml`.

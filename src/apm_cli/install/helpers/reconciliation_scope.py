@@ -27,11 +27,12 @@ def _is_manifest_target(name: str) -> bool:
     """Return whether *name* can be declared in ``apm.yml`` ``targets:``.
 
     Every other profile in the declared universe is supplemental, included
-    only so its rows are not dropped as ghosts.
+    only so its rows are not dropped as ghosts. An enabled experimental
+    target counts as declared, so removing it from ``targets:`` retires it.
     """
-    from apm_cli.core.apm_yml import CANONICAL_TARGETS
+    from apm_cli.core.apm_yml import is_manifest_target
 
-    return name in CANONICAL_TARGETS
+    return is_manifest_target(name)
 
 
 def _has_gated_resolver(profile: TargetProfile) -> bool:
@@ -60,6 +61,14 @@ def _record_inactive_resolver_skip(
         for diagnostic in diagnostics.by_category().get(CATEGORY_INFO, ())
     ):
         return
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # Once per command (I9): a post-command reconcile uses its own collector.
+    named = invocation_memo("reconciliation-inactive-resolver-skips")
+    if named is not None:
+        if profile.name in named:
+            return
+        named[profile.name] = True
     flag = profile.requires_flag or profile.name
     diagnostics.info(
         message,

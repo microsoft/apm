@@ -4,12 +4,18 @@ Owner: ``architecture-linter-performance`` (scripts/architecture_linter/session_
 
 * Guard 1 (transparency): every case's findings are byte-equal with and
   without the session. The always-on test covers the first owner case of
-  each rule group; the full-matrix replay (~15 min) runs on demand with
-  ``PYTEST_PERF=1 -m benchmark``. An explicit ``-m`` expression (as CI's
+  each rule group; the full-matrix replay (~45 min serial) runs on demand
+  with ``PYTEST_PERF=1 -m benchmark``. An explicit ``-m`` expression (as CI's
   integration lanes pass) overrides the default benchmark deselection, so
-  the env gate keeps it out of the time-capped shards.
-* Guard 2 (parse once): replaying the full mutation matrix in one session
-  builds every ``(path, content)`` exactly once and walks the tree once.
+  the env gate keeps it out of the time-capped shards. The nightly lane
+  splits the replay round-robin with ``APM_ARCH_CACHE_SHARD=INDEX/TOTAL``
+  (0-based); the shards together replay every case exactly once (#5475).
+* Guard 2 (parse once): replaying the full mutation matrix builds every
+  ``(path, content)`` exactly once per session and walks the tree once. The
+  matrix runs as ``_PARSE_ONCE_SLICES`` round-robin slices, one session each,
+  so xdist spreads it over a shard's workers instead of one serial test that
+  nearly fills the merge-time step cap; together the slices replay every case
+  and every per-rule unmutated rerun exactly once.
 
 Both guards replay every case except the two that mutate the cache's own
 source: those prove the cache rules' teeth in the owner matrix, and replaying
@@ -52,6 +58,19 @@ def _findings_bytes(report: RunReport) -> bytes:
 _REPLAYED_CASES = tuple(
     case for case in EXECUTABLE_MUTATIONS if case.guard_id not in _CACHE_GUARD_IDS
 )
+
+
+def _shard_cases(cases: Sequence[MutationCase], spec: str | None) -> tuple[MutationCase, ...]:
+    """Return shard ``INDEX/TOTAL`` (0-based, round-robin) of `cases`; all cases if unset."""
+    if not spec:
+        return tuple(cases)
+    index_text, sep, total_text = spec.partition("/")
+    if not (sep and index_text.isdigit() and total_text.isdigit()):
+        raise ValueError(f"APM_ARCH_CACHE_SHARD must be INDEX/TOTAL, got {spec!r}")
+    index, total = int(index_text), int(total_text)
+    if not 0 <= index < total:
+        raise ValueError(f"APM_ARCH_CACHE_SHARD index out of range: {spec!r}")
+    return tuple(cases[index::total])
 
 
 def _sample_cases() -> tuple[MutationCase, ...]:
@@ -99,9 +118,14 @@ def _assert_cache_transparent(cases: Sequence[MutationCase]) -> str:
     return digest.hexdigest()
 
 
-def test_session_cache_findings_match_uncached_runs_per_group() -> None:
-    """Guard 1 (always-on sample): cached findings are byte-equal to cold runs."""
-    _assert_cache_transparent(_sample_cases())
+@pytest.mark.parametrize("case", _sample_cases(), ids=lambda case: case.guard_id)
+def test_session_cache_findings_match_uncached_runs_per_group(case: MutationCase) -> None:
+    """Guard 1 (always-on sample): cached findings are byte-equal to cold runs.
+
+    One test per rule group, so the groups spread over workers instead of one
+    serial test.
+    """
+    _assert_cache_transparent((case,))
 
 
 @pytest.mark.benchmark
@@ -111,14 +135,58 @@ def test_session_cache_findings_match_uncached_runs_per_group() -> None:
 )
 def test_session_cache_findings_match_uncached_runs_full_matrix() -> None:
     """Guard 1 (full matrix): every owner mutation case is byte-equal cached and cold."""
-    digest = _assert_cache_transparent(_REPLAYED_CASES)
-    print(f"full-matrix cached findings sha256={digest} cases={len(_REPLAYED_CASES)}")
+    spec = os.environ.get("APM_ARCH_CACHE_SHARD")
+    cases = _shard_cases(_REPLAYED_CASES, spec)
+    assert cases, f"shard {spec!r} selected no cases"
+    digest = _assert_cache_transparent(cases)
+    print(
+        f"full-matrix cached findings sha256={digest} shard={spec or 'all'} "
+        f"cases={len(cases)}/{len(_REPLAYED_CASES)}"
+    )
 
 
-def test_session_parses_each_file_content_at_most_once_over_full_matrix() -> None:
+_PARSE_ONCE_SLICES = 4
+
+
+def _parse_once_runs(
+    cases: Sequence[MutationCase],
+) -> list[tuple[MutationCase, dict[str, str] | None]]:
+    """Each case's mutated run, then an unmutated rerun of each rule whose first case is here."""
+    runs: list[tuple[MutationCase, dict[str, str] | None]] = [
+        (case, {case.path: _mutate(case)}) for case in cases
+    ]
+    # An unmutated rerun of a rule reads the same contents: one per rule suffices.
+    first = {case.rule_id: case for case in reversed(_REPLAYED_CASES)}
+    runs += [(case, None) for case in cases if first[case.rule_id] is case]
+    return runs
+
+
+def test_full_matrix_shards_replay_every_case_exactly_once() -> None:
+    """Sharding the nightly replay never drops or duplicates a case (#5475)."""
+    for total in (1, 2, 4, 7):
+        shards = [_shard_cases(_REPLAYED_CASES, f"{index}/{total}") for index in range(total)]
+        replayed = sorted(id(case) for shard in shards for case in shard)
+        assert replayed == sorted(map(id, _REPLAYED_CASES)), f"{total} shards"
+    # Guard 2's slices together are its one-session run list (#6579 shard cap).
+    whole = _parse_once_runs(_REPLAYED_CASES)
+    sliced = [
+        run
+        for index in range(_PARSE_ONCE_SLICES)
+        for run in _parse_once_runs(_shard_cases(_REPLAYED_CASES, f"{index}/{_PARSE_ONCE_SLICES}"))
+    ]
+    assert sorted((id(case), runs is None) for case, runs in sliced) == sorted(
+        (id(case), runs is None) for case, runs in whole
+    )
+    for bad in ("4/4", "1", "a/2", "-1/2", "0/0"):
+        with pytest.raises(ValueError):
+            _shard_cases(_REPLAYED_CASES, bad)
+
+
+@pytest.mark.parametrize("index", range(_PARSE_ONCE_SLICES), ids=lambda i: f"slice{i}")
+def test_session_parses_each_file_content_at_most_once_over_full_matrix(index: int) -> None:
     """Guard 2: one session builds each (path, content) once and walks once."""
-    runs = [(case, {case.path: _mutate(case)}) for case in _REPLAYED_CASES]
-    runs += [(case, None) for case in _REPLAYED_CASES]
+    runs = _parse_once_runs(_shard_cases(_REPLAYED_CASES, f"{index}/{_PARSE_ONCE_SLICES}"))
+    assert len(runs) > 1, f"slice {index} replays too few runs to prove reuse"
     with linter_session() as session:
         for case, overrides in runs:
             report = run_selected_rules(ROOT, (case.rule_id,), source_overrides=overrides)
@@ -131,4 +199,4 @@ def test_session_parses_each_file_content_at_most_once_over_full_matrix() -> Non
     assert session.max_builds_per_content == 1
     assert session.fact_hits > 0
     assert session.inventory_builds == 1
-    assert session.inventory_hits == 2 * len(_REPLAYED_CASES) - 1
+    assert session.inventory_hits == len(runs) - 1

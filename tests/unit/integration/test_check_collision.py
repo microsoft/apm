@@ -313,3 +313,18 @@ class TestLinkedDestination:
             BaseIntegrator.check_collision(link, "deployed.md", {"deployed.md"}, force)
 
         assert (tmp_path / "outside.md").exists() is not dangling
+
+
+def test_an_absolute_key_is_probed_without_indexing_past_its_parents(tmp_path: Path) -> None:
+    """#5928 (AUD N1): a user root outside HOME records absolute keys; an existing
+    unmanaged file is a collision, and a case-only spelling of a managed one is not."""
+    target_dir = tmp_path / "xdg" / "opencode" / "agents"
+    target_dir.mkdir(parents=True)
+    (target_dir / "user.md").write_text("mine")
+    user_key = (target_dir / "user.md").as_posix()
+    assert BaseIntegrator.check_collision(target_dir / "user.md", user_key, set(), force=False)
+
+    (target_dir / "Helper.md").write_text("v1")
+    managed = {(target_dir / "Helper.md").as_posix()}
+    asked = target_dir / "helper.md"
+    assert BaseIntegrator.check_collision(asked, asked.as_posix(), managed, force=False) is False

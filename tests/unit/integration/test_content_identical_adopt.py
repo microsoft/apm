@@ -22,13 +22,18 @@ Scenarios per integrator:
        file pairs.
 """
 
+import os
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration.agent_integrator import AgentIntegrator
-from apm_cli.integration.base_integrator import BaseIntegrator
+from apm_cli.integration.base_integrator import (
+    BaseIntegrator,
+    _read_bytes_no_follow,
+    _SymlinkRaceError,
+)
 from apm_cli.integration.command_integrator import CommandIntegrator
 from apm_cli.integration.instruction_integrator import InstructionIntegrator
 from apm_cli.integration.prompt_integrator import PromptIntegrator
@@ -39,6 +44,7 @@ from apm_cli.models.apm_package import (
     PackageInfo,
     ResolvedReference,
 )
+from apm_cli.utils.path_security import NotRegularFileError
 
 pytestmark = pytest.mark.component
 
@@ -286,6 +292,84 @@ class TestIsContentIdenticalToText:
         target = tmp_path / "agent.md"
         target.mkdir()
         assert BaseIntegrator.is_content_identical_to_text(target, "x\n") is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO and O_NOFOLLOW")
+class TestReadBytesNoFollowOwnerTable:
+    """The byte-compare reader's contract, unchanged by routing it through
+    ``path_security.open_regular_file`` (R122): bytes of a regular file; a FIFO
+    refused on its descriptor, never waited on; a final link refused as a race;
+    a directory or missing path is an OSError."""
+
+    def test_regular_file_bytes_are_returned_raw(self, tmp_path: Path) -> None:
+        target = tmp_path / "agent.md"
+        target.write_bytes(b"a\r\nb\x00\n")
+        assert _read_bytes_no_follow(target) == b"a\r\nb\x00\n"
+
+    def test_fifo_is_refused_without_blocking(self, tmp_path: Path) -> None:
+        target = tmp_path / "agent.md"
+        os.mkfifo(target)
+        with pytest.raises(NotRegularFileError):
+            _read_bytes_no_follow(target)
+
+    def test_final_link_is_refused_as_a_race(self, tmp_path: Path) -> None:
+        decoy = tmp_path / "decoy.md"
+        decoy.write_bytes(b"x\n")
+        target = tmp_path / "agent.md"
+        target.symlink_to(decoy)
+        with pytest.raises(_SymlinkRaceError):
+            _read_bytes_no_follow(target)
+
+    @pytest.mark.parametrize("kind", ["directory", "missing"])
+    def test_directory_or_missing_path_is_an_os_error(self, tmp_path: Path, kind: str) -> None:
+        target = tmp_path / "agent.md"
+        if kind == "directory":
+            target.mkdir()
+        with pytest.raises(OSError):
+            _read_bytes_no_follow(target)
+
+
+class TestOverwritePlanSkipsReceiptOnIdentical:
+    """The #4381 write plan never keeps an identical file, so it skips the receipt lookup."""
+
+    def _decide(self, tmp_path: Path, on_disk: str, plan: list | None):
+        integrator = PromptIntegrator()
+        integrator._overwrite_plan = plan
+        lookups: list[Path] = []
+        integrator.receipted_unchanged = lambda path: lookups.append(path) or False
+        target = tmp_path / "review.prompt.md"
+        target.write_bytes(on_disk.encode("utf-8"))
+        target_paths: list[Path] = []
+        decision = integrator._check_adopt_or_skip(
+            target,
+            tmp_path / "src.prompt.md",
+            "review.prompt.md",
+            None,
+            False,
+            None,
+            target_paths,
+            expected_content="rendered\n",
+        )
+        return decision, lookups, target_paths, target
+
+    def test_planning_an_identical_file_skips_without_reading_its_receipt(
+        self, tmp_path: Path
+    ) -> None:
+        plan: list = []
+        decision, lookups, target_paths, target = self._decide(tmp_path, "rendered\n", plan)
+        assert decision == (True, False)
+        assert lookups == []
+        assert plan == []
+        assert target_paths == [target]
+        assert target.read_bytes() == b"rendered\n"
+
+    def test_the_real_run_still_reads_the_receipt_of_an_identical_file(
+        self, tmp_path: Path
+    ) -> None:
+        decision, lookups, _, target = self._decide(tmp_path, "rendered\n", None)
+        assert decision == (True, True)
+        assert lookups == [target]
+        assert target.read_bytes() == b"rendered\n"
 
 
 # ---------------------------------------------------------------------------

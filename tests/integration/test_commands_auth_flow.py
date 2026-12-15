@@ -49,6 +49,7 @@ from apm_cli.install.transaction import (
     _restore_manifest_from_snapshot,
 )
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.utils.git_env import non_answering_askpass
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -121,26 +122,6 @@ class TestOrgToEnvSuffix:
 
     def test_mixed_case_with_hyphens(self) -> None:
         assert _org_to_env_suffix("some-Big-Org") == "SOME_BIG_ORG"
-
-
-class TestDetectTokenType:
-    """AuthResolver.detect_token_type classifies all known prefixes."""
-
-    @pytest.mark.parametrize(
-        "token, expected",
-        [
-            ("github_pat_abc", "fine-grained"),
-            ("ghp_abc123", "classic"),
-            ("ghu_abc123", "oauth"),
-            ("gho_abc123", "oauth"),
-            ("ghs_abc123", "github-app"),
-            ("ghr_abc123", "github-app"),
-            ("anunknown_token", "unknown"),
-            ("Bearer eyJxxx", "unknown"),
-        ],
-    )
-    def test_token_type_detection(self, token: str, expected: str) -> None:
-        assert AuthResolver.detect_token_type(token) == expected
 
 
 class TestGitlabRestHeaders:
@@ -335,7 +316,7 @@ class TestAuthResolverResolve:
             resolver = AuthResolver()
             ctx = resolver.resolve("github.com")
         assert ctx.git_env.get("GIT_TERMINAL_PROMPT") == "0"
-        assert ctx.git_env.get("GIT_ASKPASS") == "echo"
+        assert ctx.git_env.get("GIT_ASKPASS") == non_answering_askpass()
 
     def test_git_env_injects_basic_authorization_header(self) -> None:
         with (
@@ -414,13 +395,36 @@ class TestTryWithFallback:
             def op(token, git_env):
                 calls.append(token)
                 if token is None:
-                    raise RuntimeError("unauth failed")
+                    # D1/#5672: only a classified challenge escalates.
+                    raise RuntimeError("Unauthorized")
                 return "ok"
 
             result = resolver.try_with_fallback("github.com", op, unauth_first=True)
         assert result == "ok"
         assert calls[0] is None
         assert calls[1] == "ghp_fallback"
+
+    def test_unauth_throttle_never_resolves_a_credential(self) -> None:
+        """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "ghp_fallback"}, clear=True),
+            _NO_GIT_CRED as fill,
+            _NO_GH_CLI as gh_cli,
+        ):
+            resolver = AuthResolver()
+            calls: list = []
+
+            def op(token, git_env):
+                calls.append(token)
+                raise RuntimeError("rate-limited")
+
+            with pytest.raises(RuntimeError, match="rate-limited"):
+                resolver.try_with_fallback("github.com", op, unauth_first=True)
+            tried = resolver.describe_credential_tried("github.com")
+        assert calls == [None]
+        assert tried == "no credential sent"
+        assert gh_cli.call_count == 0
+        assert fill.call_count == 0
 
     def test_auth_first_succeeds(self) -> None:
         with (
@@ -1151,14 +1155,6 @@ class TestSplitArgvAtDoubleDash:
 
 
 class TestCheckPackageConflicts:
-    def test_empty_deps_returns_empty_set(self) -> None:
-        result = _check_package_conflicts([])
-        assert result == set()
-
-    def test_string_dep_is_parsed(self) -> None:
-        result = _check_package_conflicts(["owner/repo"])
-        assert len(result) > 0
-
     def test_invalid_entries_are_skipped(self) -> None:
         # Should not raise; invalid entries are silently skipped
         result = _check_package_conflicts(["not-valid-format-##$$", 123, None])

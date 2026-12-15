@@ -1,0 +1,15 @@
+{
+  "issue": 5879,
+  "fixed_in": "Unreleased",
+  "summary": "apm update <owner/repo> selected a virtual package of that repository, declared earlier, instead of the whole-repository dependency with that exact key.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_update_exact_key_selection_e2e.py::test_update_by_exact_key_moves_that_dependency_only",
+    "tests/unit/commands/test_requested_package_keys.py::test_an_exact_key_selects_its_own_dependency"
+  ]
+}

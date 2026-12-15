@@ -1,0 +1,316 @@
+"""Rule H4 gate: a PR closing an issue a strict known cell cites must flip the cell (#4565)."""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.quality import known_cell_closing
+from tests.quality.known_cell_closing import cells_closed_by, closed_issues, commit_messages
+
+RATCHET_TEST_SCOPE = "repository"
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-user-facing-output-diagnostics"),
+]
+
+_CELLS = {
+    "machine:install.fresh": "#4703",
+    "source:tests/unit/test_x.py:12": "#4742",
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("Fixes #4703", {4703}),
+        ("closes #1, resolved #2 and FIXED: #3", {1, 2, 3}),
+        ("Close #7\nfix #8\nresolve #9\nCLOSED #10\nResolves #11", {7, 8, 9, 10, 11}),
+        ("Fixes microsoft/apm#4703 and fixes Microsoft/APM#5", {4703, 5}),
+        ("Refs #4703; see #4742; related to #1", set()),
+        ("Fixes other/repo#4703; hotfix #4742; prefixes #3", set()),
+        ("<!-- Fixes #4703 -->\n```\nfixes #4742\n```\n`closes #1`", set()),
+        ("``closes #1 ` x``\n\n~~~~\nfixes #2\n~~~~\n\n    resolves #3\n", set()),
+        ("**Fixes** #4 and [fixes #5](https://example.com)", {4, 5}),
+        ("Fi`example`xes #4703; fix `x` #4742; Fi<b>xes</b> #1", set()),
+        ("Issue: Fixes #N | Refs #N", set()),
+    ],
+)
+def test_closed_issues_reads_closing_keywords_only(body: str, expected: set[int]) -> None:
+    assert closed_issues(body) == expected
+
+
+def test_cells_closed_by_names_only_cells_citing_a_closed_issue() -> None:
+    assert cells_closed_by({4703, 1}, _CELLS) == {"machine:install.fresh": "#4703"}
+    assert cells_closed_by({1}, _CELLS) == {}
+
+
+@pytest.fixture
+def report(monkeypatch):
+    monkeypatch.setattr(known_cell_closing, "known_cells", lambda: dict(_CELLS))
+    return known_cell_closing.report
+
+
+def test_pr_closing_a_cited_issue_fails_naming_the_cell(report, capsys) -> None:
+    assert report(["Fixes #4742\nRefs #4703"]) == 1
+    out = capsys.readouterr().out
+    assert "source:tests/unit/test_x.py:12 -> #4742" in out
+    assert "machine:install.fresh" not in out
+    assert "python -m tests.quality.known_cell_issues --write" in out
+
+
+def test_pr_closing_an_uncited_issue_passes(report, capsys) -> None:
+    assert report(["Fixes #99\nRefs #4703"]) == 0
+    assert capsys.readouterr().out.startswith("[+] H4")
+
+
+def test_commit_message_closing_a_cited_issue_fails_despite_refs_body(report, capsys) -> None:
+    assert report(["Refs #4703", "fix: route files\n\nFixes #4703\n"]) == 1
+    assert "machine:install.fresh -> #4703" in capsys.readouterr().out
+
+
+def test_gate_reads_the_body_from_stdin(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(known_cell_closing, "known_cells", lambda: dict(_CELLS))
+    monkeypatch.setattr("sys.stdin", io.StringIO("closes microsoft/apm#4703"))
+    assert known_cell_closing.main([]) == 1
+    assert "machine:install.fresh -> #4703" in capsys.readouterr().out
+
+
+def test_each_commit_message_is_scanned_on_its_own(report, capsys) -> None:
+    assert report(["Refs #1", "chore: fix", "#4703 document the repro"]) == 0
+    assert capsys.readouterr().out.startswith("[+] H4")
+
+
+def test_truncated_commit_list_fails_closed() -> None:
+    jsonl = '"chore: one"\n"fix: two\\n\\nFixes #1"\n'
+    with pytest.raises(SystemExit, match="read 2 of the PR's 3 commit messages"):
+        commit_messages(jsonl, 3)
+    assert commit_messages(jsonl, 2) == ["chore: one", "fix: two\n\nFixes #1"]
+
+
+# -- #5682: the PR's commits come from git, base tip..head, never capped --
+
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _git(repo, *args: str, stdin: bytes | None = None) -> str:
+    env = {**os.environ, **_GIT_ENV, "GIT_CONFIG_GLOBAL": str(Path(repo).parent / "gitconfig")}
+    return (
+        subprocess.run(
+            ["git", *args], cwd=repo, env=env, input=stdin, capture_output=True, check=True
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+
+
+def _commits(repo, messages: list[str]) -> str:
+    """Append one commit per message on the current branch (one fast-import); return the head."""
+    branch = _git(repo, "symbolic-ref", "HEAD")
+    parent = (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=False,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    stream = bytearray()
+    for n, message in enumerate(messages):
+        body = message.encode("utf-8")
+        stream += f"commit {branch}\ncommitter t <t@example.com> {1700000000 + n} +0000\n".encode()
+        stream += f"data {len(body)}\n".encode() + body + b"\n"
+        if n == 0 and parent:
+            stream += f"from {parent}\n".encode()
+    _git(repo, "fast-import", "--quiet", stdin=bytes(stream))
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def pr_repo(tmp_path):
+    """A main branch with one commit and a PR branch cut from it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "gitconfig").write_text("", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    base = _commits(repo, ["chore: base"])
+    _git(repo, "checkout", "-q", "-b", "pr")
+    return repo, base
+
+
+def _many(count: int, citing_at: int | None = None) -> list[str]:
+    return [
+        f"fix: step {n}\n\nFixes #4703\n" if n == citing_at else f"chore: step {n}"
+        for n in range(1, count + 1)
+    ]
+
+
+def test_more_than_250_commits_are_read_in_full(pr_repo) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    head = _commits(repo, _many(260))
+    messages = git_commit_messages(head, base, reported=260, cwd=repo)
+    assert len(messages) == 260
+    assert sum("chore: step 260" in m for m in messages) == 1
+
+
+def test_only_the_251st_commit_citing_a_cell_still_blocks(pr_repo, report, capsys) -> None:
+    """Negative control: the one citing commit sits past the API's 250 cap; H4 sees it."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    head = _commits(repo, _many(260, citing_at=251))
+    assert report(["Refs #4703", *git_commit_messages(head, base, 260, cwd=repo)]) == 1
+    assert "machine:install.fresh -> #4703" in capsys.readouterr().out
+
+
+def test_a_range_without_the_citation_passes_as_today(pr_repo, report, capsys) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    head = _commits(repo, _many(260))
+    assert report(["Refs #4703", *git_commit_messages(head, base, 260, cwd=repo)]) == 0
+    assert capsys.readouterr().out.startswith("[+] H4")
+
+
+def test_a_pr_that_merged_main_reads_only_its_own_commits(pr_repo, report) -> None:
+    """base tip..head with the fresh base tip: main's own commits are not the PR's."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    _commits(repo, ["feat: pr work"])
+    _git(repo, "checkout", "-q", "main")
+    tip = _commits(repo, ["fix: on main\n\nFixes #4703\n"])
+    _git(repo, "checkout", "-q", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge main into pr", "main")
+    head = _git(repo, "rev-parse", "HEAD")
+    messages = git_commit_messages(head, tip, reported=2, cwd=repo)
+    assert len(messages) == 2  # the PR commit and the merge commit, not main's
+    assert report(messages) == 0
+
+
+def test_a_shallow_checkout_fails_closed(pr_repo, tmp_path) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    head = _commits(repo, _many(3))
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--branch", "pr", repo.as_uri(), str(shallow))
+    with pytest.raises(SystemExit, match="checkout is shallow"):
+        git_commit_messages(head, "HEAD", cwd=shallow)
+
+
+def test_an_unresolvable_head_fails_closed(pr_repo) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    with pytest.raises(SystemExit, match="cat-file -e"):
+        git_commit_messages("f" * 40, base, cwd=repo)
+
+
+def test_a_range_without_a_merge_base_fails_closed(pr_repo) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    head = _commits(repo, ["chore: pr"])
+    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    unrelated = _commits(repo, ["chore: unrelated root"])
+    with pytest.raises(SystemExit, match="merge-base"):
+        git_commit_messages(head, unrelated, cwd=repo)
+
+
+def test_an_empty_range_fails_closed(pr_repo) -> None:
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    with pytest.raises(SystemExit, match="git counts 0 commits"):
+        git_commit_messages(base, base, cwd=repo)
+
+
+def test_a_count_the_messages_disagree_with_fails_closed(pr_repo, monkeypatch) -> None:
+    from tests.quality import known_cell_closing as h4
+
+    repo, base = pr_repo
+    head = _commits(repo, _many(3))
+    real = h4._git
+
+    def truncated(*args: str, cwd=None) -> str:
+        out = real(*args, cwd=cwd)
+        return out.split("\0", 1)[1] if args[0] == "log" else out
+
+    monkeypatch.setattr(h4, "_git", truncated)
+    with pytest.raises(SystemExit, match="read 2 commit messages but git counts 3"):
+        h4.git_commit_messages(head, base, cwd=repo)
+
+
+@pytest.mark.parametrize("reported", [4, 271])
+def test_a_reported_count_that_disagrees_fails_closed(pr_repo, reported: int) -> None:
+    """The event's count is never capped (only the API list is), so any mismatch fails
+    closed with the rerun-after-base-sync remedy, above 250 too (#5683 review)."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, base = pr_repo
+    head = _commits(repo, _many(3))
+    with pytest.raises(SystemExit, match="after syncing the PR with its base"):
+        git_commit_messages(head, base, reported=reported, cwd=repo)
+
+
+def test_a_criss_cross_history_reads_only_the_prs_own_commits(pr_repo, report) -> None:
+    """Two merge-bases (main and the PR merged each other): base tip..head never counts
+    main's commits, whichever merge-base git would pick (#5683 review)."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    p1 = _commits(repo, ["feat: p1"])
+    _git(repo, "checkout", "-q", "main")
+    m1 = _commits(repo, ["fix: m1 on main\n\nFixes #4703\n"])
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge p1 into main", p1)
+    _git(repo, "checkout", "-q", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge m1 into pr", m1)
+    _git(repo, "checkout", "-q", "main")
+    tip = _commits(repo, ["chore: m2"])
+    _git(repo, "checkout", "-q", "pr")
+    head = _commits(repo, ["feat: p2"])
+    assert sorted(_git(repo, "merge-base", "--all", tip, head).split()) == sorted([p1, m1])
+
+    messages = git_commit_messages(head, tip, reported=2, cwd=repo)
+
+    assert [m.splitlines()[0] for m in messages] == ["feat: p2", "Merge m1 into pr"]
+    assert report(messages) == 0
+
+
+def test_a_base_that_advanced_past_pr_commits_names_the_rerun_remedy(pr_repo) -> None:
+    """Main merged one of the PR's commits after the event was sent: git counts fewer
+    commits than the event reports. H4 fails closed and says this is a count mismatch to
+    rerun after a base sync, never a known-cell finding (#5683 AUD)."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    first = _commits(repo, ["feat: p1"])
+    head = _commits(repo, ["feat: p2"])
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", first)
+    tip = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(SystemExit) as stopped:
+        git_commit_messages(head, tip, reported=2, cwd=repo)
+
+    message = str(stopped.value)
+    assert "git counts 1 commits in this PR but the pull request reports 2" in message
+    assert "not a known-cell finding" in message
+    assert "rerun the job after syncing the PR with its base" in message

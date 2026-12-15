@@ -39,6 +39,8 @@ from apm_cli.models.apm_package import clear_apm_yml_cache
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.deployment_evidence import receipted_evidence
 
+pytestmark = pytest.mark.component
+
 # ---------------------------------------------------------------------------
 # Test helpers
 # ---------------------------------------------------------------------------
@@ -256,6 +258,29 @@ class TestPruneCommand:
             result = self.runner.invoke(cli, ["prune"])
             assert result.exit_code == 0
             assert not orphan_dir.exists(), "Orphaned package dir should be removed"
+
+    def test_prune_refuses_before_any_change_when_its_graph_check_fails(self):
+        """The pre-pass fails closed (#5140): no reconciliation, no removal."""
+        reconciled: list[object] = []
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text(_APM_YML_NO_DEPS)
+            orphan_dir = _make_package_dir(tmp, "orphan-org", "orphan-repo")
+            with (
+                patch(
+                    "apm_cli.commands.prune.decide_orphan_removal",
+                    side_effect=RuntimeError("graph unreadable"),
+                ),
+                patch(
+                    "apm_cli.install.local_bundle_hook_trust.reconcile_scope_bundle_hooks",
+                    side_effect=lambda *a, **k: reconciled.append(a),
+                ),
+            ):
+                result = self.runner.invoke(cli, ["prune"])
+            assert result.exit_code == 1, result.output
+            assert "could not be checked (graph unreadable)" in result.output
+            assert "Nothing was changed." in result.output
+            assert reconciled == [], "the refusal comes before bundle reconciliation"
+            assert orphan_dir.is_dir()
 
     def test_prune_keeps_declared_packages(self):
         """prune must not remove packages that are declared in apm.yml."""
@@ -580,6 +605,40 @@ class TestPruneCommand:
             assert "then run 'apm prune' to finish the filesystem cleanup" in " ".join(
                 result.output.split()
             )
+
+    @pytest.mark.parametrize("dry_run", [False, True], ids=["prune", "dry-run"])
+    def test_prune_fails_closed_when_the_native_gate_check_errors(self, dry_run):
+        """#4754: a gate_retirements error stops prune with an error, never silently."""
+        from apm_cli.native_plugins.record import NativePluginRecord
+
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text(_APM_YML_NO_DEPS)
+            orphan_dir = _make_package_dir(tmp, "orphan-org", "orphan-repo")
+            dependency = LockedDependency(
+                repo_url="acme/tool", resolved_commit="a" * 40, package_type="marketplace_plugin"
+            )
+            dependency.native_plugin = NativePluginRecord(
+                "tool", "sha256:" + "0" * 64, "apm-p-00000000", "./.agents/plugins"
+            )
+            lock_path = tmp / "apm.lock.yaml"
+            LockFile(dependencies={"acme/tool": dependency}).write(lock_path)
+            lock_before = lock_path.read_bytes()
+
+            with patch(
+                "apm_cli.install.exec_gate.gate_retirements",
+                side_effect=RuntimeError("approval store unreadable"),
+            ):
+                args = ["prune", "--dry-run"] if dry_run else ["prune"]
+                result = self.runner.invoke(cli, args)
+
+            output = " ".join(result.output.split())
+            assert result.exit_code == 1, result.output
+            assert "Could not check locked native plugins" in output
+            assert "approval store unreadable" in output
+            assert "Prune stopped before removing packages" in output
+            assert "then run 'apm prune' to retire native plugins" in output
+            assert lock_path.read_bytes() == lock_before
+            assert orphan_dir.exists()
 
     # ------------------------------------------------------------------
     # Lockfile cleanup
@@ -1373,3 +1432,35 @@ class TestPruneLocalBundleHookRecheck:
             result = CliRunner().invoke(cli, ["prune"])
         assert result.exit_code == 1, result.output
         assert "Local bundle hook re-check failed" in " ".join(result.output.split())
+
+
+def test_a_recorded_bundle_marker_behind_an_unreadable_config_needs_no_bundle_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5718 review T2 (QL function-level red-first): with NO local-bundle path in the lock,
+    a linked (unreadable) merged config whose sidecar records a local-bundle marker still
+    makes the prune re-check apply, so the link preflight refuses instead of a silent skip."""
+    import json
+    from types import SimpleNamespace
+
+    from apm_cli.commands.prune import _prune_may_rewrite_hooks
+    from apm_cli.integration.hook_ownership import local_bundle_hook_source_marker
+
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    (claude / "settings.json").symlink_to(tmp_path / "dotfiles" / "settings.json")  # dangling
+    marker = local_bundle_hook_source_marker("agy-bundle", "key")
+    record = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}
+    sidecar = claude / "apm-hooks.json"
+    sidecar.write_text(json.dumps({"PreToolUse": [dict(record, _apm_source=marker)]}), "utf-8")
+    before = (sidecar.read_bytes(), os.readlink(claude / "settings.json"))
+    monkeypatch.chdir(project)
+    package = SimpleNamespace(canonical_targets=["claude"])
+    decision = SimpleNamespace(removed_keys=(), stale_keys=())
+
+    assert _prune_may_rewrite_hooks(package, decision, None, None) is True
+    assert (sidecar.read_bytes(), os.readlink(claude / "settings.json")) == before

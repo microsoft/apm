@@ -231,8 +231,10 @@ def test_vscode_alias_deploys_exactly_like_copilot(
         output = _flat(project.install(*flags))
         if label == "vscode":
             assert output.count(warning) == 1, output
-            assert "will be removed in a future release" in output
-            assert not re.search(r"will be removed in v\d", output)
+            if "target" not in declared:
+                # The vscode alias names no removal release; under 'target:' it is a note.
+                assert "will be removed in a future release" in output
+            assert not re.search(r"`vscode`[^.]*will be removed in v\d", output)
         assert not (project.root / ".vscode").exists()
         assert "vscode" not in (project.root / "apm.lock.yaml").read_text(encoding="utf-8")
         results[label] = (
@@ -279,6 +281,7 @@ def _suggested_targets(output: str) -> list[str]:
         ("vscode", ["copilot"]),
         (
             "all",
+            # Literal on purpose: an independent oracle for what 'all' resolves to.
             [
                 "claude",
                 "codex",
@@ -288,6 +291,7 @@ def _suggested_targets(output: str) -> list[str]:
                 "grok-build",
                 "kiro",
                 "opencode",
+                "pi",
                 "windsurf",
             ],
         ),
@@ -311,8 +315,10 @@ def test_target_warning_suggests_a_value_that_deploys_identically(
         if form == "legacy":
             flat = _flat(output)
             assert "uses the deprecated 'target:' key" in flat
-            assert "'target:' will be removed in a future release" in flat
-            assert not re.search(r"'target:' will be removed in v\d", flat)
+            assert (
+                "'target:' will be removed in v0.43.0 or later (not before 2027-02-17) "
+                "in favor of 'targets:'"
+            ) in flat
             assert _suggested_targets(output) == suggestion
         deployments[form] = (project.deployed_files(), project.lock()["mcp_target_servers"])
 
@@ -663,7 +669,8 @@ def test_frozen_upgrade_keeps_the_root_entry_apm_wrote(
 
     project.manifest(targets=["copilot"])
     project.install()
-    assert project.read_json(".mcp.json")["mcpServers"] == {}
+    # APM created the file and its last entry left: a fresh deploy writes none (#4852).
+    assert not (project.root / ".mcp.json").exists()
 
 
 def test_frozen_upgrade_then_a_changed_declaration_updates_the_root_entry(
@@ -756,7 +763,10 @@ def test_frozen_upgrade_then_removing_the_server_removes_its_root_entry(
     project.manifest(targets=["copilot"], dependencies={"mcp": declared})
     project.install()
 
-    assert set(project.read_json(".mcp.json")["mcpServers"]) == set(kept)
+    if kept:
+        assert set(project.read_json(".mcp.json")["mcpServers"]) == set(kept)
+    else:
+        assert not (project.root / ".mcp.json").exists()
 
 
 def test_frozen_upgrade_keeps_an_edited_root_entry_of_a_removed_server(

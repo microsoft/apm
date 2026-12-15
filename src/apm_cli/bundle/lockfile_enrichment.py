@@ -3,70 +3,26 @@
 import posixpath
 from datetime import UTC, datetime
 
+from ..core.target_catalog import DEPRECATED_TARGET_ALIASES
 from ..deps.lockfile import LockFile
 from ..integration.targets import KNOWN_TARGETS
 from .formats import BundleFormat, coerce_bundle_format
 
-# Cross-target path equivalences for skills/ and agents/ directories.
-# Only these two directory types are semantically identical across targets;
-# commands, instructions, hooks are target-specific and are NOT mapped.
-#
-# .github/ is the canonical interop prefix -- install always creates it, so
-# all non-github targets map FROM .github/.  The copilot target additionally
-# maps FROM .claude/ for the common case of Claude-first projects packing
-# for Copilot.  Cursor, opencode, and windsurf skills converge on the
-# shared .agents/skills/ convention rather than bespoke per-target paths.
-# Windsurf agents still collapse into .windsurf/skills/ because the target
-# has no distinct agent envelope.
+# Cross-target path equivalences for skills/ and agents/ directories, declared
+# per target as ``TargetProfile.pack_cross_map``. A deprecated alias selects
+# its target's map.
 _CROSS_TARGET_MAPS: dict[str, dict[str, str]] = {
-    "agent-skills": {
-        ".github/skills/": ".agents/skills/",
-    },
-    "claude": {
-        ".github/skills/": ".claude/skills/",
-        ".github/agents/": ".claude/agents/",
-    },
-    "codex": {
-        ".github/skills/": ".agents/skills/",
-        ".github/agents/": ".codex/agents/",
-    },
-    "copilot": {
-        ".claude/skills/": ".github/skills/",
-        ".claude/agents/": ".github/agents/",
-    },
-    "cursor": {
-        ".github/skills/": ".agents/skills/",
-        ".github/agents/": ".cursor/agents/",
-    },
-    "grok-bot": {
-        ".github/skills/": "agent-data/workflows/",
-    },
-    "grok-build": {
-        ".github/skills/": ".grok/skills/",
-        ".github/agents/": ".grok/agents/",
-    },
-    "grok-cloud": {
-        ".github/skills/": ".grok/skills/",
-    },
-    "hermes": {
-        ".github/skills/": ".agents/skills/",
-    },
-    "openclaw": {
-        ".github/skills/": ".agents/skills/",
-    },
-    "opencode": {
-        ".github/skills/": ".agents/skills/",
-        ".github/agents/": ".opencode/agents/",
-    },
-    "vscode": {
-        ".claude/skills/": ".github/skills/",
-        ".claude/agents/": ".github/agents/",
-    },
-    "windsurf": {
-        ".github/skills/": ".agents/skills/",
-        ".github/agents/": ".windsurf/skills/",
-    },
+    name: dict(profile.pack_cross_map)
+    for name, profile in KNOWN_TARGETS.items()
+    if profile.pack_cross_map
 }
+_CROSS_TARGET_MAPS.update(
+    {
+        alias: _CROSS_TARGET_MAPS[target]
+        for alias, target in DEPRECATED_TARGET_ALIASES.items()
+        if target in _CROSS_TARGET_MAPS
+    }
+)
 
 
 def _all_target_prefixes() -> list[str]:
@@ -243,6 +199,7 @@ def enrich_lockfile_for_pack(
     *,
     bundle_files: dict[str, str] | None = None,
     packed_at: str | None = None,
+    renderings: dict[str, str] | None = None,
 ) -> str:
     """Create an enriched copy of the lockfile YAML with a ``pack:`` section.
 
@@ -265,6 +222,10 @@ def enrich_lockfile_for_pack(
             ``deployed_files`` paths and so requires a separate manifest
             for integrity verification at install time (see issue #1098).
         packed_at: Optional stable pack timestamp. Defaults to the current time.
+        renderings: Optional mapping of bundle-relative path -> the extension
+            the deploying target gave that packed file, embedded under
+            ``pack.renderings`` (#3686). When present it is authoritative: a
+            path without an entry has no rendering provenance.
 
     Returns:
         A YAML string with the ``pack:`` block followed by the original
@@ -288,6 +249,9 @@ def enrich_lockfile_for_pack(
                     dep["deployed_file_hashes"] = _project_hashes(
                         dep["deployed_file_hashes"], mappings
                     )
+            # A bundle never carries a native plugin root, so its lock names none (#5253).
+            dep.pop("native_plugin", None)
+            dep.pop("native_declared", None)
 
     # Issue #887: strip packaging-time local-content fields from the bundle
     # lockfile. ``local_deployed_files`` / ``local_deployed_file_hashes``
@@ -340,6 +304,8 @@ def enrich_lockfile_for_pack(
         # ``verify_bundle_integrity()`` at install time. Sorted for
         # deterministic YAML output.
         pack_meta["bundle_files"] = dict(sorted(bundle_files.items()))
+    if renderings is not None:
+        pack_meta["renderings"] = dict(sorted(renderings.items()))
 
     from ..utils.yaml_io import yaml_to_str
 

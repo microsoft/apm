@@ -9,6 +9,7 @@ Exit codes:
     2 -- warnings only (no critical)
 """
 
+import contextlib
 import dataclasses
 import functools
 import os
@@ -27,8 +28,10 @@ from ..core.deployment_ledger import (
 )
 from ..core.remediation import HIDDEN_CHARACTERS_FOUND, HIDDEN_CHARACTERS_PREVIEWED
 from ..deps.lockfile import LockFile, get_lockfile_path
+from ..install import retired_renders as stale_renders
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
+from ..policy.explicit_source import is_explicit_policy_source
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -36,6 +39,7 @@ from ..utils.console import (
     _get_console,
     _rich_echo,
     _rich_error,
+    _rich_info,
     _rich_success,
     _rich_warning,
     ascii_safe,
@@ -58,6 +62,7 @@ class _AuditConfig:
     verbose: bool
     output_format: str
     output_path: str | None
+    sarif_include_warnings: bool = False
 
 
 # -- Helpers --------------------------------------------------------
@@ -70,14 +75,18 @@ def _audit_outcome_cause(outcome: str, source: str | None, err_text: str | None)
     return outcome_cause(outcome, source, err_text)
 
 
-def _is_explicit_policy_source(policy_source: str | None) -> bool:
-    """Return True when ``--policy`` names one concrete policy to enforce.
-
-    ``--policy org`` keeps auto-discovery semantics (#829 / #1159); every
-    other value (path, ``owner/repo``, https URL) is an explicit request
-    that must fail closed when it cannot be loaded (#3195).
-    """
-    return bool(policy_source) and policy_source != "org"
+def _audit_additions(sources: tuple[str, ...], *, ci: bool, no_policy: bool) -> tuple[str, ...]:
+    """Validate the additive option without changing legacy --policy invocations."""
+    if not sources:
+        return ()
+    if not ci:
+        raise click.UsageError("--policy-add requires --ci. Use 'apm audit --ci --policy-add REF'.")
+    if no_policy:
+        raise click.UsageError("--policy-add and --no-policy are mutually exclusive.")
+    refs = tuple(source.strip() for source in sources)
+    if not all(refs):
+        raise click.UsageError("--policy-add must not be blank. Provide a policy source.")
+    return tuple(ref for ref in refs if is_explicit_policy_source(ref))
 
 
 def _explicit_policy_load_reason(policy_source: str, fetch_result) -> str:
@@ -105,6 +114,9 @@ def _policy_enforcement_report(fetch_result) -> dict:
     if chain:
         # Ordered (root first), credential-redacted composed chain (#2753).
         report["chain"] = [_redact_policy_ref(ref) for ref in chain]
+        if fetch_result.explicit:
+            # A joined string is not a URL: redact each layer independently.
+            report["source"] = " + ".join(report["chain"])
     return report
 
 
@@ -120,7 +132,13 @@ def _scan_single_file(file_path: Path, logger) -> tuple[dict[str, list[ScanFindi
         logger.error(f"Path is a directory, not a file: {file_path}")
         sys.exit(1)
 
-    findings = ContentScanner.scan_file(file_path)
+    from apm_cli.utils.path_security import NotRegularFileError
+
+    try:
+        findings = ContentScanner.scan_file(file_path)
+    except NotRegularFileError:
+        logger.error(f"Not a regular file: {file_path}")
+        sys.exit(1)
     files_scanned = 1
     if findings:
         # Resolve to absolute so --strip can locate the file reliably
@@ -511,15 +529,106 @@ def _preview_strip(
 
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
-    """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    warned = sum(1 for check in ci_result.checks if check.warned)
-    if not warned:
+    """Summarize a passing run; advisory, stale and warn-mode lines stay apart (#3994, #6382)."""
+    advisory = sum(1 for check in ci_result.checks if check.advisory)
+    stale, warned = stale_renders.split_warned(ci_result.checks)
+    if not warned and not stale:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
-        return
-    _rich_warning(
-        f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
-        "'enforcement: warn' and fail once the policy switches to block."
+    if advisory:
+        _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
+    stale_renders.report_stale_files(stale, total, _rich_warning)
+    if warned:
+        _rich_warning(
+            f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations "
+            "under 'enforcement: warn' and fail once the policy switches to block."
+        )
+
+
+def _report_shared_marketplace(project_root: Path) -> None:
+    """Name another checkout's Claude registry entry for this project (#6431), on stderr."""
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_marketplaces import (
+        SHARED_MARKETPLACE_CHECK,
+        locked_project_report,
     )
+
+    if is_user_workspace(project_root):
+        return
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    report = (
+        locked_project_report(get_workspace_deploy_root(project_root), lockfile)
+        if lockfile is not None
+        else None
+    )
+    if report is None:
+        return
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
+        _rich_warning(line, symbol="warning", err=True)
+    else:
+        _rich_echo(line, color="blue", symbol="info", err=True)
+
+
+def _ci_report_format(cfg: _AuditConfig) -> str:
+    """The format a CI report is written in: ``--format``, else the output file's extension."""
+    if cfg.output_path and cfg.output_format == "text":
+        from ..security.audit_report import detect_format_from_extension
+
+        return detect_format_from_extension(Path(cfg.output_path))
+    return cfg.output_format
+
+
+def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    _REPORTED.append(True)
+    if cfg.output_path:
+        Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.output_path).write_text(output, encoding="utf-8")
+        cfg.logger.success(f"CI audit report written to {cfg.output_path}")
+    else:
+        click.echo(output)
+
+
+def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
+    """Exit 1 when the lockfile records fields this APM cannot certify (#5549, ruling D1).
+
+    A structured report still prints its document, one failed check naming
+    the fields, so stdout stays machine-readable; the verdict goes to stderr.
+    """
+    from ..deps.lockfile_generator import certification_refusal, refusal_exit
+
+    refused = certification_refusal(cfg.project_root, command="apm audit --ci")
+    if refused is None:
+        return
+    error, unknown = refused
+    report_format = _ci_report_format(cfg)
+    if report_format not in ("json", "sarif"):
+        raise refusal_exit(error) from error
+    import json as _json
+
+    from ..policy.models import CheckResult, CIAuditResult
+
+    ci_result = CIAuditResult(
+        checks=[
+            CheckResult(
+                name="lockfile-fields-certifiable",
+                passed=False,
+                message=str(error).split("\n", 1)[0],
+                details=list(unknown),
+            )
+        ]
+    )
+    payload = (
+        ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
+        if report_format == "sarif"
+        else ci_result.to_json()
+    )
+    _write_ci_report(cfg, _json.dumps(payload, indent=2))
+    _render_ci_failures_to_stderr(ci_result)
+    sys.exit(1)
 
 
 def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
@@ -538,6 +647,8 @@ def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
         )
         for detail in check.details:
             click.echo(f"    - {printable_ascii_text(detail)}", err=True)
+        if check.next_step:
+            click.echo(f"    {printable_ascii_text(check.next_step)}", err=True)
     summary = ci_result.to_json()["summary"]
     click.echo(
         f"{STATUS_SYMBOLS['cross']} {summary['failed']} of {summary['total']} check(s) failed",
@@ -563,12 +674,44 @@ def _warn_unhashed_dependencies(project_root: Path, fetch_result) -> None:
         _rich_warning(advisory, symbol="warning", err=True)
 
 
+def _warn_claude_marketplace_policy(project_root: Path) -> None:
+    """Name locked Claude plugins Claude Code's managed policy will not load (#6411).
+
+    Advisory on stderr: it never changes the audit verdict or exit code, and
+    says nothing when no managed settings file exists.
+    """
+    from ..claude_plugins.registrar import native_ownership
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from ..native_plugins.layout import plugins_root
+    from ..native_plugins.scopes import CLAUDE
+
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+        owned = native_ownership(lockfile) if lockfile is not None else {}
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    plugins = [
+        own.record.name
+        for own in owned.values()
+        if CLAUDE in (own.harnesses if own.declared is None else own.declared)
+    ]
+    marketplace_dir = plugins_root(get_workspace_deploy_root(project_root))
+    for line in marketplace_policy_warnings(
+        marketplace_dir, plugins, user_scope=is_user_workspace(project_root)
+    ):
+        _rich_warning(line, symbol="warning", err=True)
+
+
 def _render_ci_results(ci_result: "CIAuditResult") -> None:
     """Render CI check results as a Rich table (text format)."""
 
     console = _get_console()
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
+        for note in check.notes:
+            _rich_info(printable_ascii_text(note), symbol="info")
 
     if console:
         try:
@@ -615,6 +758,8 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
                             color="dim",
                             err=not check.warned,
                         )
+                    if check.next_step and not check.passed:
+                        _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
 
             console.print()
             summary = ci_result.to_json()["summary"]
@@ -645,6 +790,8 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
         if (check.warned or not check.passed) and check.details:
             for detail in check.details:
                 _rich_echo(f"      - {printable_ascii_text(detail)}", color="dim")
+        if check.next_step and not check.passed:
+            _rich_echo(f"      {printable_ascii_text(check.next_step)}")
 
     _rich_echo("")
     summary = ci_result.to_json()["summary"]
@@ -657,6 +804,38 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
 
 
 # -- Mode handlers --------------------------------------------------
+
+
+def _routable_discovery(discover):
+    """Run policy *discover*; a known discovery error becomes a routable result.
+
+    The policy-outcome owner then routes it like any other unusable policy
+    source, so a required policy that cannot be resolved fails closed with a
+    named cause. Any other exception propagates.
+    """
+    from ..policy.outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
+
+    try:
+        return discover()
+    except POLICY_DISCOVERY_ERRORS as exc:
+        return discovery_failure_result(exc)
+
+
+def _policy_outcome_cause(fetch_result) -> str:
+    err_text = fetch_result.error or fetch_result.fetch_error or fetch_result.outcome
+    return _audit_outcome_cause(fetch_result.outcome, fetch_result.source, err_text)
+
+
+def _render_policy_block(route, fetch_result, *, prefix: str = "") -> None:
+    """Render the routed block decision for an unresolvable org policy as ``[x]``."""
+    cause = prefix + _policy_outcome_cause(fetch_result)
+    if route.from_fetch_failure_default:
+        click.echo(f"[x] {cause} (policy.fetch_failure_default=block)", err=True)
+    else:
+        click.echo(f"[x] {cause}", err=True)
+        click.echo(f"    Blocked by org policy: {route.block_reason}", err=True)
+    if fetch_result.discovery_hint:
+        click.echo(f"[i] {fetch_result.discovery_hint}", err=True)
 
 
 def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered: bool):
@@ -678,9 +857,20 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         fetch_result,
         fetch_failure_default=read_project_fetch_failure_default(cfg.project_root),
     )
-    source = fetch_result.source
-    err_text = fetch_result.error or fetch_result.fetch_error or fetch_result.outcome
-    cause = _audit_outcome_cause(fetch_result.outcome, source, err_text)
+    for missing in getattr(fetch_result, "unavailable_sources", ()):
+        reason = missing.error or missing.fetch_error or missing.outcome
+        if missing.explicit and route.blocks:
+            cfg.logger.refusal(
+                f"--policy-add {missing.source} could not be loaded: {reason}. "
+                "Fix the policy source and re-run."
+            )
+            sys.exit(1)
+        if not route.blocks:
+            cfg.logger.diagnostic_warning(
+                f"Discovered policy {missing.source} could not be loaded: {reason}. "
+                "Check the source or set policy.fetch_failure_default=block."
+            )
+    cause = _policy_outcome_cause(fetch_result)
 
     if route.disabled:
         if auto_discovered:
@@ -691,13 +881,7 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
             )
         fetch_result = None
     elif route.blocks:
-        if route.from_fetch_failure_default:
-            click.echo(f"[x] {cause} (policy.fetch_failure_default=block)", err=True)
-        else:
-            click.echo(f"[x] {cause}", err=True)
-            click.echo(f"    Blocked by org policy: {route.block_reason}", err=True)
-        if fetch_result.discovery_hint:
-            click.echo(f"[i] {fetch_result.discovery_hint}", err=True)
+        _render_policy_block(route, fetch_result)
         sys.exit(1)
     elif route.policy is None:
         if auto_discovered or route.unresolved:
@@ -715,6 +899,92 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
     return fetch_result
 
 
+def _echo_replay_summary(verbose: bool) -> None:
+    """Under --verbose, one line: how many packages the drift replay served from records (#4940)."""
+    from ..install.drift_records import last_replay_summary
+
+    summary = last_replay_summary() if verbose else None
+    if summary is not None:
+        served, live = summary
+        click.echo(
+            f"{STATUS_SYMBOLS['info']} drift replay: {served} package(s) from records, {live} live",
+            err=True,
+        )
+
+
+# Set once a report (JSON, SARIF or markdown) is written, so a later non-zero
+# exit is the report's verdict, not an error the JSON envelope must describe.
+_REPORTED: list[bool] = []
+
+
+# One prefix for every JSON error message; the detail goes to stderr only (#6318).
+_JSON_ERROR_PREFIX = "apm audit failed; diagnostics were written to stderr"
+
+
+def _json_error(code: str, exc: BaseException, exit_code: int = 1) -> None:
+    """Print the JSON error document on stdout and exit with the error's own code (#6318).
+
+    The message names only the exception class: its text (a path, a policy
+    source, a URL) stays on stderr, as ``source_free_message`` rules.
+    """
+    import json
+
+    from ..core.json_envelope import source_free_message
+    from ..utils.json_output import with_schema_version
+
+    error = {"code": code, "message": source_free_message(_JSON_ERROR_PREFIX, exc)}
+    click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
+    sys.exit(exit_code)
+
+
+@contextlib.contextmanager
+def _json_error_envelope(output_format: str):
+    """In ``--format json`` every error that ends the audit is one JSON document on stdout.
+
+    The top-level handler would print plain text with an empty stdout, which no
+    JSON consumer can parse (I6, #6318): an unexpected exception, an APM
+    ``ClickException`` (a lockfile that is a directory) and an error exit that
+    wrote no report (an explicit ``--policy`` that cannot load) all print
+    ``{"ok": false, "errors": [...]}`` and keep their exit code (1, or 3 for an
+    external-scanner error); their detail stays on stderr. Click's usage
+    errors, its own exits and a report's own verdict exit pass through.
+    """
+    if output_format != "json":
+        yield
+        return
+    _REPORTED.clear()
+    try:
+        yield
+    except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
+        raise
+    except click.ClickException as exc:
+        exc.show()  # the detail, on stderr as in text mode
+        _json_error(type(exc).__name__.lstrip("_"), exc, exc.exit_code or 1)
+    except SystemExit as exc:
+        if exc.code in (0, None) or _REPORTED:
+            raise
+        # The exit's own [x] lines are already on stderr.
+        _json_error("AuditError", exc, exc.code if isinstance(exc.code, int) else 1)
+    except Exception as exc:
+        click.echo(f"{STATUS_SYMBOLS['error']} {printable_ascii_text(str(exc))}", err=True)
+        _json_error(type(exc).__name__, exc)
+
+
+def _announce_replaced_selection(policy_source: str) -> None:
+    """Name both sources when ``audit --ci --policy`` replaces APM_POLICY_SOURCE (#5547)."""
+    from ..policy.discovery import _redact_policy_ref
+    from ..policy.selected_source import selected_policy_source, selected_source_label
+
+    selected = selected_policy_source()
+    if selected is None:
+        return
+    click.echo(
+        f"{STATUS_SYMBOLS['info']} --policy {_redact_policy_ref(policy_source)} replaces "
+        f"{selected_source_label(selected)} for this audit",
+        err=True,
+    )
+
+
 def _audit_ci_gate(
     cfg: _AuditConfig,
     policy_source: str | None,
@@ -722,6 +992,7 @@ def _audit_ci_gate(
     no_policy: bool,
     no_fail_fast: bool,
     no_drift: bool = False,
+    additive_sources: tuple[str, ...] = (),
 ) -> None:
     """Handle ``apm audit --ci`` -- lockfile consistency gate.
 
@@ -729,7 +1000,7 @@ def _audit_ci_gate(
     and (optionally) org-policy checks, then emits a structured report
     and exits with 0 (clean) or 1 (violations).
     """
-    logger = cfg.logger
+    _refuse_uncertifiable_fields(cfg)
 
     from ..install.audit_replay import resolve_ci_audit_materialization
     from ..install.exec_gate import exec_policy_from_discovery
@@ -742,8 +1013,13 @@ def _audit_ci_gate(
 
     # One policy discovery per run, shared by drift replay and policy checks.
     fetch_policy = functools.cache(
-        lambda: discover_policy_with_chain(
-            cfg.project_root, policy_override=policy_source or None, no_cache=no_cache
+        lambda: _routable_discovery(
+            lambda: discover_policy_with_chain(
+                cfg.project_root,
+                policy_override=policy_source or None,
+                no_cache=no_cache,
+                **({"additive_sources": additive_sources} if additive_sources else {}),
+            )
         )
     )
 
@@ -757,8 +1033,13 @@ def _audit_ci_gate(
         # policy outcome itself below.
         return resolve_trust_policy(cfg.project_root, announce=False, fetch_result=fetch_policy())
 
+    # The discovery replay_policy routes; render records bind to it (#4940).
+    replay_fetch = None if no_policy and not policy_source else fetch_policy
     materialization = resolve_ci_audit_materialization(
-        cfg.project_root, verbose=cfg.verbose, policy_provider=replay_policy
+        cfg.project_root,
+        verbose=cfg.verbose,
+        policy_provider=replay_policy,
+        policy_fetch=replay_fetch,
     )
     prepared_replay = materialization.prepared_replay
     prepared_replay_error = materialization.error
@@ -778,34 +1059,39 @@ def _audit_ci_gate(
             if no_policy and not policy_source
             else lambda: exec_policy_from_discovery(fetch_policy)
         ),
+        policy_fetch=None if no_policy and not policy_source else fetch_policy,
     )
 
     # Resolve policy source: explicit --policy wins; otherwise mirror
     # install's auto-discovery (closes #827) so CI catches sideloaded
     # files via unmanaged-files checks. --no-policy skips discovery.
     fetch_result = None
-    auto_discovered = not policy_source
+    auto_discovered = not policy_source and not additive_sources
     # Explicit --policy and auto-discovery (mirror install path) share one
     # discovery call so --no-cache forces a fresh fetch for both (#3659).
-    if (policy_source or not no_policy) and (not fail_fast or ci_result.passed):
+    run_checks = not fail_fast or ci_result.passed
+    if additive_sources or ((policy_source or not no_policy) and run_checks):
         fetch_result = fetch_policy()
 
     # An explicit --policy <source> names the exact policy the caller wants
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and _is_explicit_policy_source(policy_source):
+    if fetch_result is not None and (is_explicit_policy_source(policy_source) or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
-        display_source = _redact_policy_ref(policy_source)
         if fetch_result.outcome == "disabled":
+            ignored = f"--policy {_redact_policy_ref(policy_source)}" if policy_source else ""
+            if additive_sources:
+                ignored = f"{ignored} --policy-add".strip()
             click.echo(
-                f"{STATUS_SYMBOLS['warning']} --policy {display_source} ignored: "
+                f"{STATUS_SYMBOLS['warning']} {ignored} ignored: "
                 "APM_POLICY_DISABLE=1 disables policy enforcement; no policy checks ran",
                 err=True,
             )
             fetch_result = None
-        elif not fetch_result.found:
+        elif policy_source and is_explicit_policy_source(policy_source) and not fetch_result.found:
+            display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(
                 f"{STATUS_SYMBOLS['error']} Policy '{display_source}' could not be loaded: "
@@ -819,9 +1105,16 @@ def _audit_ci_gate(
             )
             sys.exit(1)
 
+    if fetch_result is not None and policy_source:
+        _announce_replaced_selection(policy_source)
+
     if fetch_result is not None:
         fetch_result = _route_ci_policy_outcome(cfg, fetch_result, auto_discovered=auto_discovered)
 
+    if not run_checks:
+        # An additive source can still require a diagnostic after an earlier
+        # failure. Do not report its policy as evaluated when checks were skipped.
+        fetch_result = None
     if fetch_result is not None and fetch_result.found:
         policy_obj = fetch_result.policy
 
@@ -840,6 +1133,8 @@ def _audit_ci_gate(
                     prepared_replay.modules_root if prepared_replay is not None else None
                 ),
                 no_policy=no_policy,
+                policy_source=fetch_result.source,
+                audit=True,
             )
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)
@@ -857,6 +1152,8 @@ def _audit_ci_gate(
                             + (" (enforcement: warn)" if not check.passed else ""),
                             details=check.details,
                             warned=not check.passed,
+                            notes=check.notes,
+                            rule_hits=check.rule_hits,
                         )
                     )
 
@@ -873,7 +1170,11 @@ def _audit_ci_gate(
                 lockfile = LockFile.read(lockfile_path)
             except UnsupportedLockfileVersionError:
                 lockfile = None  # the lockfile-exists check already failed with both remedies
-            if lockfile is not None:
+            # A lockfile the gate already failed (R140) is not read for drift.
+            lock_failed = any(
+                c.name == "lockfile-exists" and not c.passed for c in ci_result.checks
+            )
+            if lockfile is not None and not lock_failed:
                 if prepared_replay_error is not None:
                     drift_check = replay_failure_check(
                         "drift", prepared_replay_error, label="drift replay failed"
@@ -887,8 +1188,10 @@ def _audit_ci_gate(
                         verbose=cfg.verbose,
                         prepared_replay=prepared_replay,
                         policy_provider=replay_policy,
+                        policy_fetch=replay_fetch,
                     )
-                ci_result.checks.append(drift_check)
+                    _echo_replay_summary(cfg.verbose)
+                drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -898,13 +1201,9 @@ def _audit_ci_gate(
             err=True,
         )
 
-    # Resolve effective format
-    effective_format = cfg.output_format
-    if cfg.output_path and effective_format == "text":
-        from ..security.audit_report import detect_format_from_extension
+    _add_generated_marking_check(ci_result, cfg.project_root)
 
-        effective_format = detect_format_from_extension(Path(cfg.output_path))
-
+    effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
         import json as _json
 
@@ -912,27 +1211,38 @@ def _audit_ci_gate(
 
         policy_report = _policy_enforcement_report(fetch_result)
         if effective_format == "sarif":
-            payload = ci_result.to_sarif()
+            payload = ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
             if drift_findings:
                 payload["runs"][0]["results"].extend(render_drift_sarif(drift_findings))
             run = payload["runs"][0]
             invocation = run.setdefault("invocations", [{}])[0]
             invocation.setdefault("properties", {})["policy"] = policy_report
         else:
+            from ..policy.attribution import attach_policy_attribution, report_origins
+
             payload = ci_result.to_json()
+            attach_policy_attribution(
+                payload, ci_result.checks, report_origins(fetch_result, policy_report)
+            )
             if drift_findings or not no_drift:
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report
 
-        output = _json.dumps(payload, indent=2)
-        if cfg.output_path:
-            Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(cfg.output_path).write_text(output, encoding="utf-8")
-            logger.success(f"CI audit report written to {cfg.output_path}")
-        else:
-            click.echo(output)
+        _write_ci_report(cfg, _json.dumps(payload, indent=2))
         _render_ci_failures_to_stderr(ci_result)
     else:
+        policy_report = _policy_enforcement_report(fetch_result)
+        if policy_report["source"]:
+            # Name the effective policy sources in text mode too (#1925).
+            chain = policy_report.get("chain") or []
+            chain_text = (
+                f" (chain: {' -> '.join(chain)})" if len(chain) > 1 and not additive_sources else ""
+            )
+            click.echo(
+                f"{STATUS_SYMBOLS['info']} Policy: {policy_report['source']}{chain_text} "
+                f"-- enforcement={policy_report['enforcement']}",
+                err=True,
+            )
         _render_ci_results(ci_result)
         if drift_findings:
             from ..install.drift import render_drift_text
@@ -1034,28 +1344,41 @@ def _run_external_scanners(
         sys.exit(3)
 
 
-def _resolve_fail_on_drift(project_root: Path) -> bool:
-    """Return True when ``security.audit.fail_on_drift`` is enabled.
+_FAIL_ON_DRIFT_UNRESOLVED = "Org policy could not be resolved; fail_on_drift could not be applied: "
 
-    Respects ``APM_POLICY_DISABLE`` and fails open on any discovery error so a
-    transient policy-resolution failure never converts advisory drift into a
-    hard failure. Discovery is invoked by the caller only when drift was
-    actually detected, keeping the no-drift common path free of extra work.
+
+def _resolve_fail_on_drift(project_root: Path) -> bool:
+    """Return True when drift must gate the exit code of a bare ``apm audit``.
+
+    That is the case when the resolved org policy enables
+    ``security.audit.fail_on_drift``, and also when the project requires an
+    org policy that could not be resolved: the policy-outcome owner decides
+    "required" (``policy.fetch_failure_default: block`` and the always-block
+    outcomes), and this audit then fails closed with an ``[x]`` cause line.
+    An optional policy that could not be resolved keeps drift advisory and
+    prints a ``[!]`` notice. ``APM_POLICY_DISABLE`` skips discovery. Discovery
+    runs only when drift was actually detected, keeping the no-drift common
+    path free of extra work.
     """
-    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.discovery import discover_policy_with_chain, policy_disabled_by_env
+    from ..policy.outcome_routing import classify_project_policy
 
     if policy_disabled_by_env():
         return False
-    try:
-        from ..policy.discovery import discover_policy_with_chain
-
-        fetch_result = discover_policy_with_chain(project_root)
-    except Exception:
+    fetch_result = _routable_discovery(lambda: discover_policy_with_chain(project_root))
+    route = classify_project_policy(project_root, fetch_result=fetch_result)
+    if route.blocks:
+        _render_policy_block(route, fetch_result, prefix=_FAIL_ON_DRIFT_UNRESOLVED)
+        return True
+    if route.policy is None:
+        if route.unresolved:
+            click.echo(
+                f"{STATUS_SYMBOLS['warning']} {_FAIL_ON_DRIFT_UNRESOLVED}"
+                f"{_policy_outcome_cause(fetch_result)}",
+                err=True,
+            )
         return False
-    policy = getattr(fetch_result, "policy", None)
-    if policy is None:
-        return False
-    return bool(policy.security.audit.fail_on_drift)
+    return bool(route.policy.security.audit.fail_on_drift)
 
 
 def _require_installed_package_key(
@@ -1276,6 +1599,7 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
+                drift_findings = stale_renders.warn_stale_files(drift_findings)
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
@@ -1347,6 +1671,9 @@ def _audit_content_scan(
         _render_owner_violations(owner_violations, logger)
         if not file_path:
             _render_canvas_note(cfg.project_root, package, logger)
+            from ..compilation.link_resolver import warn_missing_module_links
+
+            warn_missing_module_links(cfg.project_root, logger, package)
         if drift_findings:
             from ..install.drift import render_drift_text
 
@@ -1363,6 +1690,7 @@ def _audit_content_scan(
                 )
             )
     elif effective_format == "markdown":
+        _REPORTED.append(True)
         from ..security.audit_report import findings_to_markdown
 
         md_report = findings_to_markdown(
@@ -1378,6 +1706,7 @@ def _audit_content_scan(
         else:
             click.echo(md_report)
     else:
+        _REPORTED.append(True)
         from ..security.audit_report import (
             findings_to_json,
             findings_to_sarif,
@@ -1412,6 +1741,37 @@ def _audit_content_scan(
 
 
 # -- Command --------------------------------------------------------
+
+
+def _add_generated_marking_check(ci_result: "CIAuditResult", project_root: Path) -> None:
+    """The --ci report's one advisory check for .gitattributes block drift (#3207 GA14)."""
+    from ..core.scope import is_user_workspace
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+    from ..policy.models import CheckResult
+
+    reason = None if is_user_workspace(project_root) else marking_drift(project_root)
+    if reason:
+        ci_result.checks.append(
+            CheckResult(
+                name=GENERATED_MARKING_CHECK,
+                passed=True,
+                warned=True,
+                advisory=True,
+                message=reason,
+            )
+        )
+
+
+def _warn_generated_marking_drift(project_root: Path) -> None:
+    """One WARN-level check (#3207 GA14): the .gitattributes block vs the lock.
+
+    Warn only: it never changes the exit code, and stderr keeps --ci reports clean.
+    """
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+
+    reason = marking_drift(project_root)
+    if reason:
+        _rich_warning(f"{GENERATED_MARKING_CHECK}: {reason}", symbol="warning", err=True)
 
 
 @click.command(
@@ -1463,10 +1823,29 @@ def _audit_content_scan(
     help="Run lockfile consistency checks for CI/CD gates. Exit 0 if clean, 1 if violations found.",
 )
 @click.option(
+    "--sarif-include-warnings",
+    "sarif_include_warnings",
+    is_flag=True,
+    help=(
+        "With --ci and SARIF output: also report checks under 'enforcement: warn' as "
+        "SARIF warnings. The verdict and exit code do not change."
+    ),
+)
+@click.option(
     "--policy",
     "policy_source",
     default=None,
     help=f"Policy source. {POLICY_SOURCE_FORMS_HELP} Used with --ci for policy checks.",
+)
+@click.option(
+    "--policy-add",
+    "policy_add",
+    multiple=True,
+    metavar="REF",
+    help=(
+        "With --ci, tighten the discovered or --policy base with a local file, https:// URL, "
+        "or owner/repo. Repeat in order. A source that cannot load fails the audit."
+    ),
 )
 @click.option(
     "--no-cache",
@@ -1549,7 +1928,9 @@ def audit(  # noqa: PLR0913 -- Click handler
     output_format,
     output_path,
     ci,
+    sarif_include_warnings,
     policy_source,
+    policy_add,
     no_cache,
     no_policy,
     no_fail_fast,
@@ -1577,7 +1958,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         0  Clean, info-only findings, or drift-only (advisory) in bare
            audit, or successful strip
         1  Critical findings detected, or --ci with violations
-           (including drift in --ci mode)
+           (including drift in --ci mode), or an unexpected error
+           (with --format json: a JSON error document on stdout)
         2  Warning-only findings (suspicious but not critical), or
            usage error (mutually exclusive flags)
         3  Configuration or infrastructure error (experimental feature
@@ -1593,19 +1975,29 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --ci                 # CI gate (lockfile + drift)
         apm audit --ci --no-drift      # CI gate without drift (rare)
         apm audit --ci --policy org    # CI gate with org policy checks
+        apm audit --ci --policy-add ./release.yml  # Tighten the org policy
         apm audit --ci -f json         # JSON CI report
         apm audit --ci -f sarif        # SARIF for GitHub Code Scanning
+        apm audit --ci -f sarif --sarif-include-warnings  # Also warn-mode checks
         apm audit -o report.sarif      # Write SARIF to file
         apm audit --external skillspector                    # SkillSpector
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
     """
     project_root = Path.cwd()
+    from ..core.scope import is_user_workspace
+    from ..integration.targets import user_scope_link_policy
+
+    # A user-scope audit reads through the links -g writes through, as -g does (#5578).
+    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
     if not file_path:
-        # Lockfile-backed audits must not certify a newer generator's lockfile.
+        # Lockfile-backed audits refuse a format this APM cannot read; --ci also
+        # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit")
+        with _json_error_envelope(output_format):
+            require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
+    additions = _audit_additions(policy_add, ci=ci, no_policy=no_policy)
 
     cfg = _AuditConfig(
         project_root=project_root,
@@ -1613,7 +2005,12 @@ def audit(  # noqa: PLR0913 -- Click handler
         verbose=verbose,
         output_format=output_format,
         output_path=output_path,
+        sarif_include_warnings=sarif_include_warnings,
     )
+    if sarif_include_warnings and not (ci and _ci_report_format(cfg) == "sarif"):
+        raise click.UsageError(
+            "--sarif-include-warnings requires --ci with --format sarif (or -o <file>.sarif)"
+        )
 
     # --no-drift is a different audit mode from --strip / --file (those
     # are content-scanning operations unrelated to integration drift).
@@ -1626,6 +2023,9 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
+        from ._helpers import refuse_no_policy_with_selected_source
+
+        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:
@@ -1641,7 +2041,11 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
-        _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
+        _warn_claude_marketplace_policy(project_root)
+        with _json_error_envelope(output_format):
+            _audit_ci_gate(
+                cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
+            )
         return  # _audit_ci_gate calls sys.exit; return guards against fall-through
 
     # -- External scanners are an additive, opt-in content-scan source.
@@ -1665,18 +2069,22 @@ def audit(  # noqa: PLR0913 -- Click handler
             "Use 'apm audit --ci --policy <source>' to run policy checks."
         )
 
-    if not file_path:
-        _reject_invalid_manifest(project_root, logger)
-
-    _audit_content_scan(
-        cfg,
-        package,
-        file_path,
-        strip,
-        dry_run,
-        no_drift,
-        external,
-        external_sarif,
-        external_llm,
-        external_args,
-    )
+    with _json_error_envelope(output_format):
+        if not file_path:
+            _reject_invalid_manifest(project_root, logger)
+            if not strip and not is_user_workspace(project_root):
+                _warn_generated_marking_drift(project_root)
+            _warn_claude_marketplace_policy(project_root)
+            _report_shared_marketplace(project_root)
+        _audit_content_scan(
+            cfg,
+            package,
+            file_path,
+            strip,
+            dry_run,
+            no_drift,
+            external,
+            external_sarif,
+            external_llm,
+            external_args,
+        )

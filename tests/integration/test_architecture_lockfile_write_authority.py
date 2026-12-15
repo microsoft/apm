@@ -62,7 +62,7 @@ _SUB_CHECK_MUTATIONS = (
         "src/apm_cli/deps/lockfile.py",
         "        if (staged := has_staged_lockfile(path)) is not None:",
         "        if (staged := None) is not None:",
-        "read must call has_staged_lockfile",
+        "_read_document must call has_staged_lockfile",
     ),
     (
         "4-closed-commit-sites",

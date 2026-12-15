@@ -83,6 +83,31 @@ class TestShouldUseProxy:
             assert ArtifactoryRouter.should_use_proxy(dep) is expected
 
 
+class TestProxyPathFoldsCase:
+    """Only a proxied dependency whose upstream folds repository case (#5984)."""
+
+    @pytest.mark.parametrize(
+        "dep,expected",
+        [
+            (_dep(host=None), True),
+            (_dep(host="github.com"), True),
+            (_dep(host="acme.ghe.com"), True),
+            (_dep(host="ghes.example.com"), False),
+            (_dep(host="gitlab.com"), False),
+            (_dep(ado=True), False),
+            (_dep(artifactory=True), False),
+        ],
+        ids=["shorthand", "github", "ghe-com", "ghes", "gitlab", "ado", "explicit-registry"],
+    )
+    def test_fold_rule(self, dep, expected, monkeypatch):
+        monkeypatch.delenv("GITHUB_HOST", raising=False)
+        assert ArtifactoryRouter.proxy_path_folds_case(dep) is expected
+
+    def test_github_host_never_turns_on_folding_for_its_own_dependencies(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_HOST", "ghes.example.com")
+        assert ArtifactoryRouter.proxy_path_folds_case(_dep(host=None)) is False
+
+
 class TestParseProxyConfig:
     def test_returns_none_when_no_config(self):
         with patch("apm_cli.deps.registry_proxy.RegistryConfig.from_env", return_value=None):
@@ -90,11 +115,14 @@ class TestParseProxyConfig:
 
     def test_returns_tuple_when_configured(self):
         cfg = types.SimpleNamespace(
-            host="artifactory.example.com", prefix="apm-vcs", scheme="https"
+            host="artifactory.example.com",
+            authority="artifactory.example.com:8443",
+            prefix="apm-vcs",
+            scheme="https",
         )
         with patch("apm_cli.deps.registry_proxy.RegistryConfig.from_env", return_value=cfg):
             assert ArtifactoryRouter.parse_proxy_config() == (
-                "artifactory.example.com",
+                "artifactory.example.com:8443",
                 "apm-vcs",
                 "https",
             )

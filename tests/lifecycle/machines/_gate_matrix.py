@@ -29,11 +29,12 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apm_cli.deps.lockfile import LockFile
+from tests.lifecycle.generator.rules import MARKETPLACE_UNTOUCHED
 from tests.lifecycle.machines._kit import Bench, Step, StepRunner
 from tests.lifecycle.model.expected import expected_deployed
 from tests.lifecycle.model.state import ModelState
 from tests.lifecycle.oracles import Evidence, check_obligation
-from tests.lifecycle.rows import _SURFACE_GLOBS
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import REGISTRY_SERVER
 from tests.utils.local_package import LocalPackageFactory
@@ -56,10 +57,15 @@ OBSERVED: Mapping[str, frozenset[str]] = {
     name: kinds - {"other-file"} for name, kinds in KINDS.items()
 }
 # Kinds no spine step observes an outcome for, so the matrix credits none:
-# bin/ deploys only for a Claude marketplace plugin at user scope (U-BIN,
-# install/exec_gate.py plugin_bin_deployable); the p-mixed instruction
-# (other-file) has no compile-staged output to assert for the copilot target.
+# loose bin/ deploys only for a Claude marketplace plugin at user scope
+# (install/exec_gate.py plugin_bin_deployable; a whole plugin's bin/ at project
+# scope is the plugin bin spine's, U-BIN); the p-mixed instruction
+# (other-file) is observed only by ``render`` (compile deduplicates it for
+# copilot unless --force-instructions writes it into AGENTS.md).
 _UNOBSERVED = frozenset({"bin", "other-file"})
+_RENDER = ("compile", "--force-instructions")
+_AGENTS_MD = "AGENTS.md"
+_INSTRUCTION_BODY = "Keep the lifecycle world mixed."
 _PLAIN = frozenset({"skill", "other-file"})
 _MIXED_SKILL = f".agents/skills/{MIXED}/SKILL.md"
 # Project surfaces of every primitive but MCP: install --mcp must leave them alone (U7).
@@ -70,6 +76,9 @@ _NON_MCP = (
     ".github/extensions",
     ".github/instructions",
 )
+# The levels the requested registry server shares with p-exec-mcp: the gate is
+# off, or the org policy denies every dependency (the server too).
+_MCP_LEVELS = frozenset({"none", "denied-dependency"})
 _DURABLE = ("apm.yml", "apm.lock.yaml", "apm_modules", ".agents", ".github", ".mcp.json")
 _HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo mixed"}]}]}}
 _INSTRUCTION = '---\napplyTo: "**"\n---\n\nKeep the lifecycle world mixed.\n'
@@ -84,6 +93,17 @@ def author_mixed(root: Path) -> Path:
     factory.add_instruction(package, MIXED, _INSTRUCTION)
     factory.add_hook(package, "session", _HOOK)
     return package.root
+
+
+# The gate levels the U-MKT rule cell must be witnessed at (Q&L ruling
+# 2026-11-21): the allowed level and the most restrictive one that still has
+# executables deployed.
+UMKT_LEVELS = frozenset({"allowed", "revoked-after-deploy"})
+
+
+def umkt_ready(levels: Collection[str]) -> bool:
+    """Whether the U-MKT witness steps cover every required gate level."""
+    return set(levels) >= UMKT_LEVELS
 
 
 @dataclass
@@ -152,18 +172,41 @@ class GateMatrix(StepRunner):
         self.scope = scope
         self.state = GateState()
         self.credited: set[str] = set()
+        # Gate level -> (step, evidence) of each U-MKT witness step run so far.
+        self.umkt_steps: dict[str, tuple[Step, Evidence]] = {}
 
     # -- labels ------------------------------------------------------------------
 
     def cells(self, command: Command) -> list[str]:
+        if command.op == "marketplace" and not self.state.denied_by_policy:
+            # U-MKT: below an org deny every marketplace cell maps onto one rule cell.
+            return [MARKETPLACE_UNTOUCHED]
         unobserved = _UNOBSERVED
-        if command.op == "mcp-install":
-            # U7 credits the collateral primitives only: the MCP level would be
-            # the requested registry server's, which the spine never gates.
+        if command.args == _RENDER:
+            # The forced render observes the instruction and nothing else.
+            return sorted(
+                f"G1|compile|other-file|{self.state.gate(MIXED, 'other-file')}|{self.scope}"
+                for package in command.packages
+                if package == MIXED
+            )
+        if self.state.denied_by_policy and command.exits == frozenset({1}):
+            # A refusal under the org deny names the denied packages and changes
+            # nothing (AGENTS.md included), so it holds for every primitive they
+            # ship: p-exec's bin/ and p-mixed's instruction too.
+            unobserved = frozenset()
+        if command.op == "mcp-install" and self.state.gate("p-exec", "mcp") not in _MCP_LEVELS:
+            # U7 credits the collateral primitives only: a first-party server
+            # requested by name is never gated (U-FIRST-PARTY-MCP).
             unobserved = unobserved | {"mcp"}
+        # The plugin-bin spine has its own approve/bin denial witness.
         return sorted(
             {
                 f"G1|{command.op}|{kind}|{self.state.gate(package, kind)}|{self.scope}"
+                + (
+                    "|matrix"
+                    if kind == "bin" and command.op == "approve" and self.state.denied_by_policy
+                    else ""
+                )
                 for package in command.packages
                 for kind in KINDS[package] - unobserved
             }
@@ -179,12 +222,18 @@ class GateMatrix(StepRunner):
     def run(self, op: str, *words: str, packages: Sequence[str] = (), exits=(0,)) -> None:
         """Run one command, check I1-I9, credit its cells, then advance the state."""
         named = tuple(packages)
-        command = Command(op, words, named or tuple(self.state.declared), named, frozenset(exits))
+        expected_exits = (1,) if op == "approve" and self._policy_refuses_approval(named) else exits
+        command = Command(
+            op, words, named or tuple(self.state.declared), named, frozenset(expected_exits)
+        )
         cells = self.cells(command)
         self.credited.update(cells)
         requested = self._requested(command)
         if not self.dry:
             args = (*words, *(self.spec(p) for p in named))
+            fields = {"mutating": self._reconciles(op, words)}
+            if op == "marketplace":
+                fields.update(forbidden={"project": ("*",), "outside": ("*",)}, allowed={})
             servers = _mcp_servers(self.bench.deploy_root)
             step = self.step(
                 args,
@@ -192,13 +241,17 @@ class GateMatrix(StepRunner):
                 cells=cells,
                 model=requested.model(),
                 converged=False,
-                mutating=self._reconciles(op, words),
+                **fields,
             )
             self._check_outcome(command, requested, step, servers)
             self._credit(command, cells, step)
         # Every exit is pinned: a refused command leaves the inputs as they were.
         if 0 in command.exits:
             self.state = requested
+
+    def _policy_refuses_approval(self, packages: Sequence[str]) -> bool:
+        """A project approval is refused before writing if org policy denies any package."""
+        return self.scope == "project" and bool(self.state.denied_by_policy.intersection(packages))
 
     def _reconciles(self, op: str, words: Sequence[str]) -> bool:
         """Whether I4 holds this command to the model's allowed set afterwards."""
@@ -230,11 +283,22 @@ class GateMatrix(StepRunner):
             state.declared = [p for p in state.declared if p not in named]
             state.exec_deployed -= set(named)
             state.revoked -= set(named)
+            if self.scope == "project":
+                # R126 (#5694): the package's own apm.yml allow entry goes with it (a
+                # deny stays, and so does the executables block, so the gate stays on).
+                for package in named:
+                    if state.decisions.get(package) == "allowed":
+                        del state.decisions[package]
         if verb == "approve":
-            state.gate_on = True
-            for package in named:
-                state.decisions[package] = "allowed"
-                state.revoked.discard(package)
+            # A project approval writes apm.yml's executables block, which opts the
+            # project into the gate; a user approval (APM_HOME/config.json) never
+            # does (security/executables.py gate_enabled).
+            if not self._policy_refuses_approval(named):
+                if self.scope == "project":
+                    state.gate_on = True
+                for package in named:
+                    state.decisions[package] = "allowed"
+                    state.revoked.discard(package)
         if verb == "deny":
             for package in named:
                 state.decisions[package] = "denied"
@@ -272,7 +336,7 @@ class GateMatrix(StepRunner):
             wanted = {
                 "/".join(cell)
                 for cell in expected_deployed(requested.model(), OBSERVED)
-                if (cell[1], cell[2]) in _SURFACE_GLOBS
+                if (cell[1], cell[2]) in self.bench.surface_globs()
             }
             assert set(after) == wanted, f"deployed {sorted(after)}, model {sorted(wanted)}"
 
@@ -287,18 +351,40 @@ class GateMatrix(StepRunner):
         exit_code = step.result.returncode
         unchanged: dict[str, tuple[str, ...]] = {"outside": ("*",)}
         present: dict[str, list[str]] = {}
-        if command.op == "mcp-install":
-            unchanged["project"] = _NON_MCP
+        if command.op == "marketplace":
+            # A catalog command leaves every project byte, deployed or locked, alone.
+            unchanged["project"] = ("*",)
         elif exit_code != 0:
-            unchanged["project"] = _DURABLE
+            unchanged["project"] = (*_DURABLE, _AGENTS_MD)
+        elif command.op == "mcp-install":
+            unchanged["project"] = _NON_MCP
+        if command.args == _RENDER and exit_code == 0:
+            present["project"] = [_AGENTS_MD]
         if (
             MIXED in command.packages
             and MIXED in self.state.revoked
             and command.args[0] != "uninstall"
             and exit_code == 0
         ):
-            present["project"] = [_MIXED_SKILL]
+            present["project" if self.scope == "project" else "home"] = [_MIXED_SKILL]
         evidence = Evidence(unchanged=unchanged, present=present, exit=command.exits)
+        if list(cells) == [MARKETPLACE_UNTOUCHED]:
+            # U-MKT needs its witness at both gate levels: hold this step's
+            # receipt until the other level has run too.
+            self.umkt_steps[self.state.gate("p-exec", "hook")] = (step, evidence)
+            if not umkt_ready(self.umkt_steps):
+                return
+            for held, held_evidence in self.umkt_steps.values():
+                check_obligation(
+                    MARKETPLACE_UNTOUCHED,
+                    strength="e2e-evidence",
+                    before=held.before,
+                    after=held.after,
+                    result=held.result,
+                    evidence=held_evidence,
+                    scope=self.scope,
+                )
+            return
         for cell in cells:
             check_obligation(
                 cell,
@@ -320,14 +406,51 @@ class GateMatrix(StepRunner):
 
         self.edit_inputs("gate-off", change, lambda state: setattr(state, "gate_on", False))
 
-    def revoke(self, packages: Sequence[str]) -> None:
+    def gate_on(self) -> None:
+        """Opt the scope manifest into the gate; at user scope an allow alone never
+        does (security/executables.py: a manifest block, a user deny or an org signal)."""
+
         def change() -> None:
             data = self.bench.manifest()
+            data.setdefault("executables", {"allow": {}})
+            self.bench.write_manifest(data)
+
+        self.edit_inputs("gate-on", change, lambda state: setattr(state, "gate_on", True))
+
+    def assert_gate_enforced(self, packages: Sequence[str]) -> None:
+        """The CLI ran the gate: the lock records each package's executable trust
+        state, which package_exec_decision (security/trust.py) omits while it is off."""
+        if self.dry:
+            return
+        lock = LockFile.read(self.bench.lock_path)
+        status = {
+            package: sorted(
+                str(dep.exec_status) for key, dep in lock.dependencies.items() if package in key
+            )
+            for package in packages
+        }
+        assert all(values and set(values) == {"deployed"} for values in status.values()), status
+
+    def revoke(self, packages: Sequence[str]) -> None:
+        """Drop every decision on *packages* from the scope's approval store."""
+
+        def drop(block: dict) -> None:
             for store in ("allow", "deny"):
-                entries = (data.get("executables") or {}).get(store) or {}
+                entries = block.get(store) or {}
                 for key in [k for k in entries if any(self.spec(p) in k for p in packages)]:
                     del entries[key]
-            self.bench.write_manifest(data)
+
+        def change() -> None:
+            if self.scope == "project":
+                data = self.bench.manifest()
+                drop(data.get("executables") or {})
+                self.bench.write_manifest(data)
+                return
+            # User-scope decisions live in APM_HOME/config.json (approve --user).
+            config = self.bench.world.apm_home / "config.json"
+            data = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+            drop(data.get("executables") or {})
+            config.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
         def transition(state: GateState) -> None:
             for package in packages:
@@ -345,6 +468,26 @@ class GateMatrix(StepRunner):
             state.denied_by_policy = frozenset(PACKAGES)
 
         self.edit_inputs("policy-deny-all-deps", change, transition)
+
+    def render(self) -> None:
+        """``compile --force-instructions`` renders the instruction the gate keeps."""
+        self.run("compile", *_RENDER)
+        if not self.dry:
+            body = (self.bench.deploy_root / _AGENTS_MD).read_text(encoding="utf-8")
+            assert _INSTRUCTION_BODY in body, f"{_AGENTS_MD} lacks the {MIXED} instruction:\n{body}"
+
+        def change() -> None:
+            (self.bench.deploy_root / _AGENTS_MD).unlink()
+
+        self.edit_inputs("remove-agents-md", change, lambda state: None)
+
+    def marketplace(self, verb: str) -> None:
+        """``apm marketplace add|update``: a catalog command over the declared set."""
+        words = ("marketplace", verb)
+        if verb == "add":
+            url = "" if self.dry else self.bench.world.services.marketplace_url
+            words = (*words, url)
+        self.run("marketplace", *words)
 
     def probes(self, *ops: str, exits: Mapping[str, int] | None = None) -> None:
         """Run the package-wide commands *ops* over the declared set."""
@@ -365,6 +508,50 @@ class GateMatrix(StepRunner):
 
 
 def replay_matrix(machine: GateMatrix) -> None:
+    """Replay the spine of the machine's scope."""
+    if machine.scope == "user":
+        replay_user_matrix(machine)
+    else:
+        replay_project_matrix(machine)
+
+
+# install --frozen refuses a lock whose recorded executables decision the gate no
+# longer makes (#4053): after a deny of what is deployed, and after a revoke.
+USER_FROZEN_EXITS = {"revoked-after-deploy": 1, "unapproved-exec": 1}
+
+
+def replay_user_matrix(machine: GateMatrix, exits: Mapping[str, int] = USER_FROZEN_EXITS) -> None:
+    """User scope: install --frozen at every gate level an approval store reaches (T2).
+
+    Org policy does not govern user scope in 0.37 (docs/src/content/docs/enterprise/
+    apm-policy.mdx; #3703), so the dependency-deny level has no user-scope command.
+    """
+    exec_and_mixed = (*EXEC_PACKAGES, MIXED)
+
+    def frozen(level: str) -> None:
+        machine.probes("install-frozen", exits={"install-frozen": exits.get(level, 0)})
+
+    machine.gate_off()
+    machine.run("install", "install", packages=PACKAGES)
+    frozen("none")
+    machine.run("approve", "approve", packages=exec_and_mixed)
+    # A user allow leaves the gate off; opt in as the bin spine does, so the
+    # allowed level below is the gate's verdict, not an open gate.
+    machine.gate_on()
+    machine.probes("install")
+    machine.assert_gate_enforced(exec_and_mixed)
+    frozen("allowed")
+    machine.run("deny", "deny", packages=exec_and_mixed)
+    frozen("revoked-after-deploy")
+    machine.probes("install")
+    machine.run("uninstall", "uninstall", packages=exec_and_mixed)
+    machine.run("install", "install", packages=exec_and_mixed)
+    frozen("denied-executable")
+    machine.revoke(exec_and_mixed)
+    frozen("unapproved-exec")
+
+
+def replay_project_matrix(machine: GateMatrix) -> None:
     """Walk the six gate levels; each level runs only the commands that earn a new id.
 
     Dropped as redundant (the covering replay or an earlier level holds them):
@@ -377,14 +564,23 @@ def replay_matrix(machine: GateMatrix) -> None:
     machine.gate_off()
     machine.run("install", "install", packages=PACKAGES)
     machine.probes(*reads, "mcp-install")
+    machine.render()
     machine.run("uninstall", "uninstall", packages=EXEC_PACKAGES)
     machine.run("install", "install", packages=EXEC_PACKAGES)
     # approve under the open gate turns the gate on (allowed).
     machine.run("approve", "approve", packages=exec_and_mixed)
     machine.probes("install", "mcp-install")
+    machine.run("uninstall", "uninstall", packages=("p-lsp",))
+    # The reinstall is withheld until p-lsp is approved again (#5694).
+    machine.run("install", "install", packages=("p-lsp",))
+    machine.run("approve", "approve", packages=("p-lsp",))
+    machine.run("install", "install", packages=("p-lsp",))
+    machine.marketplace("add")
     # revoked-after-deploy: deny what is deployed; the plain files of p-mixed stay.
     machine.run("deny", "deny", packages=exec_and_mixed)
+    machine.marketplace("update")
     machine.probes("mcp-install", "install", *reads)
+    machine.render()
     machine.run("deny", "deny", packages=(MIXED,))
     machine.run("uninstall", "uninstall", packages=exec_and_mixed)
     # denied-executable: denied before any deploy.
@@ -399,9 +595,18 @@ def replay_matrix(machine: GateMatrix) -> None:
     # denied-dependency: the org policy denies every package of the project.
     machine.run("install", "install", packages=exec_and_mixed)
     machine.deny_by_policy()
-    refused = {"install": 1, "install-frozen": 1, "update": 1, "lock": 1, "audit-ci": 1}
+    refused = {
+        "install": 1,
+        "install-frozen": 1,
+        "update": 1,
+        "lock": 1,
+        "audit-ci": 1,
+        "compile": 1,
+        "mcp-install": 1,
+    }
     probes = ("install", "install-frozen", "update", "lock", "audit-ci", "compile", "prune")
     machine.probes(*probes, "mcp-install", exits=refused)
+    machine.marketplace("update")
     machine.run("approve", "approve", packages=exec_and_mixed)
     machine.run("uninstall", "uninstall", packages=PACKAGES)
 

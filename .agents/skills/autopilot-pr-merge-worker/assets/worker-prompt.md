@@ -440,9 +440,10 @@ For each FOLD item:
   `.github/instructions/changelog.instructions.md`:
   `changelog.d/<pr>.<section>.md` with ONE line (never a new line
   under `## [Unreleased]`), user-visible effect first, 25 words or fewer,
-  ending with `(#PR)`, in ONE section. Breaking or must-act changes
-  go only under `### Breaking changes and upgrade notes` with a
-  one-line migration. Never write `### Highlights`. If a line
+  ending with `(#PR)`, in ONE section. True breakings go only under
+  `breaking-changes`, starting with `**BREAKING:**`; must-act changes
+  that break nothing go only under `upgrade-notes`; a fix to promised
+  behaviour is `fixed`. Never write `### Highlights`. If a line
   already describes this change, edit it instead of adding
   another. Internal-only PRs (tests, CI, refactors) get no line.
 - If the item is "doc drift caused by this change", update the

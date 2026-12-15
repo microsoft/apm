@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import warnings
 
 import click
@@ -32,6 +33,11 @@ except TLSConfigurationError as exc:
     _TLS_BOOTSTRAP_ERROR = exc
 
 from apm_cli.update_notice import check_and_notify_updates as _check_and_notify_updates
+
+# Commands report through the diagnostics owner (and its remediation texts): it
+# loads with the CLI, so only the no-op replay hit, which never imports the CLI,
+# skips it (apm_cli.utils re-exports it lazily, #6379).
+from apm_cli.utils import diagnostics as _diagnostics  # noqa: F401
 from apm_cli.version_output import print_version
 
 _CLI_EPILOG = (
@@ -168,7 +174,7 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
     ),
     (
         "deps",
-        "apm_cli.commands",
+        "apm_cli.commands.deps",
         "deps",
         "Manage APM package dependencies",
         None,
@@ -242,7 +248,7 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         "list",
         "apm_cli.commands.list_cmd",
         "list",
-        "List available scripts in the current project",
+        "List the agent config on this machine, grouped by folder.",
         None,
         False,
     ),
@@ -308,6 +314,14 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         "preview",
         "Preview a script's compiled prompt files",
         None,
+        False,
+    ),
+    (
+        "profile",
+        "apm_cli.commands.profile",
+        "profile",
+        None,
+        "Personal skill selections for one checkout (pilot)",
         False,
     ),
     (
@@ -415,6 +429,19 @@ class _OutputModeGroup(click.Group):
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         cmd = super().get_command(ctx, cmd_name)
+        if cmd_name == "install":
+            # Each install reads the apm.yml on disk now, never one parsed by an
+            # earlier install in this process (#5846). Both install paths start here;
+            # a process that never loaded a manifest has nothing cached to drop.
+            loaded = sys.modules.get("apm_cli.models.apm_package")
+            if loaded is not None:
+                loaded.clear_apm_yml_cache()
+        if cmd_name == "install" and type(cmd) is _LazyCommand:
+            from apm_cli.install.fast_entry import fast_install_command
+
+            fast = fast_install_command(ctx, cmd)
+            if fast is not None:
+                return fast
         if isinstance(cmd, _LazyCommand):
             return cmd.resolved()
         return cmd
@@ -497,6 +524,10 @@ def _configure_logging(verbose: bool = False) -> None:
             handler.addFilter(SecretRedactionFilter())
 
 
+# Verbs that never run the update check (#5770): read-only and offline.
+_OFFLINE_VERBS = frozenset({"discover", "list"})
+
+
 @click.group(
     cls=_OutputModeGroup,
     help="Agent Package Manager (APM): The package manager for AI-Native Development",
@@ -527,6 +558,14 @@ def cli(ctx, verbose: bool) -> None:
             "See https://microsoft.github.io/apm/troubleshooting/ssl-issues/"
         )
     ctx.ensure_object(dict)
+    root = ctx.find_root()
+    if not root.meta.get("apm.deferred_sigterm"):
+        # Last to close, inside Click's handler: exits as a delivered SIGTERM does (#6457).
+        root.meta["apm.deferred_sigterm"] = True
+        root.call_on_close(_raise_deferred_termination)
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    ctx.with_resource(invocation_scope())
     ctx.obj["verbose"] = verbose
     from apm_cli.core.output_mode import configure_output_mode, detect_output_mode
 
@@ -548,10 +587,11 @@ def cli(ctx, verbose: bool) -> None:
     warnings.filterwarnings("ignore", category=AgentsTargetDeprecationWarning)
 
     # Check for updates only for known commands; skip on invalid input to fail fast.
-    # Discovery must not initialize caches or contact the update service.
+    # Offline verbs (discovery, the read-only inventory) must not initialize
+    # caches, create ~/.apm or contact the update service.
     raw_args = ctx.meta.get("apm_raw_args", sys.argv[1:])
     discovering = (
-        ctx.invoked_subcommand == "discover"
+        ctx.invoked_subcommand in _OFFLINE_VERBS
         or (ctx.invoked_subcommand == "init" and "--discover" in raw_args)
         # Read-only file provenance (#739) must not write caches either.
         or (
@@ -566,6 +606,105 @@ def cli(ctx, verbose: bool) -> None:
         and ctx.command.get_command(ctx, ctx.invoked_subcommand) is not None
     ):
         _check_and_notify_updates()
+    _stop_on_unfinished_install(ctx, raw_args)
+
+
+# Verbs that read project state without replaying an interrupted install (#6383).
+_PROJECT_STATE_READERS = frozenset(
+    {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
+    | {"uninstall", "view", "info"}
+)
+
+
+def _journal_present(snapshots) -> bool:
+    """Whether an install record or deploy journal exists: one scandir (#6383).
+
+    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
+    owner lock file (``*.owner``) nor the copies a failed restore retained.
+    """
+    try:
+        with os.scandir(snapshots) as entries:
+            return any(_is_journal(e.name) for e in entries)
+    except OSError:
+        return False
+
+
+def _is_journal(name: str) -> bool:
+    if name.startswith("manifest-"):
+        return name.endswith(".json")
+    return name.startswith("deploy-") and not name.endswith(".owner")
+
+
+def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
+    """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
+
+    Install and update entries replay the record themselves; a dry run never does.
+    Only a record whose install is no longer running counts, and ``audit`` keeps
+    reporting what it finds, with the advice as one more line.
+    """
+    verb = ctx.invoked_subcommand
+    if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
+        return
+    replays = verb in ("install", "update") and "--dry-run" not in raw_args
+    if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
+        return
+    if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
+        return
+    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
+
+    if not _journal_present(get_apm_home() / "install-snapshots"):
+        return  # no journal anywhere: import and read nothing (imports.list budget)
+    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
+    advice = _unfinished_advice(
+        get_modules_dir(scope).parent, stops=verb != "audit" or _audit_writes(raw_args)
+    )
+    if advice is None:
+        return
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
+        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
+        return
+    _rich_error(advice)
+    ctx.exit(1)
+
+
+def _audit_writes(raw_args: list[str]) -> bool:
+    """``apm audit --strip`` rewrites files: on a half-applied project it stops instead."""
+    return "--strip" in raw_args and "--dry-run" not in raw_args
+
+
+def _audit_reports_unfinished(advice: str, info) -> None:
+    """Print the advice after audit's own report; a clean audit then exits 1 (#6383).
+
+    Runs as audit's context closes, while its exit propagates: findings keep
+    their exit code, but a half-applied project never passes.
+    """
+    info(advice, symbol="info")
+    ended = sys.exc_info()[1]
+    if isinstance(ended, SystemExit):
+        code = ended.code
+    else:
+        code = getattr(ended, "exit_code", None if ended is None else 1)
+    if code in (0, None):
+        raise SystemExit(1)
+
+
+def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:
+    """The advice of a record an interrupted install left, once its owner is dead (#6383).
+
+    ``None`` with no record, or while the process that wrote it still runs (it
+    holds the record's own owner lock): readers then wait or read as they
+    always did. Another project's operation never makes this record look live.
+    """
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
+
+    advice = unfinished_manifest_advice(workspace, stops=stops)
+    if advice is None or record_owner_alive(manifest_record_path(workspace)):
+        return None  # no record (no owner check), or its install still runs
+    # Its owner is dead: read the record once more, since its install may just have finished.
+    return unfinished_manifest_advice(workspace, stops=stops)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).
@@ -714,20 +853,138 @@ def _configure_encoding() -> None:
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
-    Default handling is restored first, so a second SIGTERM terminates.
+    Default handling is restored first, so a second SIGTERM terminates. The
+    request is recorded, so install raises the interrupt again at its next safe
+    point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise KeyboardInterrupt
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
+        sys.modules["apm_cli"]._sigterm_before_owner = True
+        raise KeyboardInterrupt from None
+    request_termination()
+
+
+def _interrupt_on_sigint(signum: int, frame: object) -> None:
+    """Ctrl+C interrupts at once, as Python's handler does, until a lockfile commit is durable.
+
+    After it, Ctrl+C is recorded like SIGTERM: the command finishes with apm.yml and the
+    lockfile in agreement and exits interrupted. Python's handler is restored first, so a
+    second Ctrl+C stops at once (#6519).
+    """
+    termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
+    # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
+    durable = getattr(termination, "commit_durable", None)
+    if durable is None or not durable():
+        signal.default_int_handler(signum, frame)
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    termination.request_termination()
+
+
+def _raise_deferred_termination() -> None:
+    """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
+    termination = sys.modules.get("apm_cli.core.termination")
+    if termination is None and getattr(sys.modules["apm_cli"], "_sigterm_before_owner", False):
+        termination = importlib.import_module("apm_cli.core.termination")  # adopts it
+    if termination is not None:
+        termination.raise_deferred_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:
-    """Install :func:`_interrupt_on_sigterm` for this process (main thread)."""
+    """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
+
+    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
+    (a background job) stays ignored.
+    """
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            signal.signal(signal.SIGINT, _interrupt_on_sigint)
+
+
+@contextlib.contextmanager
+def _signals_blocked(signums: tuple[int, ...]):
+    """Block *signums* at the OS level (POSIX) while handlers are swapped."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signums)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def _restore_handlers(items: list[tuple[int, object]]) -> None:
+    """Restore every handler even if an interrupt (delivered on another thread) raises midway."""
+    if not items:
+        return
+    (signum, handler), rest = items[0], items[1:]
+    try:
+        signal.signal(signum, handler)
+    finally:
+        _restore_handlers(rest)
+
+
+@contextlib.contextmanager
+def interrupts_deferred():
+    """Hold Ctrl+C and SIGTERM across a spawn whose handle must exist before an interrupt.
+
+    A child started in its own session can be stopped only through its handle,
+    and Popen returns only after the child has exec'd: an interrupt raised
+    inside it leaves nothing to reap (#5303). Deferred signals are replayed, in order,
+    through the saved handlers on exit. Only signals with a Python handler are
+    deferred, so SIG_IGN and SIG_DFL keep their meaning; under
+    ``_interrupt_on_sigterm`` a second SIGTERM still terminates at once.
+    Handlers are swapped with both signals blocked, so an interrupt during the
+    swap cannot leave one bound to the deferral; the spawn itself runs
+    unblocked, so the child never inherits a blocked mask.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signums = (signal.SIGINT, signal.SIGTERM)
+    pending: list[int] = []
+    saved: dict[int, object] = {}
+
+    def _defer(num: int, _frame: object) -> None:
+        if num in pending and saved.get(num) is _interrupt_on_sigterm:
+            signal.signal(num, signal.SIG_DFL)
+            signal.raise_signal(num)
+        pending.append(num)
+
+    try:
+        with _signals_blocked(signums):
+            for signum in signums:
+                handler = signal.getsignal(signum)
+                if callable(handler):
+                    saved[signum] = handler
+                    signal.signal(signum, _defer)
+        yield
+    except BaseException:
+        with _signals_blocked(signums):
+            _restore_handlers(list(saved.items()))
+        raise
+    with _signals_blocked(signums):
+        _restore_handlers(list(saved.items()))
+    # Every press counts: after a commit the first Ctrl+C is deferred and the next stops at once.
+    for num in pending:
+        signal.raise_signal(num)
 
 
 def main():
     """Main entry point for the CLI."""
+    from apm_cli.utils.credential_rendering import mask_process_output
+    from apm_cli.utils.git_env import disable_implicit_cwd_search
+
+    # Backstop masker for credentials in declared sources and refs.
+    mask_process_output()
+    # A bare program name never resolves from the working directory, in this
+    # process or any APM helper child (Windows searches it before PATH).
+    disable_implicit_cwd_search()
     _configure_logging()  # honours APM_LOG_LEVEL env var; --verbose upgrades in cli()
     _configure_encoding()
     _route_sigterm_to_interrupt()
@@ -737,8 +994,10 @@ def main():
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
         from apm_cli.commands._helpers import ERROR, RESET
+        from apm_cli.utils.credential_rendering import redact_embedded_urls
 
-        click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
+        # Failure path only: the message renders through the shared redactor.
+        click.echo(f"{ERROR}Error: {redact_embedded_urls(str(e))}{RESET}", err=True)
         sys.exit(1)
 
 

@@ -187,13 +187,60 @@ def check_base_integrator(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     failures.extend(_skill_completion_receipt_messages(provider, rule_id))
     failures.extend(_spelling_alias_findings(provider, rule_id, owner))
+    failures.extend(_all_dot_component_findings(provider, rule_id, owner))
     return tuple(failures)
+
+
+# Each deploy/cleanup path gate and the literal call it must make to the shared
+# all-dot component predicate (utils/path_security.has_all_dot_component, #5889).
+_ALL_DOT_GATES = {
+    ("src/apm_cli/integration/base_integrator.py", "validate_deploy_path"): (
+        "has_all_dot_component(rel_path)"
+    ),
+    ("src/apm_cli/integration/cleanup.py", "remove_stale_deployed_files"): (
+        "has_all_dot_component(stale_path, min_dots=2)"
+    ),
+}
+
+
+def _all_dot_component_findings(provider, rule_id: str, owner) -> list[Violation]:
+    """Deploy and Cowork cleanup gates refuse all-dot components through one predicate."""
+    findings: list[Violation] = []
+    for (path, function), call_text in _ALL_DOT_GATES.items():
+        facts = owner
+        if path != _BASE_INTEGRATOR_OWNER:
+            facts, failed = _facts_for(provider, path, rule_id)
+            if failed:
+                findings.extend(failed)
+                continue
+        definition = next((d for d in facts.definitions if d.name == function), None)
+        body = facts.lines[definition.line - 1 : definition.end_line] if definition else ()
+        calls_predicate = (
+            any(
+                call.qualname.rsplit(".", 1)[-1] == "has_all_dot_component"
+                and definition.line <= call.line <= definition.end_line
+                for call in facts.calls
+            )
+            if definition
+            else False
+        )
+        raw_dots = any(re.search(r"""["']\.\.["'] in """, line) for line in body)
+        if not calls_predicate or not any(call_text in line for line in body) or raw_dots:
+            findings.append(
+                _summary(
+                    rule_id,
+                    path,
+                    f"{function} must refuse all-dot components through {call_text}, "
+                    "never a raw '..' substring test",
+                )
+            )
+    return findings
 
 
 _SPELLING_ALIAS_CALLERS = {
     "src/apm_cli/integration/cleanup.py": "live_index.alias(stale_path, project_root)",
     "src/apm_cli/install/phases/cleanup.py": "live_paths=surviving_files | set(new_deployed)",
-    "src/apm_cli/install/manifest_reconcile.py": "live_paths=files",
+    "src/apm_cli/install/manifest_reconcile.py": "live_paths=[*files, *protected_values]",
     "src/apm_cli/deps/file_provenance.py": "alias = physical_alias(",
 }
 
@@ -739,6 +786,7 @@ def check_target_file_contraction(provider: FactsProvider) -> tuple[Violation, .
 
 
 _DEPLOYMENT_LEDGER = "src/apm_cli/core/deployment_ledger.py"
+_DEPLOYMENT_REANCHOR = "src/apm_cli/core/deployment_reanchor.py"
 
 
 _OWNER_ATTRIBUTES = frozenset({"owners", "active_owner", "deployment_ledger"})
@@ -1266,6 +1314,38 @@ def _local_bundle_findings(provider: FactsProvider, rule_id: str) -> list[Violat
     return findings
 
 
+_LOCKFILE_LOADER = "src/apm_cli/deps/lockfile.py"
+_ROW_PROJECTION_OWNER = "src/apm_cli/core/legacy_lock_evidence.py"
+_ROW_PROJECTION_MESSAGE = (
+    "Whether a lockfile load may skip per-row legacy projection is decided only by "
+    "DeploymentLedgerCodec.load_observes_per_row_projection"
+)
+
+
+def _row_projection_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    """Lockfile loads skip per-row ledger projection only on the codec's verdict."""
+    loader, loader_fail = _facts_for(provider, _LOCKFILE_LOADER, rule_id)
+    owner, owner_fail = _facts_for(provider, _ROW_PROJECTION_OWNER, rule_id)
+    if loader_fail or owner_fail:
+        return list(loader_fail) + list(owner_fail)
+    hardcoded = re.compile(r"\bproject_ledger\s*=\s*(?:False|0)\b")
+    findings: list[Violation] = []
+    for path in _python_paths(provider, _SRC_PREFIX):
+        facts = provider.file_facts(path)
+        if getattr(facts, "read_error", None) is not None:
+            continue
+        findings.extend(
+            _line_findings(
+                facts, path, rule_id, hardcoded, _ROW_PROJECTION_MESSAGE, respect_exempt=True
+            )
+        )
+    if not _present(loader, "DeploymentLedgerCodec.load_observes_per_row_projection(") or not all(
+        _present(owner, needle) for needle in ("cls.valid_owner_keys(", "cls._legacy_locator(")
+    ):
+        findings.append(_summary(rule_id, _DEPLOYMENT_LEDGER, _ROW_PROJECTION_MESSAGE))
+    return findings
+
+
 def _drift_membership_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
     """Drift deployment membership must route through DeploymentLedgerCodec."""
     drift, drift_fail = _facts_for(provider, "src/apm_cli/install/drift.py", rule_id)
@@ -1374,9 +1454,10 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "or recorded[1] != current[1]",
             'return data["root_birth_time"] == self._root_birth_time()',
             "record.active_owner not in self._valid_owners",
-            "self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]",
+            # A proven owner rename (#5965) may supply the record and its binding.
+            "binding != [record.active_owner, self._claim_signature(value)]",
             "value = deployed_path_entry(path, self.root, targets)",
-            "deployed_path_entry(path, self.root, targets),",
+            "deployed_path_entry(path, self.root, targets, candidate, roots(self.root)),",
             "self._written[key] = value",
             "for key, value in self._written.items():",
             "record.active_owner == owner",
@@ -1426,6 +1507,15 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "DeploymentMaterializationSession.retire_removed(",
             "receipt_retirements=receipt_retirements",
         ),
+        # A file no lock entry claims goes only on this installation's own
+        # held receipt, through the cleanup owner (#3188, req-lk-024).
+        "src/apm_cli/core/receipt_orphans.py": (
+            "return DeploymentMaterializationSession(deploy_root, scope, None)",
+            "if lockfile is None:",
+            "session.receipt_held(path)",
+            "result = remove_stale_deployed_files(",
+            "render=None,",
+        ),
         "src/apm_cli/commands/uninstall/engine.py": (
             "DeploymentMaterializationSession(project_root, _rebuild_scope, lockfile)",
             'with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):',
@@ -1434,12 +1524,32 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "finally:",
             "project_root, removed_skill_paths, user_scope=user_scope",
         ),
+        # The locked fast path records the outputs it wrote, as a live install does.
+        "src/apm_cli/install/diff_apply.py": (
+            "DeploymentMaterializationSession(project_root, InstallScope.PROJECT, lock)",
+            "session.record(written, targets, owner)",
+            # The project bounds the fast apply's rollback (#5207).
+            "journaled_apply(project_root) as journal:",
+            "session.flush()",
+        ),
+        # MCP write evidence (#4737) borrows the session's binding and paths only.
+        "src/apm_cli/install/mcp/write_receipts.py": (
+            "session = DeploymentMaterializationSession(Path(project_root), scope, None)",
+            "if not session.binds(data):",
+            "data = self._session.binding()",
+        ),
         "src/apm_cli/commands/uninstall/cli.py": (
             "_persist_uninstall_lockfile(lockfile, lockfile_path, logger, integration_cleanup)",
             "else:\n        if integration_cleanup.materialization_session is not None:",
             "integration_cleanup.materialization_session.bind_committed_claims(lockfile)",
         ),
     }
+    # A re-anchored owner keeps its receipts' hash history: same bytes, same writer (#4889).
+    requirements[_DEPLOYMENT_REANCHOR] = (
+        "class _ReanchorSession(DeploymentMaterializationSession):",
+        "or self._bindings.get(key) != expected",
+        "self._bindings[key] = [renamed.active_owner, self._claim_signature(value)]",
+    )
     for path, snippets in requirements.items():
         facts, failures = _facts_for(provider, path, rule_id)
         findings.extend(failures)
@@ -1477,7 +1587,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "src/apm_cli/integration/cleanup.py": (
                 "    evidence: DeploymentEvidence,\n    recorded_hashes",
                 "verdict = evidence.verdict(stale_path, stale_target)",
-                "if evidence.verdict(child_rel, child) != AUTHORIZED:",
+                "evidence.verdict(child_rel, child) != AUTHORIZED:",
             ),
             _BASE_INTEGRATOR_OWNER: (
                 "from apm_cli.integration.cleanup import remove_synced_files",
@@ -1541,6 +1651,7 @@ def check_provenance_state(provider: FactsProvider) -> tuple[Violation, ...]:
     findings.extend(_legacy_scope_findings(provider, rule_id))
     findings.extend(_state_mutation_findings(provider, rule_id))
     findings.extend(_local_bundle_findings(provider, rule_id))
+    findings.extend(_row_projection_findings(provider, rule_id))
     findings.extend(_drift_membership_findings(provider, rule_id))
     findings.extend(_scanner_membership_findings(provider, rule_id))
     findings.extend(_membership_owner_findings(provider, rule_id))

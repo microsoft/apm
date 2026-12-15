@@ -1,0 +1,15 @@
+{
+  "issue": 5779,
+  "fixed_in": "Unreleased",
+  "summary": "An MCP-only apm install judged registry_source.require against no registry map, so a required registry configured through apm config (or apm.yml) was reported as not configured and blocked under block enforcement; the MCP path now judges against the same merged registry map as the package pipeline, and a registry configured nowhere is still refused.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_mcp_install_sees_a_required_registry_set_in_apm_config",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_mcp_install_still_flags_a_required_registry_that_is_absent"
+  ]
+}

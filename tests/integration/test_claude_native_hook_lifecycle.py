@@ -20,6 +20,7 @@ import pytest
 from apm_cli.claude_plugins.registrar import marketplace_name
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
@@ -212,6 +213,137 @@ def test_runtime_plugin_root_hooks_stay_intact_per_plugin(
         pytest.skip("Declaration checks passed; hook execution needs node on POSIX.")
 
 
+_COMPANION_APP_SERVER = """\
+import fs from "node:fs";
+const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), "utf8");
+export const PLUGIN_MANIFEST = JSON.parse(read("../../.claude-plugin/plugin.json"));
+export const PROMPT = read("../../prompts/review.md").trim();
+export const SCHEMA = JSON.parse(read("../../schemas/verdict.json"));
+"""
+_COMPANION_HOOK = """\
+import fs from "node:fs";
+import { PLUGIN_MANIFEST, PROMPT, SCHEMA } from "./lib/app-server.mjs";
+const row = { name: PLUGIN_MANIFEST.name, prompt: PROMPT, schema: SCHEMA.title };
+fs.appendFileSync(process.env.APM_HOOK_PROBE_MARKER, JSON.stringify(row) + "\\n");
+"""
+
+
+def test_user_scope_hook_reads_the_plugin_manifest_from_its_native_root(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """#2824: a user-scope hook that reads ../../.claude-plugin/plugin.json finds it.
+
+    Codex Companion layout: hook scripts under scripts/ read the plugin manifest,
+    prompts/ and schemas/ outside scripts/. The plugin deploys whole as its own
+    native root (#4559), so ${CLAUDE_PLUGIN_ROOT} is a faithful plugin root and
+    nothing is split into ~/.claude/hooks/<pkg>/.
+    """
+    scenario = _native_scenario(tmp_path)
+    isolated, env = scenario.isolated, scenario.env
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("codex-plugin-cc")
+    source = repository.worktree / "plugins/codex"
+    files = {
+        ".claude-plugin/plugin.json": json.dumps({"name": "codex", "version": "1.0.0"}),
+        "hooks/hooks.json": json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'node "${CLAUDE_PLUGIN_ROOT}'
+                                    '/scripts/stop-review-gate-hook.mjs"',
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ),
+        "scripts/package.json": '{"type": "module"}',
+        "scripts/stop-review-gate-hook.mjs": _COMPANION_HOOK,
+        "scripts/lib/app-server.mjs": _COMPANION_APP_SERVER,
+        "prompts/review.md": "REVIEW_PROMPT\n",
+        "schemas/verdict.json": '{"title": "verdict"}',
+    }
+    for relative, text in files.items():
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="ascii")
+    revision = factory.commit(repository, message="Codex Companion layout").sha
+    dependency = "fixture/codex-plugin-cc"
+    env = factory.url_rewrite_subprocess_env(repository, f"https://github.com/{dependency}.git")
+    manifest = {
+        "name": "companion-consumer",
+        "version": "1.0.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": [{"git": dependency, "ref": revision, "path": "plugins/codex"}]},
+        "executables": {"allow": {}},
+    }
+    (isolated.config_root / "apm.yml").write_text(json.dumps(manifest), encoding="utf-8")
+    runner = ApmLifecycleRunner(apm_engine_command)
+
+    def run(*args: str, cwd: Path = isolated.work_root) -> None:
+        result = runner.run(args, scenario_id="claude-native-2824", cwd=cwd, env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (result.stdout + result.stderr).isascii()
+
+    def tree(root: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    install = ("install", "--global", "--target", "claude", "--only", "apm")
+    run(*install)
+    assert not scenario.plugins.exists()
+    run("approve", "--all", cwd=isolated.config_root)
+    run(*install)
+
+    root = scenario.plugins / "codex"
+    # The deployed root is the whole plugin: manifest, scripts, prompts, schemas.
+    assert tree(root) == tree(source)
+    claude_home = isolated.home / ".claude"
+    assert not (claude_home / "hooks").exists()
+    assert "hooks" not in scenario.declared()
+    mkt = marketplace_name(isolated.config_root)
+    assert scenario.declared()["enabledPlugins"] == {f"codex@{mkt}": True}
+    lock = load_yaml(isolated.config_root / "apm.lock.yaml")
+    assert [dep["native_plugin"]["root"] for dep in lock["dependencies"]] == [
+        ".agents/plugins/codex"
+    ]
+
+    # I2: a converged reinstall rewrites nothing.
+    before = (tree(root), scenario.settings.read_bytes())
+    run(*install)
+    assert (tree(root), scenario.settings.read_bytes()) == before
+
+    if shutil.which("node") is not None and os.name != "nt":
+        witness = isolated.root / "hook-witness.jsonl"
+        hooks = json.loads((root / "hooks/hooks.json").read_text(encoding="utf-8"))
+        completed = subprocess.run(
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+            shell=True,
+            input=json.dumps({"hook_event_name": "Stop"}),
+            text=True,
+            capture_output=True,
+            env=dict(env, CLAUDE_PLUGIN_ROOT=str(root), APM_HOOK_PROBE_MARKER=str(witness)),
+            cwd=isolated.work_root,
+            timeout=30,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert json.loads(witness.read_text(encoding="utf-8")) == {
+            "name": "codex",
+            "prompt": "REVIEW_PROMPT",
+            "schema": "verdict",
+        }
+    assert not scenario.trap.exists()
+
+
 @pytest.mark.parametrize("failure", ["", "install", "uninstall"])
 @pytest.mark.parametrize("local", [False, True])
 def test_installed_hook_source_reinstall_and_removal(
@@ -297,7 +429,7 @@ def test_installed_hook_source_reinstall_and_removal(
         (isolated.config_root / "apm.lock.yaml").unlink(missing_ok=True)
         before = corrupt_settings()
         output = run("install", "--global", "--target", "claude", "--only", "apm", expected=1)
-        assert "Claude native plugin declaration failed" in output
+        assert "Native plugin declaration failed" in output
         assert "Failed to resolve APM dependencies" not in output
         assert scenario.settings.read_bytes() == before
         # One rollback unit: a first install that cannot declare keeps no lock or roots.
@@ -356,7 +488,7 @@ def test_installed_hook_source_reinstall_and_removal(
         corrupt_settings()
     output = run("uninstall", "--global", package_argument, expected=1 if fails_removal else 0)
     lock_path = isolated.config_root / "apm.lock.yaml"
-    assert lock_path.exists() is fails_removal
+    assert is_empty_lock(lock_path) or (fails_removal and lock_path.exists())
     assert load_yaml(isolated.config_root / "apm.yml")["dependencies"]["apm"] == []
     if fails_removal:
         # The lock is restored, so the retry still owns what it must retire.
@@ -367,7 +499,7 @@ def test_installed_hook_source_reinstall_and_removal(
         scenario.settings.unlink()
         run("install", "--global", "--target", "claude", "--only", "apm")
     else:
-        assert "native Claude plugin(s) removed" in output
+        assert "native plugin(s) removed" in output
     assert scenario.declared().get("enabledPlugins", {}) == {}
     assert not deployed.exists()
     assert personal_skill.read_bytes() == personal_before
@@ -837,15 +969,15 @@ def test_native_claude_install_with_mcp_keeps_the_lockfile_equal_to_disk(
     run("audit", "--ci", cwd=isolated.config_root)
 
 
-@pytest.mark.skipif(not INOTIFY_AVAILABLE, reason="counting lockfile writes requires Linux inotify")
-@pytest.mark.xfail(
-    strict=True,
-    reason="#4329: native Claude registration commits the lockfile before MCP/LSP reconciliation",
+@pytest.mark.skipif(
+    not INOTIFY_AVAILABLE,
+    reason="counting lockfile writes needs Linux inotify; the phase order is unit-tested "
+    "on every OS in tests/unit/install/test_services_before_native_registration.py",
 )
-def test_native_claude_install_with_mcp_writes_the_lockfile_once(
+def test_native_claude_install_with_mcp_and_lsp_writes_the_lockfile_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """An install that registers a native Claude plugin and an MCP server writes once."""
+    """#4329: MCP/LSP reconcile before native registration commits the lock, once (I1)."""
     scenario = _native_scenario(tmp_path)
     isolated, env = scenario.isolated, scenario.env
     factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
@@ -863,6 +995,13 @@ def test_native_claude_install_with_mcp_writes_the_lockfile_once(
             "mcp": [
                 {"name": "native-srv", "registry": False, "transport": "stdio", "command": "srv"}
             ],
+            "lsp": [
+                {
+                    "name": "native-lsp",
+                    "command": "native-lsp",
+                    "extensionToLanguage": {".nl": "native"},
+                }
+            ],
         },
         "executables": {"allow": {}},
     }
@@ -878,8 +1017,22 @@ def test_native_claude_install_with_mcp_writes_the_lockfile_once(
     with count_lockfile_writes(isolated.config_root) as counter:
         run("install", "--global", "--target", "claude")
 
-    assert scenario.plugins.is_dir()
     assert counter.writes == 1, counter.events
+    lock = load_yaml(isolated.config_root / "apm.lock.yaml")
+    assert lock["mcp_servers"] == ["native-srv"], lock
+    assert lock["lsp_servers"] == ["native-lsp"], lock
+    (entry,) = lock["dependencies"]
+    root = isolated.home / entry["native_plugin"]["root"]
+    assert (root / ".claude-plugin/plugin.json").is_file(), lock
+    claude = isolated.home / ".claude"  # CLAUDE_CONFIG_DIR
+    claude_json = json.loads((claude / ".claude.json").read_text(encoding="utf-8"))
+    assert "native-srv" in claude_json["mcpServers"], claude_json
+    lsp_plugin = claude / "skills/apm-lsp/.claude-plugin/plugin.json"
+    assert "native-lsp" in json.loads(lsp_plugin.read_text(encoding="utf-8"))["lspServers"]
+    run("audit", "--ci", cwd=isolated.config_root)
+    with count_lockfile_writes(isolated.config_root) as counter:
+        run("install", "--global", "--target", "claude")
+    assert counter.writes == 0, counter.events
 
 
 def test_frozen_install_verifies_native_plugin_files_like_audit(
@@ -907,7 +1060,7 @@ def test_frozen_install_verifies_native_plugin_files_like_audit(
         return " ".join((result.stdout + result.stderr).split())
 
     audit = refused("audit", "--ci", cwd=isolated.config_root)
-    assert "Native Claude plugin 'skills-bin-tool' deployed copy differs" in audit, audit
+    assert "Native plugin 'skills-bin-tool' deployed copy differs" in audit, audit
     frozen = refused("install", "--frozen", "--global", cwd=isolated.work_root)
     assert "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml" in frozen
     assert "native plugin 'skills-bin-tool' (.agents/plugins/skills-bin-tool)" in frozen, frozen

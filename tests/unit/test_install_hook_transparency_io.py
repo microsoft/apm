@@ -223,12 +223,16 @@ def test_display_payloads_claude_omit_apm_source(tmp_path):
     )
 
     # And the rendered hooks must match the on-disk settings.json entries.
+    # (as displayed: commands print in outline, values masked, #5990).
+    from apm_cli.hook_contract import display_hook_document
+
     on_disk = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    shown_on_disk = json.loads(display_hook_document(on_disk))
     rendered = json.loads(payload["rendered_json"])
     for event_name, matchers in rendered.get("hooks", {}).items():
         for matcher in matchers:
-            assert matcher in on_disk["hooks"][event_name], (
-                "every rendered Claude entry must be present verbatim on disk"
+            assert matcher in shown_on_disk["hooks"][event_name], (
+                "every rendered Claude entry is the on-disk entry as displayed"
             )
 
 

@@ -134,9 +134,13 @@ def test_remote_render_golden(tmp_path: Path, monkeypatch, runtime: str, transpo
 
 
 def test_every_registered_runtime_binds_its_own_row() -> None:
-    assert set(REMOTE_SHAPES) == set(ClientFactory.supported_clients())
+    assert set(REMOTE_SHAPES) == set(_MCP_CLIENT_REGISTRY)
     for runtime, cls in _MCP_CLIENT_REGISTRY.items():
         assert remote_shape_of(cls) is REMOTE_SHAPES[runtime], runtime
+    # Registry-declared adapters (TargetProfile.mcp_json) bind a row built from it.
+    for runtime in ClientFactory.supported_clients() - set(_MCP_CLIENT_REGISTRY):
+        row = remote_shape_of(ClientFactory.adapter_class(runtime))
+        assert (row.runtime, bool(row.evidence_url)) == (runtime, True)
     assert {r for r, row in REMOTE_SHAPES.items() if not row.verified} == UNVERIFIED_REMOTE_SHAPES
 
 

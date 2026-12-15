@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -8,8 +9,8 @@ import shlex
 import subprocess
 import sys
 import tomllib
-from collections import Counter
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from itertools import pairwise, product
 from pathlib import Path
@@ -28,6 +29,8 @@ from tests.workflow_contracts import (
     assert_exact_command,
     assert_unconditional,
     effective_env,
+    expand_local_actions,
+    load_action_steps,
     load_workflow,
     run_bash,
     shell_commands,
@@ -40,23 +43,43 @@ pytest_plugins = ["pytester"]
 
 RATCHET_TEST_SCOPE = "repository"
 
+# setup-uv saves a cache only on pull_request ('auto' keeps merge_group
+# restore-only); push, dispatch and workflow_call runs never save (S28).
+UV_SAVE_ON_PR_ONLY = (
+    "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') "
+    "&& 'auto' || 'false' }}"
+)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RATCHET_JOB = "test-architecture"
 RATCHET_CHECK = "Test Architecture Ratchets"
 RATCHET_CONTRACT_JOB = "test-architecture-contracts"
 RATCHET_SCALING_JOB = "test-architecture-scaling"
-RATCHET_EXECUTION_JOBS = (RATCHET_CONTRACT_JOB, RATCHET_SCALING_JOB)
+RATCHET_EQUIVALENCE_JOB = "test-architecture-equivalence"
+RATCHET_EXECUTION_JOBS = (RATCHET_CONTRACT_JOB, RATCHET_SCALING_JOB, RATCHET_EQUIVALENCE_JOB)
 # A job that hits its cap ends "cancelled", which hides the ratchet result.
-RATCHET_TIMEOUT_MINUTES = {RATCHET_CONTRACT_JOB: 15, RATCHET_SCALING_JOB: 5}
-MAIN_PUSH_RATCHET_WORKFLOW = "main-architecture-ratchets.yml"
-MAIN_PUSH_RATCHET_CHECK = "Architecture Ratchet Contracts (main)"
+RATCHET_TIMEOUT_MINUTES = {
+    RATCHET_CONTRACT_JOB: 15,
+    RATCHET_SCALING_JOB: 10,
+    RATCHET_EQUIVALENCE_JOB: 10,
+}
+RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
+RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
+# The wall-clock ratio runs alone in its job, never beside other work (#5804).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
+)
+# The linter speed-ups' equivalence proofs (#5196): each filtered path reports
+# exactly what the unfiltered one does on the real repository.
+ARCHITECTURE_EQUIVALENCE_TARGETS = (
+    "tests/perf/test_architecture_linter_scaling.py::"
+    "test_binary_selection_prefilter_finds_what_every_detector_finds",
+    "tests/perf/test_architecture_linter_scaling.py::"
+    "test_definition_index_answers_every_real_query_like_the_direct_scan",
 )
 ALLOW_PROVISIONAL_KEY = "APM_ALLOW_PROVISIONAL_BASELINES"
 DRAFT_PROVISIONAL_GUARD = (
@@ -93,21 +116,39 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-2",
     "lifecycle-smoke-shard-3",
     "lifecycle-smoke-shard-4",
+    "lifecycle-smoke-shard-5",
+    "lifecycle-smoke-shard-6",
+    "lifecycle-smoke-shard-7",
+    "lifecycle-smoke-shard-8",
+    "lifecycle-smoke-shard-9",
+    "lifecycle-smoke-shard-10",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
 LIFECYCLE_SMOKE_GATE_COVERAGE_JOB = "gate-cell-coverage"
 LIFECYCLE_SMOKE_AGGREGATE_NEEDS = (*LIFECYCLE_SMOKE_SHARD_JOBS, LIFECYCLE_SMOKE_GATE_COVERAGE_JOB)
 LIFECYCLE_SMOKE_AGGREGATE_STEP = "Require every lifecycle shard"
-LIFECYCLE_SMOKE_DURATIONS = ".github/ci-durations/linux-x86_64.json"
+LIFECYCLE_SMOKE_DURATIONS = ".github/ci-durations/lifecycle-smoke.json"
+# Measured shard walls of real runs: the calibration the budget is checked against.
+LIFECYCLE_SMOKE_WALLS = ".github/ci-durations/lifecycle-smoke-walls.json"
+# More unmeasured selected modules than this makes the budget check meaningless.
+LIFECYCLE_SMOKE_MAX_UNMEASURED = 0.10
 LIFECYCLE_SMOKE_CHECK = "Lifecycle Smoke (Linux)"
 LIFECYCLE_SMOKE_RUN_STEP = "Run required lifecycle smoke subset"
-LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 15
+LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 20
+# A shard must expect to finish within this fraction of its cap (#4943): its pole plus
+# the rest of its serial seconds over the MEASURED effective parallelism, plus the
+# measured job overhead (scripts.ci_sharding.lifecycle_calibration).
+LIFECYCLE_SMOKE_CAP_FRACTION = 0.6
+LIFECYCLE_SMOKE_WORKERS = 4
+LIFECYCLE_SMOKE_OVERHEAD_SECONDS = 75
 LIFECYCLE_SMOKE_MARKER = "lifecycle_smoke"
 # The lifecycle family core (#4093) runs beside the integration lifecycle modules.
 LIFECYCLE_SMOKE_ROOTS = ("tests/integration", "tests/lifecycle")
 LIFECYCLE_SMOKE_E2E_ENV = "APM_E2E_TESTS"
 LIFECYCLE_SMOKE_E2E_VALUE = "1"
+# The count budgets measure the installed build there; an editable apm fails them (#6346).
+LIFECYCLE_SMOKE_BUDGETS_ENV = "APM_REQUIRE_COUNT_BUDGETS"
 LIFECYCLE_SMOKE_FULL_EXPRESSION = "lifecycle_smoke"
 LIFECYCLE_SMOKE_MERGE_GROUP_MARKER = "lifecycle_merge_group"
 LIFECYCLE_SMOKE_REQUIRED_EXPRESSION = (
@@ -197,7 +238,7 @@ def _workflow_uv_environment_commands(
             if not isinstance(job, dict):
                 continue
             frozen_sync_seen = False
-            for step in _run_steps(job):
+            for step in _run_steps(expand_local_actions(job, root)):
                 step_name = str(step.get("name", "<unnamed>"))
                 run = step.get("run")
                 if not isinstance(run, str):
@@ -304,6 +345,10 @@ def _assert_ci_test_targets(
     expected_ratchet_targets = Counter({path: 1 for path in repository_modules | fixture_modules})
     assert Counter(_pytest_targets(ratchet)) == expected_ratchet_targets
     assert _pytest_targets(workflow_job(ci, RATCHET_SCALING_JOB)) == ARCHITECTURE_SCALING_TARGETS
+    assert (
+        _pytest_targets(workflow_job(ci, RATCHET_EQUIVALENCE_JOB))
+        == ARCHITECTURE_EQUIVALENCE_TARGETS
+    )
 
     required_shard = workflow_job(ci, "build-and-test-shard")
     assert _pytest_targets(required_shard) == REQUIRED_SHARD_ROOTS
@@ -326,16 +371,23 @@ def _assert_ratchet_execution(ci: WorkflowNode, job_id: str) -> None:
     assert steps[1]["with"] == {"python-version": "${{ env.PYTHON_VERSION }}"}
     assert ci["env"]["PYTHON_VERSION"] == "3.12"
     assert steps[2]["uses"].startswith("astral-sh/setup-uv@")
-    assert steps[2]["with"] == {"enable-cache": True}
+    assert steps[2]["with"] == {"enable-cache": True, "save-cache": UV_SAVE_ON_PR_ONLY}
     assert list(shell_commands(steps[3])) == [["uv", "sync", "--frozen", "--extra", "dev"]]
     assert all(step.get("env", {}) == {} for step in steps[:4])
     prefix = ["uv", "run", "--frozen", "--extra", "dev", "pytest", "-p", "no:cacheprovider", "-q"]
     if job_id == RATCHET_CONTRACT_JOB:
-        expected_command = [*prefix, *_pytest_targets(job)]
+        # Four bounded workers keep the serial contracts under the 15-minute cap;
+        # loadgroup keeps xdist_group serialization.
+        expected_command = [*prefix, *RATCHET_CONTRACT_WORKERS, *_pytest_targets(job)]
         expected_env = {ALLOW_PROVISIONAL_KEY: DRAFT_PROVISIONAL_GUARD}
     else:
-        assert job_id == RATCHET_SCALING_JOB
-        expected_command = [*prefix, "-m", "benchmark", *ARCHITECTURE_SCALING_TARGETS]
+        assert job_id in (RATCHET_SCALING_JOB, RATCHET_EQUIVALENCE_JOB)
+        targets = (
+            ARCHITECTURE_SCALING_TARGETS
+            if job_id == RATCHET_SCALING_JOB
+            else ARCHITECTURE_EQUIVALENCE_TARGETS
+        )
+        expected_command = [*prefix, "-m", "benchmark", *targets]
         expected_env = {"PYTEST_PERF": "1"}
     assert list(shell_commands(steps[4])) == [expected_command]
     assert steps[4].get("env", {}) == expected_env
@@ -362,6 +414,7 @@ def _assert_ratchet_split(ci: WorkflowNode) -> None:
         "CONTRACT_RESULT": "${{ needs.test-architecture-contracts.result }}",
     }
     assert RATCHET_SCALING_JOB not in str(aggregate), "the aggregate must not read scaling"
+    assert RATCHET_EQUIVALENCE_JOB not in str(aggregate), "the aggregate must not read equivalence"
     _assert_success_results(step, ("CONTRACT_RESULT",))
     for job_id in RATCHET_EXECUTION_JOBS:
         _assert_ratchet_execution(ci, job_id)
@@ -416,25 +469,33 @@ def _assert_topology(root: Path, inventory: dict[str, str]) -> None:
                 ratchet_callers.append((workflow_path.name, job_name))
     assert ratchet_callers == [
         ("ci.yml", RATCHET_CONTRACT_JOB),
-        (MAIN_PUSH_RATCHET_WORKFLOW, RATCHET_CONTRACT_JOB),
+        (MERGE_TRAIN_WORKFLOW, TRAIN_GUARD_JOB),
     ]
-    _assert_main_push_ratchets(load_workflow(workflows / MAIN_PUSH_RATCHET_WORKFLOW), ci)
+    _assert_main_push_ratchets(load_workflow(workflows / MAIN_PUSH_GATE_WORKFLOW), ci, inventory)
+    _assert_train_guard_ratchets(load_workflow(workflows / MERGE_TRAIN_WORKFLOW), ci, root)
 
 
-def _assert_main_push_ratchets(main_push: WorkflowNode, ci: WorkflowNode) -> None:
-    """Every push to main re-runs ci.yml's exact ratchet contract job.
+def _assert_main_push_ratchets(
+    main_push: WorkflowNode, ci: WorkflowNode, inventory: dict[str, str]
+) -> None:
+    """Every push to main runs the canonical ratchet job through Tier 1.
 
-    Without it, a change that reaches main outside merge_group skips the
-    ratchet contracts and main goes red with no signal. The push copy must
-    never opt into provisional baselines.
+    The main push aggregate must require Tier 1, including its ratchet verdict,
+    without a second copy of the contract suite or provisional baselines.
     """
-    assert main_push["on"] == {"push": {"branches": ["main"]}}
-    assert main_push["env"] == {"PYTHON_VERSION": ci["env"]["PYTHON_VERSION"]}
-    assert list(main_push["jobs"]) == [RATCHET_CONTRACT_JOB]
-    expected = deepcopy(workflow_job(ci, RATCHET_CONTRACT_JOB))
-    expected["name"] = MAIN_PUSH_RATCHET_CHECK
-    expected["steps"][4].pop("env")
-    assert workflow_job(main_push, RATCHET_CONTRACT_JOB) == expected
+    assert main_push["on"] == {"push": {"branches": ["main"]}, "workflow_dispatch": None}
+    tier1 = workflow_job(main_push, "tier1")
+    assert tier1["uses"] == "./.github/workflows/ci.yml"
+    assert all(key not in tier1 for key in ("if", "continue-on-error"))
+    assert "workflow_call" in ci["on"]
+    _assert_ci_test_targets(ci, inventory)
+    _assert_ci_provisional_guard(ci)
+    gate = workflow_job(main_push, MAIN_PUSH_GATE_JOB)
+    assert "tier1" in gate["needs"]
+    assert gate["if"] == "always()" and "continue-on-error" not in gate
+    step = workflow_step(gate, MAIN_PUSH_GATE_STEP)
+    assert step["env"]["TIER1_RESULT"] == "${{ needs.tier1.result }}"
+    _assert_success_results(step, tuple(step["env"]))
 
 
 @pytest.fixture(scope="module")
@@ -672,19 +733,23 @@ def test_ratchet_execution_step_drift_fails(
 def _main_push_and_ci() -> tuple[WorkflowNode, WorkflowNode]:
     workflows = REPO_ROOT / ".github" / "workflows"
     return (
-        load_workflow(workflows / MAIN_PUSH_RATCHET_WORKFLOW),
+        load_workflow(workflows / MAIN_PUSH_GATE_WORKFLOW),
         load_workflow(workflows / "ci.yml"),
     )
 
 
-def test_main_push_reruns_the_ratchet_contracts() -> None:
-    _assert_main_push_ratchets(*_main_push_and_ci())
+def test_main_push_reruns_the_ratchet_contracts(
+    repository_inventory: dict[str, str],
+) -> None:
+    _assert_main_push_ratchets(*_main_push_and_ci(), repository_inventory)
 
 
-@pytest.mark.parametrize("mutation", ["trigger", "selection", "provisional", "skip"])
-def test_main_push_ratchet_drift_fails(mutation: str) -> None:
+@pytest.mark.parametrize(
+    "mutation", ["trigger", "selection", "provisional", "skip", "drop-tier1", "soften-gate"]
+)
+def test_main_push_ratchet_drift_fails(mutation: str, repository_inventory: dict[str, str]) -> None:
     main_push, ci = _main_push_and_ci()
-    job = workflow_job(main_push, RATCHET_CONTRACT_JOB)
+    job = workflow_job(ci, RATCHET_CONTRACT_JOB)
     if mutation == "trigger":
         main_push["on"] = {"pull_request": {"branches": ["main"]}}
     elif mutation == "selection":
@@ -693,10 +758,14 @@ def test_main_push_ratchet_drift_fails(mutation: str) -> None:
         )
     elif mutation == "provisional":
         job["steps"][4]["env"] = {ALLOW_PROVISIONAL_KEY: "1"}
+    elif mutation == "skip":
+        main_push["jobs"]["tier1"]["if"] = "false"
+    elif mutation == "drop-tier1":
+        main_push["jobs"][MAIN_PUSH_GATE_JOB]["needs"].remove("tier1")
     else:
-        job["if"] = "false"
+        main_push["jobs"][MAIN_PUSH_GATE_JOB]["continue-on-error"] = True
     with pytest.raises(AssertionError):
-        _assert_main_push_ratchets(main_push, ci)
+        _assert_main_push_ratchets(main_push, ci, repository_inventory)
 
 
 @pytest.mark.parametrize("job_id", RATCHET_EXECUTION_JOBS)
@@ -751,6 +820,9 @@ def test_architecture_scaling_is_never_required() -> None:
     merge_gate = load_workflow(REPO_ROOT / ".github" / "workflows" / "merge-gate.yml")
     for context, names in _expected_checks(merge_gate).items():
         assert RATCHET_SCALING_CHECK not in names, f"{RATCHET_SCALING_CHECK} gates {context}"
+        assert RATCHET_EQUIVALENCE_CHECK not in names, (
+            f"{RATCHET_EQUIVALENCE_CHECK} gates {context}"
+        )
 
 
 def test_ratchet_aggregate_cannot_suppress_failure(provisional_ci: WorkflowNode) -> None:
@@ -769,6 +841,7 @@ WINDOWS_GATE_SHARD_JOBS = (
     "windows-compat-gate-1",
     "windows-compat-gate-2",
     "windows-compat-gate-3",
+    "windows-compat-gate-4",
 )
 WINDOWS_UNIT_STEP = "Run Windows unit suite"
 WINDOWS_COMPAT_STEP = "Run cross-platform contract family"
@@ -947,7 +1020,7 @@ def test_pr_windows_unit_drift_fails(
         steps.remove(workflow_step(shard, WINDOWS_UNIT_STEP))
     elif mutation == "unit-shard-count":
         unit = workflow_step(shard, WINDOWS_UNIT_STEP)
-        unit["run"] = unit["run"].replace("--shard-count 3", "--shard-count 2")
+        unit["run"] = unit["run"].replace("--shard-count 4", "--shard-count 2")
     elif mutation == "skip-unit-step":
         workflow_step(shard, WINDOWS_UNIT_STEP)["if"] = "github.event_name != 'pull_request'"
     elif mutation == "tolerate-unit-failure":
@@ -1009,8 +1082,17 @@ def _assert_lifecycle_smoke_command(job: WorkflowNode) -> None:
     )
     command = pytest_commands[0]
     pytest_index = command.index("pytest")
-    assert command[:pytest_index] == ["uv", "run", "--extra", "dev", "python", "-m"], (
-        "lifecycle-smoke must use python -m pytest to load its repository plugin"
+    assert command[:pytest_index] == [
+        "uv",
+        "run",
+        "--no-editable",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+    ], (
+        "lifecycle-smoke must use python -m pytest to load its repository plugin, "
+        "on the non-editable installed build its count budgets are measured on (#6295)"
     )
     tokens = command[pytest_index + 1 :]
     assert "--strict-markers" in tokens, (
@@ -1106,7 +1188,7 @@ def _assert_lifecycle_smoke_hermetic(job: WorkflowNode) -> None:
 
 
 def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
-    """Pin the non-network E2E opt-in to the pytest step only."""
+    """Pin the non-network E2E opt-in and the count-budget requirement to the pytest step."""
     job_env = job.get("env")
     assert not isinstance(job_env, dict) or LIFECYCLE_SMOKE_E2E_ENV not in job_env, (
         f"{LIFECYCLE_SMOKE_E2E_ENV} must not be job-level"
@@ -1115,9 +1197,11 @@ def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
     run_step = workflow_step(job, LIFECYCLE_SMOKE_RUN_STEP)
     assert run_step.get("env") == {
         LIFECYCLE_SMOKE_E2E_ENV: LIFECYCLE_SMOKE_E2E_VALUE,
+        LIFECYCLE_SMOKE_BUDGETS_ENV: "1",
     }, (
         f"{LIFECYCLE_SMOKE_RUN_STEP!r} must bind exactly "
-        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r}"
+        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r} and "
+        f"{LIFECYCLE_SMOKE_BUDGETS_ENV}='1'"
     )
     for step in _run_steps(job):
         if step is run_step:
@@ -1169,8 +1253,12 @@ def _assert_marker_collection_non_empty(marker: str) -> None:
     assert "collected" in result.stdout, f"expected a collection summary, got: {result.stdout}"
 
 
+@functools.cache
 def _collect_lifecycle_nodes(expression: str, shard: int | None = None) -> tuple[str, ...]:
-    """Collect one lifecycle marker expression under the required environment."""
+    """Collect one lifecycle marker expression under the required environment.
+
+    The collection reads only the checkout, so one session runs each selection once.
+    """
     result = subprocess.run(
         [
             sys.executable,
@@ -1271,7 +1359,7 @@ def _assert_lifecycle_smoke_timeout(job: WorkflowNode) -> None:
     timeout = job.get("timeout-minutes")
     assert isinstance(timeout, int)
     assert timeout == LIFECYCLE_SMOKE_TIMEOUT_MINUTES, (
-        "lifecycle-smoke needs its measured 15-minute whole-job budget, "
+        "lifecycle-smoke needs its measured 20-minute whole-job budget, "
         "without an inadequate deadline or an unbounded increase"
     )
 
@@ -1329,19 +1417,173 @@ def test_lifecycle_shards_collect_exact_required_union() -> None:
     )
 
 
+def _largest_serial_unit(
+    shard: Sequence[str], sources: Mapping[str, str], durations: Mapping[str, float]
+) -> float:
+    """The longest work one worker must run alone: one test or one xdist group."""
+    members = set(shard)
+    largest = 0.0
+    groups: dict[str, float] = defaultdict(float)
+    for node, seconds in durations.items():
+        module, test = ci_sharding._entry_of(node)
+        if module not in members and f"{module}::{test}" not in members:
+            continue
+        if test is not None:
+            largest = max(largest, seconds)
+        for group in set(ci_sharding._GROUP_NAME.findall(sources.get(module, ""))):
+            groups[group] += seconds
+    return max([largest, *groups.values()])
+
+
+def _assert_lifecycle_shard_budget(
+    shards: Sequence[tuple[float, float]],
+    timeout_minutes: int,
+    calibration: tuple[float, float] = (LIFECYCLE_SMOKE_WORKERS, LIFECYCLE_SMOKE_OVERHEAD_SECONDS),
+) -> None:
+    """Every shard must expect to finish well inside its job timeout.
+
+    A shard takes its longest serial unit, then the rest of its serial seconds
+    over the measured effective parallelism, plus the measured job overhead.
+    """
+    parallelism, overhead = calibration
+    budget = LIFECYCLE_SMOKE_CAP_FRACTION * timeout_minutes * 60
+    expected = [
+        ci_sharding.projected_wall(seconds, largest, parallelism) + overhead
+        for seconds, largest in shards
+    ]
+    assert max(expected) <= budget, (
+        f"the largest lifecycle smoke shard is expected to take {max(expected):.0f}s, over "
+        f"{budget:.0f}s ({LIFECYCLE_SMOKE_CAP_FRACTION:.0%} of {timeout_minutes} minutes); "
+        f"re-measure {LIFECYCLE_SMOKE_DURATIONS} or add a shard"
+    )
+
+
+def test_lifecycle_shards_fit_their_timeout() -> None:
+    roots = list(LIFECYCLE_SMOKE_ROOTS)
+    durations = ci_sharding.load_durations(REPO_ROOT / LIFECYCLE_SMOKE_DURATIONS)
+    sources = ci_sharding.select_test_modules(roots, LIFECYCLE_SMOKE_REQUIRED_EXPRESSION, REPO_ROOT)
+    plan = ci_sharding.shard_test_files(
+        roots,
+        LIFECYCLE_SMOKE_REQUIRED_EXPRESSION,
+        len(LIFECYCLE_SMOKE_SHARD_JOBS),
+        durations,
+        REPO_ROOT,
+    )
+    unmeasured = [
+        module
+        for module in sources
+        if not any(node.partition("::")[0] == module for node in durations)
+    ]
+    assert len(unmeasured) <= LIFECYCLE_SMOKE_MAX_UNMEASURED * len(sources), (
+        f"{len(unmeasured)} of {len(sources)} lifecycle smoke modules have no measured "
+        f"duration in {LIFECYCLE_SMOKE_DURATIONS}; re-seed it (and {LIFECYCLE_SMOKE_WALLS}) "
+        f"from a real run: {sorted(unmeasured)[:5]}"
+    )
+    _assert_lifecycle_shard_budget(
+        [
+            (seconds, _largest_serial_unit(shard, sources, durations))
+            for shard, seconds in zip(plan.shards, plan.seconds, strict=True)
+        ],
+        LIFECYCLE_SMOKE_TIMEOUT_MINUTES,
+        ci_sharding.lifecycle_calibration(REPO_ROOT / LIFECYCLE_SMOKE_WALLS),
+    )
+
+
+def test_lifecycle_calibration_covers_every_measured_shard() -> None:
+    """The calibration never projects a recorded real shard below its measured walls."""
+    parallelism, overhead = ci_sharding.lifecycle_calibration(REPO_ROOT / LIFECYCLE_SMOKE_WALLS)
+    runs = json.loads((REPO_ROOT / LIFECYCLE_SMOKE_WALLS).read_text(encoding="utf-8"))["runs"]
+    for shard in (shard for run in runs for shard in run["shards"]):
+        projected = ci_sharding.projected_wall(shard["serial"], shard["pole"], parallelism)
+        assert projected >= shard["pytest"] - 1e-6, shard
+        assert projected + overhead >= shard["job"] - 1e-6, shard
+
+
 @pytest.mark.parametrize(
-    "shards",
+    ("shards", "timeout_minutes"),
     [
-        [[], ["a"], ["b"], ["c"]],
-        [["a"], ["a"], ["b"], ["c"]],
-        [["a", "a"], ["b"], ["c"], ["d"]],
-        [["a"], ["b"], ["c"], ["e"]],
-        [["a"], ["b"], ["c", "d"]],
+        ([(2400.0, 0.0)] * 5, 15),
+        ([(1600.0, 0.0)] * 4 + [(4000.0, 0.0)], 20),
+        ([(1900.0, 0.0)] * 4 + [(1900.0, 700.0)], 20),
     ],
 )
-def test_lifecycle_shard_partition_drift_fails(shards: list[list[str]]) -> None:
+def test_lifecycle_shard_budget_overrun_fails(
+    shards: list[tuple[float, float]], timeout_minutes: int
+) -> None:
     with pytest.raises(AssertionError):
-        _assert_lifecycle_shard_partition(["a", "b", "c", "d"], shards)
+        _assert_lifecycle_shard_budget(shards, timeout_minutes)
+
+
+def test_largest_serial_unit_counts_tests_and_whole_xdist_groups() -> None:
+    sources = {"a.py": "", "b.py": 'xdist_group("home")', "c.py": 'xdist_group("home")'}
+    durations = {"a.py::test_x": 50.0, "b.py::test_y": 40.0, "c.py::test_z": 30.0, "d.py::t": 99.0}
+    assert _largest_serial_unit(["a.py"], sources, durations) == 50.0
+    assert _largest_serial_unit(["a.py", "b.py", "c.py"], sources, durations) == 70.0
+
+
+# One node per lifecycle shard plus one extra in the last, so every drift case
+# below has the real shard count and reaches the check it names.
+_PARTITION_NODES = [f"n{shard}" for shard in LIFECYCLE_SMOKE_SHARDS]
+_PARTITION_REQUIRED = [*_PARTITION_NODES, "extra"]
+
+
+def _partition_case(**changes: list[str]) -> list[list[str]]:
+    """The valid partition with the named shards (``s1``..``sN``) replaced."""
+    shards = [[node] for node in _PARTITION_NODES]
+    shards[-1].append("extra")
+    for key, nodes in changes.items():
+        shards[int(key[1:]) - 1] = nodes
+    return shards
+
+
+_LAST = f"s{len(_PARTITION_NODES)}"
+_PARTITION_DRIFT = {
+    "empty-shard": (_partition_case(s1=[]), "must not be empty"),
+    "overlap": (_partition_case(s2=["n1", "n2"]), "must not overlap"),
+    "duplicate-node": (_partition_case(s1=["n1", "n1"]), "duplicate node IDs"),
+    "stray-node": (
+        _partition_case(**{_LAST: [_PARTITION_NODES[-1], "extra", "stray"]}),
+        "union must retain",
+    ),
+    "incomplete-union": (
+        _partition_case(**{_LAST: [_PARTITION_NODES[-1]]}),
+        "union must retain",
+    ),
+    "missing-shard": (
+        [*_partition_case()[:-2], [_PARTITION_NODES[-2], _PARTITION_NODES[-1], "extra"]],
+        "every lifecycle shard must be checked",
+    ),
+}
+
+
+def test_lifecycle_shard_partition_accepts_the_valid_case() -> None:
+    _assert_lifecycle_shard_partition(_PARTITION_REQUIRED, _partition_case())
+
+
+@pytest.mark.parametrize("case", sorted(_PARTITION_DRIFT))
+def test_lifecycle_shard_partition_drift_fails(case: str) -> None:
+    """Each drift trips its own check, never an earlier one (shard count, empty)."""
+    shards, message = _PARTITION_DRIFT[case]
+    with pytest.raises(AssertionError, match=message):
+        _assert_lifecycle_shard_partition(_PARTITION_REQUIRED, shards)
+
+
+@pytest.mark.parametrize("case", ["overlap", "incomplete-union"])
+def test_lifecycle_shard_partition_case_clears_every_other_check(case: str) -> None:
+    """Negative control: only the named check can catch it, so removing it turns the case red.
+
+    The overlap case keeps the shard count, has no empty shard or duplicate and
+    covers the required set exactly; the incomplete union keeps the count and is
+    disjoint.
+    """
+    shards, _message = _PARTITION_DRIFT[case]
+    assert len(shards) == len(LIFECYCLE_SMOKE_SHARD_JOBS)
+    assert all(shards) and all(len(set(nodes)) == len(nodes) for nodes in shards)
+    union = set().union(*map(set, shards))
+    if case == "overlap":
+        assert union == set(_PARTITION_REQUIRED)
+    else:
+        assert sum(map(len, shards)) == len(union)
 
 
 @pytest.mark.parametrize("missing_job", LIFECYCLE_SMOKE_AGGREGATE_NEEDS)
@@ -1416,9 +1658,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 4"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 10"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 4", "--shard-count 3"),
+        ("--shard-count 10", "--shard-count 9"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
@@ -1470,7 +1712,7 @@ def provisional_lifecycle_job(
     return workflow_job(provisional_ci, request.param)
 
 
-@pytest.mark.parametrize("timeout", [None, 0, 8, 11])
+@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 30])
 def test_lifecycle_smoke_timeout_drift_fails(
     provisional_lifecycle_job: WorkflowNode, timeout: int | None
 ) -> None:
@@ -1985,13 +2227,19 @@ def test_macos_arm_split_drift_fails(release_workflow: WorkflowNode, mutation: s
 # every selected node exactly once.
 SHARD_SEED_DIR = ".github/ci-durations/"
 # Sharded jobs whose shard count is planned at run time: check the planner's cap.
-PLANNED_SHARD_COUNTS = {"integration-linux-x86": 8, "integration-linux-arm": 6}
+PLANNED_SHARD_COUNTS = {
+    "integration-linux-x86": 8,
+    "integration-linux-arm": 6,
+    "integration-tests-shard": 24,
+}
 SHARD_FILE_LIST_JOBS = (
     ("ci.yml", "windows-compat-gate-1"),
     ("ci.yml", "build-and-test-shard"),
     ("ci.yml", "lifecycle-smoke-shard-1"),
     ("build-release.yml", "integration-linux-x86"),
     ("build-release.yml", "integration-linux-arm"),
+    ("build-release.yml", "integration-macos-arm"),
+    ("ci-integration.yml", "integration-tests-shard"),
 )
 SHARDED_ROOTS = (
     "tests/unit",
@@ -2029,33 +2277,57 @@ def _resolved_index(args: Sequence[str]) -> list[str]:
     return tokens
 
 
-def _resolve_job_tokens(args: Sequence[str], job: WorkflowNode, job_id: str) -> list[str]:
+def _resolve_job_tokens(
+    args: Sequence[str], job: WorkflowNode, job_id: str, workflow: WorkflowNode
+) -> list[str]:
     """Bind the workflow expressions an emitter command uses to checkable values."""
-    env = {key: str(value) for key, value in (job.get("env") or {}).items()}
+    env = {key: str(value) for key, value in effective_env(workflow, job, {}).items()}
     resolved: list[str] = []
     for token in _resolved_index(args):
         for key in sorted(env, key=len, reverse=True):
             token = token.replace("${{env." + key + "}}", env[key]).replace("$" + key, env[key])
-        if token.startswith("${{ needs.integration-plan.outputs."):
+        if token.replace("${{ ", "${{").startswith("${{needs.integration-plan.outputs."):
             token = str(PLANNED_SHARD_COUNTS[job_id])
         # scripts/ci-shard-durations.sh seeds shard-plan/ from the committed seeds.
+        if token == "shard-plan/merge-queue.json":
+            token = "shard-plan/linux-x86_64.json"
         resolved.append(token.replace("shard-plan/", SHARD_SEED_DIR))
     return resolved
 
 
-def _job_shards(workflow: str, job_id: str) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
+def _job_shards(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
     """Every shard's file list for one sharded job, through the canonical emitter."""
-    job = workflow_job(load_workflow(REPO_ROOT / ".github/workflows" / workflow), job_id)
+    args, plan, _durations = _job_plan(workflow, job_id, shard_count)
+    return args, [tuple(shard) for shard in plan.shards]
+
+
+def _job_plan(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, ci_sharding.FilePartition, dict[str, float]]:
+    """One sharded job's plan and the durations it balanced, as the emitter computes them."""
+    workflow_data = load_workflow(REPO_ROOT / ".github/workflows" / workflow)
+    job = workflow_job(workflow_data, job_id)
     raw = shard_file_list_args(workflow_step(job, SHARD_SELECT_STEP))
-    args = ci_sharding._files_parser().parse_args(_resolve_job_tokens(raw, job, job_id))
+    args = ci_sharding._files_parser().parse_args(
+        _resolve_job_tokens(raw, job, job_id, workflow_data)
+    )
+    if shard_count is not None:
+        args.shard_count = shard_count
+    durations = ci_sharding.load_durations(REPO_ROOT / args.shard_durations)
+    if job_id == "integration-tests-shard":
+        durations = ci_sharding.merge_time_durations(
+            durations, ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
+        )
     plan = ci_sharding.shard_test_files(
         args.targets,
         args.marker_expression,
         args.shard_count,
-        ci_sharding.load_durations(REPO_ROOT / args.shard_durations),
+        durations,
         REPO_ROOT,
     )
-    return args, [tuple(shard) for shard in plan.shards]
+    return args, plan, durations
 
 
 def _windows_unit_shards() -> list[tuple[str, ...]]:
@@ -2096,6 +2368,7 @@ def _assert_shard_entries_partition(
     collected: set[str],
     shards: Sequence[Sequence[str]],
     label: str,
+    groups: Mapping[str, str] | None = None,
 ) -> None:
     """Every selected node runs on exactly one shard; every node ID entry exists."""
     owners: dict[str, list[int]] = {}
@@ -2111,6 +2384,7 @@ def _assert_shard_entries_partition(
                 ), f"{label}: shard {index} names {entry}, which pytest does not collect"
     dropped: list[str] = []
     duplicated: list[str] = []
+    group_owners: dict[str, set[int]] = defaultdict(set)
     for node in sorted(selected):
         module, _, rest = node.partition("::")
         top = re.split(r"::|\[", rest, maxsplit=1)[0]
@@ -2119,17 +2393,28 @@ def _assert_shard_entries_partition(
             dropped.append(node)
         elif len(hits) > 1:
             duplicated.append(node)
+        elif groups and node in groups:
+            group_owners[groups[node]].update(hits)
     assert not dropped, (
         f"{label}: shard file lists drop {len(dropped)} selected tests a full collect "
         f"finds, e.g. {dropped[:3]}; add their modules to the selection"
     )
     assert not duplicated, f"{label}: tests run on two shards, e.g. {duplicated[:3]}"
+    split_groups = {
+        group: sorted(owners) for group, owners in group_owners.items() if len(owners) > 1
+    }
+    assert not split_groups, f"{label}: xdist groups span shards: {split_groups}"
 
 
+# A full collect of the suite. Every test that uses it is in xdist group
+# "ci_topology_full_collection", so one worker builds it instead of each worker (#5899).
 @pytest.fixture(scope="module")
-def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
+def full_collection(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[dict[str, list[str]], dict[str, str]]:
     """One full collect of every sharded root on this SHA, with each node's markers."""
     out = tmp_path_factory.mktemp("shard-inventory") / "inventory.json"
+    groups = out.with_name("groups.json")
     result = subprocess.run(
         [
             sys.executable,
@@ -2143,6 +2428,8 @@ def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[
             "scripts.ci_sharding",
             "--shard-inventory-out",
             str(out),
+            "--shard-group-inventory-out",
+            str(groups),
             # Override addopts' -m so every job's own expression is evaluated here.
             "-m",
             "",
@@ -2159,30 +2446,258 @@ def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[
         },
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    return json.loads(out.read_text(encoding="utf-8"))
-
-
-@pytest.mark.parametrize(("workflow", "job_id"), SHARD_FILE_LIST_JOBS)
-def test_shard_file_lists_match_full_collection(
-    full_collection: dict[str, list[str]], workflow: str, job_id: str
-) -> None:
-    args, shards = _job_shards(workflow, job_id)
-    _assert_shard_entries_partition(
-        _selected_nodes(full_collection, args.targets, args.marker_expression),
-        set(full_collection),
-        shards,
-        f"{workflow}:{job_id}",
+    return (
+        json.loads(out.read_text(encoding="utf-8")),
+        json.loads(groups.read_text(encoding="utf-8")),
     )
 
 
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
+@pytest.mark.parametrize(("workflow", "job_id"), SHARD_FILE_LIST_JOBS)
+def test_shard_file_lists_match_full_collection(
+    full_collection: tuple[dict[str, list[str]], dict[str, str]], workflow: str, job_id: str
+) -> None:
+    inventory, groups = full_collection
+    args, shards = _job_shards(workflow, job_id)
+    _assert_shard_entries_partition(
+        _selected_nodes(inventory, args.targets, args.marker_expression),
+        set(inventory),
+        shards,
+        f"{workflow}:{job_id}",
+        groups if job_id == "integration-tests-shard" else None,
+    )
+
+
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
+@pytest.mark.parametrize(
+    "shard_count", range(1, PLANNED_SHARD_COUNTS["integration-tests-shard"] + 1)
+)
+def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
+    full_collection: tuple[dict[str, list[str]], dict[str, str]], shard_count: int
+) -> None:
+    inventory, groups = full_collection
+    args, shards = _job_shards("ci-integration.yml", "integration-tests-shard", shard_count)
+    _assert_shard_entries_partition(
+        _selected_nodes(inventory, args.targets, args.marker_expression),
+        set(inventory),
+        shards,
+        f"ci-integration.yml:integration-tests-shard:{shard_count}",
+        groups,
+    )
+
+
+# Merge-time integration shards (#6505): seconds measured on real shards (--cov, -n 4),
+# the step cap they must finish well inside, and the measured job overhead past the
+# pytest wall (median of 48 measured shards in the runs the measured file records).
+INTEGRATION_MEASURED_DURATIONS = ".github/ci-durations/linux-x86_64-merge-queue.json"
+INTEGRATION_CAP_FRACTION = 0.8
+INTEGRATION_WORKERS = 4
+INTEGRATION_OVERHEAD_SECONDS = 75
+
+
+def _xdist_group(rest: str) -> str | None:
+    """The ``@<group>`` xdist appends to a node ID; an ``@`` inside its parameters is not one."""
+    tail = rest[rest.rfind("]") + 1 :]
+    return tail.rpartition("@")[2] if "@" in tail else None
+
+
+def _entry_measured(entry: str, durations: Mapping[str, float]) -> bool:
+    """Whether any measured node duration belongs to the split selector *entry*."""
+    return any(
+        node == entry or node.startswith((entry + "::", entry + "[", entry + "@"))
+        for node in durations
+    )
+
+
+def _integration_shard_loads(
+    plan: ci_sharding.FilePartition,
+    durations: Mapping[str, float],
+    sources: Mapping[str, str],
+) -> list[tuple[float, float]]:
+    """Each shard's serial seconds as the planner counts them (split-module residuals
+    and nightly-only weights included) and its longest serial unit.
+
+    Measured node durations give one test or the summed tests of one xdist group.
+    A shard entry with no measured node durations keeps the planner's fallback
+    cost: its share of the module weight as one test (a split selector, or a
+    module divided by its top-level tests), or, for a module that names an xdist
+    group, the whole module added to that group's serial sum.
+    """
+    weights = ci_sharding.module_weights(list(sources), durations)
+    entry_totals = ci_sharding.entry_weights(durations)
+    node_measured = {node.partition("::")[0] for node in durations if "::" in node}
+    split = Counter(
+        entry.partition("::")[0] for shard in plan.shards for entry in shard if "::" in entry
+    )
+    split_entries = [entry for shard in plan.shards for entry in shard if "::" in entry]
+    residual = {
+        module: max(
+            weights.get(module, 0.0)
+            - sum(entry_totals.get(e, 0.0) for e in split_entries if e.startswith(module + "::")),
+            0.0,
+        )
+        / count
+        for module, count in split.items()
+    }
+    loads = []
+    for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
+        entries = set(shard)
+        tests: list[float] = []
+        groups: dict[str, float] = defaultdict(float)
+        for node, node_seconds in durations.items():
+            module, _, rest = node.partition("::")
+            top = re.split(r"::|\[|@", rest, maxsplit=1)[0]
+            if not rest or (module not in entries and f"{module}::{top}" not in entries):
+                continue
+            group = _xdist_group(rest)
+            if group:
+                groups[group] += node_seconds
+            else:
+                tests.append(node_seconds)
+        for entry in sorted(entries):
+            module = entry.partition("::")[0]
+            if module in node_measured:
+                if "::" in entry and not _entry_measured(entry, durations):
+                    # An unmeasured selector of a split, partly measured module
+                    # carries the planner's share of the unmeasured remainder.
+                    tests.append(residual[module])
+                continue
+            source = sources.get(module, "")
+            module_seconds = weights.get(module, entry_totals.get(module, 0.0))
+            names = sorted(set(ci_sharding._GROUP_NAME.findall(source)))
+            if names:
+                groups[names[0]] += module_seconds
+            elif "::" in entry:
+                tests.append(module_seconds / split[module])
+            else:
+                tests.append(module_seconds / max(len(ci_sharding.top_level_tests(source)), 1))
+        loads.append((seconds, max([0.0, *tests, *groups.values()])))
+    return loads
+
+
+def _assert_integration_shard_budget(
+    loads: Sequence[tuple[float, float]], timeout_minutes: int
+) -> None:
+    """Every shard's projected wall (pole, then the rest over its workers) fits the cap."""
+    budget = INTEGRATION_CAP_FRACTION * timeout_minutes * 60
+    walls = [
+        ci_sharding.projected_wall(serial, pole, INTEGRATION_WORKERS) + INTEGRATION_OVERHEAD_SECONDS
+        for serial, pole in loads
+    ]
+    worst = max(range(len(walls)), key=walls.__getitem__)
+    assert walls[worst] <= budget, (
+        f"integration shard {worst + 1} is expected to take {walls[worst]:.0f}s, over "
+        f"{budget:.0f}s ({INTEGRATION_CAP_FRACTION:.0%} of {timeout_minutes} minutes); "
+        f"re-measure {INTEGRATION_MEASURED_DURATIONS} or cut its slowest test's cost"
+    )
+
+
+def test_integration_shards_fit_their_timeout() -> None:
+    """#6505: the merge-time plan, weighed by the durations it balanced, fits the step cap."""
+    workflow = load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW)
+    step = workflow_step(
+        workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
+    )
+    args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    sources = ci_sharding.select_test_modules(args.targets, args.marker_expression, REPO_ROOT)
+    _assert_integration_shard_budget(
+        _integration_shard_loads(plan, durations, sources), int(step["timeout-minutes"])
+    )
+
+
+@pytest.mark.parametrize(
+    "loads",
+    [
+        [(3000.0, 100.0)] * 23 + [(5000.0, 200.0)],
+        [(2000.0, 0.0)] * 23 + [(1200.0, 1150.0)],
+    ],
+)
+def test_integration_shard_budget_overrun_fails(loads: list[tuple[float, float]]) -> None:
+    with pytest.raises(AssertionError, match="integration shard 24"):
+        _assert_integration_shard_budget(loads, 25)
+
+
+_TWO_TESTS = "def test_x():\n    pass\n\n\ndef test_y():\n    pass\n"
+_ONE_TEST = "def test_z():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("nightly", "measured"),
+    [
+        # A split module's folded short tests: only its module total carries their cost.
+        (
+            {},
+            {
+                "tests/integration/test_a.py": 12000.0,
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_b.py::test_z": 1.0,
+            },
+        ),
+        # A module the measured seed does not cover keeps its nightly weight.
+        (
+            {"tests/integration/test_b.py::test_z": 6000.0},
+            {
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_a.py::test_y": 1.0,
+            },
+        ),
+    ],
+    ids=["split-module-residual", "nightly-only-module"],
+)
+def test_integration_shard_budget_counts_what_the_planner_counts(
+    nightly: dict[str, float], measured: dict[str, float]
+) -> None:
+    durations = ci_sharding.merge_time_durations(nightly, measured)
+    sources = {"tests/integration/test_a.py": _TWO_TESTS, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+    with pytest.raises(AssertionError, match="integration shard"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+_GROUPED = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="g")\n\n\n'
+    "def test_p():\n    pass\n\n\ndef test_q():\n    pass\n"
+)
+
+
+def test_an_at_sign_in_a_parameter_id_is_not_an_xdist_group() -> None:
+    durations = {
+        "tests/integration/test_a.py::test_x[a@1.1.0]": 700.0,
+        "tests/integration/test_a.py::test_x[b@1.1.0]": 700.0,
+    }
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(1400.0, 700.0)]
+
+
+@pytest.mark.parametrize("measured", [True, False], ids=["module-total", "nightly-only"])
+def test_a_grouped_module_without_group_nodes_keeps_its_serial_pole(measured: bool) -> None:
+    """A grouped module known only by its module total runs serially at that weight,
+    beside a measured module in the same shard."""
+    grouped = {"tests/integration/test_g.py": 3000.0}
+    other = {"tests/integration/test_b.py::test_z": 10.0}
+    durations = ci_sharding.merge_time_durations(
+        {} if measured else grouped, {**other, **grouped} if measured else other
+    )
+    sources = {"tests/integration/test_g.py": _GROUPED, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(3010.0, 3000.0)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
 def test_windows_unit_shard_file_lists_match_full_collection(
-    full_collection: dict[str, list[str]],
+    full_collection: tuple[dict[str, list[str]], dict[str, str]],
 ) -> None:
     from scripts.ci_selections import selection_roots
 
+    inventory, _groups = full_collection
     _assert_shard_entries_partition(
-        _selected_nodes(full_collection, selection_roots("windows-unit"), None),
-        set(full_collection),
+        _selected_nodes(inventory, selection_roots("windows-unit"), None),
+        set(inventory),
         _windows_unit_shards(),
         "ci_selections:windows-unit",
     )
@@ -2241,6 +2756,18 @@ def test_shard_file_list_drift_fails(drift: str) -> None:
         _assert_shard_entries_partition(selected, collected, shards, "drift")
 
 
+def test_integration_shards_cannot_split_a_collected_xdist_group() -> None:
+    selected = {"tests/a.py::test_a", "tests/b.py::test_b", "tests/c.py::test_c"}
+    groups = {"tests/a.py::test_a": "home", "tests/b.py::test_b": "home"}
+    _assert_shard_entries_partition(
+        selected, selected, [["tests/a.py", "tests/b.py"], ["tests/c.py"]], "same", groups
+    )
+    with pytest.raises(AssertionError, match="xdist groups span shards"):
+        _assert_shard_entries_partition(
+            selected, selected, [["tests/a.py"], ["tests/b.py", "tests/c.py"]], "split", groups
+        )
+
+
 # ---------------------------------------------------------------------------
 # Merge-time gate liveness (#4116): merge-gate.yml's merge_group
 # EXPECTED_CHECKS is the merge-time authority. Every name it waits for must
@@ -2252,7 +2779,10 @@ def test_shard_file_list_drift_fails(drift: str) -> None:
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 MERGE_GATE_WAIT_STEP = "Wait for all required checks"
 MERGE_GROUP_EVENT = "merge_group"
-MERGE_TIME_TRIGGERS = frozenset({MERGE_GROUP_EVENT, "workflow_dispatch", "pull_request"})
+# workflow_call: merge-train.yml runs Tier 2 on write-access queue/* refs (#4574).
+MERGE_TIME_TRIGGERS = frozenset(
+    {MERGE_GROUP_EVENT, "workflow_dispatch", "pull_request", "workflow_call"}
+)
 MERGE_TIME_PLAN_JOB = "integration-plan"
 MERGE_TIME_NETWORK_JOB = "integration-network"
 MERGE_TIME_FAN_IN_JOB = "integration-tests"
@@ -2260,7 +2790,7 @@ MERGE_TIME_PLAN_STEP = "Plan shards"
 MERGE_TIME_NETWORK_STEP = "Run network-dependent integration tests"
 MERGE_TIME_SHARD_MATRIX = "${{ fromJSON(needs.integration-plan.outputs.shards) }}"
 MERGE_TIME_SHARD_COUNT = "--shard-count ${{ needs.integration-plan.outputs.count }}"
-MERGE_TIME_MAX_SHARDS = "16"
+MERGE_TIME_MAX_SHARDS = "24"
 PLANNER_MARK_ENV = ("HERMETIC_MARK_EXPR", "NETWORK_MARK_EXPR")
 GLOBAL_COVERAGE_CHECK = "Coverage Combine (Linux)"
 GLOBAL_COVERAGE_JOB = "coverage-combine"
@@ -2434,8 +2964,17 @@ def _assert_merge_time_integration_authority(
     shard_step = workflow_step(shard_job, MERGE_GROUP_INTEGRATION_STEP)
     shard_env = effective_env(integration, shard_job, shard_step)
     assert shard_env["PYTEST_MARK_EXPR"] == release["env"]["HERMETIC_MARK_EXPR"]
+    assert shard_env["PYTEST_TARGETS"] == "@shard-files.txt"
     shard_args = " ".join(str(shard_env["PYTEST_EXTRA_ARGS"]).split())
-    for needle in (MERGE_TIME_SHARD_COUNT, "--shard-index ${{ matrix.shard }}", "--cov"):
+    select_args = " ".join(shard_file_list_args(workflow_step(shard_job, SHARD_SELECT_STEP)))
+    for needle in (
+        MERGE_TIME_SHARD_COUNT.replace("${{ ", "${{").replace(" }}", "}}"),
+        "--shard-index ${{matrix.shard}}",
+        "--shard-durations shard-plan/merge-queue.json",
+        "-m $HERMETIC_MARK_EXPR",
+    ):
+        assert needle in select_args, f"merge-time shard selection lost {needle!r}"
+    for needle in ("--cov", "-n 4", "--dist loadgroup"):
         assert needle in shard_args, f"merge-time shard lost {needle!r}"
 
     network_job = workflow_job(integration, MERGE_TIME_NETWORK_JOB)
@@ -2511,8 +3050,13 @@ SPEC_REQUIRED_CHECKS = (
     "Spec tests (2/3)",
     "Spec tests (3/3)",
 )
-NEVER_REQUIRED_CHECKS = ("Check conformance statement", "Architecture Scaling (Linux)")
-SPEC_EVENTS = frozenset({"pull_request", MERGE_GROUP_EVENT})
+NEVER_REQUIRED_CHECKS = (
+    "Check conformance statement",
+    "Architecture Scaling (Linux)",
+    "Architecture Equivalence (Linux)",
+)
+# workflow_call: merge-train.yml runs the spec checks on queue/* refs (#4574).
+SPEC_EVENTS = frozenset({"pull_request", MERGE_GROUP_EVENT, "workflow_call"})
 
 
 def _with_expected_checks(merge_gate: WorkflowNode, contexts: dict[str, tuple[str, ...]]) -> None:
@@ -2774,6 +3318,29 @@ def test_merge_time_static_shard_matrix_fails(
         )
 
 
+@pytest.mark.parametrize("drift", ["target", "durations", "marker", "index"])
+def test_merge_time_file_shard_selection_drift_fails(
+    mutable_workflows: dict[str, WorkflowNode], drift: str
+) -> None:
+    job = workflow_job(mutable_workflows["ci-integration.yml"], MERGE_GROUP_INTEGRATION_JOB)
+    if drift == "target":
+        workflow_step(job, MERGE_GROUP_INTEGRATION_STEP)["env"]["PYTEST_TARGETS"] = (
+            "tests/integration"
+        )
+    else:
+        step = workflow_step(job, SHARD_SELECT_STEP)
+        old = {
+            "durations": "shard-plan/merge-queue.json",
+            "marker": "$HERMETIC_MARK_EXPR",
+            "index": "${{ matrix.shard }}",
+        }[drift]
+        step["run"] = step["run"].replace(old, "wrong")
+    with pytest.raises(AssertionError):
+        _assert_merge_time_integration_authority(
+            mutable_workflows["ci-integration.yml"], mutable_workflows["build-release.yml"]
+        )
+
+
 def test_merge_time_selection_drift_from_release_planner_fails(
     mutable_workflows: dict[str, WorkflowNode],
 ) -> None:
@@ -2862,7 +3429,7 @@ def _integration_triggers(workflow: WorkflowNode) -> dict:
 
 def _assert_full_integration_opt_in(integration: WorkflowNode, merge_gate: WorkflowNode) -> None:
     triggers = _integration_triggers(integration)
-    assert set(triggers) == {"merge_group", "workflow_dispatch", "pull_request"}, sorted(triggers)
+    assert set(triggers) == MERGE_TIME_TRIGGERS, sorted(triggers)
     assert triggers["pull_request"] == {
         "branches": ["main"],
         "types": ["labeled", "synchronize", "reopened"],
@@ -2975,7 +3542,7 @@ def _assert_pr_runs_cancel_superseded_pushes_only(workflow: WorkflowNode, name: 
 def test_heavy_pr_workflows_spare_the_shared_actions_api_quota() -> None:
     """Gate polling and superseded PR runs share one installation API quota."""
     workflows = REPO_ROOT / ".github" / "workflows"
-    for name in ("ci.yml", "codeql.yml"):
+    for name in ("ci.yml", "codeql.yml", SPEC_WORKFLOW):
         workflow = load_workflow(workflows / name)
         _assert_pr_runs_cancel_superseded_pushes_only(workflow, name)
 
@@ -3093,7 +3660,8 @@ def test_cache_full_matrix_replay_runs_in_the_nightly_and_rc_lane() -> None:
 
     PR shards keep the per-group sample; the nightly lifecycle workflow (also
     dispatched on each release-candidate ref) replays the full matrix with
-    PYTEST_PERF=1, and its tracking-issue signal waits for that job.
+    PYTEST_PERF=1 across round-robin shards, and its tracking-issue signal
+    waits for that job.
     """
     workflow = load_workflow(REPO_ROOT / ".github" / "workflows" / "lifecycle-journeys.yml")
     assert "schedule" in workflow["on"]
@@ -3103,7 +3671,19 @@ def test_cache_full_matrix_replay_runs_in_the_nightly_and_rc_lane() -> None:
     assert all(key not in job for key in ("if", "continue-on-error"))
     step = workflow_step(job, "Replay the full owner mutation matrix through the session cache")
     assert "if" not in step and "continue-on-error" not in step
-    assert effective_env(workflow, job, step)["PYTEST_PERF"] == "1"
+    env = effective_env(workflow, job, step)
+    assert env["PYTEST_PERF"] == "1"
+    # The replay fans out (#5475); the shard spec comes from the strategy
+    # contexts so the shards always cover every case, and one slow shard
+    # never cancels the others.
+    assert env["APM_ARCH_CACHE_SHARD"] == "${{ strategy.job-index }}/${{ strategy.job-total }}"
+    assert job["strategy"]["fail-fast"] is False
+    assert len(job["strategy"]["matrix"]["shard"]) > 1
+    # Each shard reports its wall time against its own cap in the job summary.
+    assert "GITHUB_STEP_SUMMARY" in step["run"]
+    assert f"cap {job['timeout-minutes']}m" in step["run"]
+    # A dispatched pre-sharding ref replays once (shard 0), not once per shard.
+    assert "grep -q APM_ARCH_CACHE_SHARD" in step["run"]
     tokens = step["run"].replace("\\\n", " ").split()
     assert CACHE_FULL_MATRIX_NODE in tokens
     assert ("-m", "benchmark") in set(pairwise(tokens))
@@ -3113,6 +3693,19 @@ def test_cache_full_matrix_replay_runs_in_the_nightly_and_rc_lane() -> None:
     assert "needs.architecture-cache-full-matrix.result" in result
 
 
+def _assert_no_shared_cache(steps_by_owner: dict[str, list[WorkflowNode]]) -> None:
+    """No step restores or saves a shared cache (#4531)."""
+    for owner, steps in steps_by_owner.items():
+        for step in steps:
+            uses = str(step.get("uses", ""))
+            assert not uses.startswith("actions/cache"), (owner, step.get("name"))
+            with_block = step.get("with") or {}
+            if uses.startswith("astral-sh/setup-uv"):
+                assert with_block.get("enable-cache") is False, (owner, step.get("name"))
+            if uses.startswith(("actions/setup-python", "actions/setup-node")):
+                assert "cache" not in with_block, (owner, step.get("name"))
+
+
 def test_dispatched_ref_lifecycle_workflow_uses_no_shared_cache() -> None:
     """A workflow that checks out an arbitrary dispatched ref never touches a shared cache.
 
@@ -3120,15 +3713,9 @@ def test_dispatched_ref_lifecycle_workflow_uses_no_shared_cache() -> None:
     """
     workflow = load_workflow(REPO_ROOT / ".github" / "workflows" / "lifecycle-journeys.yml")
     assert "ref" in workflow["on"]["workflow_dispatch"]["inputs"]
-    for job_id, job in workflow["jobs"].items():
-        for step in job.get("steps") or []:
-            uses = str(step.get("uses", ""))
-            assert not uses.startswith("actions/cache"), (job_id, step.get("name"))
-            with_block = step.get("with") or {}
-            if uses.startswith("astral-sh/setup-uv"):
-                assert with_block.get("enable-cache") is False, (job_id, step.get("name"))
-            if uses.startswith(("actions/setup-python", "actions/setup-node")):
-                assert "cache" not in with_block, (job_id, step.get("name"))
+    _assert_no_shared_cache(
+        {job_id: job.get("steps") or [] for job_id, job in workflow["jobs"].items()}
+    )
 
 
 JOURNEYS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "lifecycle-journeys.yml"
@@ -3304,6 +3891,1192 @@ def test_lifecycle_journeys_resolve_refuses_untracked_refs(
     assert message in output and "Allowed: a commit on main or a release/* branch" in output
 
 
+# Merge train (#4574): merge-train.yml proves one exact speculative SHA on a
+# queue/* ref and reports a single `train-gate` check. Full scope runs Tier 1
+# and Tier 2 as reusable workflows; the guard runs the lint chain (one owner,
+# shared with ci.yml's Lint job) and every tests/quality module.
+MERGE_TRAIN_WORKFLOW = "merge-train.yml"
+TRAIN_BRANCHES = ["queue/t*/p*", "queue/b*/p*"]
+TRAIN_SCOPE_JOB = "scope"
+TRAIN_GUARD_JOB = "guard"
+TRAIN_GATE_JOB = "train-gate"
+TRAIN_GATE_STEP = "Require every train job"
+TRAIN_SCOPE_STEP = "Parse scope"
+TRAIN_RATCHET_STEP = "Run ratchet contract tests"
+TRAIN_TIERS = {
+    "tier1": "ci.yml",
+    "tier2": "ci-integration.yml",
+    "spec": "spec-conformance.yml",
+    "owner": "owner-surface.yml",
+}
+# A branch deletion fires `push` with deleted true on the default branch SHA.
+TRAIN_NOT_DELETED = "github.event.deleted != true"
+TRAIN_FULL_SCOPE = f"{TRAIN_NOT_DELETED} && needs.scope.outputs.scope == 'full'"
+TRAIN_CLEANUP_JOB = "cleanup"
+TRAIN_CLEANUP_STEP = "Delete the train branch"
+TRAIN_BASE_STEP = "Resolve train base"
+TRAIN_BASE = "${{ needs.scope.outputs.base_sha }}"
+TRAIN_GATE_RESULTS = (
+    "SCOPE_RESULT",
+    "GUARD_RESULT",
+    "TIER1_RESULT",
+    "TIER2_RESULT",
+    "SPEC_RESULT",
+    "OWNER_RESULT",
+)
+LINT_CHAIN_ACTION = "./.github/actions/lint-chain"
+LINT_CHAIN_BASE = (
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha "
+    "|| inputs.base_sha }}"
+)
+_PERMISSION_LEVELS = {"none": 0, "read": 1, "write": 2}
+
+
+def _train_workflows() -> dict[str, WorkflowNode]:
+    return {name: deepcopy(workflow) for name, workflow in _load_workflows().items()}
+
+
+def _lint_chain_steps(root: Path = REPO_ROOT) -> list[WorkflowNode]:
+    return load_action_steps(root / LINT_CHAIN_ACTION / "action.yml")
+
+
+def _assert_train_guard_ratchets(train: WorkflowNode, ci: WorkflowNode, root: Path) -> None:
+    """The guard re-runs ci.yml's exact contract selection, never provisional,
+    and every other tests/quality module exactly once."""
+    from apm_cli.utils.paths import portable_relpath
+
+    guard = workflow_job(train, TRAIN_GUARD_JOB)
+    assert workflow_step(guard, TRAIN_RATCHET_STEP)["run"] == _ratchet_step(ci)["run"]
+    for step in _run_steps(guard):
+        assert all(key not in step for key in ("if", "continue-on-error")), step.get("name")
+    assert ALLOW_PROVISIONAL_KEY not in str(guard)
+    targets = Counter(_pytest_targets(guard))
+    quality = {
+        portable_relpath(path, root) for path in (root / "tests" / "quality").glob("test_*.py")
+    }
+    assert {target for target in targets if target.startswith(f"{REPOSITORY_ROOT}/")} == quality
+    assert all(targets[module] == 1 for module in quality), targets
+
+
+def _assert_merge_train_triggers(train: WorkflowNode) -> None:
+    """Only write-access queue/* pushes and manual dispatch start a train."""
+    triggers = train["on"]
+    assert isinstance(triggers, dict)
+    assert set(triggers) == {"push", "workflow_dispatch"}, sorted(triggers)
+    assert triggers["push"] == {"branches": TRAIN_BRANCHES}
+    # A probe dispatches the queue branch itself; no input may name another commit.
+    assert not triggers["workflow_dispatch"], triggers["workflow_dispatch"]
+    assert train["permissions"] == {"contents": "read"}
+    # One group per run: a shared group still replaces a pending run.
+    assert train["concurrency"] == {
+        "group": "merge-train-${{ github.ref }}-${{ github.run_id }}",
+        "cancel-in-progress": False,
+    }
+    for job_id, job in train["jobs"].items():
+        assert TRAIN_NOT_DELETED in str(job.get("if", "")).split(" && "), (
+            f"{job_id} must skip the push a branch deletion fires"
+        )
+
+
+def _assert_train_checkouts_default_ref(train: WorkflowNode) -> None:
+    """Every train job tests the triggering commit, never a requested one (CodeQL
+    cache poisoning)."""
+    checkouts = [
+        (job_id, step)
+        for job_id, job in train["jobs"].items()
+        for step in _run_steps(job)
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkouts
+    for job_id, step in checkouts:
+        with_block = step.get("with") or {}
+        assert "ref" not in with_block and "repository" not in with_block, job_id
+
+
+def _permission_union(workflow: WorkflowNode) -> dict[str, str]:
+    """The widest GITHUB_TOKEN scope any job of a called workflow requests."""
+    union: dict[str, str] = {}
+    nodes = [workflow, *workflow["jobs"].values()]
+    for node in nodes:
+        permissions = node.get("permissions")
+        if not isinstance(permissions, dict):
+            continue
+        for scope, level in permissions.items():
+            if _PERMISSION_LEVELS[level] > _PERMISSION_LEVELS.get(union.get(scope, "none"), 0):
+                union[scope] = level
+    return union
+
+
+def _train_guard_commands(train: WorkflowNode) -> list[list[str]]:
+    guard = expand_local_actions(workflow_job(train, TRAIN_GUARD_JOB), REPO_ROOT)
+    return [
+        command for step in _run_steps(guard) if "run" in step for command in shell_commands(step)
+    ]
+
+
+def _merge_group_commands(job: WorkflowNode) -> list[list[str]]:
+    """The commands a job runs on merge_group (steps gated to pull_request are skipped)."""
+    return [
+        command
+        for step in _run_steps(job)
+        if "run" in step
+        and not str(step.get("if", "")).startswith("github.event_name == 'pull_request'")
+        for command in shell_commands(step)
+    ]
+
+
+def _assert_merge_train_full_scope(workflows: dict[str, WorkflowNode]) -> None:
+    """A full train runs every merge_group check: Tier 1 and Tier 2 whole, and the
+    guard replays any merge_group check produced outside them."""
+    train = workflows[MERGE_TRAIN_WORKFLOW]
+    called: dict[str, str] = {}
+    for job_id, job in train["jobs"].items():
+        uses = job.get("uses")
+        if uses is None:
+            continue
+        assert str(uses).startswith("./.github/workflows/"), (job_id, uses)
+        called[str(uses).removeprefix("./.github/workflows/")] = job_id
+        assert job["needs"] == [TRAIN_SCOPE_JOB], job_id
+        assert job["if"] == TRAIN_FULL_SCOPE, job_id
+        assert job["with"] == {"base_sha": TRAIN_BASE}, job_id
+    for name, job_id in called.items():
+        callee = workflows[name]
+        tier = train["jobs"][job_id]
+        call = callee["on"].get("workflow_call")
+        assert isinstance(call, dict), f"{name} must be callable"
+        assert call["inputs"]["base_sha"]["required"] is False
+        for callee_job_id, callee_job in callee["jobs"].items():
+            # These conditions are all true on a push, so the job runs on the train.
+            assert _runs_on_merge_group(callee_job), f"{name}:{callee_job_id} skips on a train"
+        assert tier["permissions"] == _permission_union(callee), job_id
+        uses_secrets = "secrets." in json.dumps(callee["jobs"])
+        assert (tier.get("secrets") == "inherit") is uses_secrets, job_id
+    guard_commands = _train_guard_commands(train)
+    merge_time = _expected_checks(workflows["merge-gate.yml"])[MERGE_GROUP_EVENT]
+    producers = _merge_group_producers(workflows)
+    uncovered = []
+    for check in merge_time:
+        for producer in producers.get(check, ["<none>:<none>"]):
+            workflow_name, _, job_id = producer.partition(":")
+            if workflow_name in called:
+                continue
+            job = workflows.get(workflow_name, {}).get("jobs", {}).get(job_id)
+            commands = _merge_group_commands(job) if isinstance(job, dict) else []
+            if not commands or any(command not in guard_commands for command in commands):
+                uncovered.append(check)
+    assert not uncovered, f"a full train does not run these merge_group checks: {uncovered}"
+    assert {job_id: name for name, job_id in called.items()} == TRAIN_TIERS
+
+
+def _assert_train_gate(train: WorkflowNode) -> None:
+    """train-gate always runs, needs every other job and reads every result."""
+    gate = workflow_job(train, TRAIN_GATE_JOB)
+    assert gate["name"] == TRAIN_GATE_JOB
+    assert gate["if"] == f"always() && {TRAIN_NOT_DELETED}"
+    assert "continue-on-error" not in gate
+    # The verdict never depends on cleanup, which runs after it.
+    others = [
+        job_id for job_id in train["jobs"] if job_id not in (TRAIN_GATE_JOB, TRAIN_CLEANUP_JOB)
+    ]
+    assert sorted(gate["needs"]) == sorted(others), gate["needs"]
+    step = workflow_step(gate, TRAIN_GATE_STEP)
+    assert all(key not in step for key in ("if", "continue-on-error"))
+    for job_id, name in zip(others, TRAIN_GATE_RESULTS, strict=True):
+        assert step["env"].get(name) == f"${{{{ needs.{job_id}.result }}}}", name
+
+
+def _run_train_gate(step: WorkflowNode, tmp_path: Path, env: dict[str, str]) -> int:
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        env={"PATH": os.environ["PATH"], "GITHUB_STEP_SUMMARY": str(tmp_path / "s.md"), **env},
+    )
+    return result.returncode
+
+
+def _assert_h4_step(step: WorkflowNode) -> None:
+    """Rule H4 runs on every pull request over the body (env only) and the PR's commits,
+    read from git over fresh base tip..head (#5682), never the capped API."""
+    assert step["name"] == "Known cells cite no issue this PR closes"
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert "continue-on-error" not in step
+    assert step["env"] == {
+        "PR_BODY": "${{ github.event.pull_request.body }}",
+        "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "PR_BASE_REF": "${{ github.event.pull_request.base.ref }}",
+        "PR_COMMIT_COUNT": "${{ github.event.pull_request.commits }}",
+    }
+    assert "${{" not in step["run"], "the PR body and refs must never be inlined in run"
+    commands = shell_commands(step)
+    assert commands[0] == ["printf", "%s", "$PR_BODY", ">", "$RUNNER_TEMP/pr-body.md"]
+    # Fail closed: a base fetch error stops the step instead of checking the body alone.
+    fetch = [
+        "git",
+        "fetch",
+        "--no-tags",
+        "origin",
+        "+refs/heads/$PR_BASE_REF:refs/h4/base-tip",
+    ]
+    assert commands[1][: len(fetch) + 1] == [*fetch, "||"]
+    assert commands[1][-2:] == ["1;", "}"]
+    assert commands[2] == [
+        "uv",
+        "run",
+        "--frozen",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+        "tests.quality.known_cell_closing",
+        "$RUNNER_TEMP/pr-body.md",
+        "--head-sha",
+        "$PR_HEAD_SHA",
+        "--base-tip",
+        "refs/h4/base-tip",
+        "--commit-count",
+        "$PR_COMMIT_COUNT",
+    ]
+    assert len(commands) == 3
+
+
+_LIVE_KNOWN_CELLS = (
+    "uv run --frozen --extra dev python -m tests.quality.known_cell_issues --check-live"
+)
+_LIVE_STEP = "Known cells cite open issues (live GitHub state)"
+KNOWN_CELLS_LIVE_WORKFLOW = "known-cells-live.yml"
+
+
+def _assert_live_known_cells_step(step: WorkflowNode) -> None:
+    """The live known-cell check (#5072): one exact command, the job token, fail-closed."""
+    assert step["name"] == _LIVE_STEP, step.get("name")
+    assert all(key not in step for key in ("if", "continue-on-error")), step
+    assert step["run"].strip() == _LIVE_KNOWN_CELLS, step["run"]
+    assert step.get("env") == {"GH_TOKEN": "${{ github.token }}"}, step.get("env")
+
+
+def _live_steps(workflow: WorkflowNode) -> list[tuple[str, WorkflowNode]]:
+    return [
+        (job_id, step)
+        for job_id, job in workflow["jobs"].items()
+        for step in _run_steps(job)
+        if "--check-live" in str(step.get("run", ""))
+    ]
+
+
+def _assert_known_cells_live_placement(workflows: Mapping[str, WorkflowNode], chain) -> None:
+    """PR Lint and the main push gate read no live issue state; a train fails closed
+    on it; main pushes and a daily run read it as a ledger-state signal (#5072)."""
+    assert not any("--check-live" in str(step.get("run", "")) for step in chain)
+    # The main push gate never sees it, so a closed issue is never a code red on main.
+    for name in ("ci.yml", MAIN_PUSH_GATE_WORKFLOW):
+        assert not _live_steps(workflows[name]), name
+    train = workflows[MERGE_TRAIN_WORKFLOW]
+    live = _live_steps(train)
+    assert [job_id for job_id, _ in live] == [TRAIN_GUARD_JOB], live
+    guard_steps = _run_steps(workflow_job(train, TRAIN_GUARD_JOB))
+    chain_at = next(
+        i for i, step in enumerate(guard_steps) if step.get("uses") == LINT_CHAIN_ACTION
+    )
+    assert guard_steps[chain_at + 1] is live[0][1], "the live step follows the lint chain"
+    _assert_live_known_cells_step(live[0][1])
+    ledger = workflows[KNOWN_CELLS_LIVE_WORKFLOW]
+    assert "ledger state" in ledger["name"], ledger["name"]
+    triggers = ledger["on"]
+    assert set(triggers) == {"push", "schedule", "workflow_dispatch"}, sorted(triggers)
+    assert triggers["push"] == {"branches": ["main"]}, triggers["push"]
+    assert not triggers["workflow_dispatch"], triggers["workflow_dispatch"]
+    assert ledger.get("permissions") == {"contents": "read"}, ledger.get("permissions")
+    check = workflow_job(ledger, "check")
+    assert check["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    assert all(key not in check for key in ("if", "continue-on-error")), check
+    assert check["outputs"] == {"cells": "${{ steps.live.outputs.cells }}"}, check.get("outputs")
+    live_step = workflow_step(check, _LIVE_STEP)
+    assert live_step.get("id") == "live" and "continue-on-error" not in live_step, live_step
+    assert live_step.get("env") == {"GH_TOKEN": "${{ github.token }}"}, live_step.get("env")
+    lines = [line.strip() for line in live_step["run"].strip().splitlines()]
+    assert any(line.startswith(_LIVE_KNOWN_CELLS + " ") for line in lines), lines
+    assert lines[-1] == 'exit "$status"', "the step keeps the check's exit status"
+    assert 'delimiter="cells_$(openssl rand -hex 16)"' in lines, "an unguessable output delimiter"
+    signal = workflow_job(ledger, "signal")
+    assert signal["needs"] == ["check"], signal.get("needs")
+    assert signal["permissions"] == {"issues": "write"}, signal.get("permissions")
+    assert signal["if"] == "always() && github.event_name != 'workflow_dispatch'", signal.get("if")
+    # Serialized across runs: two failures never open two issues.
+    assert signal.get("concurrency") == {
+        "group": "known-cells-live-signal",
+        "cancel-in-progress": False,
+    }
+    step = workflow_step(signal, "Open, update or close the tracking issue")
+    assert step["env"] == {
+        "RESULT": "${{ needs.check.result }}",
+        "CELLS": "${{ needs.check.outputs.cells }}",
+    }, step["env"]
+    script = step["with"]["script"]
+    assert "ledger-state red" in script, "the issue names the classification"
+    assert "### Affected cells" in script and "recorded > context.runId" in script, script
+    assert "['````', cells, '````']" in script, "a four-backtick fence: a cell line cannot close it"
+
+
+def _known_cells_workflows() -> dict[str, WorkflowNode]:
+    workflows = REPO_ROOT / ".github" / "workflows"
+    names = ("ci.yml", MAIN_PUSH_GATE_WORKFLOW, MERGE_TRAIN_WORKFLOW, KNOWN_CELLS_LIVE_WORKFLOW)
+    return {name: load_workflow(workflows / name) for name in names}
+
+
+def test_live_known_cell_check_never_runs_on_pull_requests() -> None:
+    _assert_known_cells_live_placement(_known_cells_workflows(), _lint_chain_steps())
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "in-chain",
+        "in-main-gate",
+        "soft-train",
+        "drop-train",
+        "no-main-push",
+        "unserialized-signal",
+        "masked-exit",
+        "no-signal",
+    ],
+)
+def test_live_known_cell_placement_drift_fails(mutation: str) -> None:
+    workflows = _known_cells_workflows()
+    chain = deepcopy(_lint_chain_steps())
+    train_live = _live_steps(workflows[MERGE_TRAIN_WORKFLOW])[0][1]
+    if mutation == "in-chain":
+        chain.append(deepcopy(train_live))
+    elif mutation == "in-main-gate":
+        gate = workflows[MAIN_PUSH_GATE_WORKFLOW]["jobs"]["main-push-gate"]
+        gate["steps"].append(deepcopy(train_live))
+    elif mutation == "soft-train":
+        train_live["continue-on-error"] = True
+    elif mutation == "drop-train":
+        steps = workflows[MERGE_TRAIN_WORKFLOW]["jobs"][TRAIN_GUARD_JOB]["steps"]
+        steps.remove(train_live)
+    elif mutation == "no-main-push":
+        workflows[KNOWN_CELLS_LIVE_WORKFLOW]["on"].pop("push")
+    elif mutation == "unserialized-signal":
+        workflows[KNOWN_CELLS_LIVE_WORKFLOW]["jobs"]["signal"].pop("concurrency")
+    elif mutation == "masked-exit":
+        step = workflows[KNOWN_CELLS_LIVE_WORKFLOW]["jobs"]["check"]["steps"][-1]
+        step["run"] = step["run"].replace('exit "$status"', "exit 0")
+    else:
+        workflows[KNOWN_CELLS_LIVE_WORKFLOW]["jobs"]["signal"]["if"] = "always()"
+    with pytest.raises((AssertionError, StopIteration)):
+        _assert_known_cells_live_placement(workflows, chain)
+
+
+def _assert_lint_chain_single_owner(ci: WorkflowNode, train: WorkflowNode) -> None:
+    """ci.yml's Lint job and the train guard run the one lint-chain action."""
+    lint = workflow_job(ci, "lint")
+    assert lint["name"] == "Lint"
+    # PR Lint reads no live issue state (#5072); the train guard does (GraphQL).
+    assert lint["permissions"] == {"contents": "read", "pull-requests": "read"}
+    lint_steps = _run_steps(lint)
+    assert [str(step.get("uses", "")).partition("@")[0] for step in lint_steps] == [
+        "actions/checkout",
+        "astral-sh/setup-uv",
+        "",
+        LINT_CHAIN_ACTION,
+    ]
+    assert lint_steps[3]["with"] == {"base-sha": LINT_CHAIN_BASE}
+    # H4 reads the PR's commits from git: the whole history must be present, and H4
+    # runs before the lint chain's --depth=1 base fetch marks the clone shallow (#5682).
+    assert lint_steps[0].get("with") == {"fetch-depth": 0}
+    _assert_h4_step(lint_steps[2])
+    guard = workflow_job(train, TRAIN_GUARD_JOB)
+    assert guard["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    chain = [step for step in _run_steps(guard) if step.get("uses") == LINT_CHAIN_ACTION]
+    assert len(chain) == 1 and chain[0]["with"] == {"base-sha": TRAIN_BASE}
+    action_steps = _lint_chain_steps()
+    assert action_steps and all(step.get("shell") == "bash" for step in action_steps)
+    # Each action step's first command identifies it; a job may not run one itself.
+    owned = [shell_commands(step)[0] for step in action_steps]
+    for job in (lint, guard):
+        inlined = [
+            command
+            for step in _run_steps(job)
+            if "run" in step
+            for command in shell_commands(step)
+            if command in owned
+        ]
+        assert not inlined, f"lint-chain commands inlined outside the action: {inlined}"
+
+
+def test_merge_train_triggers_only_on_queue_refs() -> None:
+    _assert_merge_train_triggers(_train_workflows()[MERGE_TRAIN_WORKFLOW])
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "pull-request-target",
+        "push-main",
+        "drop-pattern",
+        "dispatch-input",
+        "shared-group",
+        "scope-runs-on-deletion",
+    ],
+)
+def test_merge_train_trigger_drift_fails(mutation: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    if mutation == "shared-group":
+        train["concurrency"]["group"] = "merge-train-${{ github.ref }}"
+    elif mutation == "scope-runs-on-deletion":
+        del train["jobs"][TRAIN_SCOPE_JOB]["if"]
+    elif mutation == "dispatch-input":
+        train["on"]["workflow_dispatch"] = {"inputs": {"ref": {"type": "string"}}}
+    elif mutation == "pull-request-target":
+        train["on"]["pull_request_target"] = {"branches": ["main"]}
+    elif mutation == "push-main":
+        train["on"]["push"]["branches"].append("main")
+    else:
+        train["on"]["push"]["branches"].pop()
+    with pytest.raises(AssertionError):
+        _assert_merge_train_triggers(train)
+
+
+def test_merge_train_full_scope_covers_the_merge_group_gate() -> None:
+    _assert_merge_train_full_scope(_train_workflows())
+
+
+@pytest.mark.parametrize(
+    "mutation", ["drop-tier2", "drop-secrets", "narrow-permissions", "gated-callee", "drop-notice"]
+)
+def test_merge_train_full_scope_drift_fails(mutation: str) -> None:
+    workflows = _train_workflows()
+    train = workflows[MERGE_TRAIN_WORKFLOW]
+    if mutation == "drop-tier2":
+        del train["jobs"]["tier2"]
+    elif mutation == "drop-secrets":
+        del train["jobs"]["tier2"]["secrets"]
+    elif mutation == "narrow-permissions":
+        train["jobs"]["tier2"]["permissions"] = {"contents": "read"}
+    elif mutation == "gated-callee":
+        workflows["ci.yml"]["jobs"]["lint"]["if"] = "github.event_name == 'merge_group'"
+    else:
+        steps = train["jobs"][TRAIN_GUARD_JOB]["steps"]
+        steps[:] = [step for step in steps if step.get("name") != "Verify NOTICE is up to date"]
+    with pytest.raises(AssertionError):
+        _assert_merge_train_full_scope(workflows)
+
+
+def test_train_gate_needs_every_job_and_always_runs() -> None:
+    _assert_train_gate(_train_workflows()[MERGE_TRAIN_WORKFLOW])
+
+
+@pytest.mark.parametrize(
+    "mutation", ["drop-need", "drop-always", "ignore-result", "need-cleanup", "drop-deleted-guard"]
+)
+def test_train_gate_drift_fails(mutation: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    gate = train["jobs"][TRAIN_GATE_JOB]
+    if mutation == "drop-need":
+        gate["needs"].remove("tier2")
+    elif mutation == "drop-always":
+        gate["if"] = TRAIN_NOT_DELETED
+    elif mutation == "need-cleanup":
+        gate["needs"].append(TRAIN_CLEANUP_JOB)
+    elif mutation == "drop-deleted-guard":
+        gate["if"] = "always()"
+    else:
+        del workflow_step(gate, TRAIN_GATE_STEP)["env"]["GUARD_RESULT"]
+    with pytest.raises(AssertionError):
+        _assert_train_gate(train)
+
+
+@pytest.mark.parametrize(
+    ("scope", "baseline"),
+    [
+        ("full", ("success", "success", "success", "success", "success", "success")),
+        ("guard", ("success", "success", "skipped", "skipped", "skipped", "skipped")),
+    ],
+)
+def test_train_gate_passes_only_when_every_job_is_green(
+    tmp_path: Path, scope: str, baseline: tuple[str, ...]
+) -> None:
+    step = workflow_step(
+        workflow_job(_train_workflows()[MERGE_TRAIN_WORKFLOW], TRAIN_GATE_JOB), TRAIN_GATE_STEP
+    )
+    cases = [baseline]
+    for index in range(len(baseline)):
+        for outcome in RESULT_OUTCOMES:
+            values = list(baseline)
+            values[index] = outcome
+            cases.append(tuple(values))
+    for values in cases:
+        env = {
+            name: value
+            for name, value in zip(TRAIN_GATE_RESULTS, values, strict=True)
+            if value is not None
+        }
+        code = _run_train_gate(step, tmp_path, {"SCOPE": scope, **env})
+        assert (code == 0) == (values == baseline), (scope, values)
+    assert (
+        _run_train_gate(step, tmp_path, dict(zip(TRAIN_GATE_RESULTS, baseline, strict=True))) != 0
+    )
+    assert "| ref | sha | scope | base |" in (tmp_path / "s.md").read_text(encoding="utf-8")
+
+
+def test_train_gate_excuses_failed_jobs_only_when_every_failure_is_inherited(
+    tmp_path: Path,
+) -> None:
+    """INHERITED_ONLY (the baseline step's output, #4704) turns a failed full-scope job
+    green; it never excuses a scope failure, a cancelled or skipped job, or guard scope."""
+    gate = workflow_job(_train_workflows()[MERGE_TRAIN_WORKFLOW], TRAIN_GATE_JOB)
+    step = workflow_step(gate, TRAIN_GATE_STEP)
+    assert step["env"]["INHERITED_ONLY"] == "${{ steps.baseline.outputs.inherited_only }}"
+    green = ("success",) * len(TRAIN_GATE_RESULTS)
+    for index in range(1, len(TRAIN_GATE_RESULTS)):
+        for outcome, excused in (("failure", True), ("cancelled", False), ("skipped", False)):
+            env = dict(zip(TRAIN_GATE_RESULTS, green, strict=True))
+            env[TRAIN_GATE_RESULTS[index]] = outcome
+            for inherited in ("true", "false"):
+                code = _run_train_gate(
+                    step, tmp_path, {"SCOPE": "full", "INHERITED_ONLY": inherited, **env}
+                )
+                assert (code == 0) == (excused and inherited == "true"), (index, outcome)
+    scope_failed = dict(zip(TRAIN_GATE_RESULTS, green, strict=True)) | {"SCOPE_RESULT": "failure"}
+    assert _run_train_gate(
+        step, tmp_path, {"SCOPE": "full", "INHERITED_ONLY": "true", **scope_failed}
+    )
+    guard_only = dict(
+        zip(TRAIN_GATE_RESULTS, ("success", "success") + ("failure",) * 4, strict=True)
+    )
+    assert _run_train_gate(
+        step, tmp_path, {"SCOPE": "guard", "INHERITED_ONLY": "true", **guard_only}
+    )
+
+
+def test_train_gate_excusable_steps_match_the_workflows() -> None:
+    """gate.py excuses an id-less failure only in a step that re-checks needed jobs'
+    results, and attributes a guard failure only to a guard check step. Both lists
+    must match the workflows exactly."""
+    from scripts.merge_queue import gate, proof
+
+    workflows = _train_workflows()
+    aggregation = {}
+    for name in TRAIN_TIERS.values():
+        for job in workflows[name]["jobs"].values():
+            if not (job.get("needs") and "always()" in str(job.get("if", ""))):
+                continue
+            steps = {
+                step["name"]
+                for step in job.get("steps", [])
+                if "needs." in str(step.get("run", "")) + str(step.get("env", ""))
+            }
+            if steps:
+                aggregation[job["name"]] = steps
+    assert aggregation == {name: set(steps) for name, steps in gate.AGGREGATION_STEPS.items()}
+    guard_steps = [
+        step.get("name")
+        for step in workflow_job(workflows[MERGE_TRAIN_WORKFLOW], TRAIN_GUARD_JOB)["steps"]
+    ]
+    checks = guard_steps[guard_steps.index("Install dependencies") + 1 :]
+    assert set(checks) == set(proof.GUARD_CHECKS)
+
+
+TRAIN_SCOPE_CASES = [
+    ("queue/t0001/p1-guard", "guard"),
+    ("queue/t0001/p3-full", "full"),
+    ("queue/b0123456789ab/p0-full", "full"),
+    ("queue/b0123456789ab/p1-full", None),
+    ("queue/b0123456789ab/p0-guard", None),
+    ("queue/t0001/p1", None),
+    ("queue/t0001/p1-fast", None),
+    ("queue/tx/p1-full", None),
+    ("main", None),
+    ("feature/queue/t0001/p1-full", None),
+]
+
+
+@pytest.mark.parametrize(("ref", "expected"), TRAIN_SCOPE_CASES)
+def test_train_scope_parses_only_train_refs(tmp_path: Path, ref: str, expected: str | None) -> None:
+    """Push or dispatch, only a queue branch name sets a scope."""
+    step = workflow_step(
+        workflow_job(_train_workflows()[MERGE_TRAIN_WORKFLOW], TRAIN_SCOPE_JOB), TRAIN_SCOPE_STEP
+    )
+    output = tmp_path / "output"
+    result = run_bash(step["run"], env={"REF_NAME": ref, "GITHUB_OUTPUT": str(output)})
+    if expected is None:
+        assert result.returncode != 0, result.stdout
+        assert not output.exists()
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert output.read_text(encoding="utf-8").splitlines() == [f"scope={expected}"]
+
+
+@pytest.fixture(scope="module")
+def train_repo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
+    """main: old -> base (origin/main); the train head is one commit on base."""
+    repo = tmp_path_factory.mktemp("train-repo")
+    _git(repo, "init", "-q", "-b", "main")
+    commits: dict[str, str] = {}
+    for name in ("old", "base"):
+        (repo / "f.txt").write_text(name, encoding="utf-8")
+        _git(repo, "add", "f.txt")
+        _git(repo, "commit", "-q", "-m", name)
+        commits[name] = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", commits["base"])
+    return repo, commits
+
+
+@pytest.mark.parametrize(
+    ("trailer", "accepted"),
+    [("", True), ("<base>", True), ("<old>", False), ("not-a-sha", False)],
+)
+def test_train_base_trailer_must_equal_the_merge_base(
+    train_repo: tuple[Path, dict[str, str]], tmp_path: Path, trailer: str, accepted: bool
+) -> None:
+    """An older ancestor as Queue-Base would weaken the baseline-growth ratchets."""
+    repo, commits = train_repo
+    if trailer.startswith("<"):
+        trailer = commits[trailer.strip("<>")]
+    message = f"train\n\nQueue-Base: {trailer}" if trailer else "train"
+    _git(repo, "checkout", "-q", "-B", "train", commits["base"])
+    _git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    step = workflow_step(
+        workflow_job(_train_workflows()[MERGE_TRAIN_WORKFLOW], TRAIN_SCOPE_JOB), TRAIN_BASE_STEP
+    )
+    output = tmp_path / "output"
+    result = run_bash(
+        f"cd {shlex.quote(str(repo))}\n{step['run']}", env={"GITHUB_OUTPUT": str(output)}
+    )
+    if not accepted:
+        assert result.returncode != 0, result.stdout
+        assert not output.exists()
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert output.read_text(encoding="utf-8").splitlines() == [f"base_sha={commits['base']}"]
+
+
+def test_merge_train_checks_out_only_the_triggering_commit() -> None:
+    _assert_train_checkouts_default_ref(_train_workflows()[MERGE_TRAIN_WORKFLOW])
+
+
+@pytest.mark.parametrize("job_id", [TRAIN_SCOPE_JOB, TRAIN_GUARD_JOB])
+def test_merge_train_checkout_ref_fails(job_id: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    checkout = next(
+        step
+        for step in train["jobs"][job_id]["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    checkout.setdefault("with", {})["ref"] = "${{ github.event.inputs.ref }}"
+    with pytest.raises(AssertionError):
+        _assert_train_checkouts_default_ref(train)
+
+
+def _assert_train_caches_restore_only(steps_by_owner: dict[str, list[WorkflowNode]]) -> None:
+    """Train steps may restore caches (main's included) but never save one."""
+    for owner, steps in steps_by_owner.items():
+        for step in steps:
+            uses = str(step.get("uses", "")).partition("@")[0]
+            label = (owner, step.get("name", uses))
+            with_block = step.get("with") or {}
+            assert uses not in ("actions/cache", "actions/cache/save"), label
+            if uses == "astral-sh/setup-uv":
+                assert with_block.get("enable-cache") is False or (
+                    with_block.get("save-cache") is False
+                ), label
+            if uses in ("actions/setup-python", "actions/setup-node"):
+                assert "cache" not in with_block, label
+            if uses == "actions/setup-node":
+                assert with_block.get("package-manager-cache") is False, label
+
+
+def _train_cache_steps(train: WorkflowNode) -> dict[str, list[WorkflowNode]]:
+    return {
+        **{job_id: job.get("steps") or [] for job_id, job in train["jobs"].items()},
+        LINT_CHAIN_ACTION: _lint_chain_steps(),
+    }
+
+
+def test_merge_train_and_lint_chain_never_save_a_cache() -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    install = workflow_step(train["jobs"][TRAIN_GUARD_JOB], "Install uv")
+    assert install["with"] == {"enable-cache": True, "save-cache": False}
+    _assert_train_caches_restore_only(_train_cache_steps(train))
+
+
+@pytest.mark.parametrize("mutation", ["save-true", "drop-save", "cache-save", "python-cache"])
+def test_merge_train_cache_save_fails(mutation: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    guard = train["jobs"][TRAIN_GUARD_JOB]
+    install = workflow_step(guard, "Install uv")
+    if mutation == "save-true":
+        install["with"]["save-cache"] = True
+    elif mutation == "drop-save":
+        del install["with"]["save-cache"]
+    elif mutation == "cache-save":
+        guard["steps"].append(
+            {"uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "with": {}}
+        )
+    else:
+        workflow_step(guard, "Set up Python")["with"]["cache"] = "pip"
+    with pytest.raises(AssertionError):
+        _assert_train_caches_restore_only(_train_cache_steps(train))
+
+
+def _assert_train_cleanup(train: WorkflowNode) -> None:
+    """cleanup deletes the train branch after the verdict and alone may write."""
+    cleanup = workflow_job(train, TRAIN_CLEANUP_JOB)
+    assert cleanup["needs"] == [TRAIN_SCOPE_JOB, TRAIN_GATE_JOB]
+    conditions = str(cleanup.get("if", "")).split(" && ")
+    assert "always()" in conditions and TRAIN_NOT_DELETED in conditions, cleanup.get("if")
+    assert "startsWith(github.ref, 'refs/heads/queue/')" in conditions
+    assert train["permissions"] == {"contents": "read"}
+    writers = [
+        job_id
+        for job_id, job in train["jobs"].items()
+        if "write" in (job.get("permissions") or {}).values()
+        or job.get("permissions") == "write-all"
+    ]
+    assert writers == [TRAIN_CLEANUP_JOB], writers
+    assert cleanup["permissions"] == {"contents": "write"}
+    step = workflow_step(cleanup, TRAIN_CLEANUP_STEP)
+    assert "${{" not in step["run"], "pass refs through env, never interpolate"
+    assert TRAIN_CLEANUP_JOB not in workflow_job(train, TRAIN_GATE_JOB)["needs"]
+
+
+def test_train_cleanup_deletes_only_after_the_verdict() -> None:
+    _assert_train_cleanup(_train_workflows()[MERGE_TRAIN_WORKFLOW])
+
+
+@pytest.mark.parametrize(
+    "mutation", ["drop-always", "second-writer", "drop-ref-guard", "interpolate", "gate-needs"]
+)
+def test_train_cleanup_drift_fails(mutation: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    cleanup = train["jobs"][TRAIN_CLEANUP_JOB]
+    if mutation == "drop-always":
+        cleanup["if"] = cleanup["if"].replace("always() && ", "")
+    elif mutation == "second-writer":
+        train["jobs"][TRAIN_GUARD_JOB]["permissions"] = {"contents": "write"}
+    elif mutation == "drop-ref-guard":
+        cleanup["if"] = f"always() && {TRAIN_NOT_DELETED}"
+    elif mutation == "interpolate":
+        step = workflow_step(cleanup, TRAIN_CLEANUP_STEP)
+        step["run"] = step["run"].replace("$GITHUB_REF_NAME", "${{ github.ref_name }}")
+    else:
+        train["jobs"][TRAIN_GATE_JOB]["needs"].append(TRAIN_CLEANUP_JOB)
+    with pytest.raises(AssertionError):
+        _assert_train_cleanup(train)
+
+
+def _run_cleanup(step: WorkflowNode, tmp_path: Path, ref_name: str, reply: str) -> tuple[int, str]:
+    """Run the cleanup step with a fake gh that records calls and prints `reply`."""
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    calls = tmp_path / "calls"
+    gh = fake / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\n{reply}\n', encoding="utf-8")
+    gh.chmod(0o755)
+    result = run_bash(
+        step["run"],
+        env={
+            "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REF": f"refs/heads/{ref_name}",
+            "GITHUB_REF_NAME": ref_name,
+            "REPO": "microsoft/apm",
+            "GH_TOKEN": "x",
+        },
+    )
+    return result.returncode, calls.read_text(encoding="utf-8") if calls.exists() else ""
+
+
+@pytest.mark.parametrize("ref", [case[0] for case in TRAIN_SCOPE_CASES])
+def test_train_cleanup_deletes_exactly_the_refs_scope_accepts(tmp_path: Path, ref: str) -> None:
+    train = _train_workflows()[MERGE_TRAIN_WORKFLOW]
+    step = workflow_step(train["jobs"][TRAIN_CLEANUP_JOB], TRAIN_CLEANUP_STEP)
+    scope = workflow_step(train["jobs"][TRAIN_SCOPE_JOB], TRAIN_SCOPE_STEP)
+    accepted = (
+        run_bash(
+            scope["run"], env={"REF_NAME": ref, "GITHUB_OUTPUT": str(tmp_path / "out")}
+        ).returncode
+        == 0
+    )
+    code, calls = _run_cleanup(step, tmp_path, ref, "exit 0")
+    assert code == 0
+    assert calls == (
+        f"api -X DELETE repos/microsoft/apm/git/refs/heads/{ref}\n" if accepted else ""
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ('echo \'{"message":"Reference does not exist"}\'; exit 1', 0),
+        ("echo 'HTTP 403: Resource not accessible'; exit 1", 1),
+    ],
+)
+def test_train_cleanup_tolerates_only_an_already_deleted_branch(
+    tmp_path: Path, reply: str, expected: int
+) -> None:
+    step = workflow_step(
+        _train_workflows()[MERGE_TRAIN_WORKFLOW]["jobs"][TRAIN_CLEANUP_JOB], TRAIN_CLEANUP_STEP
+    )
+    assert _run_cleanup(step, tmp_path, "queue/t0001/p1-full", reply)[0] == expected
+
+
+def test_train_cleanup_without_the_ref_guard_deletes_main(tmp_path: Path) -> None:
+    step = deepcopy(
+        workflow_step(
+            _train_workflows()[MERGE_TRAIN_WORKFLOW]["jobs"][TRAIN_CLEANUP_JOB],
+            TRAIN_CLEANUP_STEP,
+        )
+    )
+    lines = step["run"].splitlines()
+    guard_end = next(i for i, line in enumerate(lines) if line.strip() == "fi")
+    step["run"] = "\n".join(lines[guard_end + 1 :])
+    assert "refs/heads/main" in _run_cleanup(step, tmp_path, "main", "exit 0")[1]
+
+
+def test_lint_chain_rejects_non_pypi_lockfile_sources() -> None:
+    """The lint chain runs the uv.lock source guard: a private index never reaches main."""
+    runs = [str(step.get("run", "")).strip() for step in _lint_chain_steps()]
+    assert "python3 scripts/check_uv_lock_sources.py" in runs
+
+
+def test_lint_chain_has_one_owner() -> None:
+    workflows = _train_workflows()
+    _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])
+
+
+@pytest.mark.parametrize("mutation", ["inline-lint", "inline-guard", "drop-action", "base"])
+def test_lint_chain_owner_drift_fails(mutation: str) -> None:
+    workflows = _train_workflows()
+    ci, train = workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW]
+    ruff = deepcopy(_lint_chain_steps()[0])
+    if mutation == "inline-lint":
+        ci["jobs"]["lint"]["steps"].append(ruff)
+    elif mutation == "inline-guard":
+        train["jobs"][TRAIN_GUARD_JOB]["steps"].append(ruff)
+    elif mutation == "drop-action":
+        steps = train["jobs"][TRAIN_GUARD_JOB]["steps"]
+        steps[:] = [step for step in steps if step.get("uses") != LINT_CHAIN_ACTION]
+    else:
+        ci["jobs"]["lint"]["steps"][3]["with"]["base-sha"] = (
+            "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+        )
+    with pytest.raises(AssertionError):
+        _assert_lint_chain_single_owner(ci, train)
+
+
+# Main push gate (S28): every push to main runs ci.yml (Tier 1),
+# ci-integration.yml (Tier 2) and lifecycle-security.yml through workflow_call,
+# and one aggregate fails the run when any tier job fails. It must add no cache
+# save to the default-branch scope.
+MAIN_PUSH_GATE_WORKFLOW = "main-push-gate.yml"
+MAIN_PUSH_GATE_JOB = "main-push-gate"
+MAIN_PUSH_GATE_STEP = "Require every tier job"
+LIFECYCLE_SECURITY_WORKFLOW = "lifecycle-security.yml"
+MAIN_PUSH_CALLEES = {
+    "tier1": "ci.yml",
+    "tier2": "ci-integration.yml",
+    "security": LIFECYCLE_SECURITY_WORKFLOW,
+}
+# The tiers that diff against the push base; the security cells take no input.
+MAIN_PUSH_BASE_TIERS = ("tier1", "tier2")
+MAIN_PUSH_BASE = "${{ needs.base.outputs.base_sha }}"
+_NO_SAVE_VALUES = (False, "false", UV_SAVE_ON_PR_ONLY)
+# A cache save step that never runs on push (main-push-gate and merge-train).
+CACHE_SAVE_OFF_PUSH = "github.event_name != 'push'"
+
+
+def _main_push_workflows() -> dict[str, WorkflowNode]:
+    return {name: deepcopy(workflow) for name, workflow in _load_workflows().items()}
+
+
+def _assert_main_push_gate(workflows: dict[str, WorkflowNode]) -> None:
+    """Every push to main runs every Tier 1 and Tier 2 job and one aggregate turns main red."""
+    caller = workflows[MAIN_PUSH_GATE_WORKFLOW]
+    triggers = caller["on"]
+    assert set(triggers) == {"push", "workflow_dispatch"}, sorted(triggers)
+    assert triggers["push"] == {"branches": ["main"]}
+    assert not triggers["workflow_dispatch"]
+    assert caller["permissions"] == {"contents": "read"}
+    assert caller["concurrency"] == {
+        "group": "main-push-gate-${{ github.run_id }}",
+        "cancel-in-progress": False,
+    }
+    called = {
+        job_id: str(job["uses"]).removeprefix("./.github/workflows/")
+        for job_id, job in caller["jobs"].items()
+        if "uses" in job
+    }
+    assert called == MAIN_PUSH_CALLEES, called
+    for job_id, name in called.items():
+        tier, callee = caller["jobs"][job_id], workflows[name]
+        assert "workflow_call" in _workflow_events(callee), name
+        assert all(key not in tier for key in ("if", "continue-on-error")), job_id
+        expected_with = {"base_sha": MAIN_PUSH_BASE} if job_id in MAIN_PUSH_BASE_TIERS else None
+        assert tier["needs"] == ["base"] and tier.get("with") == expected_with, job_id
+        assert tier["permissions"] == _permission_union(callee), job_id
+        assert ("secrets." in json.dumps(callee["jobs"])) is ("secrets" in tier), job_id
+        # Called jobs see the caller's push: these conditions all run on it.
+        skipped = [jid for jid, job in callee["jobs"].items() if not _runs_on_merge_group(job)]
+        assert not skipped, f"{name} jobs skip on a push to main: {skipped}"
+        _assert_pr_runs_cancel_superseded_pushes_only(callee, name)
+    lifecycle_shards = [
+        job_id
+        for job_id in workflows["ci.yml"]["jobs"]
+        if job_id.startswith("lifecycle-smoke-shard-")
+    ]
+    assert lifecycle_shards, "the main push gate must cover the Lifecycle Smoke shards"
+    assert MERGE_GROUP_INTEGRATION_JOB in workflows["ci-integration.yml"]["jobs"]
+    gate = workflow_job(caller, MAIN_PUSH_GATE_JOB)
+    assert gate["name"] == MAIN_PUSH_GATE_JOB and gate["if"] == "always()"
+    assert "continue-on-error" not in gate
+    others = [job_id for job_id in caller["jobs"] if job_id != MAIN_PUSH_GATE_JOB]
+    assert sorted(gate["needs"]) == sorted(others), gate["needs"]
+    step = workflow_step(gate, MAIN_PUSH_GATE_STEP)
+    assert all(key not in step for key in ("if", "continue-on-error"))
+    names = tuple(f"{job_id.upper()}_RESULT" for job_id in others)
+    for job_id, name in zip(others, names, strict=True):
+        assert step["env"].get(name) == f"${{{{ needs.{job_id}.result }}}}", name
+    _assert_success_results(step, names)
+
+
+def _main_push_reachable_steps(
+    workflows: dict[str, WorkflowNode],
+) -> dict[str, list[WorkflowNode]]:
+    """Every step a push to main executes, through called workflows and local actions."""
+    steps: dict[str, list[WorkflowNode]] = {}
+    for job_id, job in workflows[MAIN_PUSH_GATE_WORKFLOW]["jobs"].items():
+        uses = job.get("uses")
+        if uses is None:
+            steps[f"{MAIN_PUSH_GATE_WORKFLOW}:{job_id}"] = _run_steps(
+                expand_local_actions(job, REPO_ROOT)
+            )
+            continue
+        name = str(uses).removeprefix("./.github/workflows/")
+        for callee_id, callee_job in workflows[name]["jobs"].items():
+            steps[f"{name}:{callee_id}"] = _run_steps(expand_local_actions(callee_job, REPO_ROOT))
+    return steps
+
+
+def _saves_cache(step: WorkflowNode) -> bool:
+    """Would this step save a cache on a push? Restore-only and disabled steps do not."""
+    uses = str(step.get("uses", "")).partition("@")[0]
+    with_block = step.get("with") or {}
+    if uses == "actions/cache":
+        return True
+    if uses == "actions/cache/save":
+        condition = _job_condition(step)
+        return CACHE_SAVE_OFF_PUSH not in condition or "||" in condition
+    if uses == "astral-sh/setup-uv":
+        return with_block.get("enable-cache") is not False and (
+            with_block.get("save-cache") not in _NO_SAVE_VALUES
+        )
+    if uses == "actions/setup-node":
+        return "cache" in with_block or with_block.get("package-manager-cache") is not False
+    return uses == "actions/setup-python" and "cache" in with_block
+
+
+def _cache_saving_steps(steps_by_owner: dict[str, list[WorkflowNode]]) -> list[str]:
+    return [
+        f"{owner}:{step.get('name', step.get('uses'))}"
+        for owner, steps in steps_by_owner.items()
+        for step in steps
+        if _saves_cache(step)
+    ]
+
+
+def test_main_push_gate_runs_every_tier1_job() -> None:
+    _assert_main_push_gate(_main_push_workflows())
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "pull-request-target",
+        "other-branch",
+        "drop-need",
+        "drop-always",
+        "cancel",
+        "skip-lifecycle-shard",
+        "gate-tier1",
+        "dispatch-input",
+        "drop-tier2",
+        "drop-security",
+        "skip-security",
+    ],
+)
+def test_main_push_gate_drift_fails(mutation: str) -> None:
+    workflows = _main_push_workflows()
+    caller = workflows[MAIN_PUSH_GATE_WORKFLOW]
+    gate = caller["jobs"][MAIN_PUSH_GATE_JOB]
+    if mutation == "pull-request-target":
+        caller["on"]["pull_request_target"] = {"branches": ["main"]}
+    elif mutation == "other-branch":
+        caller["on"]["push"]["branches"].append("release/*")
+    elif mutation == "drop-need":
+        gate["needs"].remove("tier1")
+    elif mutation == "drop-always":
+        gate["if"] = "success()"
+    elif mutation == "cancel":
+        caller["concurrency"]["cancel-in-progress"] = True
+    elif mutation == "skip-lifecycle-shard":
+        workflows["ci.yml"]["jobs"]["lifecycle-smoke-shard-4"]["if"] = (
+            "github.event_name == 'pull_request'"
+        )
+    elif mutation == "gate-tier1":
+        caller["jobs"]["tier1"]["if"] = "github.event_name == 'workflow_dispatch'"
+    elif mutation == "drop-tier2":
+        del caller["jobs"]["tier2"]
+        gate["needs"].remove("tier2")
+    elif mutation == "drop-security":
+        del caller["jobs"]["security"]
+        gate["needs"].remove("security")
+    elif mutation == "skip-security":
+        workflows[LIFECYCLE_SECURITY_WORKFLOW]["jobs"]["lifecycle-security"]["if"] = (
+            "github.event_name == 'pull_request'"
+        )
+    else:
+        caller["on"]["workflow_dispatch"] = {"inputs": {"ref": {"type": "string"}}}
+    with pytest.raises(AssertionError):
+        _assert_main_push_gate(workflows)
+
+
+def test_main_push_adds_no_default_branch_cache_save() -> None:
+    steps = _main_push_reachable_steps(_main_push_workflows())
+    assert any(owner.startswith("ci.yml:lifecycle-smoke-shard-") for owner in steps)
+    assert f"ci-integration.yml:{MERGE_GROUP_INTEGRATION_JOB}" in steps
+    assert _cache_saving_steps(steps) == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "uv-save",
+        "actions-cache",
+        "python-cache",
+        "node-cache",
+        "integration-save-on-push",
+        "integration-uv-save",
+    ],
+)
+def test_main_push_cache_save_fails(mutation: str) -> None:
+    workflows = _main_push_workflows()
+    shard = workflows["ci.yml"]["jobs"]["lifecycle-smoke-shard-4"]
+    integration = workflows["ci-integration.yml"]["jobs"][MERGE_GROUP_INTEGRATION_JOB]
+    if mutation == "integration-save-on-push":
+        save = workflow_step(integration, "Save APM resolved git/HTTP fetches")
+        save["if"] = "success() && steps.apm-cache.outputs.cache-hit != 'true'"
+    elif mutation == "integration-uv-save":
+        del workflow_step(integration, "Install uv")["with"]["save-cache"]
+    elif mutation == "uv-save":
+        del workflow_step(shard, "Install uv")["with"]["save-cache"]
+    elif mutation == "actions-cache":
+        shard["steps"] = [
+            *shard["steps"],
+            {"uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "with": {}},
+        ]
+    elif mutation == "python-cache":
+        workflow_step(shard, "Set up Python")["with"]["cache"] = "pip"
+    else:
+        del workflow_step(shard, "Set up Node.js")["with"]["package-manager-cache"]
+    assert _cache_saving_steps(_main_push_reachable_steps(workflows))
+
+
+# The tests/lifecycle/security cells (#5159 sat red on main for hours because
+# they ran only nightly): every main push through the main push gate, and pull
+# requests that touch any product code, the lifecycle harness or cells, the
+# receipt ratchet or the dependency set. Linux only, as in the nightly
+# lifecycle-full job; Windows and macOS run only the nightly journeys.
+LIFECYCLE_SECURITY_JOB = "lifecycle-security"
+LIFECYCLE_SECURITY_ROOT = "tests/lifecycle/security"
+LIFECYCLE_SECURITY_PATHS = [
+    "src/apm_cli/**",
+    "tests/lifecycle/**",
+    "tests/quality/test_promise_obligations.py",
+    "pyproject.toml",
+    "uv.lock",
+    ".github/workflows/lifecycle-security.yml",
+]
+LIFECYCLE_SECURITY_TIMEOUT_MINUTES = 25  # about 2x the measured 12-minute run
+LIFECYCLE_SECURITY_RUN_STEP = "Run the lifecycle security cells"
+LIFECYCLE_SECURITY_RECEIPTS_STEP = "Require a receipt from every security witness"
+
+
+def _assert_lifecycle_security_placement(workflows: Mapping[str, WorkflowNode]) -> None:
+    """Security cells run on every main push (fail-closed) and on path-scoped PRs."""
+    workflow = workflows[LIFECYCLE_SECURITY_WORKFLOW]
+    triggers = workflow["on"]
+    assert set(triggers) == {"pull_request", "workflow_call"}, sorted(triggers)
+    assert triggers["pull_request"] == {
+        "branches": ["main"],
+        "paths": LIFECYCLE_SECURITY_PATHS,
+    }, triggers["pull_request"]
+    assert not triggers["workflow_call"], "the main push call takes no input"
+    assert workflow.get("permissions") == {"contents": "read"}, workflow.get("permissions")
+    _assert_pr_runs_cancel_superseded_pushes_only(workflow, LIFECYCLE_SECURITY_WORKFLOW)
+    assert list(workflow["jobs"]) == [LIFECYCLE_SECURITY_JOB], list(workflow["jobs"])
+    job = workflow_job(workflow, LIFECYCLE_SECURITY_JOB)
+    assert all(key not in job for key in ("if", "continue-on-error")), job
+    assert job.get("runs-on") == "ubuntu-24.04", job.get("runs-on")
+    assert job.get("timeout-minutes") == LIFECYCLE_SECURITY_TIMEOUT_MINUTES, job.get(
+        "timeout-minutes"
+    )
+    run = workflow_step(job, LIFECYCLE_SECURITY_RUN_STEP)
+    assert all(key not in run for key in ("if", "continue-on-error")), run
+    targets = _pytest_targets({"steps": [run]})
+    assert targets == (LIFECYCLE_SECURITY_ROOT,), targets
+    assert '-m "not live"' in run["run"], run["run"]
+    receipts = workflow_step(job, LIFECYCLE_SECURITY_RECEIPTS_STEP)
+    assert all(key not in receipts for key in ("if", "continue-on-error")), receipts
+    assert receipts["env"]["APM_LIFECYCLE_RECEIPTS_REQUIRED"] == "1", receipts["env"]
+    assert receipts["env"]["APM_LIFECYCLE_RECEIPTS_SCOPE"] == f"{LIFECYCLE_SECURITY_ROOT}/"
+    assert receipts["env"]["APM_LIFECYCLE_RECEIPTS_DIR"] == run["env"]["APM_LIFECYCLE_RECEIPTS_DIR"]
+    # The main push gate calls it as its own tier, so a security red is a main red.
+    caller = workflows[MAIN_PUSH_GATE_WORKFLOW]
+    tier = workflow_job(caller, "security")
+    assert tier["uses"] == f"./.github/workflows/{LIFECYCLE_SECURITY_WORKFLOW}", tier["uses"]
+    assert "security" in workflow_job(caller, MAIN_PUSH_GATE_JOB)["needs"]
+
+
+def test_lifecycle_security_runs_on_main_pushes_and_scoped_prs() -> None:
+    _assert_lifecycle_security_placement(_main_push_workflows())
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["drop-path", "drop-pr", "soft-run", "narrow", "receipts-off", "conditional", "uncalled"],
+)
+def test_lifecycle_security_placement_drift_fails(mutation: str) -> None:
+    workflows = _main_push_workflows()
+    workflow = workflows[LIFECYCLE_SECURITY_WORKFLOW]
+    job = workflow["jobs"][LIFECYCLE_SECURITY_JOB]
+    if mutation == "drop-path":
+        workflow["on"]["pull_request"]["paths"].remove("src/apm_cli/**")
+    elif mutation == "drop-pr":
+        workflow["on"].pop("pull_request")
+    elif mutation == "soft-run":
+        workflow_step(job, LIFECYCLE_SECURITY_RUN_STEP)["continue-on-error"] = True
+    elif mutation == "narrow":
+        step = workflow_step(job, LIFECYCLE_SECURITY_RUN_STEP)
+        step["run"] = step["run"].replace(
+            LIFECYCLE_SECURITY_ROOT, f"{LIFECYCLE_SECURITY_ROOT}/test_egress.py"
+        )
+    elif mutation == "receipts-off":
+        workflow_step(job, LIFECYCLE_SECURITY_RECEIPTS_STEP)["env"].pop(
+            "APM_LIFECYCLE_RECEIPTS_REQUIRED"
+        )
+    elif mutation == "conditional":
+        job["if"] = "github.event_name == 'pull_request'"
+    else:
+        workflows[MAIN_PUSH_GATE_WORKFLOW]["jobs"]["security"]["uses"] = (
+            "./.github/workflows/ci.yml"
+        )
+    with pytest.raises((AssertionError, KeyError)):
+        _assert_lifecycle_security_placement(workflows)
+
+
 _EARLY_STOP_FLAGS = ("--maxfail", "-x", "--exitfirst")
 # Env vars whose value reaches pytest as arguments: PYTEST_ADDOPTS is read by
 # pytest itself, PYTEST_EXTRA_ARGS by scripts/test-integration.sh.
@@ -3380,3 +5153,160 @@ def test_coverage_run_with_early_stop_fails(flag: str, scope: str) -> None:
         step["run"] = f"{step['run']}uv run pytest tests/integration {flag}\n"
 
     assert _early_stopping_in("ci-integration.yml", workflow)
+
+
+MUTATION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "mutation-pilot.yml"
+MUTATION_STEP = "Mutate one owner and enforce its baseline"
+
+
+def _assert_mutation_shards_enforce_every_owner(workflow: WorkflowNode) -> None:
+    """One scheduled shard per owner, each enforcing its floor with a negative control (#4121)."""
+    assert "schedule" in workflow["on"], "the floors must be enforced on a schedule"
+    owners = workflow_job(workflow, "owners")
+    listing = " ".join(str(step.get("run", "")) for step in owners["steps"])
+    assert "scripts/run_mutation_pilot.py --list-owners" in listing
+    shard = workflow_job(workflow, "mutation-pilot")
+    assert "continue-on-error" not in shard and "if" not in shard
+    assert shard["needs"] == "owners"
+    strategy = shard["strategy"]
+    assert strategy["fail-fast"] is False
+    assert strategy["matrix"] == {"owner": "${{ fromJSON(needs.owners.outputs.keys) }}"}
+    step = workflow_step(shard, MUTATION_STEP)
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["env"]["OWNER"] == "${{ matrix.owner }}"
+    tokens = step["run"].replace("\\\n", " ").split()
+    assert ("--owner", '"$OWNER"') in set(pairwise(tokens))
+    assert "--negative-control" in tokens
+    assert not {"--update-baseline", "--report-only", "--reuse-cache"} & set(tokens)
+    for job in workflow["jobs"].values():
+        for job_step in job.get("steps") or []:
+            assert not str(job_step.get("uses", "")).startswith("actions/cache")
+    _assert_mutation_setup_steps_fail_fast(workflow)
+    concurrency = workflow["concurrency"]
+    assert "${{ github.ref }}" in concurrency["group"], "a branch dispatch must not cancel main's"
+    assert concurrency["cancel-in-progress"] is True
+
+
+MUTATION_SETUP_STEPS = {
+    "owners": ("Install uv",),
+    "mutation-pilot": ("Install uv", "Install frozen development dependencies"),
+}
+MUTATION_SETUP_TIMEOUT_MINUTES = 5
+
+
+def _assert_mutation_setup_steps_fail_fast(workflow: WorkflowNode) -> None:
+    """A hung setup download must fail as its own named step, before the job limit (#5789)."""
+    for job_id, step_names in MUTATION_SETUP_STEPS.items():
+        job = workflow_job(workflow, job_id)
+        for name in step_names:
+            step = workflow_step(job, name)
+            timeout = step.get("timeout-minutes")
+            assert isinstance(timeout, int), f"{job_id}: '{name}' has no step timeout"
+            assert timeout <= MUTATION_SETUP_TIMEOUT_MINUTES, (job_id, name, timeout)
+            assert timeout < job["timeout-minutes"], (job_id, name, timeout)
+            assert "continue-on-error" not in step, (job_id, name)
+
+
+def test_mutation_shards_enforce_every_owner_floor() -> None:
+    _assert_mutation_shards_enforce_every_owner(load_workflow(MUTATION_WORKFLOW))
+
+
+@pytest.mark.parametrize(
+    ("job_id", "step_name", "drift"),
+    [
+        ("owners", "Install uv", "unbounded"),
+        ("owners", "Install uv", "job-limit-first"),
+        ("mutation-pilot", "Install uv", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "too-long"),
+        ("mutation-pilot", "Install frozen development dependencies", "tolerated"),
+    ],
+)
+def test_mutation_setup_hang_drift_fails(job_id: str, step_name: str, drift: str) -> None:
+    workflow = load_workflow(MUTATION_WORKFLOW)
+    job = workflow_job(workflow, job_id)
+    step = workflow_step(job, step_name)
+    if drift == "unbounded":
+        del step["timeout-minutes"]
+    elif drift == "job-limit-first":
+        job["timeout-minutes"] = step["timeout-minutes"]
+    elif drift == "too-long":
+        step["timeout-minutes"] = MUTATION_SETUP_TIMEOUT_MINUTES + 1
+    else:
+        step["continue-on-error"] = True
+    with pytest.raises(AssertionError):
+        _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "no-negative-control",
+        "soft-shard",
+        "static-matrix",
+        "no-schedule",
+        "baseline-write",
+        "shared-group",
+    ],
+)
+def test_mutation_shard_drift_fails(mutation: str) -> None:
+    workflow = load_workflow(MUTATION_WORKFLOW)
+    shard = workflow_job(workflow, "mutation-pilot")
+    step = workflow_step(shard, MUTATION_STEP)
+    if mutation == "no-negative-control":
+        step["run"] = step["run"].replace("--negative-control", "")
+    elif mutation == "shared-group":
+        workflow["concurrency"]["group"] = "mutation-testing-pilot"
+    elif mutation == "soft-shard":
+        shard["continue-on-error"] = True
+    elif mutation == "static-matrix":
+        shard["strategy"]["matrix"] = {"owner": ["update-plan"]}
+    elif mutation == "no-schedule":
+        del workflow["on"]["schedule"]
+    else:
+        step["run"] += " --update-baseline"
+    with pytest.raises(AssertionError):
+        _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+_HOME_ENV = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="home_env")\n\n\n'
+    "def test_h():\n    pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("sources", "durations", "pole"),
+    [
+        (
+            {"tests/integration/test_a.py": _ONE_TEST},
+            {"tests/integration/test_a.py": 2000.0},
+            2000.0,
+        ),
+        (
+            {"tests/integration/test_g1.py": _HOME_ENV, "tests/integration/test_g2.py": _HOME_ENV},
+            {"tests/integration/test_g1.py": 800.0, "tests/integration/test_g2.py": 800.0},
+            1600.0,
+        ),
+    ],
+    ids=["unmeasured-one-test-module", "unmeasured-modules-sharing-a-group"],
+)
+def test_unmeasured_work_keeps_its_serial_cost(
+    sources: dict[str, str], durations: dict[str, float], pole: float
+) -> None:
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(pole, pole)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+def test_an_unmeasured_selector_of_a_partly_measured_split_module_keeps_its_pole() -> None:
+    """A 4000s folded module total with only test_x measured: test_y holds ~2000s alone."""
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    durations = {"tests/integration/test_a.py": 4000.0, "tests/integration/test_a.py::test_x": 1.0}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    (load,) = _integration_shard_loads(plan, durations, sources)
+
+    assert load[1] >= 2000.0, load

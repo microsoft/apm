@@ -4,7 +4,9 @@
 file is written: org policy is discovered and enforced through the shared
 install preflight (outcome routing, dependency allow/deny, MCP and target
 checks), then the bundle's integrity is checked under the policy's
-``security.integrity.require_hashes`` setting.
+``security.integrity.require_hashes`` setting. A local bundle and the
+packages it records meet ``dependencies.deny``; only the packages meet
+``dependencies.allow`` (:func:`bundle_policy_subjects`, #4646).
 
 Each bundle format brings its own integrity check; the policy gate and the
 ``require_hashes`` decision stay here.
@@ -17,11 +19,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from functools import partial
+
     from apm_cli.bundle.unpacker import UnpackCandidate
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.policy.models import LocalBundleSubjects
     from apm_cli.policy.schema import ApmPolicy
 
 IntegrityCheck = Callable[[bool], None]
@@ -40,8 +45,13 @@ def admit_bundle(
     dry_run: bool,
     fetch_result: Any = None,
     registries: dict[str, str] | None = None,
+    bundled_deps: LocalBundleSubjects | None = None,
 ) -> ApmPolicy | None:
     """Admit a bundle for deployment, or raise before anything is written.
+
+    *bundled_deps* (see :func:`bundle_policy_subjects`) meet the org
+    ``dependencies.deny`` list as a declared dependency would; under an allow
+    list the bundle is judged by its recorded packages alone.
 
     Raises :class:`~apm_cli.install.errors.PolicyViolationError` when org
     policy blocks the bundle or cannot be verified under
@@ -62,10 +72,153 @@ def admit_bundle(
         effective_target_source=target_decision.source,
         fetch_result=fetch_result,
         registries=registries,
+        bundled_deps=() if bundled_deps is None else bundled_deps,
     )
     policy = policy_fetch.policy if policy_fetch is not None else None
     integrity_check(require_hashes_enabled(policy.security.integrity if policy else None))
     return policy
+
+
+def refuse_unmanaged_bundle_files(
+    policy: ApmPolicy | None,
+    deploy: partial[Mapping[str, Any]],
+    *,
+    user_scope: bool,
+    logger: Any,
+    dry_run: bool,
+    service_writes: tuple[Sequence[Any], Sequence[Any], Sequence[str]] = ((), (), ()),
+) -> None:
+    """Judge ``unmanaged_files`` on the claims a bundle install leaves (#4826).
+
+    *deploy* is the bundle's ``integrate_local_bundle`` call, run here as a
+    dry run, which adopts or skips each file as the deploy does. Its claims
+    join the current lockfile's, so a governed file none of them claims
+    refuses the install before the bundle writes anything. *service_writes*
+    (MCP dependencies, LSP dependencies, target names) add the MCP and LSP
+    config files the bundle's servers are written to (#4956).
+    """
+    from .commit_gate import judges_unmanaged_files
+
+    if not judges_unmanaged_files(policy) or policy.enforcement == "off":
+        return
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.scope import InstallScope
+    from ..deps.lockfile import LockFile
+    from .commit_gate import refuse_unmanaged_files
+    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
+    from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
+    from .local_bundle_hooks import created_roots
+
+    project_root = deploy.args[1]
+    # The dry run applies the deploy's own adopt-or-skip decision to every file.
+    result = deploy(dry_run=True, logger=None, create_config=False)
+    digests = result.get("deployed_file_hashes", {})
+    hashes = {record: digests[record] for record in result.get("deployed_files", [])}
+    hook_claims, projected = _hook_config_claims(
+        result.get("hook_config_files", []),
+        result.get("verified_hook_config_files", []),
+        project_root,
+    )
+    hashes.update(hook_claims)
+    files = sorted(hashes)
+    # The deploy writes these files first, creating their target roots (#5488).
+    roots = () if user_scope else created_roots(files)
+    if user_scope:
+        files, hashes = _home_relative_claims(files, hashes, project_root)
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    DeploymentLedgerCodec.record_local_bundle_files(lockfile, files, hashes, scope=scope)
+    # The project's own entry carries those claims, as it does once read back.
+    lockfile.dependencies["."] = lockfile.project_self_entry()
+    mcp_deps, lsp_deps, runtimes = service_writes
+    projected += mcp_config_files(
+        writing_runtimes(runtimes, mcp_deps, lockfile),
+        project_root=Path(project_root),
+        user_scope=user_scope,
+        materialized_roots=roots,
+    )
+    projected += lsp_config_files(
+        runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
+    )
+    refuse_unmanaged_files(
+        logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected
+    )
+
+
+def _hook_config_claims(
+    configs: Sequence[str], verified: Sequence[str], project_root: Any
+) -> tuple[dict[str, str], list]:
+    """Split the hook files a bundle install writes into claims and files still judged (#4956).
+
+    A merged hook config and its sidecar stay managed once their ownership
+    verifies, as the audit counts them (#5277), so only the *verified* ones
+    are claims here. Any other hook config (Kiro's sidecar, or a config
+    merged beside hooks the bundle does not own) carries no claim and is judged.
+    """
+    from ..utils.content_hash import compute_file_hash
+
+    claims: dict[str, str] = {}
+    projected = []
+    for rel in configs:
+        if rel not in verified:
+            projected.append(rel)
+            continue
+        path = Path(project_root) / rel
+        claims[rel] = compute_file_hash(path) if path.is_file() else "sha256:" + "0" * 64
+    return claims, projected
+
+
+def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
+    """The package identities a local bundle presents to org dependency policy.
+
+    The bundle itself, named by its ``plugin.json`` id and name as a local
+    package (``_local/<name>``, as a local-path dependency is keyed), plus
+    every package its embedded ``apm.lock.yaml`` records. A bundle without
+    one presents its names only; one it cannot read is refused with
+    ``ValueError``, never judged as recording nothing.
+    """
+    from ..models.dependency.reference import DependencyReference
+    from ..policy.models import LocalBundleSubjects
+
+    names = {
+        str(value).strip()
+        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
+        if value and str(value).strip()
+    }
+    subjects = [
+        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
+        for name in sorted(names)
+    ]
+    root = bundle_info.source_dir
+    try:
+        locked = locked_package_refs(root / "apm.lock.yaml" if root is not None else None)
+    except ValueError as exc:
+        raise ValueError(
+            f"Bundle apm.lock.yaml cannot be read ({exc.__cause__ or exc}), so org policy "
+            "cannot check the packages it records. Repack the bundle with 'apm pack' "
+            "and retry."
+        ) from exc
+    return LocalBundleSubjects(tuple(subjects), tuple(locked))
+
+
+def locked_package_refs(path: Path | None) -> list[DependencyReference]:
+    """Every package the lockfile at *path* records; none when it is absent.
+
+    Read without side effects. A lockfile that exists but cannot be read
+    raises ``ValueError``: org policy cannot judge packages it cannot list.
+    """
+    from ..deps.lockfile import LockFile
+    from ..deps.lockfile_regular import read_lockfile_text
+
+    if path is None or not (path.exists() or path.is_symlink()):
+        return []
+    try:
+        lockfile = LockFile.from_yaml(read_lockfile_text(path))
+        return [dep.to_dependency_ref() for dep in lockfile.get_package_dependencies()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(
+            f"Cannot read {path.name} to check its packages against org policy: {exc}"
+        ) from exc
 
 
 def apm_bundle_admission(

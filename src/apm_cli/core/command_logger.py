@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from apm_cli.core.remediation import (
     DRY_RUN_INCOMPLETE,
+    LEGACY_RENDER_MIGRATE,
     LOCKED_REFS_SATISFIED,
     ORPHANED_PACKAGES,
 )
@@ -28,6 +29,7 @@ from apm_cli.utils.console import (
     _rich_success,
     _rich_warning,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from apm_cli.deps.revision_pins import RevisionPinSkip
@@ -56,6 +58,17 @@ def _strip_source_prefix(source: str) -> str:
     if not source:
         return ""
     return source.removeprefix("org:").removeprefix("url:")
+
+
+def format_policy_age(age_seconds: int) -> str:
+    """A cached policy's age as the policy line prints it (``42s``, ``5m``, ``3h``).
+
+    The verified-state record renders the same token at replay (install/verdict_record.py).
+    """
+    if age_seconds < 60:
+        return f"{age_seconds}s"
+    minutes = age_seconds // 60
+    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h"
 
 
 @dataclass
@@ -103,6 +116,7 @@ class CommandLogger:
         self.dry_run = dry_run
         self._diagnostics = None  # Lazy init
         self._targets_announced = False
+        self._warned_once: set[str] = set()
 
     @property
     def diagnostics(self):
@@ -174,6 +188,22 @@ class CommandLogger:
         """Log a warning."""
         _rich_warning(message, symbol=symbol)
 
+    def warning_once(self, message: str, symbol: str = "warning") -> None:
+        """Log *message* the first time this command emits it; repeats are dropped.
+
+        One install renders an MCP server entry more than once (the write and
+        the ownership checks), and several servers can need the same variables;
+        each distinct warning prints once per command.
+        """
+        if message in self._warned_once:
+            return
+        self._warned_once.add(message)
+        self.warning(message, symbol=symbol)
+
+    def diagnostic_warning(self, message: str) -> None:
+        """Keep a warning off stdout when the command writes a structured report."""
+        _rich_warning(message, symbol="warning", err=True)
+
     def error(self, message: str, symbol: str = "error"):
         """Log an error."""
         _rich_error(message, symbol=symbol)
@@ -204,25 +234,58 @@ class CommandLogger:
             lambda noun: f"stale deployed {noun} for {_dependency_label(dep_key)}",
         )
 
+    def hook_config_cleanup(self, dep_key: str, paths: Sequence[str]) -> int:
+        """Name each hook config file deleted once its last APM hook left (#4852)."""
+        return self._removed_paths(
+            paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
+        )
+
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
+        return self._removed_paths(
+            cleanup.announced_paths,
+            lambda noun: f"deployed {noun} no package in apm.lock.yaml claims",
+        )
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Name each merged hook entry retired because the package stopped shipping it (#5541).
+
+        *entries* are ``(config file, event, matcher)``; the command is never shown.
+        """
+        from apm_cli.utils.diagnostics import printable_ascii_text as shown
+
+        entries = list(dict.fromkeys(entries))  # one line per entry, never repeated (I9)
+        if not entries:
+            return 0
+        noun = "entry" if len(entries) == 1 else "entries"
+        lead = "Would retire" if self.dry_run else "Retired"
+        _rich_info(
+            f"{lead} {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
+            symbol="info",
+        )
+        for config, event, matcher in entries:
+            scope = f"matcher {shown(matcher)}" if matcher else "no matcher"
+            _rich_info(f"  - {shown(config)}: {shown(event)} ({scope})", soft_wrap=True)
+        return len(entries)
+
     @staticmethod
     def _removed_paths(paths: Sequence[str], describe: Callable[[str], str]) -> int:
-        """Render one cleanup header whose count matches the paths listed under it."""
+        """Render one cleanup header whose count matches the paths listed under it.
+
+        Removed version-control metadata is named once per ``.git/`` folder
+        rather than file by file. Returns the number of removed paths.
+        """
         if not paths:
             return 0
-        noun = "path" if any(path.endswith("/") for path in paths) else "file"
-        noun += "" if len(paths) == 1 else "s"
-        _rich_info(f"Cleaned {len(paths)} {describe(noun)}:", symbol="info")
-        for path in paths:
+        from apm_cli.security.gate import group_vcs_metadata
+
+        shown = group_vcs_metadata(paths)
+        noun = "path" if any(path.endswith("/") for path in shown) else "file"
+        noun += "" if len(shown) == 1 else "s"
+        _rich_info(f"Cleaned {len(shown)} {describe(noun)}:", symbol="info")
+        for path in shown:
             _rich_info(f"  - {path}", soft_wrap=True)
         return len(paths)
-
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Explain that a user-edited managed file was retained."""
-        _rich_warning(
-            f"Retained user-edited file {rel_path} from {_dependency_label(dep_key)}; "
-            "resolve it and retry.",
-            symbol="warning",
-        )
 
     def tree_item(self, message: str):
         """Log a tree sub-item (└─ line) under a package block.
@@ -366,6 +429,8 @@ class InstallLogger(CommandLogger):
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
         self._local_content_updated = False
+        # Merged hook entries this run retired; a config change on their own (#5541).
+        self._hook_entries_retired = 0
         self._failed_install_residue_note = ""
         # Identities `apm install <pkg>` is adding; a refused add never reaches apm.yml.
         self._adding: frozenset[str] = frozenset()
@@ -609,6 +674,9 @@ class InstallLogger(CommandLogger):
         when downloads are dispatched to a worker pool. A ``--dry-run``
         preview keeps it verbose-only so it lists only what it would install.
         """
+        from .json_envelope import local_path_field
+
+        dep_name = local_path_field(dep_name, mode="text")
         if self.dry_run:
             self.verbose_detail(f"Resolving {dep_name}...")
             return
@@ -632,18 +700,20 @@ class InstallLogger(CommandLogger):
             cached: Whether this was a cache hit.
             ref_suffix: DEPRECATED — legacy callers still pass this.
         """
+        from .json_envelope import local_path_field
+
         if ref and dep_name.endswith(f"#{ref}"):
             # The header appends the ref itself; never print it twice.
             dep_name = dep_name[: -len(ref) - 1]
-        msg = f"  [+] {dep_name}"
+        msg = f"  [+] {local_path_field(dep_name, mode='text')}"
         if ref_suffix:
             # Legacy path — pass-through until all callers are migrated
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{ref} @{sha}"
+                msg += f" #{display_ref(ref)} @{sha}"
             elif ref:
-                msg += f" #{ref}"
+                msg += f" #{display_ref(ref)}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -687,7 +757,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
+            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
@@ -791,11 +861,32 @@ class InstallLogger(CommandLogger):
         self._stale_cleaned_total += count
         return count
 
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
+        count = super().receipt_orphan_cleanup(cleanup)
+        self._stale_cleaned_total += count
+        return count
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Announce retired hook entries and count them, so the summary never says unchanged."""
+        count = super().hook_entries_retired(dep_key, entries)
+        self._hook_entries_retired += count
+        return count
+
     def frozen_orphans_kept(self, dep_keys: list[str]) -> None:
         """Name undeclared packages a frozen install left in place (#3662)."""
         _rich_info(
             "Kept packages no longer in apm.yml because --frozen does not change "
             f"apm.lock.yaml: {', '.join(dep_keys)}. {ORPHANED_PACKAGES.sentence()}",
+            symbol="info",
+        )
+
+    def frozen_stale_kept(self, paths: list[str]) -> None:
+        """Name locked files a frozen install left because this version no longer renders them."""
+        _rich_info(
+            f"Left {len(paths)} file(s) recorded in apm.lock.yaml that this APM version "
+            f"no longer deploys, because --frozen does not change apm.lock.yaml: "
+            f"{', '.join(paths)}. {LEGACY_RENDER_MIGRATE.sentence()}",
             symbol="info",
         )
 
@@ -817,19 +908,6 @@ class InstallLogger(CommandLogger):
         """Total files removed by stale + orphan cleanup during this install."""
         return self._stale_cleaned_total
 
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Log a stale-file deletion that was skipped because the user
-        edited the file after APM deployed it.
-
-        Yellow inline at default verbosity -- the user needs to know APM
-        kept the file and a manual decision is pending.
-        """
-        _rich_warning(
-            f"  Kept user-edited file {rel_path} (from {_dependency_label(dep_key)}); "
-            "delete manually if no longer needed",
-            symbol="warning",
-        )
-
     # --- Policy phase ---
 
     def policy_resolved(
@@ -840,6 +918,7 @@ class InstallLogger(CommandLogger):
         age_seconds: int | None = None,
         subgroup_scoped: bool = False,
         chain: list[str] | None = None,
+        explicit: bool = False,
     ):
         """Log policy discovery outcome.
 
@@ -847,7 +926,8 @@ class InstallLogger(CommandLogger):
         (users must know blocking is active) or when ``subgroup_scoped``
         is set and enforcement is not ``off`` -- a GitLab subgroup policy
         composed with its ancestors names its ordered extends chain even at
-        default verbosity (#2753).
+        default verbosity (#2753). An ``explicit`` ``--policy`` source is
+        likewise always named so the user sees it was applied (#1925).
 
         Format: ``[i] Policy: <source> (cached, fetched 5m ago) -- enforcement=block``
         """
@@ -861,13 +941,7 @@ class InstallLogger(CommandLogger):
         if cached:
             cache_detail = "cached"
             if age_seconds is not None:
-                if age_seconds < 60:
-                    cache_detail += f", fetched {age_seconds}s ago"
-                else:
-                    minutes = age_seconds // 60
-                    unit = "m" if minutes < 60 else "h"
-                    value = minutes if minutes < 60 else minutes // 60
-                    cache_detail += f", fetched {value}{unit} ago"
+                cache_detail += f", fetched {format_policy_age(age_seconds)} ago"
             parts.append(f"({cache_detail})")
         parts.append(f"-- enforcement={enforcement}")
 
@@ -876,7 +950,7 @@ class InstallLogger(CommandLogger):
         if enforcement == "block":
             # Always visible — blocking installs is a big deal
             _rich_warning(message, symbol="warning")
-        elif self.verbose or (subgroup_scoped and enforcement != "off"):
+        elif self.verbose or explicit or (subgroup_scoped and enforcement != "off"):
             # GitLab subgroup composition: show the chain even in non-verbose
             # warn mode so the dev sees which namespaces applied (#2753);
             # an ``off`` policy needs no action and stays silent.
@@ -937,6 +1011,14 @@ class InstallLogger(CommandLogger):
             _rich_info(
                 "Could not determine org from git remote; policy auto-discovery skipped",
                 symbol="info",
+            )
+            return
+
+        if outcome == "remote_unreadable":
+            _rich_warning(
+                f"Could not read the project's git remote for org policy discovery "
+                f"({err_text}); proceeding without policy enforcement",
+                symbol="warning",
             )
             return
 
@@ -1088,6 +1170,31 @@ class InstallLogger(CommandLogger):
             return False
         self._policy_banners.add(key)
         return True
+
+    def policy_source_unavailable(
+        self, source: str, error: str, blocking: bool = False, explicit: bool = False
+    ):
+        """Log a composed policy source that could not be loaded (#1925).
+
+        Always visible: a source that silently drops out would hide a gap in
+        enforcement. The line names whether the explicit ``--policy`` source
+        or the discovered policy failed. With ``blocking`` the caller fails
+        closed right after, so the line is an error instead of a warning; an
+        explicit source always blocks.
+        """
+        kind = "Explicit" if explicit else "Discovered"
+        if not self._first_policy_banner("unavailable", kind, source, error, str(blocking)):
+            return
+        if blocking:
+            _rich_error(
+                f"{kind} policy source {source} could not be loaded: {error}", symbol="error"
+            )
+            return
+        _rich_warning(
+            f"{kind} policy source {source} could not be loaded ({error}); continuing "
+            "without it. Set policy.fetch_failure_default: block in apm.yml to fail closed.",
+            symbol="warning",
+        )
 
     def policy_disabled(self, reason: str):
         """Log a loud warning that policy enforcement is disabled.
@@ -1304,6 +1411,10 @@ class InstallLogger(CommandLogger):
                 f"Cleaned {stale_cleaned} stale {file_noun}{timing_suffix}.",
                 symbol="sparkles",
             )
+        elif self._hook_entries_retired:
+            count = self._hook_entries_retired
+            noun = "entry" if count == 1 else "entries"
+            _rich_success(f"Retired {count} stale hook {noun}{timing_suffix}.", symbol="sparkles")
         elif self._mcp_removed:
             count = len(self._mcp_removed)
             noun = "server" if count == 1 else "servers"

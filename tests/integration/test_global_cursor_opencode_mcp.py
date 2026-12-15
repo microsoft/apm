@@ -175,7 +175,8 @@ def test_packed_bundle_installs_global_skills_and_mcp_from_any_directory(tmp_pat
     assert installed.exit_code == 0, installed.output
     assert "Wired 1 MCP server" in installed.output
     assert (home / ".agents" / "skills" / "portable-skill" / "SKILL.md").is_file()
-    assert (home / ".config" / "opencode" / "skills" / "portable-skill" / "SKILL.md").is_file()
+    # OpenCode reads ~/.agents/skills, so no separate opencode copy (#5831).
+    assert not (home / ".config" / "opencode" / "skills" / "portable-skill").exists()
     cursor = json.loads((home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
     opencode_path = home / ".config" / "opencode" / "opencode.json"
     opencode = json.loads(opencode_path.read_text(encoding="utf-8"))

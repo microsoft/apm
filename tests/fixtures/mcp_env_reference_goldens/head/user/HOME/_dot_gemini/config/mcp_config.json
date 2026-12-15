@@ -1,0 +1,47 @@
+{
+  "mcpServers": {
+    "root-stdio": {
+      "command": "node",
+      "env": {
+        "PRICE": "costs $5",
+        "ROOT_TOKEN": "root-literal-golden",
+        "HOME_VAR": "host-env-sentinel-golden"
+      },
+      "args": [
+        "s.js"
+      ]
+    },
+    "root-renamed": {
+      "command": "node",
+      "env": {
+        "REF": "host-env-sentinel-golden"
+      },
+      "args": []
+    },
+    "root-http": {
+      "serverUrl": "https://mcp.example.test/root",
+      "headers": {
+        "Authorization": "Bearer host-env-sentinel-golden"
+      }
+    },
+    "dep-stdio": {
+      "command": "node",
+      "env": {
+        "DEP_API_TOKEN": "dep-literal-golden",
+        "DEP_PLAIN": "plain-value",
+        "HOME_VAR": "host-env-sentinel-golden"
+      },
+      "args": [
+        "dep.js",
+        "--level",
+        "info"
+      ]
+    },
+    "dep-http": {
+      "serverUrl": "https://mcp.example.test/dep",
+      "headers": {
+        "X-Key": "host-env-sentinel-golden"
+      }
+    }
+  }
+}

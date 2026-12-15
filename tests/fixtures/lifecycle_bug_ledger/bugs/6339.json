@@ -1,0 +1,19 @@
+{
+  "issue": 6339,
+  "pr": 6363,
+  "fixed_in": "Unreleased",
+  "summary": "A no-op install replay missed whenever only SHLVL or _ changed, so a nested shell re-resolved.",
+  "why_missed": "The replay cells always ran from one shell and never varied shell bookkeeping variables.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_verdict_record.py::test_the_same_install_through_a_nested_shell_still_hits",
+    "tests/integration/test_verdict_record.py::test_a_copied_variable_that_can_change_the_result_still_misses",
+    "tests/integration/test_verdict_record.py::test_a_bookkeeping_variable_the_run_read_by_name_still_misses"
+  ],
+  "negative_control": "tests/integration/test_verdict_record.py::test_the_same_install_through_a_nested_shell_still_hits"
+}

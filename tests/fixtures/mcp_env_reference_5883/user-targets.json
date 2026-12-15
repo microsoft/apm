@@ -1,0 +1,26 @@
+{
+  "sha256": {
+    "home/.codeium/windsurf/mcp_config.json": "e28c8e1a97128ec42e0ebee90b09f1399b736791566d8d1d077c2cf471fd9164",
+    "home/.codex/config.toml": "2937e0389cc9d8f7c7b4352005011dde246f61f3209687db76b079cb437d7e50",
+    "home/.config/opencode/opencode.json": "a547cfe7df25714467341b277c7e9af268da388c84a9819e717d25dfde227ae8",
+    "home/.copilot/mcp-config.json": "fc32e6e590badc0895216a6d6a3a545ce3c6e1518c60369a11e26cadd55f8608",
+    "home/.cursor/mcp.json": "b312b4c05c6e0625d898674012b18c52cbd563b5104cf5b8f92afc2db36a4d2d",
+    "home/.gemini/config/mcp_config.json": "5820d85c80aa400353ce5537d6667c2e816e6d1d8f10d7a88f943895227c4383",
+    "home/.gemini/settings.json": "d2a2a675370119ab75274d42083e97af1758d97ed576744fcce46651350d3b73",
+    "home/.hermes/config.yaml": "f2a669720a72809a03e5f8c5e1d37fa45cffa8f641771da49ad1d87c1dfec96b",
+    "home/.kiro/settings/mcp.json": "ffe8deef4901954f873b413ca6e891563fe6f6008339d58985bd69628696da0d",
+    "home/.pi/agent/mcp.json": "ffe8deef4901954f873b413ca6e891563fe6f6008339d58985bd69628696da0d"
+  },
+  "targets": [
+    "antigravity",
+    "codex",
+    "copilot",
+    "cursor",
+    "gemini",
+    "hermes",
+    "kiro",
+    "opencode",
+    "pi",
+    "windsurf"
+  ]
+}

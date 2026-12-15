@@ -63,6 +63,7 @@ def retire_runtime_claim(
             stored_config=stored_config,
             managed=True,
             native_hash=native_hash,
+            removal=True,
         )
         if state in (
             NativeMcpConnectionState.MATCHING_MANAGED,

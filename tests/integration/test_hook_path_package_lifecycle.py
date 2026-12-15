@@ -12,9 +12,11 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_marketplace import local_catalog_env
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [pytest.mark.e2e, pytest.mark.lifecycle_smoke, pytest.mark.requires_apm_binary]
@@ -115,18 +117,11 @@ def test_versioned_marketplace_hook_refresh_preserves_invalid_replacement(
         encoding="utf-8",
     )
     repositories.commit(repository, message="seed versioned hook marketplace")
-    environment = repositories.url_rewrite_subprocess_env(repository, remote)
-    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("claude",))
-    # Only the catalog transport changes; package validation and acquisition remain real.
-    runner = ApmLifecycleRunner(
-        (
-            apm_engine_command[0],
-            "-c",
-            "from apm_cli.marketplace import client\n"
-            "client._FETCHERS['github'] = client._fetch_git\n"
-            "from apm_cli.cli import cli\ncli()\n",
-        )
+    environment = local_catalog_env(
+        repositories.url_rewrite_subprocess_env(repository, remote), tmp_path / "catalog"
     )
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("claude",))
+    runner = ApmLifecycleRunner(apm_engine_command)
     _run(
         runner,
         consumer.root,
@@ -346,7 +341,7 @@ def test_hook_path_install_restore_update_remove(
 
     _run(runner, consumer.root, environment, ("uninstall", ref.to_canonical()), "hook-path-remove")
     assert not installed.exists()
-    assert not (consumer.root / "apm.lock.yaml").exists()
+    assert is_empty_lock(consumer.root / "apm.lock.yaml")
     for target in _TARGETS:
         assert not (consumer.root / f".{target}/hooks/markdown-lint").exists()
     for config in _CONFIGS:

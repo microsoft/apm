@@ -156,9 +156,10 @@ class TestMCPDependencyModel:
             )
         except ValueError as e:
             msg = str(e)
-            assert "command: npx" in msg
-            assert '"-y"' in msg
-            assert '"some-pkg"' in msg
+            assert "Fix:" in msg
+            assert "'command' with 2 additional word(s)" in msg
+            assert "-y" not in msg
+            assert "some-pkg" not in msg
         else:
             pytest.fail("expected ValueError")
 
@@ -223,8 +224,9 @@ class TestMCPDependencyModel:
                 }
             )
         msg = str(exc.value)
-        assert "command: npx" in msg, msg
-        assert 'args: ["-y", "pkg"]' in msg, msg
+        # Tabs count as whitespace; the words are counted, never echoed (#5990).
+        assert "'command' with 2 additional word(s)" in msg, msg
+        assert "pkg" not in msg, msg
 
     def test_validate_stdio_error_does_not_leak_full_command(self):
         """Credential-leak guard: the conversational ``Got:`` line must not echo
@@ -249,12 +251,9 @@ class TestMCPDependencyModel:
                 }
             )
         msg = str(exc.value)
-        assert "command='npx' (2 additional args)" in msg, msg
-        # The ``Got:`` framing must not contain the raw token.
-        got_segment = msg.split("Fix:")[0]
-        assert "ghp_SUPERSECRETTOKENVALUE" not in got_segment, (
-            f"`Got:` framing leaked credential token: {got_segment}"
-        )
+        assert "'command' with 2 additional word(s)" in msg, msg
+        # No part of the error echoes the command's words (#5990).
+        assert "ghp_SUPERSECRETTOKENVALUE" not in msg, msg
 
     def test_validate_stdio_explicit_empty_args_with_spaced_path_ok(self):
         """``args: []`` is a deliberate 'no extra args' signal and must be accepted.
@@ -311,7 +310,7 @@ class TestMCPDependencyModel:
         msg = str(exc.value)
         # Each labeled line on its own row, in this order.
         lines = msg.split("\n")
-        assert len(lines) >= 6, f"expected multi-line format, got: {msg}"
+        assert len(lines) >= 5, f"expected multi-line format, got: {msg}"
         assert lines[0].startswith("'command' contains whitespace"), lines[0]
         assert any(line.lstrip().startswith("Rule:") for line in lines), msg
         assert any(line.lstrip().startswith("Got:") for line in lines), msg
@@ -509,6 +508,22 @@ class TestMCPDependencyHardening:
         with pytest.raises(ValueError, match="use http:// or https://"):
             dep.validate(strict=False)
 
+    @pytest.mark.parametrize(
+        ("url", "scheme"),
+        [
+            ("javascript:OpaqueSecretValue1", "javascript"),
+            ("data:text/plain,OpaqueSecretValue1", "data"),
+        ],
+    )
+    def test_an_opaque_url_error_names_the_dependency_and_scheme_only(self, url, scheme):
+        """#6135 T2: a URL without an authority is never previewed."""
+        dep = MCPDependency(name="srv", url=url)
+        with pytest.raises(ValueError) as exc:
+            dep.validate(strict=False)
+        message = str(exc.value)
+        assert "OpaqueSecretValue1" not in message
+        assert f"Invalid MCP url for 'srv': scheme '{scheme}'" in message
+
     # -- Header CRLF rejection ----------------------------------------------
 
     def test_headers_normal_pass(self):
@@ -549,6 +564,36 @@ class TestMCPDependencyHardening:
     def test_from_string_passes_for_valid_name(self):
         dep = MCPDependency.from_string("valid-name")
         assert dep.name == "valid-name"
+
+    @pytest.mark.parametrize(
+        "name", ["__proto__", "constructor", "prototype", "__PROTO__", "Constructor", "PROTOTYPE"]
+    )
+    def test_reserved_object_key_name_rejected(self, name):
+        with pytest.raises(ValueError, match=rf"Invalid MCP dependency name '{name}': reserved"):
+            MCPDependency(name=name, url="https://example.com/mcp").validate(strict=False)
+
+    @pytest.mark.parametrize("name", ["proto", "my-constructor", "prototype-server", "_proto_"])
+    def test_name_containing_reserved_word_accepted(self, name):
+        MCPDependency(name=name, url="https://example.com/mcp").validate(strict=False)
+
+    @pytest.mark.parametrize(
+        "name", ["__proto__\n", "io.github.acme/constructor", "acme/__PROTO__", "x/Prototype"]
+    )
+    def test_reserved_key_variant_rejected(self, name):
+        with pytest.raises(ValueError, match=r"(?s)Invalid MCP dependency name .*: reserved"):
+            MCPDependency(name=name, url="https://example.com/mcp").validate(strict=False)
+
+    def test_trailing_newline_ordinary_name_still_accepted(self):
+        name = "ok-name\n"
+        MCPDependency(name=name, url="https://example.com/mcp").validate(strict=False)
+
+    @pytest.mark.parametrize(
+        ("name", "registry"), [("@scope/constructor", None), ("acme/constructor", False)]
+    )
+    def test_name_whose_config_key_is_not_reserved_accepted(self, name, registry):
+        # A scoped name and a self-defined name keep their full name as the config key.
+        dep = MCPDependency(name=name, registry=registry, url="https://example.com/mcp")
+        dep.validate(strict=False)
 
     def test_from_string_fails_for_invalid_name(self):
         with pytest.raises(ValueError, match="Invalid MCP dependency name"):

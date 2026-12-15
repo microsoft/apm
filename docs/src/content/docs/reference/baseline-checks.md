@@ -42,7 +42,11 @@ first failure to skip expensive I/O.
 | `skill-subset-consistency` | block | `ci_checks.py` | yes |
 | `config-consistency` | block | `ci_checks.py` | yes |
 | `native-mcp-ownership` | block | `ci_checks.py` | yes |
+| `native-mcp-drift` | block | `ci_checks.py` | only when a recorded self-defined native MCP entry was edited |
+| `kept-mcp-entries` | block | `ci_checks.py` | only when install kept an MCP entry it no longer deploys |
+| `shared-mcp-entries` | warn | `shared_mcp_audit.py` | only when an entry this project's install wrote on this machine to a shared user-wide MCP config is missing there, or that config cannot be read |
 | `content-integrity` | block | `ci_checks.py` | yes |
+| `local-bundle-hooks` | block | `ci_checks.py` | yes |
 | `hook-approval-pins` | block | `ci_checks.py` | yes |
 | `includes-consent` | advisory | `ci_checks.py` | yes (advisory; promotable by policy) |
 | `drift` | block | `_check_drift` in `ci_checks.py`, invoked from `commands/audit.py` | yes, unless `--no-drift` |
@@ -163,14 +167,35 @@ the [policy schema](../policy-schema/).
 - **Fails when.** A server's resolved config differs from the lockfile, a server exists on only one side, or a locked package manifest is unreadable. In `apm audit --ci`, when `apm_modules/` is absent but the lockfile is present, APM first self-hydrates a lock-pinned scratch install and derives the current MCP truth from that isolated modules tree; if the scratch replay itself fails, `config-consistency` fails closed with the replay error. A missing manifest also fails unless the lockfile records a skill bundle, or records a remote Claude skill at a repository root or subdirectory. Before remote materialization the locked type is authoritative; once materialized, the on-disk shape and lock metadata must both identify a Claude skill. Present local paths use the same shape-and-lock check, while a missing local path still fails. `mcp_config_provenance` identifies the package in lock-only diagnostics but never exempts a removed declaration.
 - **Consent.** Audit re-evaluates [admission](../cli/approve/#pinned-approvals) from `apm.yml` and org policy, never from the lockfile or the personal `--user` store. A server the lockfile admitted that `apm.yml` does not approve, for example after a one-off `--trust-transitive-mcp` run or a hand edit, fails with `admitted in apm.lock.yaml but not approved in apm.yml (<reason>); run 'apm approve <pkg>' and re-run 'apm install'`. A denied server fails with `admitted in apm.lock.yaml but the executables gate now parks it (denied)`, pointing at `apm policy explain <pkg>`. A passing check names servers parked because their definition changed since approval (`Review: apm approve --pending`).
 - **Intentional omissions.** Install and update record dependency MCP omitted by `--only apm`, by the default refusal of unapproved transitive MCP (including retiring one a previous run trusted with `--trust-transitive-mcp`), or by the executables gate while the declaring package is not approved, is denied, or no longer matches its pin. Audit excludes only the exact dependency and authored declaration covered by that evidence; expanding `${CLAUDE_PLUGIN_ROOT}` at a different materialization path does not change it. This applies to project and global installs, including `agent-skills`. After direct MCP admission, obsolete omission evidence no longer affects that server: its admitted configuration participates in normal drift checks. Root declarations and previously admitted MCP configurations remain checked; a later skills-only install preserves their baseline. If removing a server fails, the previous baseline is kept and no omission is recorded.
-- **Frozen skills-only replay.** `apm install --only apm --frozen` preserves the admitted MCP baseline and exact lockfile and native-configuration bytes. Existing frozen source and consent checks still apply: a baseline that already admitted transitive MCP requires an approval in `apm.yml` or the same explicit `--trust-transitive-mcp`. `--only apm` still prevents native MCP integration; omission evidence never grants consent.
+- **Frozen skills-only replay.** `apm install --only apm --frozen` accepts matching `only-apm` omission evidence and preserves the admitted MCP baseline and exact lockfile and native-configuration bytes. Missing, damaged or stale omission evidence still fails. Existing frozen source and consent checks still apply: a baseline that already admitted transitive MCP requires an approval in `apm.yml` or the same explicit `--trust-transitive-mcp`. `--only apm` still prevents native MCP integration; omission evidence never grants consent.
 - **Remediation.** Repeat the intended install selection or restore an unreadable package source. For skills-only use `apm install --only apm`, or `apm install --global --target agent-skills --only apm` for the global skills-only case. Older lockfiles, empty MCP fields, and missing, damaged or stale omission evidence do not establish intent: audit reports unknown selection rather than assuming success. Do not enable MCP or add `--trust-transitive-mcp` merely to clear the finding; for a consent failure, approve the package. Audit itself does not reconcile or write configuration.
 
 ### `native-mcp-ownership`
 
-- **What it verifies.** That no MCP runtime holds a same-name entry that differs from a self-defined declared server whose ownership the lockfile does not record. `apm install --frozen` refuses the same entry, so both commands reach one verdict.
+- **What it verifies.** That no MCP runtime the declaration targets holds a same-name entry that differs from a self-defined declared server whose ownership the lockfile does not record. `apm install --frozen` refuses the same entry, so both commands reach one verdict. A runtime the declaration's `targets:` excludes is never judged here; an entry kept there after a refused deselection is reported by `kept-mcp-entries`.
 - **Fails when.** Such an entry exists. The detail names the server and the target. An entry equal to the declaration, including one switched off with `enabled = false`, passes and stays the user's.
 - **Remediation.** Make the entry match the declaration or remove it, then run `apm install`. Audit does not change the native configuration.
+
+### `native-mcp-drift`
+
+- **What it verifies.** That every native MCP entry the lockfile records APM writing for a self-defined server, with its recorded fingerprint, still matches that write (for example in `.mcp.json` or `~/.claude.json`). It appears only when such an entry changed. Entries the lockfile does not record are covered by `native-mcp-ownership`; registry servers are not compared.
+- **Fails when.** A recorded entry was edited by hand. The detail names the server, the config file and the runtime. `apm install` preserves the same entry and refuses to overwrite it.
+- **Remediation.** Undo your edit to the entry or remove it, then run `apm install` (`apm install -g` for a user-scope entry). Audit does not change the native configuration.
+
+### `kept-mcp-entries`
+
+- **What it verifies.** That no MCP entry is left over that an install without `apm.lock.yaml` kept because it could not confirm the entry is the one APM wrote for a server it no longer deploys (the entry changed since, or this machine's record of it is unusable), or kept for a runtime the manifest's `targets:` no longer select while its server stays declared. It appears only when such an entry exists.
+- **Fails when.** A kept entry is still in the selected config and the lockfile does not manage its server (or, for an entry kept for a runtime no longer targeted, no install has targeted that runtime again), or this machine's MCP write record cannot be used (without a lockfile, or once an install without a lockfile met it, also after the lockfile is rewritten). The detail names the server, the config file and the runtime, or the unusable record file.
+- **Remediation.** Remove each entry you no longer use, or declare the server or target its runtime again, and remove an unusable record file, then run `apm install`. Audit does not change the native configuration.
+- **Refused deselection.** When an install refuses to remove an entry because the user edited it, the lockfile keeps claiming it for a runtime the server's `targets:` no longer select. While that entry is still in its file, or the file is absent from this environment (for example a user-wide config on a CI runner), audit and `apm install --frozen` both fail with exit 1 and print the same lines: `N kept MCP entries APM cannot prove it wrote -- remove each from its file, then run 'apm install' to confirm no kept MCP entry remains`, then one `Kept MCP server '<name>' in <file> (<runtime>)` line per entry. Frozen install writes nothing. If the entry is already gone, the lockfile is only out of date: `config-consistency` reports it and `apm install` updates it. A config APM cannot read gets its own `cannot read <file>` line and no removal remedy.
+- **Limit.** Without this machine's MCP write records (for example in CI), these checks cannot tell why an entry was kept, cannot see a user-wide config that is absent there, and cannot detect an entry the user edited while its declaration changed and moved to another runtime (that install drops the claim; locally, install still refuses to remove the entry). In every case they detect, the printed remedy converges.
+
+### `shared-mcp-entries`
+
+- **What it verifies.** That every declared MCP server this project's install wrote on this machine to a runtime with no workspace config (Windsurf, Hermes, IntelliJ: one user-wide file every project shares) is still in that file. It appears only when such an entry is missing or the file cannot be read. Only servers the current declarations still select and admit count: a lock claim alone (a server apm.yml no longer declares), a server the trust or executables gate withholds, and a deliberately omitted server are not checked; a user-scope audit (`-g`) is not judged here.
+- **Limit.** Only this machine's MCP write records for the config the runtime selects now count as evidence (a record of another profile, after `HERMES_HOME` or `XDG_CONFIG_HOME` changes, does not). Without them (a fresh clone, a CI runner) or with the shared file absent, nothing is judged. An entry this project found already written by another project carries no record, so its removal is not reported. A server wired by a local bundle (`apm install <bundle>`) is not judged, since plain `apm install` does not redeploy it.
+- **Warns when.** A declared server's entry is missing from the shared file (the detail names the server, the runtime and the file), or the file cannot be read (it is reported as unusable, never as a config without servers). The check is warn-only: it never fails the audit or changes its exit code. The summary line counts it as an advisory check that never fails the run, not as a policy warning.
+- **Remediation.** Fix or remove an unreadable file, then run `apm install` to write this project's entries again (when IntelliJ is involved, the printed command names it with `--target` alongside the project's own targets, since plain `apm install` does not write IntelliJ and a narrower `--target` would deselect the others). Audit does not change the native configuration.
 
 ### `content-integrity`
 
@@ -180,11 +205,22 @@ the [policy schema](../policy-schema/).
 - **Fails when.** An applicable prompt contains critical Unicode, recognized content is unreadable or unsupported (incomplete coverage), a recorded hash differs, or a legacy hash lacks canonical ownership metadata. Missing files are reported by `deployed-files-present`; unrecorded files have no hash baseline. Existing path and symlink protections still apply.
 - **Remediation.** Review the reported format or access error for incomplete coverage. Use `apm audit --strip` only for supported regular prompt documents; structured/shared settings and external-root findings require manual review. Run `apm install` to restore hash-drifted files; for drifted staged bundle files, reinstall the bundle with `apm install <bundle> --force`. Discovery does not grant ownership or permission to rewrite user configuration.
 
+### `local-bundle-hooks`
+
+Fails when a local bundle's deployed hooks (or canvas extensions) are no longer
+admitted by the current executables trust, and when a bundle hook entry in a
+merged hook config was changed outside APM (for example a new `matcher`), or
+its ownership record (`apm-hooks.json` beside the config) is unreadable or
+missing: APM can no longer match the entry to its recorded content, so the check
+names it instead of losing track of the bundle's hooks. Restore the recorded entry first: `apm
+uninstall` refuses while an edited entry still runs the bundle's script. Keep
+your own changes in a separate hook entry.
+
 ### `hook-approval-pins`
 
 - **What it verifies.** That every hook file the lockfile records as deployed is still admitted by its pinned approval in `apm.yml` (see [pinned approvals](../cli/approve/#pinned-approvals)). It runs after `content-integrity` and uses the same check as `apm install --frozen`, so both reach one verdict.
-- **Fails when.** A pinned hook file's content no longer matches its pin, or its pin was removed, while `exec_status` still records the hooks as deployed. A deny is reported by the deny checks instead.
-- **Remediation.** Re-approve the package with `apm approve <package>`, or run `apm install` to retire the hook, then commit `apm.yml` and `apm.lock.yaml`.
+- **Fails when.** A pinned hook file's content no longer matches its pin, or its pin was removed, while `exec_status` still records the hooks as deployed. A deny is reported by the deny checks instead. It also fails when a file the lockfile does not record sits at one of a package's own hook destinations (such as `.github/hooks/<package>-<name>.json`) while the executables gate withholds that package's hooks (denied or not approved); the detail names the path. For targets that merge hooks into one config file (such as `.claude/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`), it fails on an entry that matches such a package's own hook and that no ownership record attributes to another source; the detail names the file and the event. `apm install` keeps such a file or entry and warns naming it, because no lock record proves APM wrote it.
+- **Remediation.** Re-approve the package with `apm approve <package>`, or run `apm install` to retire the hook, then commit `apm.yml` and `apm.lock.yaml`. For an unrecorded file at a withheld package's hook path, delete it if you did not write it yourself, then run `apm audit --ci`; for a named merged-config entry, remove the entry if you did not add it yourself.
 
 ### `includes-consent`
 
@@ -203,7 +239,7 @@ the [policy schema](../policy-schema/).
 
 ## Run order and fail-fast
 
-The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
+The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
 
 With fail-fast on (the default), the runner stops at the first failing check. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
 

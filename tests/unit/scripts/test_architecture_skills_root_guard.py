@@ -47,7 +47,7 @@ def test_package_source_layout_is_not_flagged() -> None:
 
 
 def test_allowlisted_symbol_is_not_flagged() -> None:
-    path, symbol = "src/apm_cli/install/template.py", "_agent_plugin_target_skip_message"
+    path, symbol = "src/apm_cli/install/template.py", "agent_plugin_target_skip_message"
     assert (path, symbol) in ALLOWLIST
     assert _run() == []
 

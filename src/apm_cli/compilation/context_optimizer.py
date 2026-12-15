@@ -7,11 +7,13 @@ following the Minimal Context Principle.
 
 import builtins
 import fnmatch
+import os
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..integration.targets import static_target_roots
 from ..output.models import (
     CompilationResults,
     OptimizationDecision,
@@ -24,7 +26,6 @@ from ..primitives.models import Instruction
 from ..utils.exclude import matches_glob, should_exclude, validate_exclude_patterns
 from ..utils.paths import portable_relpath
 from ..utils.patterns import (
-    has_top_level_comma,
     literal_apply_to_top_level_roots,
     parse_apply_to,
 )
@@ -52,22 +53,30 @@ DEFAULT_EXCLUDED_DIRNAMES = frozenset(
     }
 )
 
-# Hidden roots owned by supported agent tools. Placement may examine these
-# trees when an applyTo pattern explicitly targets their non-hidden contents.
+# Hidden roots owned by supported agent tools (the target registry's hidden
+# deploy roots, plus .apm). Placement may examine these trees when an applyTo
+# pattern explicitly targets their non-hidden contents.
 PLACEMENT_HIDDEN_TOOL_TREES = frozenset(
-    {
-        ".agents",
-        ".apm",
-        ".claude",
-        ".codex",
-        ".cursor",
-        ".gemini",
-        ".github",
-        ".kiro",
-        ".opencode",
-        ".windsurf",
-    }
+    {".apm", *(root for root in static_target_roots() if root.startswith("."))}
 )
+
+
+def hidden_tool_root(relative_parts: tuple[str, ...], hidden_roots: frozenset[str]) -> bool:
+    """Whether *relative_parts* names a top-level hidden tool root in *hidden_roots*."""
+    return len(relative_parts) == 1 and relative_parts[0] in hidden_roots
+
+
+def placement_prunes_dir(name: str, *, outside_tool_roots: bool) -> bool:
+    """Whether placement traversal prunes the directory *name* (one owner).
+
+    Default exclusions are always pruned; a hidden directory is pruned when it
+    is *outside_tool_roots*, the top-level hidden tool roots a compile's
+    applyTo expressions target. Readers of compiled outputs (#5097) count every
+    root in ``PLACEMENT_HIDDEN_TOOL_TREES``.
+    """
+    if name in DEFAULT_EXCLUDED_DIRNAMES:
+        return True
+    return name.startswith(".") and outside_tool_roots
 
 
 def _has_text_outside_managed_section(content: str, start_marker: str, end_marker: str) -> bool:
@@ -645,24 +654,18 @@ class ContextOptimizer:
         if self._should_exclude_path(path):
             return True
 
-        # Also check if subdirectory is a default exclusion
-        dir_name = path.name
-        if dir_name in DEFAULT_EXCLUDED_DIRNAMES:
-            return True
-
         # Only roots named by this compile's applyTo expressions participate.
         # Every other hidden directory remains excluded from placement traversal.
-        return dir_name.startswith(".") and not self._is_supported_hidden_tool_root(path)
+        return placement_prunes_dir(
+            path.name, outside_tool_roots=not self._is_supported_hidden_tool_root(path)
+        )
 
     def _is_supported_hidden_tool_root(self, path: Path) -> bool:
         """Return whether ``path`` is a top-level hidden root targeted this run."""
         relative_path = self._relative_path(path)
         if relative_path is None:
             return False
-        return (
-            len(relative_path.parts) == 1
-            and relative_path.parts[0] in self._placement_hidden_tool_trees
-        )
+        return hidden_tool_root(relative_path.parts, self._placement_hidden_tool_trees)
 
     def _contains_unsupported_hidden_directory(
         self, path: Path, relative_path: Path | None = None
@@ -858,12 +861,12 @@ class ContextOptimizer:
             Optional[Path]: Intended directory path, or None if pattern is global.
         """
         # For comma-lists, only the first segment is consulted - the
-        # placement still flows into a single directory.
-        if has_top_level_comma(pattern):
-            segments = parse_apply_to(pattern)
-            if not segments:
-                return None
-            pattern = segments[0]
+        # placement still flows into a single directory. Decoding also
+        # unescapes a sole pattern that carries ``\,``.
+        segments = parse_apply_to(pattern)
+        if not segments:
+            return None
+        pattern = segments[0]
 
         if not pattern or pattern.startswith("**/"):
             return None  # Global pattern
@@ -923,12 +926,13 @@ class ContextOptimizer:
         """
         # applyTo accepts a comma-separated list of globs; treat any
         # segment match as a hit so list patterns mirror per-glob semantics.
-        # Only split on top-level commas - commas inside brace alternation
-        # (e.g. ``**/*.{css,scss}``) must stay attached for brace expansion.
-        if has_top_level_comma(pattern):
-            segments = parse_apply_to(pattern)
-            return any(self._file_matches_pattern(file_path, seg) for seg in segments)
+        # parse_apply_to splits only on top-level commas (commas inside
+        # ``**/*.{css,scss}`` stay attached for brace expansion) and decodes
+        # ``\,`` escapes, so a sole escaped pattern is decoded too.
+        return any(self._segment_matches(file_path, seg) for seg in parse_apply_to(pattern))
 
+    def _segment_matches(self, file_path: Path, pattern: str) -> bool:
+        """Check *file_path* against one decoded applyTo glob."""
         # Expand any brace patterns
         expanded_patterns = self._expand_glob_pattern(pattern)
 
@@ -947,16 +951,23 @@ class ContextOptimizer:
                     if rel_path in self._glob_set_cache[expanded_pattern]:
                         return True
             else:
-                # For non-recursive patterns, use fnmatch as before
                 rel_str = self._project_rel_path(file_path)[0]
-                if fnmatch.fnmatch(rel_str, expanded_pattern):
-                    return True
-
-                # Only use filename match for patterns without directory structure
-                # This prevents "docs/**/*.md" from matching any "*.md" file anywhere
+                # Preserve both legacy matches for slash-free patterns, including
+                # Windows patterns whose backslashes fnmatch normalizes.
                 if "/" not in expanded_pattern:
-                    if fnmatch.fnmatch(file_path.name, expanded_pattern):
+                    if fnmatch.fnmatch(rel_str, expanded_pattern) or fnmatch.fnmatch(
+                        file_path.name, expanded_pattern
+                    ):
                         return True
+                    continue
+
+                path_parts = rel_str.split("/")
+                pattern_parts = expanded_pattern.replace(os.sep, "/").split("/")
+                if len(path_parts) == len(pattern_parts) and all(
+                    fnmatch.fnmatch(part, glob)
+                    for part, glob in zip(path_parts, pattern_parts, strict=True)
+                ):
+                    return True
 
         return False
 

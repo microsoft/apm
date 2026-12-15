@@ -1,0 +1,21 @@
+{
+  "issue": 5561,
+  "fixed_in": "Unreleased",
+  "summary": "apm install blocked forever when a merged hook config such as .claude/settings.json was a FIFO, or at user scope a link to a FIFO or /dev/stdin; install now opens it non-blocking, refuses any non-regular file with a message naming the path, and exits non-zero.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "filesystem.regular_files_only",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_install_refuses_a_special_hook_config",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_home_rooted_project_install_refuses_a_fifo_hook_config",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_user_scope_install_refuses_a_link_to_a_special_file",
+    "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_user_uninstall_refuses_a_fifo_merged_hook_config_before_any_change",
+    "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change",
+    "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config"
+  ]
+}

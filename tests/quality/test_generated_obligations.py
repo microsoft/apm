@@ -20,7 +20,11 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import obligation_space, oracles, receipts
-from tests.lifecycle.machines._gate_matrix import mcp_install_problems
+from tests.lifecycle.machines._gate_matrix import (
+    UMKT_LEVELS,
+    mcp_install_problems,
+    umkt_ready,
+)
 from tests.lifecycle.obligations import (
     GENERATED_PATH,
     Obligation,
@@ -143,7 +147,7 @@ def test_journey_space_is_one_row_per_index_step_oracle() -> None:
         assert rows == []
         return
     assert len(rows) == len(set(rows))
-    assert all(re.fullmatch(r"J\|[JPE]\d\d\|\d+\|(O\d+|I\d)", row) for row in rows), rows
+    assert all(re.fullmatch(r"J\|[JPE]\d\d\|\d+\|(O\d+[ab]?|I\d)", row) for row in rows), rows
 
 
 def test_generated_file_names_only_known_ids_and_real_witnesses() -> None:
@@ -162,6 +166,27 @@ def test_generated_file_names_only_known_ids_and_real_witnesses() -> None:
         path, _, name = witness.partition("::")
         assert (root / path).is_file(), (key, witness)
         assert re.search(rf"def {re.escape(name.split('[')[0])}\b", (root / path).read_text()), key
+
+
+CEILING_PATH = Path(__file__).with_name("obligation_baseline_ceiling.json")
+
+
+def test_each_lane_baseline_sits_exactly_at_its_reviewed_ceiling() -> None:
+    """#5510: the baseline cannot grow past a reviewed ceiling, and a covered id lowers it."""
+    _, _, baseline, _ = load_generated()
+    counts: dict[str, int] = {}
+    for lane in baseline.values():
+        counts[lane] = counts.get(lane, 0) + 1
+    lanes = json.loads(CEILING_PATH.read_text(encoding="ascii"))["lanes"]
+    ceilings = {lane: row["ceiling"] for lane, row in lanes.items()}
+    over = {
+        lane: (n, ceilings.get(lane, 0)) for lane, n in counts.items() if n > ceilings.get(lane, 0)
+    }
+    assert not over, f"baseline over its ceiling (count, ceiling): {over}; add a reviewed bumps row"
+    under = {
+        lane: (counts.get(lane, 0), c) for lane, c in ceilings.items() if counts.get(lane, 0) < c
+    }
+    assert not under, f"baseline under its ceiling (count, ceiling): {under}; lower the ceiling"
 
 
 def test_catalog_witness_index_includes_generated_rows() -> None:
@@ -187,6 +212,36 @@ def _pair(tmp_path: Path, before_files: dict[str, str], after_files: dict[str, s
     for name, text in after_files.items():
         (root / name).write_text(text, encoding="ascii")
     return before, ArtifactSnapshotSet.capture({"project": root})
+
+
+def test_e2e_receipt_needs_an_assertion_fact() -> None:
+    """Negative control (#4586): an e2e receipt that asserts nothing is refused."""
+    start = len(receipts.earned())
+    for empty in (
+        oracles.Evidence(),
+        oracles.Evidence(egress=()),
+        oracles.Evidence(absent={"project": ()}, present={}, unchanged={"home": []}),
+    ):
+        for strength in ("e2e", "e2e-evidence"):
+            with pytest.raises(AssertionError, match="needs at least one assertion fact"):
+                oracles.check_obligation(
+                    "G|install|local-deny|hook",
+                    strength=strength,
+                    result=_result(),
+                    evidence=empty,
+                )
+    assert len(receipts.earned()) == start
+    for facts in (
+        oracles.Evidence(exit=0),
+        oracles.Evidence(output_matches=(r"^$|.",)),
+        oracles.Evidence(output_forbids=(r"Traceback",)),
+        oracles.Evidence(ascii_output=True),
+        oracles.Evidence(expected=1, observed=1),
+    ):
+        oracles.check_obligation(
+            "G|install|local-deny|hook", strength="e2e", result=_result(), evidence=facts
+        )
+    assert len(receipts.earned()) == start + 5
 
 
 def test_check_obligation_credits_only_verified_evidence(tmp_path: Path) -> None:
@@ -336,3 +391,11 @@ def test_mcp_install_oracle_rejects_no_ops_and_collateral(
         before,
     )
     assert faithful == []
+
+
+@pytest.mark.parametrize("dropped", sorted(UMKT_LEVELS))
+def test_u_mkt_is_uncovered_when_either_gate_level_probe_is_dropped(dropped: str) -> None:
+    """Negative control: the U-MKT rule cell needs both witness levels, not one."""
+    assert umkt_ready(UMKT_LEVELS)
+    assert not umkt_ready(UMKT_LEVELS - {dropped})
+    assert not umkt_ready(UMKT_LEVELS - {dropped} | {"unapproved-exec", "none"})

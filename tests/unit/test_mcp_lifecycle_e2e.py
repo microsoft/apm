@@ -15,6 +15,7 @@ import yaml
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.integration.mcp_integrator import MCPIntegrator
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers — mirror the per-file convention used across the test suite.
@@ -333,7 +334,7 @@ class TestUninstallRemovesTransitiveMCP:
         new_servers = {"ghcr.io/acme/mcp-server-gamma"}
         stale = old_servers - new_servers
 
-        MCPIntegrator.remove_stale(stale, runtime="vscode")
+        MCPIntegrator.remove_stale(stale, runtime="vscode", **owned_baseline("vscode", stale))
 
         updated = json.loads(mcp_json.read_text(encoding="utf-8"))
         assert "ghcr.io/acme/mcp-server-alpha" not in updated["servers"]
@@ -436,7 +437,8 @@ class TestUpdateMCPRename:
             },
         )
 
-        MCPIntegrator.remove_stale({"ghcr.io/acme/mcp-server-old"}, runtime="vscode")
+        stale = {"ghcr.io/acme/mcp-server-old"}
+        MCPIntegrator.remove_stale(stale, runtime="vscode", **owned_baseline("vscode", stale))
 
         updated = json.loads(mcp_json.read_text(encoding="utf-8"))
         assert "ghcr.io/acme/mcp-server-old" not in updated["servers"]
@@ -500,7 +502,8 @@ class TestUpdateMCPRemoval:
             mcp_servers=["ghcr.io/acme/mcp-server-alpha"],
         )
 
-        MCPIntegrator.remove_stale({"ghcr.io/acme/mcp-server-alpha"}, runtime="vscode")
+        stale = {"ghcr.io/acme/mcp-server-alpha"}
+        MCPIntegrator.remove_stale(stale, runtime="vscode", **owned_baseline("vscode", stale))
         MCPIntegrator.update_lockfile(set())
 
         updated = json.loads(mcp_json.read_text(encoding="utf-8"))
@@ -761,7 +764,7 @@ class TestStaleCleanupKeyNormalization:
         )
 
         stale = {"io.github.github/github-mcp-server"}
-        MCPIntegrator.remove_stale(stale, runtime="copilot")
+        MCPIntegrator.remove_stale(stale, runtime="copilot", **owned_baseline("copilot", stale))
 
         result = json.loads(copilot_config.read_text())
         assert "github-mcp-server" not in result["mcpServers"]
@@ -778,7 +781,9 @@ class TestStaleCleanupKeyNormalization:
         )
 
         stale = {"io.github.github/github-mcp-server"}
-        MCPIntegrator.remove_stale(stale, runtime="vscode")
+        MCPIntegrator.remove_stale(
+            stale, runtime="vscode", **owned_baseline("vscode", stale, project_root=tmp_path)
+        )
 
         result = json.loads(mcp_json.read_text())
         assert "io.github.github/github-mcp-server" not in result["servers"]
@@ -796,7 +801,7 @@ class TestStaleCleanupKeyNormalization:
         )
 
         stale = {"acme-kb"}
-        MCPIntegrator.remove_stale(stale, runtime="copilot")
+        MCPIntegrator.remove_stale(stale, runtime="copilot", **owned_baseline("copilot", stale))
 
         result = json.loads(copilot_config.read_text())
         assert "acme-kb" not in result["mcpServers"]

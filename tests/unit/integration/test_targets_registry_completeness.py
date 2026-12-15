@@ -213,9 +213,11 @@ def test_client_factory_supported_clients_matches_adapter_set() -> None:
     silently skipped by cleanup loops and availability probes.
     """
     from apm_cli.factory import ClientFactory
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     supported = ClientFactory.supported_clients()
-    expected = {cls.target_name for cls in _ADAPTER_CLASSES}
+    declared = {name for name, profile in KNOWN_TARGETS.items() if profile.mcp_json is not None}
+    expected = {cls.target_name for cls in _ADAPTER_CLASSES} | declared
     assert supported == expected, (
         f"ClientFactory.supported_clients() drift: registered={expected}, "
         f"factory={supported}.  Update _MCP_CLIENT_REGISTRY in factory.py."

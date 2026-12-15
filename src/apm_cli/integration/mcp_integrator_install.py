@@ -25,24 +25,32 @@ from apm_cli.core.apm_yml import (
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_catalog import accepted_target_values
+from apm_cli.install import verdict_record
 from apm_cli.install.errors import (
     InstallFailureAlreadyRendered,
     MCPNativeConflictError,
     RequiredIntegrationError,
 )
+from apm_cli.integration.mcp_install_summary import mark_unknown_noop_forms
 from apm_cli.integration.mcp_registry_hints import (
     CHOOSING_MCP_REGISTRY_DOCS_URL,  # noqa: F401 -- re-exported for tests
-    _emit_registry_choice_hint,
-    _registry_choice_hint_is_safe,
 )
 from apm_cli.integration.mcp_user_scope_runtimes import user_scope_runtime_labels
 from apm_cli.runtime.utils import find_runtime_binary
-from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo
+from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo, _rich_info
 from apm_cli.utils.yaml_io import load_yaml
 
 if TYPE_CHECKING:
     from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import EffectiveTargetDecision
+from apm_cli.integration.mcp_install_support import (
+    _migrate_intellij_managed_config,
+    _skip_unsupported_remote_transport,
+    _validate_registry_servers,
+)
+from apm_cli.integration.mcp_install_support import (
+    _remove_native_entry as _remove_native_entry,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -65,80 +73,6 @@ class _PrevalidatedRegistryServers(dict[str, dict]):
         self.registry_url = (
             normalize_mcp_registry_url(registry_url) if registry_url is not None else None
         )
-
-
-# Precedence layers a direct ``apm install --mcp NAME`` can resolve from. The
-# manifest-only ``explicit`` layer (an apm.yml ``registry:`` URL) keeps its
-# existing guidance.
-_DIRECT_INSTALL_REGISTRY_SOURCES = frozenset({"default", "flag", "env", "config"})
-
-
-def _validate_registry_servers(
-    operations: Any,
-    server_names: list[str],
-    *,
-    dependency_count: int,
-    verbose: bool,
-    logger: Any,
-    fail_closed: bool = False,
-    suggest_registry_choice: bool = False,
-    server_info_cache: dict[str, dict] | None = None,
-    retry_args: tuple[str, ...] = (),
-) -> list[str]:
-    """Validate registry identities and raise before any target write."""
-    # Name the registry: one install can look up servers in several (#4244).
-    registry_url = getattr(getattr(operations, "registry_client", None), "registry_url", None)
-    if isinstance(registry_url, str):
-        from apm_cli.registry.client import redact_mcp_registry_url
-
-        logger.mcp_lookup_heartbeat(
-            len(server_names), registry=redact_mcp_registry_url(registry_url)
-        )
-    else:
-        logger.mcp_lookup_heartbeat(len(server_names))
-    if verbose:
-        logger.verbose_detail(f"Validating {dependency_count} registry servers...")
-    if fail_closed:
-        valid_servers, invalid_servers = operations.validate_servers_exist(
-            server_names,
-            fail_closed=True,
-            server_info_cache=server_info_cache,
-        )
-    else:
-        valid_servers, invalid_servers = operations.validate_servers_exist(
-            server_names,
-            server_info_cache=server_info_cache,
-        )
-    if invalid_servers:
-        from apm_cli.registry import client as registry_api
-
-        registry_client = operations.registry_client
-        registry_url = registry_api.redact_mcp_registry_url(registry_client.registry_url)
-        logger.error(
-            f"Server(s) not found in registry {registry_url}: {', '.join(invalid_servers)}"
-        )
-        registry_source = getattr(registry_client, "registry_url_source", None)
-        if (
-            suggest_registry_choice
-            and registry_source in _DIRECT_INSTALL_REGISTRY_SOURCES
-            and _registry_choice_hint_is_safe(invalid_servers, retry_args)
-        ):
-            _emit_registry_choice_hint(
-                logger,
-                invalid_servers,
-                registry_url=registry_url,
-                registry_source=registry_source,
-                retry_args=retry_args,
-            )
-        elif registry_source == "explicit":
-            logger.progress(
-                "Set MCP_REGISTRY_URL to this endpoint, then run "
-                "'apm mcp search <query>' to find available servers"
-            )
-        else:
-            logger.progress("Run 'apm mcp search <query>' to find available servers")
-        raise RuntimeError(f"Cannot install {len(invalid_servers)} missing server(s)")
-    return valid_servers
 
 
 def prevalidate_registry_dependencies(
@@ -360,8 +294,17 @@ def _install_registry_group(  # noqa: PLR0913
             )
 
             # Collect env and runtime variables
+            # Only a plain reference resolved through this default-registry group
+            # may receive APM's GitHub token: no per-dependency registry, no overlay.
             shared_env_vars = operations.collect_environment_variables(
-                servers_to_install, server_info_cache
+                servers_to_install,
+                server_info_cache,
+                token_eligible=frozenset(
+                    name
+                    for name in servers_to_install
+                    if (dep := group_dep_map.get(name)) is None  # a plain string reference
+                    or not dep.requires_transitive_trust
+                ),
             )
             for server_name in servers_to_install:
                 dep = group_dep_map.get(server_name)
@@ -400,6 +343,7 @@ def _install_registry_group(  # noqa: PLR0913
                         managed_target_servers=managed_target_servers,
                         native_hashes=native_hashes,
                         registry_info=True,
+                        runtime_vars=shared_runtime_vars,
                     ):
                         continue
                     installed_servers: set[str] = set()
@@ -504,6 +448,7 @@ def _install_registry_group(  # noqa: PLR0913
                                 native_hashes=native_hashes,
                                 written_hashes=written_hashes,
                                 written_connections=written_connections,
+                                requested_info=server_info_cache.get(dep),
                             )
                     else:
                         failed_runtimes.append(rt)
@@ -545,90 +490,6 @@ def _install_registry_group(  # noqa: PLR0913
     return configured_count
 
 
-def _skip_unsupported_remote_transport(
-    runtime: str,
-    name: str,
-    server_info: dict | None,
-    logger: Any,
-    *,
-    project_root: Any,
-    user_scope: bool,
-    stored_config: dict | None = None,
-    managed_target_servers: dict[str, set[str]] | None = None,
-    native_hashes: dict[str, dict[str, str]] | None = None,
-    registry_info: bool = False,
-) -> bool:
-    """Warn and skip a remote whose transport *runtime* cannot load (never claimed).
-
-    Under ``--frozen`` a pair deferred because the lockfile never claimed it
-    (``is_frozen_unrecorded_mcp_pair``) is refused here when its transport turns
-    out to be supported, so a frozen install never writes a new claim.
-
-    Runs before any native comparison or write, so the server is not rendered
-    or recorded for that runtime and the install continues. An entry an earlier
-    APM release wrote for it (proven by fingerprint or an earlier render) is
-    removed and its claim dropped; any other same-name entry is left alone.
-    """
-    if not isinstance(server_info, dict):
-        return False
-    from apm_cli.adapters.client._remote_shapes import (
-        skip_unsupported_remote,
-        unsupported_remote_transport,
-    )
-    from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.native_runtimes import retire_runtime_claim
-    from apm_cli.install.mcp.ownership import is_frozen_unrecorded_mcp_pair
-
-    try:
-        client = ClientFactory.create_client(
-            runtime, project_root=project_root, user_scope=user_scope
-        )
-    except ValueError:
-        return False
-    transport = unsupported_remote_transport(client, server_info)
-    if transport is None:
-        if is_frozen_unrecorded_mcp_pair(name, runtime):
-            from apm_cli.install.service import frozen_services_error, frozen_unrecorded_reason
-
-            raise frozen_services_error([frozen_unrecorded_reason("MCP", name, runtime)])
-        return False
-    skip_unsupported_remote(client, name, transport, warn=logger.warning)
-    retire_runtime_claim(
-        client,
-        runtime,
-        name,
-        server_info if registry_info else None,
-        logger,
-        stored_config=stored_config,
-        managed_target_servers=managed_target_servers,
-        native_hashes=native_hashes,
-    )
-    return True
-
-
-def _remove_native_entry(client: Any, key: str, logger: Any) -> None:
-    """Remove exactly *key* from *client*'s native MCP config, failing loudly."""
-    from apm_cli.adapters.client._remote_shapes import remote_shape_of
-    from apm_cli.integration.mcp_integrator import _clean_json_mcp_config, _clean_toml_mcp_config
-
-    path = Path(client.get_config_path())
-    label = f"{remote_shape_of(client).label} MCP config"
-    if path.suffix == ".toml":
-        _clean_toml_mcp_config(
-            path, {key}, label, logger=logger, use_rich=False, fail_on_write_error=True
-        )
-        return
-    _clean_json_mcp_config(
-        path,
-        {key},
-        logger,
-        label,
-        servers_key=client.mcp_servers_key,
-        trailing_newline=client.json_config_trailing_newline,
-        fail_on_write_error=True,
-    )
-
-
 def _resolve_frozen_deferred_pairs(
     mcp_deps: list,
     target_runtimes: list[str],
@@ -644,9 +505,11 @@ def _resolve_frozen_deferred_pairs(
     """
     from apm_cli.adapters.client._remote_shapes import unsupported_remote_transport
     from apm_cli.factory import ClientFactory
+    from apm_cli.install.errors import frozen_unrecorded_reason
     from apm_cli.install.mcp.ownership import current_frozen_unrecorded_mcp_pairs
-    from apm_cli.install.service import frozen_services_error, frozen_unrecorded_reason
+    from apm_cli.install.service import frozen_services_error
     from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.mcp_env_reference import render_refusal
     from apm_cli.registry.operations import MCPServerOperations
 
     pairs = {pair for pair in current_frozen_unrecorded_mcp_pairs() if pair[1] in target_runtimes}
@@ -677,7 +540,10 @@ def _resolve_frozen_deferred_pairs(
         client = ClientFactory.create_client(
             runtime, project_root=project_root, user_scope=user_scope
         )
-        if info is None or unsupported_remote_transport(client, info) is None:
+        if info is None or (
+            unsupported_remote_transport(client, info) is None
+            and render_refusal(client, info) is None
+        ):
             reasons.append(frozen_unrecorded_reason("MCP", name, runtime))
     if reasons:
         raise frozen_services_error(reasons)
@@ -702,6 +568,9 @@ def _overlaid_server_infos(
     if unresolved:
         infos.update(operations.batch_fetch_server_info(unresolved))
     infos = {name: copy.deepcopy(info) for name, info in infos.items()}
+    for info in infos.values():
+        if isinstance(info, dict):
+            MCPIntegrator._canonicalize_remote_headers(info)
     for name in names:
         dep = dep_map.get(name)
         if dep:
@@ -813,8 +682,12 @@ def _record_managed_server(
     native_hashes: dict[str, dict[str, str]] | None = None,
     written_hashes: dict[str, str] | None = None,
     written_connections: set[tuple[str, str]] | None = None,
+    requested_info: dict | None = None,
 ) -> None:
     """Record a server only after APM successfully writes its target config."""
+    from apm_cli.install.mcp.write_receipts import note_mcp_write
+
+    note_mcp_write(runtime, server_name, (written_hashes or {}).get(server_name), requested_info)
     if managed_target_servers is not None:
         managed_target_servers.setdefault(runtime, set()).add(server_name)
     if native_hashes is not None and written_hashes and server_name in written_hashes:
@@ -845,47 +718,13 @@ def _raise_strict_config_failures(
     raise InstallFailureAlreadyRendered(message)
 
 
-def _migrate_intellij_managed_config(
-    target_runtimes: list[str],
-    managed_target_servers: dict[str, set[str]] | None,
-    *,
-    project_root,
-    user_scope: bool,
-    logger,
-) -> None:
-    """Route provenance-owned IntelliJ path migration through its adapter."""
-    if "intellij" not in target_runtimes or managed_target_servers is None:
-        return
-    from apm_cli.factory import ClientFactory
-
-    client = ClientFactory.create_client(
-        "intellij",
-        project_root=project_root,
-        user_scope=user_scope,
-    )
-    from apm_cli.adapters.client.intellij import IntelliJConfigError
-
-    try:
-        migrated = client.migrate_legacy_managed_servers(
-            builtins.set(managed_target_servers.get("intellij", set()))
-        )
-    except IntelliJConfigError as exc:
-        logger.error(str(exc))
-        raise InstallFailureAlreadyRendered(str(exc)) from exc
-    if migrated:
-        count = len(migrated)
-        logger.success(
-            f"Migrated {count} IntelliJ MCP server{'s' if count != 1 else ''} "
-            f"to {client.get_config_path()}",
-            symbol="check",
-        )
-
-
 def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list[str]:
     """Detect which MCP-capable runtimes are installed on the host.
 
     Each runtime is opt-in via a binary-on-PATH and/or directory-presence
-    signal (see per-runtime comments).  The primary path constructs each
+    signal (see per-runtime comments); at user scope every registry-declared
+    MCP target (``TargetProfile.mcp_json``) is also discovered by its user
+    root.  The primary path constructs each
     adapter via :class:`ClientFactory`; the ``ImportError`` fallback degrades
     to a binary/directory probe when optional deps are unavailable.
     """
@@ -893,8 +732,8 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     # Directory-signal opt-in runtimes: name -> required dir under the scope
-    # root.  OpenCode's user root (~/.config/opencode) differs from its
-    # project marker, so its signal comes from the target profile.
+    # root.  OpenCode's user root differs from its project marker; at user
+    # scope its signal is the root the user-root owner selects.
     dir_signal = {
         "cursor": ".cursor",
         "opencode": KNOWN_TARGETS["opencode"].effective_root(user_scope),
@@ -902,6 +741,8 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
         "windsurf": ".windsurf",
         "kiro": ".kiro",
     }
+    registry_runtimes = _registry_user_mcp_roots() if user_scope else {}
+    dir_signal.update(registry_runtimes)
     try:
         from apm_cli.factory import ClientFactory
         from apm_cli.runtime.manager import RuntimeManager
@@ -919,6 +760,7 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
             "kiro",
             "claude",
             "intellij",
+            *registry_runtimes,
         ]:
             try:
                 if not _runtime_is_present(
@@ -940,6 +782,34 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
         )
 
 
+def _registry_user_mcp_roots() -> dict[str, Path]:
+    """User roots of the registry-declared MCP targets (``TargetProfile.mcp_json``).
+
+    Each root is the profile's user root, honouring its user-root variable; an
+    existing root is that runtime's user-scope presence signal. A root that
+    cannot be resolved (a relative variable) is not a signal.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+
+    roots: dict[str, Path] = {}
+    for name in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json and p.user_supported):
+        try:
+            roots[name] = resolve_user_root(name)
+        except (KeyError, ValueError):
+            continue
+    return roots
+
+
+def _dir_signal_present(name, project_root_path, signal, *, user_scope: bool) -> bool:
+    """Whether *name*'s directory signal exists; a configured user root replaces it."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, configured_user_root
+
+    configured = configured_user_root(name) if user_scope and name in USER_ROOT_VARIABLES else None
+    if configured is not None:
+        return configured.is_dir()
+    return (project_root_path / signal).is_dir()
+
+
 def _runtime_is_present(
     runtime_name, project_root_path, manager, dir_signal, *, user_scope: bool
 ) -> bool:
@@ -954,7 +824,9 @@ def _runtime_is_present(
     if runtime_name == "kiro" and user_scope:
         return True
     if runtime_name in dir_signal:
-        return (project_root_path / dir_signal[runtime_name]).is_dir()
+        return _dir_signal_present(
+            runtime_name, project_root_path, dir_signal[runtime_name], user_scope=user_scope
+        )
     if runtime_name == "claude":
         # .claude/ (project-scope) OR `claude` on PATH (user-scope). The PATH
         # gate prevents writing ~/.claude.json on hosts without Claude Code.
@@ -988,8 +860,14 @@ def _discover_installed_runtimes_fallback(
         ("windsurf", ".windsurf"),
         ("kiro", ".kiro"),
     ):
-        if (name == "kiro" and user_scope) or (project_root_path / signal).is_dir():
+        if (name == "kiro" and user_scope) or _dir_signal_present(
+            name, project_root_path, signal, user_scope=user_scope
+        ):
             installed_runtimes.append(name)
+    if user_scope:
+        installed_runtimes.extend(
+            name for name, root in _registry_user_mcp_roots().items() if root.is_dir()
+        )
     # Claude Code: directory-presence OR binary-on-PATH
     if (project_root_path / ".claude").is_dir() or find_runtime_binary("claude") is not None:
         installed_runtimes.append("claude")
@@ -1053,12 +931,14 @@ def _resolve_target_runtimes(
     scope: InstallScope | None,
     logger,
     console,
+    materialize: bool = True,
 ) -> list[str] | None:
     """Detect, filter, and gate the target runtimes for MCP installation.
 
     Returns a (possibly empty) list of runtime names to target, or ``None``
     when the caller should immediately return 0 (e.g. all runtimes excluded,
-    no user-scope-capable runtimes available).
+    no user-scope-capable runtimes available). ``materialize=False`` resolves
+    read-only, creating no target directory (the #4268 install preflight).
     """
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -1247,7 +1127,8 @@ def _resolve_target_runtimes(
         )
 
     if (
-        not user_scope
+        materialize
+        and not user_scope
         and target_decision is not None
         and target_decision.canonical_targets is not None
     ):
@@ -1468,6 +1349,12 @@ def _install_self_defined_deps(
     already_configured_self_defined = [
         name for name in already_configured_candidates_sd if name not in servers_to_update
     ]
+    mark_unknown_noop_forms(
+        servers_to_update,
+        already_configured_self_defined,
+        configuring=self_defined_to_install,
+        uncompared=[rt for rt in target_runtimes if rt not in protected_clients],
+    )
 
     if already_configured_self_defined:
         if console:
@@ -1632,6 +1519,7 @@ def _install_self_defined_deps(
                         native_hashes=native_hashes,
                         written_hashes=written_hashes,
                         written_connections=written_connections,
+                        requested_info=synthetic_info,
                     )
             else:
                 failed_runtimes.append(rt)
@@ -1663,6 +1551,7 @@ def _install_self_defined_deps(
             if is_update:
                 successful_updates.add(dep.name)
         if failed_runtimes:
+            verdict_record.unknown("mcp failure")
             strict_failures = sorted(
                 failed_runtimes
                 if fail_on_write_error
@@ -1686,15 +1575,39 @@ def _install_self_defined_deps(
     return configured_count
 
 
+def _hint_trust_for_written(written_connections: builtins.set, logger, *, user_scope: bool) -> None:
+    """Print the trust hint of each target a project install wrote MCP config for."""
+    if user_scope or not written_connections:
+        return
+    from apm_cli.install.phases.finalize import emit_trust_hints
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    hints = (
+        getattr(KNOWN_TARGETS.get(runtime), "trust_hint", None)
+        for runtime, _name in sorted(written_connections)
+    )
+    if logger:
+        emit_trust_hints(hints, lambda hint: logger.info(hint, symbol="info"))
+    else:
+        emit_trust_hints(hints, lambda hint: _rich_info(hint, symbol="info"))
+
+
 def _print_mcp_summary(
     console,
     configured_count: int,
     successful_updates: builtins.set,
+    skipped_count: int = 0,
 ) -> None:
     """Print the MCP install summary footer panel."""
     if not console:
         return
+    skipped = f"skipped {skipped_count} server{'s' if skipped_count != 1 else ''}"
+    if skipped_count and configured_count <= 0:
+        verdict_record.unknown("mcp skipped servers")
+        console.print(f"[yellow]{STATUS_SYMBOLS['warning']} {skipped.capitalize()}[/yellow]")
+        return
     if configured_count > 0:
+        verdict_record.unknown("mcp configured servers")  # a write is never a no-op
         # Use successful_updates (not servers_to_update) for accurate counts.
         # servers_to_update = all drift-detected servers (some may have failed).
         # successful_updates = servers that were re-applied AND succeeded.
@@ -1705,6 +1618,8 @@ def _print_mcp_summary(
             parts.append(f"configured {new_count} server{'s' if new_count != 1 else ''}")
         if update_count > 0:
             parts.append(f"updated {update_count} server{'s' if update_count != 1 else ''}")
+        if skipped_count:
+            parts.append(skipped)
         console.print(f"[green]{STATUS_SYMBOLS['success']} {', '.join(parts).capitalize()}[/green]")
     else:
         console.print(f"[green]{STATUS_SYMBOLS['success']} All servers up to date[/green]")
@@ -1875,6 +1790,8 @@ def run_mcp_install(  # noqa: PLR0913
         project_root=project_root,
         user_scope=user_scope,
         logger=logger,
+        stored_configs=stored_mcp_configs,
+        native_hashes=native_hashes,
     )
 
     if managed_target_servers is not None:
@@ -1946,6 +1863,9 @@ def run_mcp_install(  # noqa: PLR0913
                 f"active install targets [{', '.join(target_runtimes)}]; skipping"
             )
 
+    from apm_cli.integration.mcp_install_support import SKIPPED_SERVERS
+
+    SKIPPED_SERVERS.clear()
     # Use the new registry operations module for better server detection
     configured_count = 0
     written_connections: set[tuple[str, str]] = set()
@@ -1953,6 +1873,7 @@ def run_mcp_install(  # noqa: PLR0913
 
     # --- Registry-based deps ---
     if registry_dep_names:
+        verdict_record.unknown("registry mcp")  # its no-op form is not known
         try:
             from apm_cli.registry.operations import MCPServerOperations
 
@@ -2052,7 +1973,11 @@ def run_mcp_install(  # noqa: PLR0913
         )
 
     # Close the panel
-    _print_mcp_summary(console, configured_count, successful_updates)
+    from apm_cli.integration.mcp_install_support import SKIPPED_SERVERS
+
+    _print_mcp_summary(console, configured_count, successful_updates, len(SKIPPED_SERVERS))
+    SKIPPED_SERVERS.clear()
+    _hint_trust_for_written(written_connections, logger, user_scope=user_scope)
     if claude_targeted:
         ClaudeClientAdapter.emit_install_run_summary()
 

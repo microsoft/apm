@@ -35,11 +35,23 @@ from scripts.architecture_linter.checks.install_bundle_compile_staging import (
 from scripts.architecture_linter.checks.install_bundle_compile_staging import (
     check_bundle_compile_staging,
 )
+from scripts.architecture_linter.checks.install_carry_equivalence import (
+    GUARD_CARRY_EQUIVALENCE,
+    check_carry_equivalence,
+)
 from scripts.architecture_linter.checks.install_checkout_skill_trust import (
     GUARD_KEPT_MEMBERS,
     GUARD_TRUSTED_RECEIPT,
     check_cleanup_retains_kept_members,
     check_skill_adoption_trusted_receipt,
+)
+from scripts.architecture_linter.checks.install_claude_agents_md_routing import (
+    GUARD_CLAUDE_AGENTS_MD_ROUTING,
+    check_claude_agents_md_routing,
+)
+from scripts.architecture_linter.checks.install_cleanup_spelling_aliases import (
+    GUARD_CLEANUP_SPELLING_ALIASES,
+    check_cleanup_spelling_aliases,
 )
 from scripts.architecture_linter.checks.install_cleanup_target_roots import (
     GUARD_CLEANUP_TARGET_ROOTS,
@@ -48,6 +60,10 @@ from scripts.architecture_linter.checks.install_cleanup_target_roots import (
 from scripts.architecture_linter.checks.install_codex_agent_links import (
     GUARD_CODEX_AGENT_LINKS,
     check_codex_agent_link_resolution,
+)
+from scripts.architecture_linter.checks.install_deploy_write_seam import (
+    GUARD_DEPLOY_WRITE_SEAM,
+    check_deploy_write_seam,
 )
 from scripts.architecture_linter.checks.install_deployment_shared import _rule
 from scripts.architecture_linter.checks.install_dry_run_plan import (
@@ -61,8 +77,10 @@ from scripts.architecture_linter.checks.install_effective_selection import (
 from scripts.architecture_linter.checks.install_entry_and_commit import (
     GUARD_COMMIT_ORDER,
     GUARD_ENTRY_ROUTING,
+    GUARD_TRANSACTIONAL_PIPELINE,
     check_install_commit_order,
     check_install_entry_routing,
+    check_install_transactional_pipeline,
 )
 from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_AUDIT_REPLAY,
@@ -85,6 +103,14 @@ from scripts.architecture_linter.checks.install_gate_retirement import (
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
+)
+from scripts.architecture_linter.checks.install_link_creation_sites import (
+    GUARD_LINK_CREATION_SITES,
+    check_link_creation_sites,
+)
+from scripts.architecture_linter.checks.install_local_reparent_rule import (
+    GUARD_LOCAL_REPARENT_RULE,
+    check_local_reparent_rule,
 )
 from scripts.architecture_linter.checks.install_lock_parent_placement import (
     GUARD_LOCK_PARENT_PLACEMENT,
@@ -134,6 +160,10 @@ from scripts.architecture_linter.checks.install_manifest_snapshot import (
     GUARD_MANIFEST_SNAPSHOT,
     check_manifest_snapshot,
 )
+from scripts.architecture_linter.checks.install_manifest_text_read import (
+    GUARD_MANIFEST_TEXT_READ,
+    check_manifest_text_read,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -147,6 +177,10 @@ from scripts.architecture_linter.checks.install_package_content_hash import (
 )
 from scripts.architecture_linter.checks.install_package_content_hash import (
     check_package_content_hash,
+)
+from scripts.architecture_linter.checks.install_package_hash_writer import (
+    GUARD_PACKAGE_HASH_WRITER,
+    check_package_hash_writer,
 )
 from scripts.architecture_linter.checks.install_package_target_authorization import (
     _GUARD_PACKAGE_TARGET,
@@ -166,6 +200,18 @@ from scripts.architecture_linter.checks.install_policy_outcome_routing import (
 from scripts.architecture_linter.checks.install_portable_trust import (
     RULES as PORTABLE_TRUST_RULES,
 )
+from scripts.architecture_linter.checks.install_project_manifest_discovery import (
+    GUARD_PROJECT_MANIFEST_DISCOVERY,
+    check_project_manifest_discovery,
+)
+from scripts.architecture_linter.checks.install_reanchor_receipts import (
+    GUARD_REANCHOR_RECEIPT_HISTORY,
+    check_reanchor_receipt_history,
+)
+from scripts.architecture_linter.checks.install_reanchor_writers import (
+    GUARD_REANCHOR_WRITER_PREDICTION,
+    check_reanchor_writer_prediction,
+)
 from scripts.architecture_linter.checks.install_receipt_collection import (
     GUARD_RECEIPT_COLLECTION,
     check_receipt_collection,
@@ -173,6 +219,10 @@ from scripts.architecture_linter.checks.install_receipt_collection import (
 from scripts.architecture_linter.checks.install_registry_url_scheme import (
     GUARD_REGISTRY_URL_SCHEME,
     check_registry_url_scheme,
+)
+from scripts.architecture_linter.checks.install_replay_allowlists import (
+    GUARD_REPLAY_ALLOWLISTS,
+    check_replay_allowlists,
 )
 from scripts.architecture_linter.checks.install_request_and_source import (
     _GUARD_INSTALL_SCOPE,
@@ -186,9 +236,21 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_sealed_registry_probe import (
+    GUARD_SEALED_REGISTRY_PROBE,
+    check_sealed_registry_probe,
+)
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
     check_selection_merge,
+)
+from scripts.architecture_linter.checks.install_server_name_rule import (
+    GUARD_SERVER_NAME_RULE,
+    check_server_name_rule,
+)
+from scripts.architecture_linter.checks.install_shell_bookkeeping_env import (
+    GUARD_SHELL_BOOKKEEPING_ENV,
+    check_shell_bookkeeping_env,
 )
 from scripts.architecture_linter.checks.install_single_file import (
     GUARD as _GUARD_SINGLE_FILE,
@@ -199,6 +261,14 @@ from scripts.architecture_linter.checks.install_single_file import (
 from scripts.architecture_linter.checks.install_skill_adoption_baseline import (
     GUARD_SKILL_ADOPTION_BASELINE,
     check_skill_adoption_baseline,
+)
+from scripts.architecture_linter.checks.install_skill_bytecode_cache import (
+    GUARD_SKILL_BYTECODE_CACHE,
+    check_skill_bytecode_cache,
+)
+from scripts.architecture_linter.checks.install_skill_discovery import (
+    GUARD_SKILL_DISCOVERY,
+    check_skill_discovery,
 )
 from scripts.architecture_linter.checks.install_skill_layout import (
     GUARD_SKILL_LAYOUT,
@@ -232,6 +302,14 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_update_marketplace_provenance,
     check_update_registry_integrity,
 )
+from scripts.architecture_linter.checks.install_unfinished_gate_liveness import (
+    GUARD_UNFINISHED_GATE_LIVENESS,
+    check_unfinished_gate_liveness,
+)
+from scripts.architecture_linter.checks.install_uninstall_absence_proof import (
+    GUARD_UNINSTALL_ABSENCE_PROOF,
+    check_uninstall_absence_proof,
+)
 from scripts.architecture_linter.checks.install_uninstall_and_resolution import (
     _GUARD_IMMUTABLE_REQUIREMENTS,
     _GUARD_RESOLUTION_REPLACEMENT,
@@ -244,13 +322,87 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_user_link_roots import (
+    GUARD_USER_LINK_ROOTS,
+    check_user_link_roots,
+)
+from scripts.architecture_linter.checks.install_user_scope_source_root import (
+    GUARD_USER_SCOPE_SOURCE_ROOT,
+    check_user_scope_source_root,
+)
+from scripts.architecture_linter.checks.install_verdict_core_owner import (
+    GUARD_VERDICT_CORE_OWNER,
+    check_verdict_core_owner,
+)
+from scripts.architecture_linter.checks.install_verdict_output_judge import (
+    GUARD_VERDICT_OUTPUT_JUDGE,
+    check_verdict_output_judge,
+)
 from scripts.architecture_linter.models import Rule
 
 RULES: tuple[Rule, ...] = (
+    Rule(
+        id=GUARD_UNINSTALL_PREFLIGHT,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_UNINSTALL_PREFLIGHT,
+            f"{GUARD_UNINSTALL_PREFLIGHT}-consent-kept-link-route",
+            f"{GUARD_UNINSTALL_PREFLIGHT}-hook-sync-consent-route",
+            f"{GUARD_UNINSTALL_PREFLIGHT}-hook-sync-route",
+        ),
+        description="Uninstall validates recorded paths and survivor trust before its first write.",
+        check=check_uninstall_preflight,
+    ),
     _rule(
-        GUARD_UNINSTALL_PREFLIGHT,
-        "Uninstall validates recorded paths and survivor trust before its first write.",
-        check_uninstall_preflight,
+        GUARD_REPLAY_ALLOWLISTS,
+        "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
+        check_replay_allowlists,
+    ),
+    _rule(
+        GUARD_SHELL_BOOKKEEPING_ENV,
+        "One owner lists the shell bookkeeping variables a replay ignores; the re-pass record "
+        "derives from it.",
+        check_shell_bookkeeping_env,
+    ),
+    Rule(
+        id=GUARD_VERDICT_CORE_OWNER,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_CORE_OWNER,
+            f"{GUARD_VERDICT_CORE_OWNER}-annotated-rebinding",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-control-flow",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-match",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-walrus",
+        ),
+        description="The verified-state record primitives have one owner, one alias shim and "
+        "closed importers.",
+        check=check_verdict_core_owner,
+    ),
+    Rule(
+        id=GUARD_VERDICT_OUTPUT_JUDGE,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_OUTPUT_JUDGE,
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-definer-only-defines",
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-reaching-strip",
+        ),
+        description="One owner judges a recorded run's output lines, on styling-stripped text.",
+        check=check_verdict_output_judge,
+    ),
+    _rule(
+        GUARD_USER_SCOPE_SOURCE_ROOT,
+        "Content scanners exclude HOME's top level only for the user scope, via one owner predicate.",
+        check_user_scope_source_root,
+    ),
+    _rule(
+        GUARD_USER_LINK_ROOTS,
+        "The user-link roots, and so path_security's named probes, are the catalog's roots.",
+        check_user_link_roots,
+    ),
+    _rule(
+        GUARD_LINK_CREATION_SITES,
+        "Only a closed list of modules creates links; each releases held proofs and probes first.",
+        check_link_creation_sites,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
@@ -258,9 +410,19 @@ RULES: tuple[Rule, ...] = (
         check_install_lockfile_preflight,
     ),
     _rule(
+        GUARD_UNFINISHED_GATE_LIVENESS,
+        "A reader gate on a crash record asks record_owner_alive whether its own install still runs.",
+        check_unfinished_gate_liveness,
+    ),
+    _rule(
         GUARD_LOCKFILE_REQUIRED,
         "Frozen install and audit share one answer to whether a lockfile is required.",
         check_lockfile_required,
+    ),
+    _rule(
+        GUARD_CLEANUP_SPELLING_ALIASES,
+        "Cleanup reads claim spellings naming one file only through SpellingAliasIndex.aliases.",
+        check_cleanup_spelling_aliases,
     ),
     _rule(
         GUARD_CLEANUP_TARGET_ROOTS,
@@ -268,9 +430,53 @@ RULES: tuple[Rule, ...] = (
         check_cleanup_target_roots,
     ),
     _rule(
+        GUARD_SKILL_BYTECODE_CACHE,
+        "Python bytecode caches leave skill folders only through skill_bytecode.py.",
+        check_skill_bytecode_cache,
+    ),
+    Rule(
+        id=GUARD_UNINSTALL_ABSENCE_PROOF,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_UNINSTALL_ABSENCE_PROOF,
+            f"{GUARD_UNINSTALL_ABSENCE_PROOF}-access",
+            f"{GUARD_UNINSTALL_ABSENCE_PROOF}-binding",
+            f"{GUARD_UNINSTALL_ABSENCE_PROOF}-child-no-follow",
+            f"{GUARD_UNINSTALL_ABSENCE_PROOF}-helper",
+            f"{GUARD_UNINSTALL_ABSENCE_PROOF}-moved-pin",
+        ),
+        description="An aborted uninstall sync proves a removed file absent only through its owner.",
+        check=check_uninstall_absence_proof,
+    ),
+    _rule(
         GUARD_RECEIPT_COLLECTION,
         "Orphaned deployment receipts are collected only by the receipt owner.",
         check_receipt_collection,
+    ),
+    _rule(
+        GUARD_REANCHOR_RECEIPT_HISTORY,
+        "A re-anchored local owner's receipts keep their hash history.",
+        check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_CARRY_EQUIVALENCE,
+        "The unsupported-primitive warning reads carry-equivalence from its one owner.",
+        check_carry_equivalence,
+    ),
+    _rule(
+        GUARD_PROJECT_MANIFEST_DISCOVERY,
+        "Project-root discovery has one owner that never adopts $HOME from below it.",
+        check_project_manifest_discovery,
+    ),
+    _rule(
+        GUARD_REANCHOR_WRITER_PREDICTION,
+        "A re-anchor predicts a shared path's writer only through install's owners.",
+        check_reanchor_writer_prediction,
+    ),
+    _rule(
+        GUARD_LOCAL_REPARENT_RULE,
+        "Uninstall and prune rank a re-parented local row's parent through reparent_rows.",
+        check_local_reparent_rule,
     ),
     _rule(
         _GUARD_BUNDLE_STAGING,
@@ -301,6 +507,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_POLICY_OUTCOME_ROUTING,
         "Every policy-discovery outcome routes through one closed-world owner.",
         check_policy_outcome_routing,
+    ),
+    _rule(
+        GUARD_SERVER_NAME_RULE,
+        "MCP and LSP server names are validated by models/dependency/server_names.py.",
+        check_server_name_rule,
     ),
     _rule(
         GUARD_POLICY_FIELD_TYPES,
@@ -423,6 +634,21 @@ RULES: tuple[Rule, ...] = (
         check_manifest_snapshot,
     ),
     _rule(
+        GUARD_MANIFEST_TEXT_READ,
+        "Package manifests are read only through the sealed manifest readers.",
+        check_manifest_text_read,
+    ),
+    _rule(
+        GUARD_PACKAGE_HASH_WRITER,
+        "Only source_helpers.record_package_digests writes ctx.package_hashes.",
+        check_package_hash_writer,
+    ),
+    _rule(
+        GUARD_SEALED_REGISTRY_PROBE,
+        "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
+        check_sealed_registry_probe,
+    ),
+    _rule(
         _GUARD_DRY_RUN_PLAN,
         "Prospective dry-run state and selection stay owned by ProspectiveInstallPlan.",
         check_prospective_dry_run_plan,
@@ -438,9 +664,24 @@ RULES: tuple[Rule, ...] = (
         check_install_commit_order,
     ),
     _rule(
+        GUARD_TRANSACTIONAL_PIPELINE,
+        "Every install, update and lock runs inside the transaction's rollback wrapper.",
+        check_install_transactional_pipeline,
+    ),
+    _rule(
+        GUARD_DEPLOY_WRITE_SEAM,
+        "Every integrator file write goes through the seam the install transaction journals.",
+        check_deploy_write_seam,
+    ),
+    _rule(
         _GUARD_SOURCE_PLAN,
         "Authorized deployable source paths come from install/deployable_source_plan.py.",
         check_source_plan,
+    ),
+    _rule(
+        GUARD_SKILL_DISCOVERY,
+        "Where a package's skills are found comes from integration/skill_discovery.py.",
+        check_skill_discovery,
     ),
     _rule(
         GUARD_EFFECTIVE_SELECTION,
@@ -506,6 +747,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CODEX_AGENT_LINKS,
         "Codex agent bodies are rewritten by BaseIntegrator.resolve_links before serialization.",
         check_codex_agent_link_resolution,
+    ),
+    _rule(
+        GUARD_CLAUDE_AGENTS_MD_ROUTING,
+        "Claude AGENTS.md instruction routing is decided once and consumed by install and compile.",
+        check_claude_agents_md_routing,
     ),
     _rule(
         GUARD_AGENT_RENDER_ADOPT,

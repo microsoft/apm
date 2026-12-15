@@ -188,7 +188,7 @@ trigger the warning. The suggested replacement deploys the same files and MCP co
 | `agy` | `targets: [antigravity]` |
 | `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
 | empty | delete the key |
-| `all` in `~/.apm/apm.yml`, `intellij`, `copilot-app` | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only or experimental targets with `--target <name>` to `apm install` |
+| `all` in `~/.apm/apm.yml`, `intellij`, an experimental target whose flag is disabled (such as `copilot-app`) | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only targets with `--target <name>` to `apm install`, and enable an experimental target before listing it |
 :::
 
 **Deprecated: `all`.** Manifests published before the canonical target catalog could declare `all`, meaning "no restriction". The value is deprecated: parsers treat a field containing `all` as if the field were omitted (auto-detect / `--target` decide; any sibling targets listed alongside `all` are ignored, though they are still validated) and emit a deprecation warning once per run. Remove the field to keep this behavior permanently; `all` will become a hard parse error in a future release.
@@ -198,6 +198,10 @@ The exception is `target: all` on its own: `apm install` and `apm compile` selec
 For project-scope commands, when both fields are omitted, APM auto-detects from the
 [documented filesystem signals](../cli/targets/#detection-signals).
 Once set, the field is authoritative.
+An org policy can require the declaration: with
+[`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
+fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
+auto-detect.
 
 ```yaml
 # Single target
@@ -220,9 +224,17 @@ The deprecated `target:` key still works. `vscode` is a deprecated alias of `cop
 form: it selects exactly what `copilot` selects, including the project MCP file (root `.mcp.json`),
 is recorded as `copilot` in `apm.lock.yaml`, and prints one warning per run
 (`` apm.yml: replace `vscode` with `copilot` ``). `agents` remains a CLI-only alias.
-MCP-only and experimental `--target` values such as `intellij` and
-`copilot-app` are not manifest targets: `apm install` rejects them in
-`apm.yml` before writing any file.
+MCP-only `--target` values such as `intellij` are not manifest targets:
+`apm install` rejects them in `apm.yml` before writing any file. An
+experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is
+accepted in `apm.yml` only while its flag is enabled
+(`apm experimental enable <name>`), exactly as `--target` accepts it; while the
+flag is disabled, every command that reads the manifest rejects it as an
+unknown target. With its flag enabled, an experimental target not listed in
+`targets:` is reconciled like a stable one: files an earlier
+`apm install --target <name>` deployed for it are removed by the next plain
+`apm install`. While its flag is disabled, those files and lockfile entries
+are kept.
 
 | Value | Effect |
 |---|---|
@@ -232,7 +244,7 @@ MCP-only and experimental `--target` values such as `intellij` and
 | `cursor` | Emits to `.cursor/rules/`, `.cursor/agents/`, and `.agents/skills/`. |
 | `opencode` | Emits `AGENTS.md`, `.opencode/agents/`, `.opencode/commands/`, and `.agents/skills/`. |
 | `codex` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`, agents to `.codex/agents/`. |
-| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
+| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/agents/`, `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
 | `antigravity` | Emits `AGENTS.md` and deploys rules, skills, hooks, and MCP config under `.agents/`. |
 | `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/`, `.windsurf/hooks.json`. |
 | `kiro` | Emits `AGENTS.md` and deploys to `.kiro/steering/`, `.kiro/skills/`, `.kiro/hooks/`, `.kiro/settings/mcp.json`. |
@@ -241,7 +253,8 @@ MCP-only and experimental `--target` values such as `intellij` and
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
 
 :::tip[Deterministic committed output]
-Teams that commit the files `apm compile` generates face a consistency problem:
+The files `apm compile` generates are committed
+([what to commit](../../concepts/how-apm-works/#what-to-commit)), which raises a consistency problem:
 without `target:` or `targets:` set, auto-detection decides which files to produce
 based on which tool folders exist on the local machine. The committed set silently tracks
 whoever last ran `apm compile`. Setting `targets:` makes the output deterministic
@@ -530,6 +543,12 @@ shorthand_form  = [host [":" port] "/"] owner "/" repo ["/" virtual_path] ["#" r
 local_path_form = ("./" / "../" / "/" / "~/" / ".\\" / "..\\" / "~\\") path
 ```
 
+A `local_path_form` that begins with `.\`, `..\` or `~\` is normalised to POSIX
+form on read: `.\pkg`, `..\pkg` and `~\pkg` resolve, lock and deploy exactly
+like `./pkg`, `../pkg` and `~/pkg` on every platform, and pass the same checks.
+Windows drive-letter (`C:\pkg`) and UNC (`\\server\share`) paths are not
+normalised.
+
 The `host:port` shorthand resolves as HTTPS. SSH custom ports require the
 `ssh://` URL form.
 
@@ -544,6 +563,8 @@ When a default registry is configured - via `registries.default` in `apm.yml` or
 | `owner/repo` | REQUIRED | 2+ path segments of `[a-zA-Z0-9._~-]+` on non-Azure-DevOps hosts; `[a-zA-Z0-9._\- ]+` (allows spaces, not tilde) on Azure DevOps | Repository path. GitHub uses exactly 2 segments. Non-GitHub hosts MAY use nested groups (e.g. `gitlab.com/group/sub/repo`). Tilde supports Bitbucket Data Center personal-repo segments (`/scm/~user/repo.git`) and Sourcehut `~user` paths. |
 | `virtual_path` | OPTIONAL | Path segments after repo | Subdirectory or file within the repo. See Section 4.1.3. |
 | `ref` | OPTIONAL | Branch, tag, or commit SHA | Git reference. Commit SHAs matched by `^[a-f0-9]{7,40}$`. Semver tags matched by `^v?\d+\.\d+\.\d+`. |
+
+A git `ref` names a branch or tag of the source repository exactly (`refs/heads/<ref>` or `refs/tags/<ref>`); a name that is both a branch and a tag needs the full form. A tail match (`feature` for `team/feature`) and names that are no branch or tag, such as `head`, `pull/7/head` or `refs/pull/7/head`, are refused. For Git-origin dependencies, APM verifies that a pinned SHA, including a lockfile commit, is reachable from an origin branch or tag. The first install of such a commit that is not a tip checks this once over the network, and an offline first install fails closed. On explicit or transparent Artifactory routes, APM does not perform this check; it trusts the proxy's upstream configuration.
 
 **Examples:**
 
@@ -594,7 +615,7 @@ REQUIRED when the shorthand is ambiguous (e.g. direct nested-group repos with vi
 | `alias` | `string` | OPTIONAL | `^[a-zA-Z0-9._-]+$`; excludes exactly `.` and `..` | Names the destination directory, not the source; local `../` paths remain supported. Valid: `.safe`, `safe.`, `foo..bar`, `my-skill.v2`. [Migration](../../getting-started/coming-from/). |
 | `type` | `string` | OPTIONAL (remote Git only) | `gitlab` | Treat a bespoke hostname as self-managed GitLab. |
 | `allow_insecure` | `boolean` | OPTIONAL (remote Git only) | `true` or `false` | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
-| `skills` | `list<string>` | OPTIONAL | Non-empty skill names or `["*"]` | Installs only the selected skills from a dependency that exposes selectable skills. |
+| `skills` | `list<string>` | OPTIONAL | Non-empty skill names, or `["*"]` alone (`"*"` cannot be mixed with names; no globs) | Installs only the selected skills from a dependency that exposes selectable skills. `["*"]` installs every skill the package ships, including skills added in later releases. At project scope a selection deploys a Claude-format plugin's skills loose instead of as a [native plugin](../../consumer/install-plugins/#native-plugins); with `-g` it parks the plugin, and an Agent Plugin stays native. |
 | `targets` | `list<string>` | OPTIONAL | Target slugs. Stable: `copilot`, `claude`, `grok-build`, `cursor`, `kiro`, `opencode`, `gemini`, `antigravity`, `codex`, `windsurf`, `agent-skills`, `hermes`, `grok-bot`. Experimental: `grok-cloud`, `openclaw`, `copilot-cowork`, `copilot-app`. `vscode` is accepted as a deprecated alias and recorded as `copilot`. | Restricts which install targets receive this dependency's target-scoped primitives. Omitted = all active install targets. Effective reach = install targets INTERSECT this list; `agent-skills` is also accepted by the `grok-bot` target. |
 
 Unknown object-form fields are rejected. On a Git object, `version` reports an
@@ -657,8 +678,10 @@ inside a package that point outside it, are rejected.
 
 When the declaring package came from a remote repo, `path:` remains scoped to
 that same repo only. The resolved path must stay inside the parent's cloned repo
-root; APM expands it to the same remote host/repo/ref. Absolute paths, paths
-that escape the repo root, and cross-repo local paths are rejected.
+root; APM expands it to the same remote host/repo and fetches it at the commit
+the parent package resolved at, so the lockfile pins each such file to its
+parent's commit. Absolute paths, paths that escape the repo root, and cross-repo
+local paths are rejected.
 
 Monorepo sibling reference (`git: parent`):
 
@@ -690,14 +713,20 @@ Marketplace dependency (resolved at install time):
 | `marketplace` | `string` | REQUIRED | `^[a-zA-Z0-9._-]+$` | Registered marketplace name. |
 | `version` | `string` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`) | Version constraint resolved against git tags on the marketplace repository. When omitted the marketplace entry's default ref is used. |
 
-The `marketplace` key is mutually exclusive with `git`, `path`, `registry`, and `id`; combining them raises a parse error. Unknown keys in a marketplace entry are rejected. During dependency resolution the resolver calls `resolve_marketplace_plugin()`. A plugin entry that declares `registry` plus a semver `version` becomes a registry-sourced dependency using its declared owner/repo repository identity. Other entries become concrete Git coordinates (owner/repo, ref, and optional virtual path).
+The `marketplace` key is mutually exclusive with `git`, `path`, `registry`, and `id`; combining them raises a parse error. Unknown keys in a marketplace entry are rejected. During dependency resolution the resolver calls `resolve_marketplace_plugin()`. A plugin entry that declares `registry` plus a semver `version` becomes a registry-sourced dependency using its declared owner/repo repository identity; `apm install plugin@catalog` writes it to `apm.yml` in registry form (`id`, `registry`, `version`), and its lock row replays from the exact `version`, `resolved_url` and `resolved_hash`, with no commit. Other entries become concrete Git coordinates (owner/repo, ref, and optional virtual path).
 
 When `version` is a semver range or bare version number (for example
 `~2.1.0`, `^2.0`, or `2.1.0`), the resolver uses the plugin source's
 `tag_pattern`. `apm pack` emits that effective pattern from the package's
-`tag_pattern` override, then `marketplace.build.tagPattern`. Marketplace files
-created before this field existed fall back to the legacy
-`{name}--v{version}` consumer convention. A pattern must contain exactly one
+`tag_pattern` override, then `marketplace.build.tagPattern`. The Copilot CLI
+catalog (`.github/plugin/marketplace.json`) has no `tag_pattern` key, so `apm pack`
+writes the resolved plugin `version` next to the rendered source `ref`. The
+resolver then derives the pattern from them (`ref: review-v1.0.0` with
+`version: 1.0.0` gives `review-v{version}`). A source with no `tag_pattern` falls
+back to the legacy `{name}--v{version}` consumer convention when its `ref` is a
+branch (contains `/`) or a commit SHA, or does not end with the plugin `version` as
+a whole version (for example `review--v1.0.0-rc.1` for `1.0.0`), so a tag pattern
+with text after `{version}` is not recovered from a Copilot catalog. A pattern must contain exactly one
 `{version}` placeholder; `{name}` is optional. Unsupported or malformed
 patterns, and ranges or bare versions with no matching tags, fail without
 falling back to a raw ref. Pre-release versions are excluded from range resolution; target them
@@ -777,7 +806,7 @@ A plain registry reference: `io.github.github/github-mcp-server`.
 
 | Field | Type | Required | Constraint | Description |
 |---|---|---|---|---|
-| `name` | `string` | REQUIRED | Non-empty | Server identifier (registry name or custom name). |
+| `name` | `string` | REQUIRED | `^[a-zA-Z0-9@_][a-zA-Z0-9._@/:=-]{0,127}$`; no `..` segments; neither the name nor the config key it is written under (a registry name `owner/server` writes under `server`) may be `__proto__`, `constructor` or `prototype` (any case) | Server identifier (registry name or custom name). |
 | `transport` | `enum<string>` | Conditional | `stdio`, `sse`, `http`, `streamable-http` | Transport protocol. REQUIRED when `registry: false`. Values are MCP transport names, not URL schemes; remote variants connect over HTTPS. |
 | `env` | `map<string, string>` | OPTIONAL | | Environment variable overrides. Values may contain `${VAR}` or `${env:VAR}` references; see Section 4.2.4. |
 | `args` | `dict` or `list` | OPTIONAL | | Dict for overlay variable overrides (registry); list for positional args (self-defined). |
@@ -855,15 +884,16 @@ configurations.
 
 | Syntax | Source | JetBrains Copilot | Copilot / Kiro | Codex / Gemini | Cursor |
 |---|---|---|---|---|---|
-| `${VAR}` | host environment | Translated to `${env:VAR}` | Native; passed through verbatim | `env`: resolved at install time from env (or interactive prompt). Codex `headers`: see note below | Translated to `${env:VAR}`; resolved by Cursor at runtime |
-| `${env:VAR}` | host environment | Native; passed through verbatim | Translated to `${VAR}` | `env`: resolved at install time from env (or interactive prompt). Codex `headers`: see note below | Native; passed through verbatim and resolved at runtime |
+| `${VAR}` | host environment | Translated to `${env:VAR}` | Native; passed through verbatim | Gemini: kept as `${VAR}`. Codex `env`: forwarded by name when written as `KEY: ${KEY}`. Codex `headers`: see note below | Translated to `${env:VAR}`; resolved by Cursor at runtime |
+| `${env:VAR}` | host environment | Native; passed through verbatim | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}`. Codex `headers`: see note below | Native; passed through verbatim and resolved at runtime |
 | `${input:<id>}` | user prompt | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead |
-| `<VAR>` (legacy) | host environment | Translated to `${env:VAR}` | Translated to `${VAR}` | Resolved at install time (kept for back-compat) | Translated to `${env:VAR}`; resolved by Cursor at runtime |
+| `<VAR>` (legacy) | host environment | Translated to `${env:VAR}` | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}` | Translated to `${env:VAR}`; resolved by Cursor at runtime |
 
 - **JetBrains Copilot** has native `${env:VAR}` interpolation in `mcp.json`; APM normalizes `${VAR}` and legacy `<VAR>` to `${env:VAR}`.
 - **Copilot (project `.mcp.json` and user `mcp-config.json`) and Kiro** have native `${VAR}` interpolation in their MCP config files; APM normalizes `${env:VAR}` and legacy `<VAR>` to `${VAR}`.
-- **Codex and Gemini** have no runtime interpolation for `env`, so APM resolves `${VAR}`, `${env:VAR}`, and the legacy `<VAR>` there at install time using `os.environ` (or an interactive prompt when missing). Resolved values are not re-scanned, so a value containing literal `${...}` text is preserved.
-- **Claude Code** expands `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers` of the project-scoped `.mcp.json` when it starts a server. An unset variable without a default stays as literal text, and `claude mcp list` warns about it. At project scope APM keeps these references, normalizing `${env:VAR}` and legacy `<VAR>` to `${VAR}`, keeps static values as authored, and never writes referenced values into `.mcp.json` or `apm.lock.yaml`. Reinstall replaces values an earlier APM release expanded into `.mcp.json` when APM can confirm it wrote them; otherwise the entry is kept and install names the affected fields. User-scope installs (`-g`, `~/.claude.json`) keep resolving references at install time. See [MCP variable compatibility](../mcp-variable-compatibility/) for every harness.
+- **Gemini** expands `$VAR` and `${VAR}` in every settings string value when it loads them, so APM writes `${VAR}` (normalizing `${env:VAR}` and legacy `<VAR>`) and never writes a referenced value. Static values stay as authored.
+- **Codex** has no interpolation: it forwards a variable from the launching environment when its name is listed in `env_vars`. APM writes an `env` entry authored as `KEY: ${KEY}` (any of the three syntaxes) as `env_vars = ["KEY"]` at project and user scope. Any other `env` reference (another variable's name, or a reference inside text) cannot be forwarded, so the server is skipped for Codex with a warning naming the keys; APM does not write resolved values. Static values stay as authored.
+- **Claude Code** expands `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers` of the project-scoped `.mcp.json` when it starts a server. An unset variable without a default stays as literal text, and `claude mcp list` warns about it. At project scope APM keeps these references, normalizing `${env:VAR}` and legacy `<VAR>` to `${VAR}`, keeps static values as authored, and never writes referenced values into `.mcp.json` or `apm.lock.yaml`. Reinstall replaces values an earlier APM release expanded into `.mcp.json` when APM can confirm it wrote them; otherwise the entry is kept and install names the affected fields. User-scope installs (`-g`, `~/.claude.json`) write the same references; the next `apm install -g` rewrites entries an earlier release wrote with resolved values and keeps keys you added by hand. Set each variable in the environment Claude Code starts in. See [MCP variable compatibility](../mcp-variable-compatibility/) for every harness.
 - **Cursor** resolves `${env:VAR}` references at runtime. APM translates `${VAR}` and legacy `<VAR>` into that native form in `env`, `args`, and `headers`, so referenced values are not written into the project-local Cursor config. This normalization does not cover `command` or `url`; their existing behavior is unchanged.
 - **Codex `headers` are the exception.** Codex does read a remote server's headers from the environment, through dedicated fields rather than from inside `http_headers`, which it documents as static values. APM writes `Authorization: "Bearer ${VAR}"` as `bearer_token_env_var` and a value that is exactly `${VAR}` as `env_http_headers`; Codex resolves both at server start, so no token is written to `config.toml`. A value Codex cannot express that way -- literal text around the reference, or a shell-style default such as `${VAR:-}` -- is skipped with a warning instead of being written as static text.
 - **OpenCode** translates `${VAR}`, `${env:VAR}`, and legacy `<VAR>` to native `{env:VAR}` in remote `headers`, local `environment` (manifest `env`), and command arguments. Already-native references, authored static values, command executables, and URLs stay unchanged. Registry `env` overlays preserve authored values only for declared, emitted keys. Export referenced variables when launching OpenCode: APM writes references, not their resolved values. Keep secrets out of authored static values. See [OpenCode config substitution](https://opencode.ai/docs/config/#env-vars).
@@ -902,7 +932,7 @@ A plain server name reference: `gopls`. String-form entries carry only a name an
 
 | Field | Type | Required | Constraint | Description |
 |---|---|---|---|---|
-| `name` | `string` | REQUIRED | `^[a-zA-Z0-9@_][a-zA-Z0-9._@/:=-]{0,127}$`; no `..` segments | Server identifier. |
+| `name` | `string` | REQUIRED | `^[a-zA-Z0-9@_][a-zA-Z0-9._@/:=-]{0,127}$`; no `..` segments; not `__proto__`, `constructor` or `prototype` (any case) | Server identifier. |
 | `command` | `string` | REQUIRED | No `..` path segments | Binary to execute (must be on `$PATH` or a relative path). |
 | `extensionToLanguage` | `map<string, string>` | REQUIRED | Non-empty dict | Maps file extensions to LSP language identifiers (e.g. `".go": "go"`). |
 | `args` | `list<string>` | OPTIONAL | | Command-line arguments for the server. |

@@ -2,45 +2,48 @@
 
 # pylint: disable=duplicate-code  # __all__ re-exports intentionally mirror commands/marketplace surface
 
-from .builder import (
-    BuildOptions,
-    BuildReport,
-    MarketplaceBuilder,
-    ResolvedPackage,
-)
-from .errors import (
-    BuildError,
-    GitLsRemoteError,
-    HeadNotAllowedError,
-    MarketplaceError,
-    MarketplaceFetchError,
-    MarketplaceNotFoundError,
-    MarketplaceYmlError,
-    NoMatchingVersionError,
-    OfflineMissError,
-    PluginNotFoundError,
-    RefNotFoundError,
-)
-from .models import (
-    MarketplaceManifest,
-    MarketplacePlugin,
-    MarketplaceSource,
-    parse_marketplace_json,
-)
-from .ref_resolver import RefResolver, RemoteRef
-from .resolver import parse_marketplace_ref, resolve_marketplace_plugin
-from .semver import SemVer, parse_semver, satisfies_range
-from .tag_pattern import build_tag_regex, render_tag
-from .yml_schema import (
-    MarketplaceBuild,
-    MarketplaceConfig,
-    MarketplaceOwner,
-    MarketplaceYml,
-    PackageEntry,
-    load_marketplace_from_apm_yml,
-    load_marketplace_from_legacy_yml,
-    load_marketplace_yml,
-)
+from apm_cli._lazy_exports import lazy_exports
+
+_EXPORTS = {
+    "BuildError": "errors",
+    "BuildOptions": "builder",
+    "BuildReport": "builder",
+    "GitLsRemoteError": "errors",
+    "HeadNotAllowedError": "errors",
+    "MarketplaceBuild": "yml_schema",
+    "MarketplaceBuilder": "builder",
+    "MarketplaceConfig": "yml_schema",
+    "MarketplaceError": "errors",
+    "MarketplaceFetchError": "errors",
+    "MarketplaceManifest": "models",
+    "MarketplaceNotFoundError": "errors",
+    "MarketplaceOwner": "yml_schema",
+    "MarketplacePlugin": "models",
+    "MarketplaceSource": "models",
+    "MarketplaceYml": "yml_schema",
+    "MarketplaceYmlError": "errors",
+    "NoMatchingVersionError": "errors",
+    "OfflineMissError": "errors",
+    "PackageEntry": "yml_schema",
+    "PluginNotFoundError": "errors",
+    "RefNotFoundError": "errors",
+    "RefResolver": "ref_resolver",
+    "RemoteRef": "ref_resolver",
+    "ResolvedPackage": "builder",
+    "SemVer": "semver",
+    "build_tag_regex": "tag_pattern",
+    "load_marketplace_from_apm_yml": "yml_schema",
+    "load_marketplace_from_legacy_yml": "yml_schema",
+    "load_marketplace_yml": "yml_schema",
+    "parse_marketplace_json": "models",
+    "parse_marketplace_ref": "resolver",
+    "parse_semver": "semver",
+    "render_tag": "tag_pattern",
+    "resolve_marketplace_plugin": "resolver",
+    "satisfies_range": "semver",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [
     "BuildError",

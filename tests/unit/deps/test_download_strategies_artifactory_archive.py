@@ -327,6 +327,71 @@ class TestDownloadArtifactoryArchive:
             )
         assert (tmp_path / "f.txt").exists()
 
+    def test_refused_archive_leaves_the_existing_target_unchanged(self, tmp_path: Path) -> None:
+        """A link member refuses the archive before the installed copy is touched (#3110)."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("repo-main/", "")
+            zf.writestr("repo-main/apm.yml", b"name: new\n")
+            link = zipfile.ZipInfo("repo-main/AGENTS.md")
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            zf.writestr(link, "CLAUDE.md")
+        target = tmp_path / "pkg"
+        target.mkdir()
+        (target / "apm.yml").write_bytes(b"name: old\n")
+        d, _ = self._delegate([_fake_response(200, buf.getvalue())])
+        with patch(
+            "apm_cli.deps.download_strategies.build_artifactory_archive_url",
+            return_value=["https://art.example.com/repo.zip"],
+        ):
+            with pytest.raises(RuntimeError, match=r"archive member 'AGENTS\.md' is a symbolic"):
+                d.download_artifactory_archive(
+                    "art.example.com", "apm", "owner", "repo", "main", target
+                )
+        assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+        assert [p.name for p in target.iterdir()] == ["apm.yml"]
+        assert (target / "apm.yml").read_bytes() == b"name: old\n"
+
+    def test_a_link_member_name_cannot_forge_an_output_line(self, tmp_path: Path) -> None:
+        forged = "a\n[+] Installed\x1b[2K"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("repo-main/", "")
+            link = zipfile.ZipInfo(f"repo-main/{forged}")
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            zf.writestr(link, "x")
+        d, _ = self._delegate([_fake_response(200, buf.getvalue())])
+        with patch(
+            "apm_cli.deps.download_strategies.build_artifactory_archive_url",
+            return_value=["https://art.example.com/repo.zip"],
+        ):
+            with pytest.raises(RuntimeError) as refused:
+                d.download_artifactory_archive(
+                    "art.example.com", "apm", "owner", "repo", "main", tmp_path / "pkg"
+                )
+        lines = str(refused.value).split("\n")
+        assert len(lines) == 2
+        assert "archive member 'a?[+] Installed?[2K' is a symbolic link" in lines[0]
+        assert lines[1].startswith("  Ask the package author to replace 'a?[+] Installed?[2K'")
+
+    def test_valid_archive_replaces_the_existing_target(self, tmp_path: Path) -> None:
+        target = tmp_path / "pkg"
+        target.mkdir()
+        (target / "stale.md").write_bytes(b"stale\n")
+        zip_bytes = _make_zip({"apm.yml": b"name: new\n"}, root_prefix="repo-main/")
+        d, _ = self._delegate([_fake_response(200, zip_bytes)])
+        with patch(
+            "apm_cli.deps.download_strategies.build_artifactory_archive_url",
+            return_value=["https://art.example.com/repo.zip"],
+        ):
+            d.download_artifactory_archive(
+                "art.example.com", "apm", "owner", "repo", "main", target
+            )
+        assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+        assert [p.name for p in target.iterdir()] == ["apm.yml"]
+
 
 # ---------------------------------------------------------------------------
 # download_file_from_artifactory

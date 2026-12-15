@@ -31,6 +31,7 @@ from hypothesis.stateful import RuleBasedStateMachine, precondition, rule
 
 from apm_cli.deps.lockfile import LockFile
 from tests.lifecycle import driver
+from tests.lifecycle.known import TRACKING
 from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
@@ -40,6 +41,7 @@ from tests.lifecycle.oracles import (
     partition_expected,
     strict_misses,
 )
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.unit.copilot_plugins._builders import write_agent_plugin
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -73,9 +75,22 @@ _PROJECT_HOME = (
 )
 # At user scope receipts and logs live under APM_HOME; HOME gets the deploy dir.
 _USER_HOME = (".copilot", ".apm-local", ".local/state/gh", ".cache/apm")
+# A reconcile also deploys the native plugin root (#3921).
 _RECONCILE_WRITES = {
-    "project": {"project": ("apm.lock.yaml", "apm_modules", ".github", ".gitignore", ".apm-local")},
-    "user": {"apm-home": ("apm.lock.yaml", "apm_modules", "deployment-receipts", "logs")},
+    "project": {
+        "project": (
+            "apm.lock.yaml",
+            "apm_modules",
+            ".github",
+            ".gitignore",
+            ".apm-local",
+            ".agents/plugins",
+        )
+    },
+    "user": {
+        "apm-home": ("apm.lock.yaml", "apm_modules", "deployment-receipts", "logs"),
+        "home": (".agents/plugins",),
+    },
 }
 _STORE_WRITES = {"project": {"project": ("apm.yml",)}, "user": {"apm-home": ("config.json",)}}
 _MANIFEST_WRITES = {"project": {"project": ("apm.yml",)}, "user": {"apm-home": ("apm.yml",)}}
@@ -110,6 +125,9 @@ class KnownCell:
     match: str
     scopes: tuple[str, ...] = SCOPES
     per_step: bool = True
+
+    def __post_init__(self) -> None:
+        assert TRACKING.fullmatch(self.tracking) and self.match, self
 
     @property
     def label(self) -> str:
@@ -178,6 +196,8 @@ def _recorded(observation: Observation) -> frozenset[str]:
 
 # gate-cell-c-lock (#4043) is fixed: install --frozen refuses a tightened gate
 # before any write, so no recorded hook goes missing (RA-024).
+# gate-cell-approve-org-deny (#4923) is fixed: approve under an org deny refuses
+# before any write.
 KNOWN_CELLS: tuple[KnownCell, ...] = ()
 
 
@@ -202,7 +222,7 @@ class GateWorld:
         env = isolated.subprocess_env()
         env["APM_NON_INTERACTIVE"] = "1"
         # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.
-        env["COLUMNS"] = "400"
+        env["COLUMNS"] = str(WORLD_COLUMNS)
         sources = isolated.package_root
         packages = {
             "hook": _hook_package(sources / "hook-kit"),
@@ -542,7 +562,12 @@ class GateMachine(RuleBasedStateMachine):
             # stale executables decision (#4053).
             retired = _frozen_after_tightening(self, Operation(name), before, after, result)
             missing_lock = before.lock is None and bool(self.declared)
-            refused = missing_lock or retired or _stale_decision(self, before)
+            # --frozen also refuses a declared direct dependency the lock has no row for
+            # (reference/cli/install.md, "Frozen mode"; enforced since #4912).
+            unlocked = before.lock is not None and any(
+                not _lock_has(before.lock, str(self.world.packages[kind])) for kind in self.declared
+            )
+            refused = missing_lock or unlocked or retired or _stale_decision(self, before)
             expected = 1 if mode == "frozen" and refused else 0
             if result.returncode != expected:
                 return [f"{name} exited {result.returncode}, expected {expected}"]
@@ -608,13 +633,28 @@ class GateMachine(RuleBasedStateMachine):
             return None
         user = ("--user",) if self.scope == "user" else ()
         locked = self._locked(surface)
+        # Deny wins: approving a package an org deny still blocks exits 1, names the
+        # org layer and writes nothing (reference/cli/approve.md, "Approving a denied
+        # package"; #4919, #4923). The org deny is never lifted by a local approval.
+        org_denied = (
+            verdict == "approve"
+            and locked
+            and self.gate_state(surface) in {"org-deny", "org-deny-all"}
+        )
 
         def reference(before, after, result) -> list[str]:
             # A verdict on a package that is not installed matches nothing: exit 1
             # and no write (#4154, #4189).
-            expected = 0 if locked else 1
+            expected = 0 if locked and not org_denied else 1
             if result is None or result.returncode != expected:
                 return [f"{verdict} exited {getattr(result, 'returncode', None)}"]
+            if org_denied:
+                output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+                if "is still denied" not in output or "org policy denies it" not in output:
+                    return [f"approve under the org deny did not name the org layer: {output}"]
+                if changed := durable_changes(before, after):
+                    return [f"approve refused under the org deny changed durable state: {changed}"]
+                return []
             if expected and (changed := durable_changes(before, after)):
                 return [f"{verdict} of an uninstalled package changed durable state: {changed}"]
             if verdict == "approve" and locked and not _store_grants(self.world.store(), path):
@@ -743,11 +783,79 @@ class GateMachine(RuleBasedStateMachine):
         )
         if result is not None and result.returncode == 0:
             self.declared.discard(kind)
+            # R126 (#5694): uninstall retires the package's own manifest allow entry,
+            # so a reinstall needs a fresh approval. A deny entry and a personal
+            # ``--user`` grant (config.json, the user-scope store here) stay.
+            if self.scope == "project" and self.store_state.get(kind) == "allow":
+                del self.store_state[kind]
 
     @rule()
     @precondition(lambda self: self.scope == "project")
     def prune(self) -> None:
-        self._step(Operation("prune", mutating=True), lambda: self.world.run(("prune",)))
+        # A plain install drops an undeclared package but keeps its apm_modules
+        # copy for prune (reference/cli/install.md, #6501): that prune has work,
+        # so it is no I2 repeat. It removes exactly those copies; then the
+        # state is converged and the next prune is a byte no-op.
+        kept = self._kept_copies() if self.converged else ()
+        if kept:
+            self.converged = False
+        result = self._step(
+            Operation("prune", mutating=True),
+            lambda: self.world.run(("prune",)),
+            reference=self._kept_copies_reference(kept) if kept else None,
+        )
+        if kept and result is not None and result.returncode == 0:
+            self.converged = True
+
+    def _kept_copies(self) -> tuple[str, ...]:
+        """``_local/<name>`` copies of packages the model no longer declares."""
+        local = self.world.workspace / "apm_modules" / "_local"
+        return tuple(
+            sorted(
+                f"_local/{path.name}"
+                for kind, path in self.world.packages.items()
+                if kind not in self.declared and (local / path.name).is_dir()
+            )
+        )
+
+    def _kept_copies_reference(self, kept: tuple[str, ...]):
+        declared = sorted(str(self.world.packages[kind]) for kind in self.declared)
+
+        def reference(before, after, result) -> list[str]:
+            if result is None:
+                return []
+            if result.returncode != 0:
+                return [f"prune of kept copies {list(kept)} exited {result.returncode}"]
+            problems = []
+            if sorted(_declared_paths(self.world.manifest())) != declared:
+                problems.append("the model's declared set differs from apm.yml")
+            if after.state.manifest_bytes != before.state.manifest_bytes:
+                problems.append("prune rewrote apm.yml")
+            modules = self.world.workspace / "apm_modules"
+            prefixes = [f"project:apm_modules/{copy}" for copy in kept]
+            changed = set(durable_changes(before, after))
+            removed = {
+                path
+                for path in changed
+                if any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
+            }
+            # The emptied parent goes with the last copy (cleanup_empty_parents).
+            if not (modules / "_local").exists():
+                removed |= {"project:apm_modules/_local"} & changed
+            # An emptied lockfile goes with the last copy (prune.py lockfile_has_persisted_state).
+            emptied = after.lock is None and not (
+                before.lock is not None and before.lock.get_package_dependencies()
+            )
+            other = changed - removed - ({"lock or manifest semantics"} if emptied else set())
+            survivors = [copy for copy in kept if (modules / copy).exists()]
+            if other or survivors or not removed:
+                problems.append(
+                    f"prune removed {sorted(removed)}, kept {survivors} and also changed "
+                    f"{sorted(other)}; expected exactly the kept copies {list(kept)}"
+                )
+            return problems
+
+        return reference
 
     @rule(json_output=st.booleans())
     @precondition(lambda self: self.scope == "project")
@@ -788,6 +896,10 @@ class _ExpectedWithoutReference:
 
 def _declared_paths(manifest: dict) -> list[str]:
     return list((manifest.get("dependencies") or {}).get("apm") or [])
+
+
+def _lock_has(lock: LockFile, path: str) -> bool:
+    return any(dependency.local_path == path for dependency in lock.get_package_dependencies())
 
 
 def _store_grants(store: dict, path: str) -> bool:

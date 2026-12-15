@@ -1,0 +1,17 @@
+{
+  "issue": 5819,
+  "fixed_in": "Unreleased",
+  "summary": "apm targets (the table and --json, with and without --all) listed no row for an enabled experimental target declared in apm.yml, so the listing disagreed with what apm install deploys; such a target is now listed as active with source apm.yml in every view, a disabled one is still refused, and stable and explicit-only rows are unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_an_enabled_experimental_target_declared_in_apm_yml_is_listed_active",
+    "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_a_disabled_experimental_target_is_never_listed_active",
+    "tests/unit/commands/test_targets_command.py::TestTargetsListEveryActiveTarget::test_an_explicit_only_target_declared_in_apm_yml_keeps_todays_visibility",
+    "tests/integration/test_targets_native_storage.py::TestTargetsNativeStorageDestination::test_the_row_names_the_real_destination"
+  ]
+}

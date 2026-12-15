@@ -35,7 +35,7 @@ See [`apm outdated`](../outdated/) to compare locked versions against remotes, a
 
 Reads metadata from the installed copy. Exits non-zero if `apm_modules/` is missing or the package is not installed; on a missing package, prints the list of installed packages to help disambiguate.
 
-Output includes: name, version, description, author, source, install path, lockfile ref and commit (when available), context-file counts (skills, prompts, instructions), workflow count, and hook count.
+Output includes: name, version, description, author, source, install path, lockfile ref and commit (when available), context-file counts (skills, prompts, instructions), workflow count, and hook count. A lockfile ref of the form `key=value` whose value looks like a credential prints as `key=********`; read `apm.lock.yaml` for the exact ref.
 
 ### `apm view <package> versions`
 

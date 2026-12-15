@@ -51,6 +51,21 @@ from tests.integration.test_immutable_requirements_install import (
 from tests.integration.test_immutable_requirements_install import (
     test_install_checks_every_immutable_requirement as _run_immutable_install_contract,
 )
+from tests.integration.test_install_pinned_commit_reachability import (
+    _install as _install_pinned,
+)
+from tests.integration.test_install_pinned_commit_reachability import (
+    _Origin as _PinnedOrigin,
+)
+from tests.integration.test_install_pinned_commit_reachability import (
+    _project as _pinned_project,
+)
+from tests.integration.test_install_pinned_commit_reachability import (
+    test_a_locked_commit_is_verified_once_then_replays_without_contact as _run_verified_once,
+)
+from tests.integration.test_install_pinned_commit_reachability import (
+    test_a_locked_commit_only_a_pull_ref_reaches_is_refused_on_replay as _run_pull_only_replay,
+)
 from tests.integration.test_install_subdir_dedup_e2e import (
     test_nested_gitlab_identity_survives_cache_lock_and_deployment as _run_nested_install_contract,
 )
@@ -63,9 +78,15 @@ from tests.unit.adopt.test_native_skill_collision import (
     test_native_skill_preserves_unowned_directory as _native_skill_collision_contract,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_selected_release_must_satisfy_every_declared_range as _run_range_contract,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_conflicting_commit_requirements_fail_with_both_chains as _run_immutable_chain_contract,
 )
 from tests.unit.install.test_dry_run_graph import _preview
+from tests.unit.models.test_repository_case_rule import (
+    test_identity_case_follows_the_host_never_github_host as _run_case_rule_contract,
+)
 from tests.unit.registry.test_resolver import TestHappyPath as _RegistryResolverContract
 from tests.utils.local_package import LocalPackageFactory
 
@@ -112,6 +133,20 @@ def test_immutable_diamond_constraints_reach_install_consumer(
     _run_immutable_install_contract(tmp_path, monkeypatch, frozen, True, compatible, True, False)
 
 
+@pytest.mark.req("req-rs-001")
+@pytest.mark.parametrize(
+    ("first", "second", "valid"),
+    [("^1.0.0", "^2.0.0", False), ("v1.5.0", "^2.0.0", False), ("^1.0.0", "^1.2.0", True)],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_unmet_version_ranges_fail_closed_without_first_wins(
+    tmp_path: Path, first: str, second: str, valid: bool, frozen: bool
+) -> None:
+    """Clause 2: a release missing a declared range fails closed naming both chains."""
+    _run_range_contract(tmp_path, first, second, valid, frozen)
+    assert not (tmp_path / "apm.lock.yaml").exists(), "no lock is written on a conflict"
+
+
 @pytest.mark.req("req-rs-010")
 @pytest.mark.parametrize("transitive", [False, True])
 def test_immutable_conflicts_name_ordered_constraint_chains(
@@ -138,6 +173,50 @@ def test_locked_literal_equivalence_requires_no_remote_discovery(
 ) -> None:
     """Unchanged lock evidence survives a deleted remote tag."""
     _run_immutable_install_contract(tmp_path, monkeypatch, frozen, False, True, True, True)
+
+
+@pytest.mark.req("req-rs-015")
+def test_an_unverified_locked_commit_is_verified_once_then_replays_without_contact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One recorded reachability verification; later replays make no origin request."""
+    _run_verified_once(tmp_path, _PinnedOrigin(tmp_path / "remote"), monkeypatch)
+    assert (tmp_path / "app" / "apm.lock.yaml").is_file()
+
+
+@pytest.mark.req("req-rs-015")
+@pytest.mark.parametrize("no_cache", [False, True], ids=["repo-cached", "repo-no-cache"])
+def test_a_replayed_commit_no_origin_branch_or_tag_reaches_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_cache: bool
+) -> None:
+    """A rewritten lockfile pinning a commit only refs/pull/* reaches is refused."""
+    _run_pull_only_replay(tmp_path, _PinnedOrigin(tmp_path / "remote"), monkeypatch, None, no_cache)
+    assert not list((tmp_path / "cache2").rglob("verified-v2/*"))
+
+
+@pytest.mark.req("req-rs-015")
+def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replay with no recorded outcome and no reachable origin refuses, lockfile intact."""
+    import shutil
+
+    origin = _PinnedOrigin(tmp_path / "remote")
+    project = _pinned_project(tmp_path, origin.m1)
+    first = _install_pinned(project, origin, monkeypatch, APM_CACHE_DIR=str(tmp_path / "c1"))
+    assert first.exit_code == 0, first.output
+    lock = (project / "apm.lock.yaml").read_bytes()
+    shutil.rmtree(project / "apm_modules")
+    shutil.rmtree(origin.path)
+
+    replay = _install_pinned(project, origin, monkeypatch, APM_CACHE_DIR=str(tmp_path / "c2"))
+
+    output = " ".join(replay.output.split())
+    assert replay.exit_code == 1, replay.output
+    # The refusal names the git error that stopped the check (#6015).
+    assert "is reachable from a branch or tag: git failed:" in output
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+    assert not list((tmp_path / "c2").rglob("verified-v2/*"))
 
 
 @pytest.mark.req("req-rs-002")
@@ -406,6 +485,11 @@ def test_resolver_replays_locked_commit_without_network():
         "non-update install",
         "WITHOUT issuing a network ref-resolution",
         "network-free at the resolution step",
+        "reachable from a branch or tag",
+        "MUST refuse the entry (fail closed)",
+        "consumer-local state",
+        "fails the operation",
+        "the endpoint it would contact",
     )
 
 
@@ -802,3 +886,31 @@ def test_producer_should_carry_primitive_descriptions():
 # Note: the active trust-anchor SHA-256 binding test for req-rg-001 lives
 # in test_registry_reqs.py. This stub is retained so the marker count in
 # this file's docstring matches; the registry module owns the assertion.
+
+
+@pytest.mark.req("req-rs-016")
+@pytest.mark.parametrize("github_host", [None, "ghes.corp.test"], ids=["unset", "ghes"])
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("github.com", "org/repo"),
+        ("corp.ghe.com", "org/repo"),
+        ("ghes.corp.test", "Org/Repo"),
+        ("git.corp.test", "Org/Repo"),
+    ],
+)
+def test_documented_case_insensitive_hosts_do_not_depend_on_the_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github_host: str | None,
+    host: str,
+    expected: str,
+) -> None:
+    """Clause 3: only documented hosts fold, and every cache layer applies the same rule."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    _run_case_rule_contract(monkeypatch, github_host, host, expected)
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="Org/Repo", host=host, resolved_commit="a" * 40))
+    lock.write(tmp_path / "apm.lock.yaml")
+    assert f"- repo_url: {expected}\n" in (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8")

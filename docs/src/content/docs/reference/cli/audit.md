@@ -79,14 +79,17 @@ targets in the project's `apm.yml` (`targets: [copilot]`), not an audit
 `--target` option. Invalid native manifests fail replay rather than falling back
 to legacy conversion. Audit does not modify plugin sources or live harness state.
 
-Native plugins remain whole under `apm_modules/`, rather than becoming loose
-managed skills. Replay compares admitted local plugins with a scratch copy of
-their original source, using the same validated copying as install. Modified
-or missing cached skills fail audit; run `apm install` to restore them. Remote
+Native plugins stay whole, rather than becoming loose managed skills. Audit
+checks both the `apm_modules/` source and the deployed copy under
+`.agents/plugins/<plugin>/` against the lockfile's `native_plugin` fingerprint.
+At project scope that fingerprint covers paths and bytes only, so a checkout
+without exec bits (Windows, `core.fileMode=false`) still passes. Replay
+compares admitted local plugins with a scratch copy of their original source.
+Modified or missing files fail audit; run `apm install` to restore them. Remote
 native plugins use their recorded package content hash, including in cold-cache
-CI; a missing hash requires reinstalling to establish that baseline. These
-checks do not turn cache files into deployed-file claims. Native registration
-files are not covered by this content comparison.
+CI; a missing hash requires reinstalling to establish that baseline. Settings
+files are not covered by this content comparison. See
+[Native plugins](../../../consumer/install-plugins/#native-plugins).
 
 This is the explicit power tool. Built-in protection against critical Unicode findings already runs automatically in `apm install`, `apm compile`, and `apm unpack`; you do not need to call `apm audit` to be safe by default. See [Drift and secure by default](../../../enterprise/drift-detection/) for the consumer-side overview and [Enforce in CI](../../../enterprise/enforce-in-ci/) for the gating workflow. For marketplace plugin transitive-dependency pinning, see [`apm marketplace audit`](../marketplace/#apm-marketplace-audit-name).
 
@@ -130,6 +133,9 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 | `--format`, `-f text\|json\|sarif\|markdown` | `text` | Output format. `sarif` targets GitHub Code Scanning. `markdown` is for GitHub step summaries and is not allowed with `--ci`. |
 | `--output`, `-o PATH` | stdout | Write the report to a file. Format is auto-detected from extension (`.sarif`, `.sarif.json`, `.json`, `.md`) when `--format` is omitted. |
 
+Every JSON document, in default and `--ci` mode and for an unexpected error,
+carries a top-level `schema_version` (`1`); the scan report keeps its
+`"version": "1"` field.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
@@ -148,6 +154,10 @@ from violation `details`. SARIF retains it in invocation `primitiveCoverage`
 properties, and text shows discovered hooks even when all checks pass.
 CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
+Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
+and also carries `"warned": true`; `summary.warned` counts those checks (0 on
+a clean run). By default SARIF does not report them; `--sarif-include-warnings`
+adds each one as a SARIF result at level `warning`.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -158,9 +168,11 @@ single-file `--file` operation is unchanged.
 |---|---|---|
 | `--ci` | off | Run lockfile consistency checks and drift as a CI gate. Run it from the project root: without an `apm.yml` in the current directory it fails `manifest-missing` (exit 1) instead of passing an empty audit. Cannot be combined with `--strip`, `--dry-run`, `--file`, or `PACKAGE`. |
 | `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
-| `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. |
+| `--policy-add REF` | none | With `--ci`, add a local policy file, `https://` URL or `owner/repo` to the discovered policy or the base selected by `--policy`. Repeat to tighten in order. `org` adds nothing. An unavailable addition fails the gate (exit 1), even when discovery failures only warn. A blank ref, use without `--ci`, or combining with `--no-policy` is a usage error (exit 2). `APM_POLICY_DISABLE=1` disables all layers with a warning. |
+| `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
+| `--sarif-include-warnings` | off | With `--ci` and SARIF output (`--format sarif` or `-o <file>.sarif`), also report each check that passed under `enforcement: warn` as one SARIF result at level `warning`, with the same rule ID and artifact it uses when it fails. Without it, SARIF carries failed and advisory checks only. The verdict and exit code never change. Any other combination is a usage error (exit 2). |
 
 ## Examples
 
@@ -241,6 +253,9 @@ apm audit --ci --no-policy
 apm audit --ci --policy org
 apm audit --ci --policy ./apm-policy.yml
 
+# Keep the discovered policy and add two stricter layers, in order
+apm audit --ci --policy-add ./code.yml --policy-add ./release.yml
+
 # Full diagnostic report (don't stop at first failure)
 apm audit --ci --no-fail-fast
 
@@ -276,7 +291,7 @@ not every file in a skill bundle.
 | Claude | `.claude/rules/*.md`, `agents/*.md`, `commands/*.md`, `skills/**/SKILL.md` | `.claude/hooks/*.json`, `.claude/settings.json`; nested `prompt`/`agent` handlers' `prompt` field |
 | Cursor | `.cursor/rules/*.mdc`, `agents/*.md`, `commands/*.md`; shared skills | `.cursor/hooks/*.json`, `.cursor/hooks.json`; flat command handlers and prompt handlers' `prompt` field; nested handlers are unsupported |
 | Kiro | `.kiro/steering/*.md`, `agents/*.md`, `prompts/*.md`, `skills/**/SKILL.md` | `.kiro/hooks/*.json`; v1 `hooks[].action.prompt` for agent actions |
-| Gemini | `.gemini/commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
+| Gemini | `.gemini/agents/*.md`, `commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
 | Codex | `.codex/agents/*.toml`: `developer_instructions`; shared skills | `.codex/hooks.json`; nested command handlers |
 | Antigravity | `.agents/rules/*.md`, skills | `.agents/hooks.json`; named containers, nested tool events and flat other events |
 | Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | `.windsurf/hooks.json`; flat or APM-preserved nested command handlers |
@@ -299,7 +314,11 @@ unsupported in user scope are not discovered there.
 Only documented prompt fields are decoded and checked in structured formats.
 Command strings, referenced scripts, unrelated settings, ownership sidecars,
 transcripts, history and caches are excluded from prompt scanning; hooks are
-never executed. A recorded script remains non-prompt. Recognized unreadable,
+never executed. A recorded script remains non-prompt. A hook bundle's
+`package.json` holding only `{"type": "commonjs"}` or `{"type": "module"}` is
+Node module metadata, not a hook definition, while it still matches the hash
+`apm install` recorded for it; an edited or unrecorded `package.json`, or any
+other `.json` file under a hooks directory, is still read as one. Recognized unreadable,
 malformed or unsupported content produces **incomplete coverage and exit 1**,
 not a malicious-content finding or a clean result. This also applies with
 `--no-drift` and `--no-policy`.
@@ -321,7 +340,10 @@ its user-directed whole-file scan and remediation behavior.
 
 The default audit replays the install pipeline into a scratch tree and diffs
 the result against the working tree. It catches hand-edits, missing
-integrations, orphaned files, and `unrecorded` files. `unrecorded` applies when
+integrations, orphaned files, and `unrecorded` files. `orphaned` also covers a
+file this machine's deployment receipt lists that no lock entry claims and that
+still holds the bytes APM wrote; `apm install` or `apm prune` removes it, and
+audit never modifies it. `unrecorded` applies when
 replay produced the same normalized bytes as the project but no exact or
 directory `deployed_files` claim covers the path. For shared merge-hook
 targets, audit compares only APM-owned hook entries; user-owned hooks do not
@@ -329,8 +351,25 @@ create drift. The APM-owned sidecar is compared as JSON, ignoring object-key
 order and formatting while retaining every field and list order. Changed
 commands, ownership markers, or execution order still report `modified`, as
 do malformed JSON, duplicate keys, and non-JSON constants (`NaN`, `Infinity`,
-`-Infinity`). `unrecorded` findings fail
+`-Infinity`). Install writes APM's hook entries in one order, sorted by
+owning package in the slots they hold, whatever order the packages were
+added, so incremental `apm install <pkg>` runs match a full install; your
+own entries and events keep their places. `unrecorded` findings fail
 `--ci`; run `apm install`, then commit the regenerated `apm.lock.yaml`.
+
+A file an older APM rendered in a shape a newer release replaced is
+**stale**, not drift: for example, a Copilot hook file APM 0.39.x wrote as
+nested groups before the flat entry shape. Audit reports a file as stale only
+when its lock hash matches its bytes **and** its bytes equal a retired
+renderer's output for the same locked inputs; a matching lock hash alone is
+never enough, since one commit can edit a file and its lock hash together.
+`apm audit --ci` prints one warning per stale file,
+`<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
+in a `stale-render` check that passes with `"warned": true`, so a stale file
+alone does not fail the gate (SARIF omits it, even with `--sarif-include-warnings`).
+`apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
+a missing lock entry, or a shape no retired renderer produces stay failing
+drift.
 
 Drift is whole-project only; `--file` and explicit `PACKAGE` runs skip it.
 Use `--no-drift` to opt out with reduced coverage. In bare `apm audit`, drift
@@ -338,6 +377,13 @@ findings are advisory by default and render as `[!] Drift detected`. With
 `security.audit.fail_on_drift: true`, a failed drift check (including one that
 could not run) promotes the audit to exit `1` and drift renders as `[x]`. An advisory cache-miss skip remains non-failing
 (see [Exit codes](#exit-codes)).
+When drift fails and the org policy cannot be resolved, the audit says so:
+`[x] Org policy could not be resolved; fail_on_drift could not be applied: <cause>`
+with exit `1` when the project requires the policy (`policy.fetch_failure_default: block`).
+Some outcomes always exit `1`, even under `warn`: a rejected inheritance chain
+(cycle, cross-host `extends`, or too deep), a policy hash mismatch, and an
+ambiguous git remote. Any other unresolved policy prints a `[!]` notice and
+drift stays advisory.
 
 Bare `apm audit` keeps replay cache-only, so a cache miss produces an
 informational skip. `apm audit --ci` instead self-hydrates one lock-pinned
@@ -346,6 +392,12 @@ fail closed without mutating the checkout. Replay fetches each Git dependency
 over the transport its declaring `apm.yml` states, as install does: a
 `git@host:...` or `ssh://` dependency replays over SSH, and shorthand follows
 the usual [transport selection](../../../consumer/install-packages/#transport-selection).
+
+### Missing apm_modules link targets
+
+In text output, a deployed file that links into `apm_modules/` at a missing target
+(for example after a fresh clone) gets one warning naming the file, the target and
+the remedy, `apm install`. It does not change the exit code.
 
 ### Deployment-owner integrity
 
@@ -362,6 +414,17 @@ records, then rerun 'apm audit'.` `--strip` refuses to
 modify content while any owner reference is invalid. Stale owner rows never
 authorize deleting files -- only `apm prune` reconciles them, and only ever
 as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
+
+### Generated-file marking
+
+In a git repository, both modes compare the APM block in the repository-root
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
+stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+line in text mode, a `"warned": true` check in `--ci` JSON and a
+`warning`-level result in SARIF. It never changes the exit code. Run
+`apm install` to refresh the block; a repository whose `.gitattributes` holds
+`# apm: generated-marking off` gets no finding. See
+[Mark deployed files as generated](../../../consumer/install-packages/#mark-deployed-files-as-generated).
 
 ### CI checks (`--ci`)
 
@@ -382,7 +445,7 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 | Code | Meaning |
 |---|---|
 | `0` | Clean, info-only findings, advisory drift without `security.audit.fail_on_drift`, an advisory cache-miss skip, or successful `--strip`. |
-| `1` | Critical findings, `PACKAGE` not installed, incomplete primitive coverage (including unreadable parents), refused `--strip` remediation, invalid canonical deployment-owner references, drift-check failures promoted by `security.audit.fail_on_drift`, or (except with `--file`) an `apm.lock.yaml` written by a newer APM (the message names both versions). |
+| `1` | Critical findings, `PACKAGE` not installed, incomplete primitive coverage (including unreadable parents), refused `--strip` remediation, invalid canonical deployment-owner references, drift-check failures promoted by `security.audit.fail_on_drift` or by a required org policy that cannot be resolved, or (except with `--file`) an `apm.lock.yaml` in an unsupported lockfile format. A lockfile written by a newer APM in a supported format only warns. Also an unexpected error; with `--format json` it prints the JSON error document below. |
 | `2` | Warning-only findings, or usage error (mutually exclusive flags). |
 | `3` | Configuration or infrastructure error (feature not enabled, scanner not found, malformed SARIF). |
 
@@ -390,10 +453,22 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 
 | Code | Meaning |
 |---|---|
-| `0` | All checks passed. |
-| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, or `apm.lock.yaml` was written by a newer APM. |
+| `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
+| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+
+**Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
+
+With `--format json`, an error that ends the audit before it writes a report prints one JSON document on stdout instead of plain text and keeps its exit code (1, or 3 for an external-scanner error), including a lockfile APM refuses to read and an explicit `--policy` that cannot load: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`. A usage error (exit 2) prints plain usage text, and a report whose checks fail is that report, not an error document.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
+
+A CI JSON check with failed or warned policy violations (including a warning a check passes with, such as `mcp.self_defined: warn`) carries `policy_attribution`: one row per violation and triggering rule, in detail order. Each row has:
+
+- `detail_index`: index into the check's `details`, or `null` for a check-level violation.
+- `rule`: the policy field, such as `dependencies.deny`.
+- `basis` and `sources`: `sources` are positions in `policy.chain` (root first, each `--policy-add` layer after the base), or `[0]` for a single `policy.source`. `direct` names the policies that authored the exact `deny`/`require` entry, the winning value of a limit or switch (every tie), or each allow list that rejects the subject on its own. `joint` names every allow list when only their intersection rejects it. `default` means a built-in default decided it; `unknown` means APM cannot prove the author, for example a composition reported without `policy.chain` or a policy cached by an older APM. Both have empty `sources`.
+
+Clean, skipped and non-policy checks have no `policy_attribution`. Text and SARIF output are unchanged.
 
 A failing CI JSON check can carry `remediation`: the structured advice that clears it, with `id`, `command` (the exact `apm` command line), `fixes` (the state it clears) and optional `before` (a manual step first, such as deleting edited files) and `then` (a step after it succeeds). `remediations` lists every applicable remediation; `remediation` is the first. The text message renders the same advice.
 

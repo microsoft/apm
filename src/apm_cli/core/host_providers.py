@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -13,6 +14,7 @@ from apm_cli.utils.github_host import (
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_valid_fqdn,
+    predicate_github_host,
 )
 
 ApiBaseBuilder = Callable[[str], str]
@@ -41,6 +43,10 @@ class HostProviderDescriptor:
     credential_purpose: str
     allow_credential_helper: bool = True
     manifest_types: tuple[str, ...] = ()
+    # An anonymous 404 may hide a private repository (it answers "not found",
+    # not a challenge), so an anonymous-first leg may escalate on it. Azure
+    # DevOps answers a challenge, so its 404 is a real "not found" (#5672 R185).
+    masks_private_as_not_found: bool = True
 
     def build_api_base(self, host: str, port: int | None = None) -> str:
         """Return the provider API base, preserving a self-hosted port."""
@@ -72,6 +78,105 @@ def _api_v3(host: str) -> str:
     return f"https://{host}/api/v3"
 
 
+def bare_host(host: str) -> str:
+    """Lowercase hostname without a scheme (``GITHUB_HOST`` may carry one) or trailing dot."""
+    if "://" in host:
+        host = urllib.parse.urlsplit(host).hostname or ""
+    return host.lower().rstrip(".")
+
+
+PUBLIC_GITHUB_URL = "https://github.com"
+
+
+def normalize_github_url(value: str | None) -> str:
+    """``GITHUB_URL`` as ``scheme://host[:port][/path]`` with a bare host (#5592).
+
+    The host goes through :func:`bare_host` (case, trailing dot); the scheme is
+    lowercased and trailing slashes, credentials, query and fragment are
+    dropped. Empty means public GitHub; an unparseable value is returned as
+    written so the caller's own error names it.
+    """
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        return PUBLIC_GITHUB_URL
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    if not parts.scheme or not parts.hostname:
+        return text
+    return f"{parts.scheme.lower()}://{url_authority(parts.hostname, port)}{parts.path.rstrip('/')}"
+
+
+def url_authority(hostname: str, port: int | None = None) -> str:
+    """``host[:port]`` for a URL, the host via :func:`bare_host`; IPv6 stays bracketed."""
+    host = bare_host(hostname)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{host}:{port}" if port else host
+
+
+GITHUB_URL_HINT = "GITHUB_URL takes an http(s) URL such as https://github.example.com"
+
+
+class InvalidGitHubUrlError(ValueError):
+    """``GITHUB_URL`` names no http(s) authority (R119); refused before any request."""
+
+
+def parse_github_url(value: str | None) -> str:
+    """``GITHUB_URL`` normalised, or :class:`InvalidGitHubUrlError` without an http(s) host.
+
+    Schemeless, protocol-relative (``//host``) and backslash forms have no
+    http(s) authority and are refused; the message never repeats the value,
+    which may carry credentials in any position.
+    """
+    text = (value or "").strip()
+    if not text:
+        return PUBLIC_GITHUB_URL
+    url = normalize_github_url(text)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        _ = parts.port  # an out-of-range or non-numeric port raises ValueError
+        valid = parts.scheme in {"http", "https"} and bool(parts.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise InvalidGitHubUrlError(GITHUB_URL_HINT)
+    return url
+
+
+def is_public_github_host(host: str) -> bool:
+    """Whether *host* is public GitHub: github.com, *.github.com or githubusercontent.com."""
+    host = bare_host(host)
+    return host in {"github.com", "githubusercontent.com"} or host.endswith(
+        (".github.com", ".githubusercontent.com")
+    )
+
+
+def configured_github_url(default: str = PUBLIC_GITHUB_URL) -> str:
+    """The single reader of ``GITHUB_URL``, validated and normalised; *default* when unset."""
+    raw = os.environ.get("GITHUB_URL", "")
+    return parse_github_url(raw) if raw.strip() else default
+
+
+_GHE_CLOUD_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com$")
+
+
+def _ghe_cloud_api(host: str) -> str:
+    """GHE.com REST and GraphQL base: ``https://api.<subdomain>.ghe.com``.
+
+    Ref: https://docs.github.com/en/enterprise-cloud@latest/admin/data-residency/about-github-enterprise-cloud-with-data-residency#api-access
+    A scheme (``GITHUB_HOST`` may carry one) and a trailing dot are dropped
+    first. Only a single-label ``<subdomain>.ghe.com`` derives a base; any other
+    ``*.ghe.com`` name (``api.<subdomain>.ghe.com``, nested labels) fails closed.
+    """
+    host = bare_host(host)
+    if not _GHE_CLOUD_HOST.fullmatch(host):
+        raise ValueError(f"Invalid GHE.com host: {host!r}")
+    return f"https://api.{host}"
+
+
 def _gitlab_api(host: str) -> str:
     return "https://gitlab.com/api/v4" if host == "gitlab.com" else f"https://{host}/api/v4"
 
@@ -89,7 +194,7 @@ def _matches_ado(host: str) -> bool:
 
 
 def _matches_ghes(host: str) -> bool:
-    configured = os.environ.get("GITHUB_HOST", "").lower()
+    configured = predicate_github_host()
     return bool(
         configured
         and configured == host
@@ -119,7 +224,7 @@ _HOST_PROVIDERS = (
     HostProviderDescriptor(
         kind="ghe_cloud",
         matcher=_matches_ghe_cloud,
-        api_base=_api_v3,
+        api_base=_ghe_cloud_api,
         has_public_repos=False,
         credential_purpose="modules",
     ),
@@ -130,6 +235,7 @@ _HOST_PROVIDERS = (
         has_public_repos=False,
         credential_purpose="ado_modules",
         allow_credential_helper=False,
+        masks_private_as_not_found=False,
     ),
     HostProviderDescriptor(
         kind="ghes",
@@ -156,6 +262,34 @@ _HOST_PROVIDERS = (
 )
 
 HOST_PROVIDERS = MappingProxyType({provider.kind: provider for provider in _HOST_PROVIDERS})
+
+
+def masks_private_as_not_found(kind: str) -> bool:
+    """Whether an anonymous 404 from a *kind* host may hide a private repository.
+
+    The single owner of this decision: ``classify_auth_outcome`` reads it, and
+    an unregistered kind (for example a catalog) never masks.
+    """
+    provider = HOST_PROVIDERS.get(kind)
+    return provider is not None and provider.masks_private_as_not_found
+
+
+def github_api_base(host: str, port: int | None = None) -> str:
+    """Return the REST API base for a GitHub-family *host* (the single owner).
+
+    ``github.com`` -> ``https://api.github.com``; ``<subdomain>.ghe.com`` ->
+    ``https://api.<subdomain>.ghe.com`` (raises ``ValueError`` for any other
+    ``*.ghe.com`` name); every other host (GitHub Enterprise Server) ->
+    ``https://<host>[:port]/api/v3``.
+    """
+    normalized = bare_host(host)
+    if _matches_github(normalized):
+        return HOST_PROVIDERS["github"].build_api_base(normalized, port)
+    if _matches_ghe_cloud(normalized):
+        return HOST_PROVIDERS["ghe_cloud"].build_api_base(normalized, port)
+    return HOST_PROVIDERS["ghes"].build_api_base(normalized, port)
+
+
 _BACKEND_FACTORIES: dict[str, type[Any]] = {}
 
 
@@ -223,8 +357,8 @@ def classify_host_provider(
     *,
     host_type: str | None = None,
 ) -> HostProviderDescriptor:
-    """Classify one host through the canonical provider registry."""
-    normalized_host = host.lower()
+    """Classify one host through the canonical provider registry (case, trailing dot)."""
+    normalized_host = bare_host(host)
     normalized_type = host_type.strip().lower() if isinstance(host_type, str) else ""
     recognized = next(
         (

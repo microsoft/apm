@@ -167,7 +167,7 @@ class TestFormatExecutionResultSuccess(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("build", text)
         self.assertIn("env", text)
-        self.assertIn("prod", text)
+        self.assertNotIn("prod", text)  # parameter values are never printed (#5990)
 
 
 if __name__ == "__main__":

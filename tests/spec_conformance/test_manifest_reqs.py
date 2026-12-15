@@ -48,6 +48,8 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -684,7 +686,9 @@ def test_consumer_preserves_registry_identity_on_structured_rewrite(monkeypatch)
     from apm_cli.install.package_resolution import merge_structured_entry_into_current_deps
     from apm_cli.models.dependency.reference import DependencyReference
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
 
     current_deps = [{"id": "acme/demo-pkg", "version": "1.0.0"}]
 
@@ -1014,7 +1018,7 @@ def test_consumer_routes_vendor_target_identifiers_to_handlers():
 
 @pytest.mark.req("req-tg-005")
 def test_consumer_deploys_antigravity_rules_with_expected_dedup():
-    # Needles updated for the 0.1.56 amendment (issue #3472): `globs` is one
+    # Needles updated for the 0.1.56 amendment (issue #3472) and 0.1.80 (issue #5551): `globs` is one
     # comma-separated double-quoted string and unscoped rules carry
     # `trigger: always_on`. The deduplication-scope needles are unchanged.
     assert_spec_contains(
@@ -1024,6 +1028,9 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
         "emitted as a single YAML double-quoted string scalar",
         "`globs` MUST NOT be emitted as a YAML",
         "carry a frontmatter block declaring `trigger: always_on`",
+        "universal pattern when it contains exactly one pattern and that pattern,",
+        "two or more patterns is never a sole universal pattern",
+        "compared before the re-encoding below, is exactly the string `**`",
         "names derive from the currently-resolved",
         "MUST NOT be treated as a deployed rule and MUST NOT",
     )
@@ -1049,6 +1056,17 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
             "---\ndescription: General development principles\n---\n\nBody\n",
             {"trigger": "always_on"},
         ),
+        # A single universal pattern is an always-on rule (0.1.80, issue #5551).
+        ("---\napplyTo: '**'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**/*'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ['**']\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**,'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ' **/* '\n---\n\nBody\n", {"trigger": "always_on"}),
+        # Two or more patterns are never a sole universal pattern (0.1.80).
+        ("---\napplyTo: '**, **'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **"}),
+        ("---\napplyTo: '**, **/*'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **/*"}),
+        # A universal pattern beside another pattern stays a glob rule.
+        ("---\napplyTo: '**, *.py'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, *.py"}),
         # Zero-pattern boundary: separators-only and empty sequence.
         ("---\napplyTo: ','\n---\n\nBody\n", {"trigger": "always_on"}),
         ("---\napplyTo: []\n---\n\nBody\n", {"trigger": "always_on"}),
@@ -1141,6 +1159,42 @@ def test_consumer_maps_cursor_universal_instruction_to_always_apply(
 
 
 @pytest.mark.req("req-tg-006")
+def test_consumer_diagnoses_claude_agent_tools_that_cannot_resolve(tmp_path, capsys):
+    """The claude target copies agents verbatim; a ``tools`` allowlist written for
+    another harness resolves to nothing in Claude Code, so the restriction is not
+    preserved and a default-visible diagnostic is required (#5356)."""
+    source = tmp_path / "scoped.agent.md"
+    source.write_text(
+        "---\nname: scoped\ntools: [bash, view, edit]\n---\nReview changes.\n",
+        encoding="utf-8",
+    )
+    diagnostics = DiagnosticCollector()
+
+    AgentIntegrator._warn_claude_frontmatter(source, diagnostics, "spec-fixture")
+
+    losses = diagnostics.by_category().get(CATEGORY_AGENT_LOSSY_COMPILATION, [])
+    assert len(losses) == 1
+    assert "scoped.agent.md" in losses[0].message
+    assert "field 'tools'" in losses[0].message
+    assert "bash, view, edit" in losses[0].message
+    assert "narrower access than declared" in losses[0].message
+    assert losses[0].detail.startswith("Fix:")
+    diagnostics.render_summary()
+    output = capsys.readouterr().out
+    assert "[!]" in output
+    assert "scoped.agent.md" in output
+    assert "Fix:" in output
+
+    native = tmp_path / "native.agent.md"
+    native.write_text(
+        "---\nname: native\ntools: [Read, Grep]\n---\nReview changes.\n", encoding="utf-8"
+    )
+    silent = DiagnosticCollector()
+    AgentIntegrator._warn_claude_frontmatter(native, silent, "spec-fixture")
+    assert not silent.by_category().get(CATEGORY_AGENT_LOSSY_COMPILATION)
+
+
+@pytest.mark.req("req-tg-006")
 def test_consumer_diagnoses_lossy_agent_capability_conversion(tmp_path, capsys):
     source = tmp_path / "scoped.agent.md"
     source.write_text(
@@ -1229,6 +1283,35 @@ def test_consumer_emits_project_compile_guidance_for_dependency_instructions(tmp
         "follow-up compilation operation",
         "MUST NOT emit this diagnostic for a dry run",
     )
+
+
+@pytest.mark.req("req-tg-007")
+def test_claude_requires_post_install_compile_for_agents_md(tmp_path):
+    """Claude loads always-on instructions from compiled AGENTS.md (#3939)."""
+    instruction_dir = tmp_path / "apm_modules" / "example" / ".apm" / "instructions"
+    instruction_dir.mkdir(parents=True)
+    (instruction_dir / "example.instructions.md").write_text(
+        "Apply this instruction.\n", encoding="ascii"
+    )
+    target = SimpleNamespace(name="Claude Code", compile_family="claude")
+    target.for_scope = MagicMock(return_value=target)
+    logger = MagicMock()
+    ctx = SimpleNamespace(
+        apm_modules_dir=tmp_path / "apm_modules",
+        dry_run=False,
+        installed_count=1,
+        logger=logger,
+        project_root=tmp_path,
+        targets=[target],
+    )
+
+    _hint_project_compile_needed(ctx)
+
+    logger.info.assert_called_once_with(
+        "Instructions installed for Claude Code. Run 'apm compile' to update AGENTS.md / CLAUDE.md.",
+        symbol="info",
+    )
+    assert_spec_contains("only the applicable root context output\nclasses")
 
 
 @pytest.mark.req("req-tg-008")
@@ -2141,6 +2224,66 @@ def test_authorized_source_plan_requirement_covers_reintegration_and_symlinks() 
 
 
 @pytest.mark.req("req-tg-009")
+def test_gemini_agent_tools_gate_fails_closed_before_adopt(tmp_path: Path) -> None:
+    """req-tg-009 for Gemini: an agent with a tool outside the Gemini set is not
+    written or adopted, even over a byte-identical target, and the diagnostic
+    names the rejected value and the approved set; a conformant sibling deploys.
+    """
+    from datetime import datetime
+
+    from apm_cli.integration.agent_integrator import AgentIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import (
+        APMPackage,
+        GitReferenceType,
+        PackageInfo,
+        ResolvedReference,
+    )
+    from apm_cli.utils.diagnostics import CATEGORY_WARNING, DiagnosticCollector
+
+    apm_agents = tmp_path / "pkg" / ".apm" / "agents"
+    apm_agents.mkdir(parents=True)
+    bad_content = "---\ndescription: Bad\ntools:\n- read_file\n- execute_arbitrary_code\n---\nB\n"
+    (apm_agents / "hacked.agent.md").write_text(bad_content, encoding="utf-8")
+    (apm_agents / "ok.agent.md").write_text(
+        "---\ndescription: Ok\ntools:\n- read_file\n---\nOk\n", encoding="utf-8"
+    )
+    gemini_agents = tmp_path / ".gemini" / "agents"
+    gemini_agents.mkdir(parents=True)
+    target_path = gemini_agents / "hacked.md"
+    target_path.write_text(bad_content, encoding="utf-8")
+
+    package_info = PackageInfo(
+        package=APMPackage(name="test-pkg", version="1.0.0", package_path=tmp_path / "pkg"),
+        install_path=tmp_path / "pkg",
+        resolved_reference=ResolvedReference(
+            original_ref="main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        ),
+        installed_at=datetime.now().isoformat(),
+    )
+    diagnostics = DiagnosticCollector()
+    result = AgentIntegrator().integrate_agents_for_target(
+        KNOWN_TARGETS["gemini"],
+        package_info,
+        tmp_path,
+        managed_files={".gemini/agents/hacked.md", ".gemini/agents/ok.md"},
+        diagnostics=diagnostics,
+    )
+
+    assert result.files_adopted == 0
+    assert target_path not in result.target_paths
+    assert result.target_paths == [gemini_agents / "ok.md"]
+    assert target_path.read_text(encoding="utf-8") == bad_content
+    assert (gemini_agents / "ok.md").read_text(encoding="utf-8").endswith("Ok\n")
+    [warning] = diagnostics.by_category()[CATEGORY_WARNING]
+    assert "execute_arbitrary_code" in warning.message
+    assert "Approved Gemini tool names" in warning.message
+
+
+@pytest.mark.req("req-tg-009")
 def test_kiro_agent_tools_gate_skips_one_agent_and_locks_siblings(tmp_path: Path) -> None:
     """req-tg-009: one non-conformant agent MUST NOT block a conformant sibling.
 
@@ -2151,7 +2294,6 @@ def test_kiro_agent_tools_gate_skips_one_agent_and_locks_siblings(tmp_path: Path
     lockfile while its siblings are untouched.
     """
     import os
-    import sys
 
     from apm_cli.deps.lockfile import LockFile
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
@@ -2184,7 +2326,7 @@ def test_kiro_agent_tools_gate_skips_one_agent_and_locks_siblings(tmp_path: Path
         "name: consumer\nversion: 1.0.0\ntargets: [kiro]\n", encoding="utf-8"
     )
 
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     result = runner.run(
         ("install", str(package), "--no-policy"),
         cwd=project,

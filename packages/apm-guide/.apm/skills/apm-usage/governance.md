@@ -3,9 +3,19 @@
 ## Policy file location
 
 - **Org-level:** hosted in a repo, fetched via `--policy org` or `--policy URL`
-- **Repo-level:** not auto-discovered; a repo `apm-policy.yml` applies only
-  when passed to `apm audit --ci --policy`
+- **Repo-level:** a repo `apm-policy.yml` is not auto-discovered. For CI audit,
+  `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
+  tightens the discovered or explicitly selected base. Repeat `--policy-add` in
+  order. Each named source must load. Do not combine additions with `--no-policy`.
 - **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
+  Git-remote discovery for project `install`, `update`, `audit --ci` and
+  `policy status` (no policy request derived from the Git remote; `extends: org`
+  is refused). It fails closed on a missing, malformed or unreachable source or
+  a `policy.hash` mismatch, never falling back to discovery or a stale cache.
+  `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
+  layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
 
 Org policy governs project installs only: discovery starts from the project's
 git remote. `apm install -g` (user scope) has no git remote, so user-scope
@@ -40,12 +50,12 @@ enforcement: block                       # off | warn | block
 fetch_failure: warn                      # warn | block; org-side knob (see 9.5)
 
 cache:
-  ttl: 3600                             # policy cache in seconds
+  ttl: 3600                             # policy cache in seconds (max 86400)
 
 dependencies:
   allow: null                           # allowed patterns (null = no opinion; [] = allow nothing)
   deny: []                              # denied patterns (takes precedence)
-  require: []                           # required packages
+  require: []                           # required packages; met anywhere in the resolved graph (direct or transitive)
   require_resolution: project-wins      # project-wins | policy-wins | block
   max_depth: 50                         # transitive depth limit
   require_pinned_constraint: false      # when true, direct deps must declare a bounded ref (bans NO_REF, '*', bare branch, '>=X' without upper bound)
@@ -72,11 +82,12 @@ manifest:
   content_types:
     allow: null                         # instructions | skill | hybrid | prompts
   require_explicit_includes: false      # mandate explicit `includes:` list in apm.yml (rejects `auto` and undeclared)
+  require_explicit_targets: false       # audit --ci fails unless apm.yml declares targets (audit-time only)
 
 unmanaged_files:
   action: ignore                        # ignore | warn | deny
   directories: []                       # directories to scan
-  exclude: []                           # path globs to suppress (known harness-managed files)
+  exclude: []                           # path globs to suppress (known harness-managed files); an MCP or LSP config an install would create (e.g. .kiro/settings/mcp.json, .github/lsp.json) is counted, so exclude it or use warn
 
 registry_source:                        # experimental: requires `apm experimental enable registries`
   require: []                           # registry names that MUST be reachable in the merged registry map
@@ -117,6 +128,17 @@ dependencies:
 - Hostless patterns (`contoso/**`) keep matching every host.
 - Enforced at install and by `apm audit` (direct deps incl. dev deps and
   `replace` sources, plus lockfile transitives).
+- `deny` also applies to `apm install <bundle>` (the bundle's own name as
+  `_local/<name>`, so `**/<name>` matches, plus every package its embedded
+  lockfile records; an unreadable embedded lockfile is refused) and to
+  `apm pack`, which refuses to ship a denied declared or locked package
+  (`Pack blocked by org policy: <pkg>`, exit 1). Pack applies deny only:
+  allow, require and pin rules do not apply to it.
+- `allow` judges `apm install <bundle>` by the packages its embedded
+  lockfile records only, never by the author-chosen `_local/<name>`. Under
+  an allow list, a bundle that records no packages is a violation (`the
+  bundle records no packages for dependencies.allow to match`):
+  `enforcement: block` refuses it before any write, `warn` only reports it.
 
 `dependencies.require` entries are exact and name ONE host: a hostless
 entry (`contoso/baseline`) names the default host only; write other hosts
@@ -291,7 +313,9 @@ The project layer is `apm.yml` `executables.{allow,deny}` (committed, via
 `apm approve` / `apm deny`); the user layer is `~/.apm/config.json`
 `executables.{allow,deny}` (machine-local, via `--user`, lowest authority).
 `apm approve` pins `hooks` and `mcp` grants per item to a `sha256:<64 hex>`
-fingerprint of what runs; `bin`, `lsp` and `canvas` stay `true`. A native
+fingerprint of what runs (for a hook: its document, referenced scripts, every
+file deployed with them and their Node module type; pre-0.38 hook pins need one
+re-approval); `bin`, `lsp` and `canvas` stay `true`. A native
 Copilot/Codex plugin, loaded intact, gets one `plugin:` pin over its whole
 root (every file's path and bytes; executable bits are left out so the pin
 holds across operating systems), next to item pins for a split install; any
@@ -360,12 +384,10 @@ executable-trust configuration under either `executables` or the deprecated
 > `executables.deny` (bin type only) and honored as an alias for one minor
 > cycle. Prefer `executables.deny` for new policies.
 
-When a `marketplace_plugin` package ships a `bin/` directory, a global
-install (`apm install -g`) deploys those executables into
-`~/.claude/skills/<name>/bin/` so Claude Code invokes them as bare
-commands (the skills-directory plugin contract). Deployment is
-Claude-only and user-scope only; project-scope installs never deploy
-executables.
+When a `marketplace_plugin` package ships a `bin/` directory, `apm install`
+with the `claude` target keeps it inside the plugin deployed whole to
+`.agents/plugins/<plugin>/` (`~/.agents/plugins/` with `-g`), so Claude Code
+invokes the scripts as bare commands. A denied `bin/` parks the whole plugin.
 
 ```yaml
 # .github/apm-policy.yml
@@ -488,7 +510,7 @@ Chain limit: 5 levels max. Cycles are detected and rejected.
 Deny is evaluated first. A `null` allow list permits all (except denied); an
 empty `[]` allow list permits nothing.
 
-Identity casing compares GitHub and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
+Identity casing compares github.com, `*.ghe.com` and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive, whatever `GITHUB_HOST` says. On other hosts (GitHub Enterprise Server included) `deny` still matches owner/repository in any case; `allow` and `require` match exactly. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
 
 ## Baseline checks (always run with --ci)
 
@@ -502,9 +524,12 @@ These checks run without a policy file:
 - `lockfile-targets-current` -- no lockfile-recorded files of a target `apm.yml` no longer declares; `apm install --frozen` refuses the same state without writing
 - `skill-subset-consistency` -- selected skill subsets match the lockfile
 - `config-consistency` -- MCP configs match lockfile; servers the executables gate left out pass, and a server the lock admits but `apm.yml` does not approve fails
-- `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration; `apm install --frozen` refuses the same entry
+- `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration on a runtime the declaration targets; `apm install --frozen` refuses the same entry
+- `native-mcp-drift` -- reported only when a native MCP entry the lockfile records APM writing for a self-defined server was edited since (detail names the server and config file); undo the edit or remove the entry, then run `apm install` (`-g` at user scope)
+- `kept-mcp-entries` -- reported only when an install without `apm.lock.yaml` kept an MCP entry it could not confirm it wrote for a server it no longer deploys, kept a declared server's entry for a runtime `targets:` no longer selects, or met an unusable MCP write record (still reported after the lockfile is rewritten; every later install announces kept entries); remove the entry, declare the server or target its runtime again, remove an unusable record file, then run `apm install`. An entry the lockfile still claims for a runtime the manifest no longer selects (a refused deselection) also fails `apm install --frozen`, with the same remedy: remove each from its file, then run 'apm install' to confirm no kept MCP entry remains. Without this machine's records (CI) the kind of kept entry is not shown
+- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP write records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`).
 - `content-integrity` -- no critical Unicode in deployed files, and no SHA-256 drift between on-disk content and the hash recorded at install time (line endings are normalized, so CRLF/LF platform differences never false-positive)
-- `hook-approval-pins` -- every hook file the lockfile records as deployed still matches its pinned approval; `apm install --frozen` refuses on the same mismatch
+- `hook-approval-pins` -- every hook file the lockfile records as deployed still matches its pinned approval; `apm install --frozen` refuses on the same mismatch. It also fails, naming the path, on a file the lockfile does not record at a denied or unapproved package's own hook path, or on a merged hook config entry (`.claude/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`, ...) matching that package's hook that no other source owns (`apm install` keeps it and warns; it never deletes it)
 - `includes-consent` -- advisory notice when local content lacks an explicit `includes:` declaration
 
 Marketplace object declarations must match one locked coordinate through
@@ -542,6 +567,23 @@ An explicit `--policy` path, URL, or `owner/repo` that cannot be loaded
 `policy.fetch_failure_default`. Auto-discovery and `--policy org` keep the
 warn-by-default behaviour. CI JSON/SARIF report `policy.enforced` so a
 wrapper can tell whether policy checks actually ran.
+
+CI JSON adds `policy_attribution` to each check with failed or warned policy
+violations: one row per violation and rule with `detail_index` (into
+`details`, `null` for check-level), `rule` (e.g. `dependencies.deny`),
+`basis` and `sources` (positions in `policy.chain`, or `[0]` for a single
+`policy.source`). `basis` is `direct` (authors of the exact entry, winning
+value, or each allow list rejecting alone), `joint` (only the allow-list
+intersection rejects), `default` (built-in) or `unknown` (unprovable, e.g. a
+chain the report does not list or an older cache entry); the last two have
+empty `sources`. Text and SARIF are unchanged.
+
+`apm install --policy <source>` and `apm update --policy <source>` add a
+policy on top of discovery (tighten-only). The named source fails closed
+the same way: if it cannot be loaded the command exits non-zero before any
+write, whatever `policy.fetch_failure_default` says; a cached copy within
+the stale-cache window counts as loaded. A failed discovered policy keeps
+following `policy.fetch_failure_default`.
 
 ## Install-time enforcement
 
@@ -595,21 +637,24 @@ The merge follows "Inheritance rules" above (tighten-only; a child cannot remove
 resolve the full `extends:` chain up to `MAX_CHAIN_DEPTH = 5`. Cycles are
 detected and abort with an error. If a parent fetch fails midway, APM marks
 the chain incomplete and fails closed rather than enforcing a weaker subset.
-`manifest.require_explicit_includes` is OR-merged, so a descendant cannot
-relax an ancestor that requires an explicit `includes:` list.
+`manifest.require_explicit_includes` and `manifest.require_explicit_targets`
+are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 ### 4. What gets enforced
 
-- **Dependencies:** allow, deny, require (presence + optional version pin), max_depth, require_pinned_constraint
+- **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
 - **MCP:** allow, deny, transport.allow, self_defined (`trust_transitive` is parsed but not enforced)
 - **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
-- **Manifest:** require_explicit_includes
+- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
+- **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
 - **Integrity:** security.integrity.require_hashes
 
-`manifest.required_fields`, `manifest.scripts`, `compilation.strategy`,
-`compilation.source_attribution` and `unmanaged_files` are checked only by
-`apm audit --ci`; `manifest.content_types` is not enforced.
+Each install refusal names the policy field and the fix; under
+`enforcement: warn` it is a warning. `manifest.required_fields`,
+`compilation.strategy` and `compilation.source_attribution` are checked only
+by `apm audit --ci`; `manifest.content_types` is not enforced. `apm run` does
+not consult `manifest.scripts`.
 
 ### 5. When enforcement runs
 
@@ -732,6 +777,29 @@ fail the PR for the same policy violation.
 `APM_POLICY` is reserved for a future override env var and is **not**
 equivalent to `APM_POLICY_DISABLE`.
 
+### Explicit policy source (`--policy`)
+
+`apm install --policy SOURCE` and `apm update --policy SOURCE` enforce a
+policy discovery cannot reach: plain git remotes, other hosts, air-gapped
+installs. SOURCE is a local path, `owner/repo`, or `https://` URL (same forms
+as `apm audit --policy`).
+
+- Tighten-only: it combines with any discovered org policy through the
+  inheritance merge and can never loosen it (no re-allowing a denied
+  dependency, no lowering `enforcement`).
+- A local path needs no network.
+- A source that cannot be loaded (unreachable, missing, malformed, or
+  publishing no policy) fails the command before any write, whatever
+  `policy.fetch_failure_default` says; a cached copy within the stale-cache
+  window counts as loaded. Only a failed discovered policy follows
+  `policy.fetch_failure_default`.
+- Effective sources always print: `[i] Policy: org:contoso/.github + file:/repo/p.yml -- enforcement=block`.
+- `policy.hash` pins the discovered org policy only. Not valid with
+  `--global` or `--no-policy`.
+
+`apm audit --ci --policy SOURCE` differs: it audits against that one source
+instead of discovery and fails closed when it cannot be loaded.
+
 ### 9. Cache and offline behaviour
 
 Resolved effective policy is cached under the platform user cache at
@@ -750,6 +818,10 @@ atomic (temp file + rename).
   invocation; **do NOT block the install** by default (closes #829).
 - **Garbage response** (HTTP 200 with non-YAML body, e.g. captive portal):
   same posture as fetch failure -- warn loudly, cache fallback if present.
+- **Git remote unreadable (`remote_unreadable`):** git timed out, refused
+  the repository (dubious ownership) or is missing. A loud warning names the
+  git error and its remedy; same posture as a fetch failure, never
+  `no_git_remote`.
 - **No policy resolved (`no_git_remote` / `absent` / `empty`):** since
   #1159, these honour `policy.fetch_failure_default: block` for parity with
   fetch failures. `apm audit --ci` warns on all three; `apm install` warns
@@ -810,14 +882,14 @@ with at least one violation (exit `1`) and `hash_mismatch` (always exit
 Discovery outcomes APM can emit (see `PolicyFetchResult.outcome`):
 `found`, `absent`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`,
 `malformed`, `disabled`, `no_git_remote`, `empty`, `hash_mismatch`,
-`incomplete_chain`. `install`, `audit --ci`, `approve` and `update` handle
+`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`. `install`, `audit --ci`, `approve` and `update` handle
 each outcome the same way:
 
 - `hash_mismatch` and `incomplete_chain` always block.
 - `cached_stale` enforces the cached policy; it blocks when that policy sets
   `fetch_failure: block`.
-- `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`
-  and `garbage_response` proceed without org policy by default and block
+- `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`,
+  `remote_unreadable` and `garbage_response` proceed without org policy by default and block
   when the project sets `policy.fetch_failure_default: block`.
 - A policy field of the wrong type (for example `enforcement: [block]`) is
   `malformed`.

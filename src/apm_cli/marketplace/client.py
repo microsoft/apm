@@ -26,6 +26,7 @@ trusting that TTL and never falls back to stale data (#3279).
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import logging
@@ -36,7 +37,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
@@ -362,7 +363,6 @@ def _fetch_url_direct(
     credential: "CatalogCredential",
     etag: str = "",
     last_modified: str = "",
-    expected_digest: str = "",
 ) -> FetchResult | None:
     """Fetch a remote marketplace.json URL over HTTPS.
 
@@ -394,6 +394,9 @@ def _fetch_url_direct(
             base_url=credential.scope_url if credential.presented else None,
             bind_query=credential.presented,
             ambient_credentials=False,
+            # The allow-list judged this URL: a hop outside the registered
+            # origin (or a bound credential's scope) is refused, never followed.
+            follow_cross_origin_without_credentials=False,
             timeout=30,
             stream=True,
         )
@@ -431,10 +434,6 @@ def _fetch_url_direct(
                 close()
 
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-    if expected_digest and digest != expected_digest:
-        raise MarketplaceFetchError(
-            url, f"digest mismatch: expected {expected_digest}, got {digest}"
-        )
 
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -472,7 +471,7 @@ def _try_proxy_fetch_raw(
     from ..deps.artifactory_entry import fetch_entry_from_archive
 
     return fetch_entry_from_archive(
-        host=cfg.host,
+        host=cfg.authority,
         prefix=cfg.prefix,
         owner=owner,
         repo=repo,
@@ -578,7 +577,14 @@ def _fetch_via_api(
     url = url_builder(source, file_path, host_info)
 
     def _do_fetch(token, _git_env):
-        resp = _http_get(url, headers=header_builder(token), timeout=30, stream=True)
+        # The allow-list judged this origin: a redirect elsewhere is refused.
+        resp = _http_get(
+            url,
+            headers=header_builder(token),
+            follow_cross_origin_without_credentials=False,
+            timeout=30,
+            stream=True,
+        )
         try:
             if resp.status_code == 404:
                 return None
@@ -781,10 +787,11 @@ def _fetch_git(
     target = Path(checkout_dir) / file_path
     if not target.exists():
         return None
+    from ..cache.checkout_verify import read_verified_file
+
     try:
-        with open(target, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError, RecursionError, MemoryError) as exc:
+        return json.loads(read_verified_file(Path(checkout_dir), file_path))
+    except (OSError, ValueError, RecursionError, MemoryError, RuntimeError) as exc:
         raise MarketplaceFetchError(source.name, f"failed to read {file_path}: {exc}") from exc
 
 
@@ -1242,6 +1249,13 @@ def _fetch_file(
     fetcher = _FETCHERS.get(kind)
     if fetcher is None:
         raise MarketplaceFetchError(source.name, f"Unsupported marketplace source kind: {kind!r}")
+    if kind in ("github", "gitlab", "git", "ado"):
+        from .catalog_ref_pins import require_origin_pin
+
+        bound = require_origin_pin(source)
+        if bound != (source.ref or ""):
+            # Fetch by the verified commit, never by an ambiguous short name.
+            source = dataclasses.replace(source, ref=bound)
 
     # Proxy-aware path for github/gitlab kinds: try registry proxy first, then
     # honour PROXY_REGISTRY_ONLY enforcement.
@@ -1483,8 +1497,10 @@ def _parse_catalog(
     Runs before any cache write so an invalid response never replaces the
     last valid cached catalog. Ordinary reads tolerate entry-level problems
     (the model parser records them as structural diagnostics). A *strict*
-    (explicit-refresh) read rejects them, so a malformed catalog cannot pass
-    as a successful refresh that silently drops entries.
+    (explicit-refresh) read rejects malformed entries, so a malformed catalog
+    cannot pass as a successful refresh that silently drops entries. A
+    well-formed entry whose source type apm cannot install is not malformed:
+    it stays out of ``plugins`` and the caller reports it (#5886).
     """
     if not isinstance(data, dict):
         raise MarketplaceFetchError(source.name, "marketplace.json root must be an object")
@@ -1495,9 +1511,9 @@ def _parse_catalog(
     manifest = parse_marketplace_json(
         data, source.name, source_url=source_url, source_digest=source_digest
     )
-    if strict and manifest.structural_errors:
+    if strict and manifest.malformed_errors:
         raise MarketplaceFetchError(
-            source.name, "invalid catalog: " + "; ".join(manifest.structural_errors[:3])
+            source.name, "invalid catalog: " + "; ".join(manifest.malformed_errors[:3])
         )
     return manifest
 
@@ -1508,6 +1524,7 @@ class _CatalogInvocation:
 
     require_fresh: bool
     results: dict[str, MarketplaceManifest | MarketplaceFetchError]
+    reported_unsupported: set[str] = field(default_factory=set)
 
 
 _INVOCATION_LOCK = threading.RLock()
@@ -1611,6 +1628,31 @@ def _cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
     return cached
 
 
+def cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
+    """The catalog for *source* without any network request (#6406).
+
+    The answer this invocation already read for *source*, else the last cached
+    one (:func:`_cached_catalog`); raises :class:`MarketplaceNotCachedError`
+    when neither exists.
+    """
+    invocation = _invocation
+    if invocation is not None:
+        known = invocation.results.get(f"{source.kind}:{_cache_key(source)}")
+        if known is not None and not isinstance(known, MarketplaceFetchError):
+            return known
+    return _cached_catalog(source)
+
+
+@contextlib.contextmanager
+def catalog_reads_once() -> Iterator[None]:
+    """Read each catalog at most once in this block, unless a command scope already does."""
+    if _invocation is not None:
+        yield
+        return
+    with catalog_freshness_scope(require_fresh=False):
+        yield
+
+
 def fetch_or_cache(
     source: MarketplaceSource,
     *,
@@ -1654,6 +1696,27 @@ def fetch_or_cache(
     if isinstance(known, MarketplaceFetchError):
         raise known
     return known
+
+
+def claim_unsupported_plugin_warnings(
+    source: MarketplaceSource, manifest: MarketplaceManifest
+) -> tuple[str, ...]:
+    """Return a revalidated catalog's skipped-entry reports once per invocation.
+
+    Inside a :func:`catalog_freshness_scope` that requires freshness, the
+    first caller for *source* receives one line per entry whose source type
+    apm cannot install (#5886); later callers receive nothing. Ordinary
+    cached reads report nothing.
+    """
+    invocation = _invocation
+    if invocation is None or not invocation.require_fresh or not manifest.unsupported_plugins:
+        return ()
+    key = f"{source.kind}:{_cache_key(source)}"
+    with _INVOCATION_LOCK:
+        if key in invocation.reported_unsupported:
+            return ()
+        invocation.reported_unsupported.add(key)
+    return tuple(plugin.warning(source.name) for plugin in manifest.unsupported_plugins)
 
 
 def search_marketplace(

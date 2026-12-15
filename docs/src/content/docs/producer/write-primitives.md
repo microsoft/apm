@@ -35,6 +35,8 @@ APM copies the whole folder. It lands in `.agents/skills/review/` for Copilot,
 Cursor, Codex, Gemini CLI, OpenCode and Windsurf, and in `.claude/skills/review/`
 for Claude Code.
 
+Supporting filenames can contain consecutive dots, such as `[...slug].astro`.
+
 **Gotcha:** `name` must be lowercase letters, digits and hyphens, and equal the
 folder name. If they differ, the folder name wins. Write the description as a
 trigger ("Use when...") so it does not collide with other skills.
@@ -57,6 +59,12 @@ Copilot gets `.github/instructions/python.instructions.md`; Claude Code gets
 `.claude/rules/python.md` with `applyTo` turned into `paths:`. Codex, Gemini CLI
 and OpenCode read one combined file instead: `apm compile` builds `AGENTS.md` or
 `GEMINI.md`, and consumers see a reminder after install.
+
+Claude Code gets always-on rules (`applyTo: "**"` or no `applyTo`) and
+single-directory rules (for example `src/test/**`) through `AGENTS.md`
+instead: `apm compile` writes them there, plus a `CLAUDE.md` that imports
+`@AGENTS.md`. Only path-scoped rules, like the one above, become
+`.claude/rules/` files.
 
 **Gotcha:** without `applyTo`, some harnesses do not know when to load the rule;
 Cursor may skip it. Use `applyTo: "**"` for a rule that always applies.
@@ -81,7 +89,11 @@ It lands in `.github/agents/security-review.agent.md` for Copilot,
 
 **Gotcha:** optional fields such as `model` and `tools` do not translate to every
 harness. Codex, for example, drops a field it cannot represent, and install
-prints a warning naming the agent. Read the warnings after `apm install`.
+prints a warning naming the agent. Gemini CLI skips the whole agent instead
+when a value would not load or a restriction would be lost: a Claude-style
+agent with `tools: [Read]` or `model: sonnet` is not deployed to Gemini at all.
+See the [Gemini target](../../reference/targets-matrix/#gemini) for the rules.
+Read the warnings after `apm install`.
 
 ## Prompts
 
@@ -106,7 +118,12 @@ Codex has no prompts.
 files. To reach them, ship the task as a skill with
 `disable-model-invocation: true` so it runs when called, not on its own. APM keeps
 `description`, `input`, `allowed-tools`, `model` and `argument-hint`, and drops
-other keys with a warning.
+other keys (listed with `--verbose`). For Claude, `.claude/commands/` also keeps
+the fields Claude Code
+[documents for command files](https://code.claude.com/docs/en/skills#frontmatter-reference),
+such as `disable-model-invocation`, `when_to_use` and `effort`, plus `arguments`
+when there is no `input`. Inline `hooks` are withheld with a warning until APM
+runs them through executable consent.
 
 ## Hooks and commands
 
@@ -131,6 +148,17 @@ APM merges it into `.claude/settings.json` for Claude Code, writes
 `.github/hooks/<package>-format.json` for Copilot, and copies
 `scripts/format.sh` where each harness can run it. Event names are renamed per
 harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
+Each entry under an event must be an object: a bare string such as
+`"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
+each target with one warning and deploys the rest. The exception is a hook-only package
+(hook files and no `apm.yml`): its hook files are checked strictly before any target is chosen,
+so a bare-string entry fails its install with `Invalid hook descriptor <file>`; write the
+entry as an object. Claude Code gets only the events its
+[hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
+as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
+punctuation) fails the install before anything is written.
+APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
+APM prints hook commands as their program, flags, script paths and hosts, with values masked.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.
@@ -139,7 +167,10 @@ prompts, as described above.
 project or organization turns on the executables gate, your hooks wait until
 they [approve your package](../../consumer/approve-executables/). Every
 hook file reaches every harness the consumer targets; to limit a hook to Claude
-Code, publish it in a package whose `apm.yml` sets `targets: [claude]`.
+Code, publish it in a package whose `apm.yml` sets `targets: [claude]`. A Claude
+Code plugin (`.claude-plugin/plugin.json`) is not split this way for Claude Code or
+Copilot: its hooks stay in the plugin folder, with `${CLAUDE_PLUGIN_ROOT}` intact
+([Native plugins](../../consumer/install-plugins/#native-plugins)).
 
 
 ### Migrating from filename routing
@@ -194,10 +225,20 @@ Markdown link:
 See [design patterns](../../docs/patterns.md).
 ```
 
-When APM copies an agent, instruction, prompt or command into a consumer's
-harness folder, it rewrites the link so it still points at the file, now inside
-`apm_modules/`. Links inside one skill folder are not rewritten, because the
-folder is copied whole.
+When APM copies a primitive into a consumer's harness folder, it rewrites the
+link so it still points at the file, now inside `apm_modules/`. Links inside
+one skill folder are not rewritten, because the folder is copied whole.
+
+A link to a file in one of your skills, such as `../skills/review/SKILL.md`,
+points at the deployed copy instead (for example
+`.agents/skills/review/SKILL.md`) when the same install deploys that skill into
+the skills folder of the same harness. This holds for agents, skills,
+instructions, prompts and commands, so the committed files work in a fresh
+clone without `apm_modules/`. A skill deployed only for another harness keeps
+the `apm_modules/` link.
+
+`#fragment` and `?query` suffixes are kept. `apm compile` checks only the file
+path, so it does not verify that the heading or query exists in the target.
 
 **Gotcha:** APM rewrites a link when the target file exists and stays inside
 your package. A link to another package, an absolute path or a missing

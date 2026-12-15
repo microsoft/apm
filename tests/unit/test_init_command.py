@@ -1,7 +1,9 @@
 """Tests for the apm init command."""
 
+import contextlib
 import json  # noqa: F401
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -821,6 +823,38 @@ class TestInitTargetPrompt:
             assert "claude" in data["targets"]
             assert "cursor" in data["targets"]
 
+    @pytest.mark.parametrize(
+        ("declared", "expected", "unpinned"),
+        [
+            ("[copilot, x-acme-agent]", ["copilot", "x-acme-agent"], ""),
+            ("[copilot, claude]", ["claude", "copilot"], ""),  # negative control: handled only
+            # No handled target is pre-checked, so the prompt asks once more.
+            ("x-acme-agent", ["x-acme-agent"], "y\n"),
+        ],
+        ids=["vendor", "handled-only", "vendor-only"],
+    )
+    def test_init_reinit_of_a_singular_target_keeps_every_declared_target(
+        self, declared, expected, unpinned
+    ):
+        """#6588: re-init rewrites target: to targets: without dropping an x- vendor entry."""
+        with self.runner.isolated_filesystem():
+            Path("apm.yml").write_text(
+                "name: test\nversion: 1.0.0\ndescription: test\n"
+                f"author: test\ntarget: {declared}\n"
+                "dependencies:\n  apm: []\n  mcp: []\n",
+                encoding="utf-8",
+            )
+            result = self.runner.invoke(
+                cli,
+                ["init"],
+                input=f"y\nmy-project\n1.0.0\n\n\n\n{unpinned}y\n",
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.output
+            data = yaml.safe_load(Path("apm.yml").read_text(encoding="utf-8"))
+            assert "target" not in data
+            assert data["targets"] == expected
+
     def test_init_non_tty_skips_prompt(self):
         """Non-TTY: --yes auto-detects targets without showing prompt."""
         with self.runner.isolated_filesystem():
@@ -935,21 +969,28 @@ class TestToggleInputParser:
         assert err is not None
 
 
+@contextlib.contextmanager
 def _agentrc_on_path(path):
-    """Answer ``shutil.which`` for ``agentrc`` only, delegating every other tool.
+    """Put an ``agentrc`` stub on PATH outside the project, or hide any installed one.
 
-    ``apm_cli.commands.init.shutil`` is the global module, so a blanket
-    ``which`` patch also feeds git resolution, whose process-wide cache would
-    then poison every later test on the worker.
+    A real PATH change exercises the helper owner itself, so git resolution
+    keeps finding the real git and its process-wide cache stays clean.
     """
-    import shutil as _shutil
-
-    real_which = _shutil.which
-
-    def _which(cmd, *args, **kwargs):
-        return path if cmd == "agentrc" else real_which(cmd, *args, **kwargs)
-
-    return patch("shutil.which", side_effect=_which)
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    with tempfile.TemporaryDirectory() as bin_dir:
+        if path is None:
+            entries = [
+                entry
+                for entry in entries
+                if not any((Path(entry) / f"agentrc{ext}").exists() for ext in ("", ".exe", ".cmd"))
+            ]
+        else:
+            stub = Path(bin_dir) / ("agentrc.exe" if sys.platform == "win32" else "agentrc")
+            stub.write_bytes(b"stub\n")
+            stub.chmod(0o755)
+            entries = [bin_dir, *entries]
+        with patch.dict(os.environ, {"PATH": os.pathsep.join(entries)}):
+            yield
 
 
 def test_agentrc_probe_never_poisons_the_git_executable_cache(tmp_path, monkeypatch):

@@ -41,6 +41,9 @@ def _make_package_info(package_dir, name="test-pkg"):
     )
 
 
+_PY_SCOPED = "---\napplyTo: '**/*.py'\n---\n\n"
+
+
 class TestInstructionIntegrator:
     """Test instruction integration logic."""
 
@@ -696,6 +699,22 @@ class TestConvertToCursorRules:
         result = InstructionIntegrator._convert_to_cursor_rules(content)
         assert "description: Always use descriptive names" in result
 
+    @pytest.mark.parametrize(
+        ("first_line", "description"),
+        [
+            ("# Rules for package.json files", "Rules for package.json files"),
+            ("Target Python 3.12 or later. Use type hints.", "Target Python 3.12 or later"),
+            ("Use v1.2 of the API.", "Use v1.2 of the API"),
+        ],
+    )
+    def test_derived_description_keeps_dots_inside_the_first_sentence(
+        self, first_line, description
+    ):
+        """A dot inside a word or number does not end the sentence."""
+        content = f"---\napplyTo: '**/*.py'\n---\n\n{first_line}\n\nMore text."
+        result = InstructionIntegrator._convert_to_cursor_rules(content)
+        assert f"description: {description}\n" in result
+
     def test_no_frontmatter(self):
         content = "# Simple rules\n\nJust some guidelines."
         result = InstructionIntegrator._convert_to_cursor_rules(content)
@@ -1137,7 +1156,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# Python")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# Python")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
@@ -1174,7 +1193,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "test.instructions.md").write_text("# Test")
+        (inst_dir / "test.instructions.md").write_text(_PY_SCOPED + "# Test")
 
         pkg_info = _make_package_info(pkg)
         self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
@@ -1188,7 +1207,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "security.instructions.md").write_text("# Security")
+        (inst_dir / "security.instructions.md").write_text(_PY_SCOPED + "# Security")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
@@ -1203,8 +1222,8 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# Python")
-        (inst_dir / "testing.instructions.md").write_text("# Testing")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# Python")
+        (inst_dir / "testing.instructions.md").write_text(_PY_SCOPED + "# Testing")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
@@ -1235,7 +1254,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# APM rules")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# APM rules")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(
@@ -1257,7 +1276,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# APM rules")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# APM rules")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(
@@ -1279,7 +1298,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# Updated")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# Updated")
 
         pkg_info = _make_package_info(pkg)
         managed = {".claude/rules/python.md"}
@@ -1295,7 +1314,7 @@ class TestClaudeRulesIntegration:
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
         inst_dir.mkdir(parents=True)
-        (inst_dir / "python.instructions.md").write_text("# Python")
+        (inst_dir / "python.instructions.md").write_text(_PY_SCOPED + "# Python")
 
         pkg_info = _make_package_info(pkg)
         result = self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
@@ -1328,9 +1347,28 @@ class TestClaudeRulesIntegration:
         assert "# TypeScript" in deployed
         assert "Use strict mode." in deployed
 
-    def test_unconditional_rule_has_no_frontmatter(self):
-        """Instructions without applyTo become unconditional rules."""
+    def test_unconditional_rule_stays_until_agents_md_carries_it(self):
+        """With no compiled AGENTS.md, an instruction without applyTo stays a rule (#5343)."""
         (self.project_root / ".claude").mkdir()
+
+        pkg = self.project_root / "package"
+        inst_dir = pkg / ".apm" / "instructions"
+        inst_dir.mkdir(parents=True)
+        (inst_dir / "general.instructions.md").write_text(
+            "---\ndescription: General guidelines\n---\n\n# General\n\nAlways lint."
+        )
+
+        pkg_info = _make_package_info(pkg)
+        result = self.integrator.integrate_package_instructions_claude(pkg_info, self.project_root)
+
+        rule = self.project_root / ".claude" / "rules" / "general.md"
+        assert result.target_paths == [rule]
+        assert rule.read_text(encoding="utf-8").startswith("# General")
+
+    def test_unconditional_rule_has_no_frontmatter(self):
+        """A blocked AGENTS.md route keeps unconditional rules without frontmatter."""
+        (self.project_root / ".claude").mkdir()
+        (self.project_root / "CLAUDE.md").write_text("# Team notes\n")
 
         pkg = self.project_root / "package"
         inst_dir = pkg / ".apm" / "instructions"
@@ -2095,3 +2133,76 @@ class TestWindsurfRulesIntegration:
                 windsurf, pkg_info, self.project_root, diagnostics=diag_quiet
             )
         assert not captured, f"unexpected output under quiet diagnostics: {captured}"
+
+
+def _style_package(root: Path, name: str, apply_to: str, body: str) -> Path:
+    package = root / name
+    sources = package / ".apm" / "instructions"
+    sources.mkdir(parents=True)
+    (sources / "style.instructions.md").write_text(
+        f"---\napplyTo: '{apply_to}'\n---\n\n{body}\n", encoding="utf-8"
+    )
+    return package
+
+
+def _collisions(diagnostics) -> list[str]:
+    return [
+        item.message
+        for items in diagnostics.by_category().values()
+        for item in items
+        if "both ship an instruction named 'style'" in item.message
+    ]
+
+
+@pytest.fixture
+def claude_rules(tmp_path: Path, monkeypatch):
+    """A Claude project, one integrator and one collector, as one install binds them."""
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    prove_overwrites(monkeypatch)
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    integrator = InstructionIntegrator()
+    diagnostics = DiagnosticCollector()
+
+    def integrate(package_info) -> str:
+        integrator.integrate_package_instructions_claude(
+            package_info,
+            project,
+            managed_files={".claude/rules/style.md"},
+            diagnostics=diagnostics,
+        )
+        return (project / ".claude" / "rules" / "style.md").read_text(encoding="utf-8")
+
+    return integrate, diagnostics
+
+
+def test_two_dependencies_sharing_a_display_name_still_collide(tmp_path: Path, claude_rules):
+    """The first-declared copy is kept by identity, not by manifest name (#5343)."""
+    integrate, diagnostics = claude_rules
+    integrate(_make_package_info(_style_package(tmp_path, "a", "**/*.py", "Use tabs."), "kit"))
+    rule = integrate(
+        _make_package_info(_style_package(tmp_path, "b", "**/*.ts", "Use spaces."), "kit")
+    )
+
+    assert "Use tabs." in rule and "Use spaces." not in rule
+    assert len(_collisions(diagnostics)) == 1
+
+
+@pytest.mark.parametrize("local_first", [False, True], ids=["install-order", "replay-order"])
+def test_the_project_s_own_instruction_overrides_a_dependency_rule(
+    tmp_path: Path, claude_rules, local_first: bool
+):
+    """A local instruction wins in install and replay alike, with no collision warning (#5343)."""
+    from apm_cli.install.project_package import build_project_local_package_info
+
+    integrate, diagnostics = claude_rules
+    dependency = _make_package_info(_style_package(tmp_path, "dep", "**/*.py", "Use tabs."))
+    local = build_project_local_package_info(
+        _style_package(tmp_path, "local", "**/*.ts", "Use spaces.")
+    )
+    order = [local, dependency] if local_first else [dependency, local]
+    rules = [integrate(package_info) for package_info in order]
+
+    assert "Use spaces." in rules[-1] and "Use tabs." not in rules[-1]
+    assert _collisions(diagnostics) == []

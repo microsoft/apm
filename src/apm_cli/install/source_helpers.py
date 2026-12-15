@@ -241,10 +241,11 @@ def materialized_manifest_snapshot(
 
     from apm_cli.core.remediation import MATERIALIZED_MANIFEST_INVALID
     from apm_cli.install.errors import DirectDependencyError
-    from apm_cli.utils.yaml_io import load_yaml
+    from apm_cli.models.manifest_io import load_manifest
 
     try:
-        data = load_yaml(manifest)
+        # Through read_manifest_text, so a sealed image's verified bytes are used (#5838).
+        data = load_manifest(manifest)
         if not isinstance(data, dict):
             raise ValueError("apm.yml must contain a YAML object")
         snapshot = APMPackage.from_mapping(
@@ -291,11 +292,54 @@ def record_declared_license(ctx: Any, dep_key: str, install_path: Path) -> None:
         ctx.package_declared_licenses[dep_key] = declared
 
 
+def record_package_targets(ctx: Any, dep_key: str, install_path: Path) -> None:
+    """Record the package's own ``targets:`` restriction for the lockfile (#4850).
+
+    An unreadable manifest records nothing, so pack keeps failing closed.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.target_filter import recorded_package_targets
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.manifest_io import load_manifest
+
+    manifest = manifest_file(install_path)
+    try:
+        # Parse uncached: this run may have rematerialized the manifest after it was cached.
+        package = APMPackage.from_mapping(
+            load_manifest(manifest),
+            package_path=install_path,
+            manifest_path=manifest,
+            warning_handler=None,
+            warn_deprecated=False,
+        )
+        recorded = recorded_package_targets(package)
+    except Exception:
+        return
+    if recorded:
+        ctx.package_targets[dep_key] = recorded
+
+
 def carried_licenses_for(ctx: Any, dep_key: str, locked_dep: Any) -> tuple:
     """Return this run's carried licence records for *dep_key*, else the lock's (#3556)."""
     if dep_key in ctx.package_carried_licenses:
         return ctx.package_carried_licenses[dep_key]
     return tuple(getattr(locked_dep, "carried_licenses", ()) or ())
+
+
+def locked_copy_verifies(ctx: Any, dep_key: str, locked_dep: Any, install_path: Path) -> bool:
+    """Whether *install_path* still holds the bytes the lock records (#5541 dry-run preview).
+
+    The integrate phase's lock-hash check, with the same owner and inputs: a
+    copy that fails it is downloaded again, so the preview never reads it.
+    """
+    from apm_cli.deps.carried_license import verify_locked_package
+
+    return verify_locked_package(
+        install_path,
+        locked_dep.content_hash,
+        locked_dep.carried_licenses or carried_licenses_for(ctx, dep_key, locked_dep),
+        framed=locked_dep.content_hash_framed,
+    )
 
 
 def package_digests(ctx: Any, package_path: Path, exclude: Any = ()) -> Any:
@@ -320,6 +364,15 @@ def record_package_digests(ctx: Any, dep_key: str, digests: Any) -> str:
     ctx.package_hashes[dep_key] = digests.select(framed=framed)
     ctx.package_framed_hashes[dep_key] = digests.framed
     return ctx.package_hashes[dep_key]
+
+
+def record_local_copy_digests(ctx: Any, dep_key: str, copy: Path) -> None:
+    """Hash an update's local copy before validation normalizes it (#5463).
+
+    That is the image install locks, so the update plan compares like with like.
+    """
+    if ctx.update_refs and copy.is_dir() and dep_key not in ctx.local_copy_digests:
+        ctx.local_copy_digests[dep_key] = package_digests(ctx, copy)
 
 
 def record_carried_package_hash(

@@ -113,13 +113,23 @@ class OrphanRemovalDecision:
     ``retained_paths`` installed roots kept as required package content, and
     ``stale_keys`` lock rows without removable package content.
     ``superseded_roots`` pairs each released root with the retained package
-    subtrees it still hosts.
+    subtrees it still hosts. ``rescued_roots`` are an uninstall's own removal
+    roots that a surviving package still reaches: only their declaration goes,
+    their lock row stays with its content. ``rescued_parents``,
+    ``rescued_depths`` and ``rescued_dev`` give the parent, depth and dev
+    status every row the walk reaches from those roots takes, as a fresh
+    install records them (#4833). ``unverified_keys`` names each lock row
+    prune kept only because the graph could not prove it unreachable, with
+    the reason (#4989); ``anchored_keys`` names each removed row prune keeps
+    because a survivor still resolves through it under another identity;
+    ``rekeyed_keys`` names each survivor prune re-keys instead (#5435).
     """
 
     operation: OrphanOperation
     candidate_keys: frozenset[str] = frozenset()
     removed_keys: frozenset[str] = frozenset()
     rescued_keys: frozenset[str] = frozenset()
+    rescued_roots: frozenset[str] = frozenset()
     retained_keys: frozenset[str] = frozenset()
     removed_files: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({})
@@ -132,11 +142,29 @@ class OrphanRemovalDecision:
     retained_paths: tuple[str, ...] = ()
     stale_keys: tuple[str, ...] = ()
     expected_paths: frozenset[str] = frozenset()
+    unverified_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    anchored_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    rekeyed_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     superseded_roots: tuple[tuple[str, frozenset[str]], ...] = ()
     repairs: Mapping[str, tuple[str, str | None, bool]] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    rescued_parents: Mapping[str, tuple[str, str | None]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    rescued_depths: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    rescued_dev: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
     reachability: ReachabilityResult | None = None
+
+    @staticmethod
+    def failed_removal_chains(
+        lockfile: LockFile, pruned_keys: Collection[str], failed_keys: Collection[str]
+    ) -> frozenset[str]:
+        """The lock rows prune keeps after removals failed: each failed row and its
+        pruned parent chain, so a retry can read the graph and finish (#5238)."""
+        return _pin_retained_ancestors(
+            lockfile, frozenset({*pruned_keys, *failed_keys}), frozenset(failed_keys)
+        )
 
     @property
     def reachability_complete(self) -> bool:
@@ -170,6 +198,7 @@ def decide_orphan_removal(
     materialized: Sequence[DependencyReference] | None,
     reachability: ReachabilityProbe | None,
     deployment_claims: DeploymentClaims | None,
+    retired_roots: Collection[str],
 ) -> OrphanRemovalDecision:
     """Return *operation*'s removal decision from explicit evidence.
 
@@ -193,6 +222,10 @@ def decide_orphan_removal(
             incomplete walk.
         deployment_claims: Deployed-file claims of retained owners and the
             files the cleanup owner could not delete.
+        retired_roots: Locked roots a targeted install replaced (``apm update``
+            migrated a marketplace root to its subdirectory, #5669). Each is a
+            candidate itself, under the same vetoes as its descendants: a
+            replacement-bound descendant keeps the root and its subtree.
     """
     supplied = {
         "installed_paths": installed_paths,
@@ -227,7 +260,7 @@ def decide_orphan_removal(
         # descendants the resolve-time decision dropped.
         candidates, rescued = _intent_candidates(lockfile, intended), frozenset()
     else:
-        candidates, rescued = _targeted_candidates(lockfile, roots, resolved_keys)
+        candidates, rescued = _targeted_candidates(lockfile, roots, resolved_keys, retired_roots)
     return _settle_install(
         operation,
         lockfile,
@@ -269,18 +302,23 @@ def _intent_candidates(
 
 
 def _targeted_candidates(
-    lockfile: LockFile, roots: Sequence[object], resolved_keys: Collection[str] | None
+    lockfile: LockFile,
+    roots: Sequence[object],
+    resolved_keys: Collection[str] | None,
+    retired_roots: Collection[str] = (),
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Split the selected roots' locked descendants into ``(dropped, rescued)``.
 
     Unrelated lock entries are never candidates. Nothing is dropped when
     resolution was incomplete, when a candidate carries replacement evidence
     (whose recorded parent only a complete install may rewrite), or when the
-    graph omits a retained entry that may still need a candidate.
+    graph omits a retained entry that may still need a candidate. A retired
+    root is a candidate with its descendants, under the same vetoes.
     """
     if resolved_keys is None:
         return frozenset(), frozenset()
     candidates, _ = _collect_orphan_candidates(lockfile, list(roots))
+    candidates |= {key for key in retired_roots if key in lockfile.dependencies}
     candidates.discard(_SELF_KEY)
     if any(
         (entry := lockfile.dependencies.get(key)) is not None and entry.replacement is not None
@@ -460,19 +498,30 @@ def _decide_installed_paths(
     reachability: ReachabilityProbe,
 ) -> OrphanRemovalDecision:
     """Select installed roots unrelated to the retained graph (prune, inspection)."""
-    from ..deps.reachability import retained_lock_keys
+    from ..deps.reachability import drawn_under_promoted, retained_lock_keys, standing_rekeys
 
     declared = [entry for entry in intended if not isinstance(entry, str)]
+    unverified: dict[str, str] = {}
+    anchors: dict[str, str] = {}
+    rekeys: dict[str, str] = {}
+    walks: list = []
     retained = (
         retained_lock_keys(
             lockfile,
             reachability.project_root,
             reachability.apm_modules_dir,
-            list(reachability.direct_refs),
+            [*reachability.direct_refs, *reachability.dev_refs],
+            dev_refs=reachability.dev_refs,
+            unverified=unverified,
+            anchored=anchors,
+            walks=walks,
+            rekeys=rekeys,
         )
         if lockfile is not None
         else frozenset()
     )
+    walk = walks[0] if walks and walks[0].complete else None
+    declared_keys = {ref.get_unique_key() for ref in declared}
     apm_modules_dir = installed_paths.root
     expected = _build_expected_install_paths(
         declared,
@@ -492,7 +541,7 @@ def _decide_installed_paths(
         _lock_keys_by_install_path(lockfile, apm_modules_dir) if lockfile is not None else {}
     )
     orphaned = set(_find_orphaned_packages(installed | set(lock_keys_by_path), expected))
-    expected_keys = {ref.get_unique_key() for ref in declared} | retained
+    expected_keys = declared_keys | retained
     removed_paths = tuple(sorted(installed & orphaned))
     stale_keys = tuple(
         sorted(
@@ -510,6 +559,13 @@ def _decide_installed_paths(
     removed_keys = set(stale_keys)
     for keys in path_keys.values():
         removed_keys.update(keys)
+    settled = bool(removed_keys) and not unverified and not anchors
+    reparented = _reparented_survivors(lockfile, removed_keys, retained, walk, settled=settled)
+    standing = standing_rekeys(lockfile, rekeys, removed_keys)
+    reparented = sorted(
+        {*reparented, *drawn_under_promoted(lockfile, walk, standing, removed_keys)}
+    )
+    repaired = _repaired_survivors(lockfile, retained, walk, reparented) if settled else []
     return OrphanRemovalDecision(
         operation=operation,
         candidate_keys=frozenset(removed_keys),
@@ -519,7 +575,121 @@ def _decide_installed_paths(
         retained_paths=tuple(sorted((installed - orphaned) - expected)),
         stale_keys=stale_keys,
         expected_paths=frozenset(expected),
+        unverified_keys=MappingProxyType(dict(sorted(unverified.items()))),
+        anchored_keys=MappingProxyType(dict(sorted(anchors.items()))),
+        rekeyed_keys=MappingProxyType(standing),
+        rescued_parents=MappingProxyType(
+            {key: walk.reachable_via[key] for key in reparented} if walk else {}
+        ),
+        rescued_depths=MappingProxyType(
+            {key: walk.depths[key] for key in (*reparented, *repaired) if key in walk.depths}
+            if walk
+            else {}
+        ),
+        rescued_dev=MappingProxyType(_walked_dev_status(lockfile, walk, removed_keys)),
+        reachability=walk,
     )
+
+
+def _walked_dev_status(lockfile, walk, removed_keys) -> dict[str, bool]:
+    """Dev status of every surviving row the complete walk reached (#5126, #5776).
+
+    Reachability alone decides it, as a fresh install records it, so a row
+    left reachable only through dev declarations is dev-only even while prune
+    keeps a chain fail-closed and re-parents nothing.
+    """
+    if walk is None or lockfile is None or not removed_keys:
+        return {}
+    return {
+        key: key in walk.dev_only
+        for key in walk.reachable
+        if key in lockfile.dependencies and key not in removed_keys
+    }
+
+
+def _reparented_survivors(lockfile, removed_keys, retained, walk, *, settled: bool) -> list[str]:
+    """Retained rows recorded under a parent this prune removes (#4989).
+
+    They take the parent a fresh install records, from the complete walk;
+    without one they keep their rows unchanged. A row whose recorded parent
+    survives but no longer declares it is re-derived only when *settled*
+    (nothing kept fail-closed), since its dev status is repaired with it.
+    """
+    if walk is None or lockfile is None or not removed_keys:
+        return []
+    gone = {
+        lockfile_parent_identity(lockfile.dependencies[key], lockfile.replacements)
+        for key in removed_keys
+        if key in lockfile.dependencies
+    }
+    from ..deps.reachability import parent_identity_counts
+
+    identity_counts = parent_identity_counts(lockfile)
+    return sorted(
+        key
+        for key in retained
+        if key in lockfile.dependencies
+        and key in walk.reachable_via
+        and (
+            lockfile.dependencies[key].resolved_by in gone
+            or (settled and _stale_local_parent(lockfile, walk, key, identity_counts))
+        )
+    )
+
+
+def _stale_local_parent(lockfile, walk, key, identity_counts) -> bool:
+    """A local survivor whose recorded parent no longer declares it (#5126).
+
+    Its surviving parent dropped the edge, or its declaring parent was pruned
+    while ``resolved_by`` still names a survivor. It is re-derived only when
+    the walk's nearest parent can record it (see ``reparent_blocker``).
+    """
+    from ..deps.reachability import reparent_blocker
+
+    row = lockfile.dependencies[key]
+    if row.source != "local" or row.replacement is not None or not row.depth or row.depth < 2:
+        return False
+    edges = walk.declaring_edges.get(key, {})
+    parents = {
+        lockfile_parent_identity(lockfile.dependencies[parent], lockfile.replacements)
+        for parent in edges
+        if parent in lockfile.dependencies
+    }
+    # resolved_by names a parent identity; declaring_parent names its exact key.
+    stale = row.resolved_by not in parents or (
+        row.declaring_parent is not None and row.declaring_parent not in edges
+    )
+    return stale and reparent_blocker(lockfile, walk, key, identity_counts) is None
+
+
+def _repaired_survivors(lockfile, retained, walk, reparented) -> list[str]:
+    """Surviving transitive rows whose depth and dev status a fresh resolve re-derives (#5126).
+
+    A row qualifies when the complete walk reached it under its own lock key
+    and its recorded parent is the walk's nearest parent, by identity and by
+    exact key, and that parent could be recorded (``reparent_blocker``); or
+    when prune re-parents it to that parent. Any other row keeps its metadata.
+    """
+    if walk is None or lockfile is None:
+        return []
+    from ..deps.reachability import parent_identity_counts, reparent_blocker
+
+    identity_counts = parent_identity_counts(lockfile)
+    repaired = []
+    for key in sorted(retained):
+        row = lockfile.dependencies.get(key)
+        if row is None or not row.depth or row.depth < 2 or walk.depths.get(key, 1) < 2:
+            continue
+        parent_key = walk.parent_keys.get(key, "")
+        parent = lockfile.dependencies.get(parent_key)
+        if key in reparented or (
+            parent is not None
+            and lockfile_parent_identity(parent, lockfile.replacements) == row.resolved_by
+            and row.declaring_parent in (None, parent_key)
+            and reparent_blocker(lockfile, walk, key, identity_counts) is None
+        ):
+            repaired.append(key)
+    return repaired
 
 
 def _lock_keys_by_install_path(
@@ -542,34 +712,37 @@ def _lock_keys_by_install_path(
 def _decide_uninstall(
     lockfile: LockFile, roots: Sequence[object], probe: ReachabilityProbe
 ) -> OrphanRemovalDecision:
-    """Decide which removed roots' descendants are truly unreachable.
+    """Decide which removed roots and descendants are truly unreachable.
 
     Subtracts the surviving direct dependencies and every still-declared
     lockfile entry from the backward-scan candidates, then asks
     :mod:`apm_cli.deps.reachability` whether a remaining candidate is still
     forward-reachable from a surviving package's own manifest (the
-    shared/diamond-dependency rescue). An incomplete walk keeps every
-    candidate this run; with replacement evidence it refuses instead.
-    ``repairs`` maps each rescued key to the ``(parent_repo_url,
-    local_path, dev_only)`` of the surviving node that reached it; only the
-    real run may persist them.
+    shared/diamond-dependency rescue). The removal roots themselves are
+    asked too: a root a surviving package still declares is a
+    ``rescued_root`` whose declaration alone goes (#4749). An incomplete walk
+    keeps every descendant candidate and rescues only the roots it already
+    reached; with replacement evidence it refuses instead. ``repairs`` maps each rescued
+    key to the ``(parent_repo_url, local_path, dev_only)`` of the surviving
+    node that reached it; only the real run may persist them.
     """
     operation = OrphanOperation.UNINSTALL
     if not probe.apm_modules_dir.exists():
         return OrphanRemovalDecision(operation=operation)
     orphans, removed_parents = _collect_orphan_candidates(lockfile, list(roots))
-    if not orphans:
-        return OrphanRemovalDecision(operation=operation)
+    root_keys = _locked_root_keys(lockfile, roots)
     remaining = {ref.get_unique_key() for ref in (*probe.direct_refs, *probe.dev_refs)}
     for dep in lockfile.get_package_dependencies():
         key = dep.get_unique_key()
         if (
             key not in orphans
+            and key not in root_keys
             and lockfile_parent_identity(dep, lockfile.replacements) not in removed_parents
         ):
             remaining.add(key)
     candidate_orphans = frozenset(orphans) - remaining
-    if not candidate_orphans:
+    candidate_roots = root_keys - remaining
+    if not candidate_orphans and not candidate_roots:
         return OrphanRemovalDecision(operation=operation)
 
     from ..deps.reachability import compute_forward_reachable_keys
@@ -579,11 +752,12 @@ def _decide_uninstall(
         probe.project_root,
         probe.apm_modules_dir,
         list(probe.direct_refs),
-        candidate_orphans,
+        candidate_orphans | candidate_roots,
         dev_refs=probe.dev_refs,
     )
     if not walk.complete:
-        if lockfile.replacements is not None:
+        unreached_roots = candidate_roots - walk.reachable
+        if lockfile.replacements is not None and (candidate_orphans or unreached_roots):
             unverifiable = sorted({key for key, _reason in walk.unverifiable})
             details = ", ".join(unverifiable[:3])
             if len(unverifiable) > 3:
@@ -593,26 +767,95 @@ def _decide_uninstall(
                 f"({len(unverifiable)} manifest(s): {details}). Restore missing or "
                 "invalid package manifests before uninstalling."
             )
+        # A root the partial walk already reached is still needed: reaching
+        # it is proof. Unreached roots go as before, and every descendant
+        # candidate is kept because the walk cannot prove it unused.
+        rescued_roots = candidate_roots & walk.reachable
+        parents, depths, dev = _rescued_metadata(lockfile, rescued_roots, walk, complete=False)
         return OrphanRemovalDecision(
             operation=operation,
             candidate_keys=candidate_orphans,
             retained_keys=candidate_orphans,
-            reachability=walk,
+            rescued_roots=rescued_roots,
+            repairs=MappingProxyType(_rescue_repairs(walk, rescued_roots)),
+            rescued_parents=MappingProxyType(parents),
+            rescued_depths=MappingProxyType(depths),
+            rescued_dev=MappingProxyType(dev),
+            reachability=walk if candidate_orphans else None,
         )
     rescued = candidate_orphans & walk.reachable
-    repairs = {
-        key: (*walk.reachable_via[key], key in walk.dev_only)
-        for key in rescued
-        if key in walk.reachable_via
-    }
+    rescued_roots = candidate_roots & walk.reachable
+    parents, depths, dev = _rescued_metadata(lockfile, rescued_roots, walk, complete=True)
     return OrphanRemovalDecision(
         operation=operation,
         candidate_keys=candidate_orphans,
         removed_keys=candidate_orphans - walk.reachable,
         rescued_keys=rescued,
-        repairs=MappingProxyType(repairs),
+        rescued_roots=rescued_roots,
+        repairs=MappingProxyType(_rescue_repairs(walk, rescued | rescued_roots)),
+        rescued_parents=MappingProxyType(parents),
+        rescued_depths=MappingProxyType(depths),
+        rescued_dev=MappingProxyType(dev),
         reachability=walk,
     )
+
+
+def _rescue_repairs(walk, keys: frozenset[str]) -> dict:
+    """Map each rescued key to the surviving parent that reached it."""
+    return {
+        key: (*walk.reachable_via[key], key in walk.dev_only)
+        for key in keys
+        if key in walk.reachable_via
+    }
+
+
+def _rescued_graph(lockfile: LockFile, rescued_roots: frozenset[str], walk) -> list[str]:
+    """Lock rows the walk reaches from the rescued roots, roots first (#4833).
+
+    Follows every declaring edge the walk saw, not the recorded
+    ``resolved_by`` chain, so a descendant another survivor also declares,
+    or one recorded under a different parent, is included.
+    """
+    order = [key for key in sorted(rescued_roots) if key in lockfile.dependencies]
+    seen = set(order)
+    for key in order:
+        for child in sorted(walk.graph_children.get(key, ())):
+            if child not in seen and child in lockfile.dependencies:
+                seen.add(child)
+                order.append(child)
+    return order
+
+
+def _rescued_metadata(
+    lockfile: LockFile, rescued_roots: frozenset[str], walk, *, complete: bool
+) -> tuple[dict, dict, dict]:
+    """Parent, depth and dev status install would record for the rescued graph.
+
+    Returns ``(parents, depths, dev)``: ``parents`` maps a key to the
+    ``(parent_repo_url, local_path)`` of its nearest declaring parent. A
+    partial walk repairs only the rescued roots it reached (its depths may
+    miss a shorter path) and proves production paths, never their absence.
+    """
+    affected = _rescued_graph(lockfile, rescued_roots, walk) if complete else sorted(rescued_roots)
+    parents = {key: walk.reachable_via[key] for key in affected if key in walk.reachable_via}
+    depths = {key: walk.depths[key] for key in affected if key in walk.depths}
+    dev = {key: key in walk.dev_only for key in affected if key in walk.reachable}
+    if not complete:
+        dev = {key: is_dev for key, is_dev in dev.items() if not is_dev}
+    return parents, depths, dev
+
+
+def _locked_root_keys(lockfile: LockFile, roots: Sequence[object]) -> frozenset[str]:
+    """Lock keys of the removal roots that hold a package row."""
+    keys: set[str] = set()
+    for root in roots:
+        try:
+            key = parse_dependency_entry(root).get_unique_key()
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if key in lockfile.dependencies and key != _SELF_KEY:
+            keys.add(key)
+    return frozenset(keys)
 
 
 def _build_expected_install_paths(

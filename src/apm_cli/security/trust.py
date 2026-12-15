@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,9 @@ from .trust_fingerprint import (
 REASON_DENIED = "denied"
 REASON_DEFINITION_CHANGED = "definition-changed"
 REASON_UNTRUSTED_TRANSITIVE = "untrusted-transitive"
+REASON_POLICY_TRANSITIVE = "policy-transitive"
+# The two ways out of an org mcp.trust_transitive refusal, shared by every message.
+TRUST_TRANSITIVE_FIX = "add them to mcp.allow or set mcp.trust_transitive: true"
 REASON_UNAPPROVED = "unapproved-executables"
 # A native plugin's executable surface points into APM-owned paths that the
 # plugin pin does not cover (root ``.apm/`` or ``apm.yml``).
@@ -62,6 +65,7 @@ LAYER_PROJECT_ITEM = "project-allow"
 LAYER_USER_ITEM = "user-allow"
 LAYER_ONE_OFF = "one-off"
 LAYER_NOT_GATED = "not-gated"
+LAYER_ORG_TRUST_TRANSITIVE = "org-trust-transitive"
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,8 @@ class TrustSubject:
     fingerprint: str | None
     needs_transitive_trust: bool = False
     exec_gated: bool = True
+    # Declared by a dependency at depth > 1 (org ``mcp.trust_transitive``).
+    transitive: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +106,14 @@ class Admission:
     detail: str | None = None
     # The whole-plugin pin that admitted a native plugin; deploy re-checks it.
     pin: str | None = None
+
+
+def trust_transitive_summary(count: int) -> str:
+    """The audit headline for *count* transitive servers outside ``mcp.allow``."""
+    return (
+        f"{count} transitive MCP server(s) not in mcp.allow while mcp.trust_transitive "
+        f"is false; {TRUST_TRANSITIVE_FIX}"
+    )
 
 
 def _names(package_keys: tuple[str, ...]) -> set[str]:
@@ -244,6 +258,37 @@ def resolve_registry_entry(dependency: Any) -> dict[str, Any] | None:
     }
 
 
+def transitive_server_listed(name: str, mcp: Any) -> bool:
+    """Whether org ``mcp.allow`` lists transitive server *name* (req-sc-016).
+
+    The one eligibility decision under ``mcp.trust_transitive: false``, for
+    admission and the policy check alike. Only the allow list decides it;
+    ``mcp.deny`` is judged by its own check.
+    """
+    from apm_cli.policy.matcher import first_matching_pattern
+
+    return mcp.allow is not None and first_matching_pattern(name, mcp.allow) is not None
+
+
+def withholds_transitive(policy: Any) -> bool:
+    """Whether org policy admits transitive MCP servers only through ``mcp.allow``.
+
+    True when the policy enforces (``block`` or ``warn``) and does not set
+    ``mcp.trust_transitive: true``; the caller applies the enforcement mode.
+    """
+    mcp = getattr(policy, "mcp", None)
+    if mcp is None or mcp.trust_transitive:
+        return False
+    return getattr(policy, "enforcement", None) in ("block", "warn")
+
+
+def unlisted_transitive_servers(names: Iterable[str], policy: Any) -> tuple[str, ...]:
+    """The transitive servers in *names* org ``mcp.trust_transitive`` withholds."""
+    if not withholds_transitive(policy):
+        return ()
+    return tuple(name for name in names if not transitive_server_listed(name, policy.mcp))
+
+
 class McpAdmission:
     """MCP admission inputs for one command run.
 
@@ -260,8 +305,13 @@ class McpAdmission:
         registry_resolver: Callable[[Any], dict[str, Any] | None] | None = None,
         permissive: bool = False,
         pins: Callable[[], ExecTrustContext | None] | None = None,
+        org_policy: Callable[[], Any] | None = None,
     ) -> None:
         self._trust = trust
+        # Lazy org policy for the mcp.trust_transitive rung; None: no policy.
+        self._org_policy = org_policy
+        self._org_policy_value: Any = None
+        self._org_policy_resolved = org_policy is None
         self._resolved = not callable(trust)
         self._ctx = None if callable(trust) else trust
         # Policy-free source of item pins, so checking for an existing pin
@@ -291,18 +341,34 @@ class McpAdmission:
         include_user: bool = True,
         logger: Any = None,
         trust_context: ExecTrustContext | None = None,
+        migrate_user_legacy: bool = True,
     ) -> McpAdmission:
         """Resolve org, project and (optionally) user layers for *project_root*.
 
         Org policy and the grants both come from the scope's manifest root
-        (``$APM_HOME`` at user scope).
+        (``$APM_HOME`` at user scope). A preview passes
+        ``migrate_user_legacy=False`` to read a legacy ``approvals.yml``
+        without migrating it.
         """
-        if trust_context is not None:
-            return cls(trust_context, one_off=one_off)
         from apm_cli.core.scope import manifest_root, scope_manifest_path
 
-        grants_manifest = scope_manifest_path(project_root, user_scope=user_scope)
         policy_root = manifest_root(project_root, user_scope=user_scope)
+        routes: list[Any] = []
+
+        def route() -> Any:
+            if not routes:
+                from apm_cli.policy.outcome_routing import classify_project_policy
+
+                route = classify_project_policy(policy_root)
+                routes.append(route)
+            return routes[0]
+
+        def org_policy() -> Any:
+            return None if no_policy else route().policy
+
+        if trust_context is not None:
+            return cls(trust_context, one_off=one_off, org_policy=org_policy)
+        grants_manifest = scope_manifest_path(project_root, user_scope=user_scope)
         admission: McpAdmission
 
         def resolve() -> ExecTrustContext:
@@ -310,24 +376,33 @@ class McpAdmission:
 
             policy = None
             if not no_policy:
-                from apm_cli.policy.outcome_routing import classify_project_policy
-
-                route = classify_project_policy(policy_root)
-                policy = route.policy
-                if policy is None and (route.blocks or route.unresolved):
-                    admission.policy_unavailable = route.outcome
+                routed = route()
+                policy = routed.policy
+                if policy is None and (routed.blocks or routed.unresolved):
+                    admission.policy_unavailable = routed.outcome
+                elif routed.unavailable_source:
+                    # A --policy source that did not load leaves the policy partial (#1925).
+                    admission.policy_unavailable = routed.unavailable_source
             return exec_trust_context_for_project(
-                grants_manifest, policy=policy, logger=logger, include_user=include_user
+                grants_manifest,
+                policy=policy,
+                logger=logger,
+                include_user=include_user,
+                migrate_user_legacy=migrate_user_legacy,
             )
 
         def pins() -> ExecTrustContext:
             from .executables import exec_trust_context_for_project
 
             return exec_trust_context_for_project(
-                grants_manifest, policy=None, logger=None, include_user=include_user
+                grants_manifest,
+                policy=None,
+                logger=None,
+                include_user=include_user,
+                migrate_user_legacy=migrate_user_legacy,
             )
 
-        admission = cls(resolve, one_off=one_off, pins=pins)
+        admission = cls(resolve, one_off=one_off, pins=pins, org_policy=org_policy)
         return admission
 
     @property
@@ -367,7 +442,30 @@ class McpAdmission:
             fingerprint=fingerprint,
             needs_transitive_trust=needs_trust,
             exec_gated=exec_gated,
+            transitive=(getattr(locked_dependency, "depth", None) or 1) > 1,
         )
+
+    def org_policy(self) -> Any:
+        """The effective org policy (resolved once), or ``None`` without one."""
+        if not self._org_policy_resolved:
+            self._org_policy_resolved = True
+            self._org_policy_value = self._org_policy()  # type: ignore[misc]
+        return self._org_policy_value
+
+    def refuses_transitive(self, name: str) -> bool:
+        """Whether org ``mcp.trust_transitive: false`` withholds transitive server *name*.
+
+        Under that policy with ``enforcement: block`` a server a dependency at
+        depth > 1 declares deploys only when ``mcp.allow`` admits it: a
+        registry reference, an approval pin and ``--trust-transitive-mcp``
+        alike (req-sc-016).
+        """
+        policy = self.org_policy()
+        # Under enforcement: warn the server deploys and the merged-set
+        # preflight warns, as for mcp.deny (policy_checks.mcp_policy_checks).
+        if getattr(policy, "enforcement", None) != "block":
+            return False
+        return bool(unlisted_transitive_servers((name,), policy))
 
     def _fingerprint(self, declaration: Any, package_keys: tuple[str, ...], needs_trust: bool):
         registry_entry = None
@@ -387,6 +485,8 @@ class McpAdmission:
     def admit(self, subject: TrustSubject) -> Admission:
         if self.permissive:
             return Admission(True, None, LAYER_ONE_OFF)
+        if subject.transitive and self.refuses_transitive(subject.item):
+            return Admission(False, REASON_POLICY_TRANSITIVE, LAYER_ORG_TRUST_TRANSITIVE)
         if (
             not subject.needs_transitive_trust
             and not subject.exec_gated
@@ -477,6 +577,23 @@ def approve_command(argument: str, *, user_scope: bool = False, user_store: bool
     """
     flags = ("-g " if user_scope else "") + ("--user " if user_store else "")
     return f"apm approve {flags}{_shell_argument(argument)}"
+
+
+def warn_one_off_trust(one_off: tuple[tuple[str, str], ...], logger: Any) -> None:
+    """Say that --trust-transitive-mcp consent lasts for this run only."""
+    if not one_off:
+        return
+    noun = "server" if len(one_off) == 1 else "servers"
+    shown = "; ".join(f"{name}, {package}" for name, package in one_off[:3])
+    more = f"; and {len(one_off) - 3} more" if len(one_off) > 3 else ""
+    first_package = one_off[0][1]
+    logger.warning(
+        f"--trust-transitive-mcp deployed {len(one_off)} unapproved MCP {noun} for this run "
+        f"only ({shown}{more})\n"
+        "    It is not saved: the next install without the flag removes it. "
+        f"Keep it: apm approve {first_package}",
+        symbol="warning",
+    )
 
 
 def explain_command(package: str, *, user_scope: bool = False) -> str:
@@ -1296,6 +1413,82 @@ def has_any_pins(allow: dict[str, Any]) -> bool:
     )
 
 
+def approval_keys_to_retire(manifest: Any, owned: Iterable[str], kept: Iterable[str]) -> list[str]:
+    """The ``executables.allow`` keys an uninstalled package owns exactly (#5694).
+
+    *owned* are its identities: the declaration spelling and the locked approval
+    keys ``apm approve`` writes (``locked_dependency_approval_keys``); *kept* are
+    those of every package that stays installed. A key matches an identity,
+    optionally pinned to content (``<key>@sha256:...``) or version-blind; one a
+    kept package also matches stays, and every other key is untouched.
+    """
+    from apm_cli.security.executables import _strip_version
+
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return []
+
+    def names(key: str) -> set[str]:
+        base = key.split("@sha256:", 1)[0]
+        return {base, _strip_version(base)}
+
+    gone, stays = set(owned), set(kept)
+    return [
+        key
+        for key in allow
+        if isinstance(key, str) and names(key) & gone and not names(key) & stays
+    ]
+
+
+def retire_approvals(manifest: Any, keys: Iterable[str]) -> None:
+    """Remove *keys* from ``executables.allow``; the block itself always stays.
+
+    An ``executables`` block, even an empty one, keeps the project's executable
+    gate on, so a reinstalled package still needs approval.
+    """
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return
+    for key in keys:
+        allow.pop(key, None)
+
+
+def uninstall_approval_keys(
+    manifest: Any, dropped: list, removed: list, surviving: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The ``executables.allow`` keys ``apm uninstall`` retires with *removed* (#5694).
+
+    A removed package owns its declaration spelling and the locked approval keys of
+    its lock rows (*removed_keys*); a surviving declaration, a dropped one whose
+    package stays installed, and every other lock row keep theirs.
+    """
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+    from apm_cli.security.executables import locked_dependency_approval_keys
+
+    gone = list(manifest_declarations_of(dropped, removed))
+    owned = {spec for spec in gone if isinstance(spec, str)}
+    kept = {spec for spec in [*surviving, *dropped] if isinstance(spec, str) and spec not in gone}
+    for row in lockfile.get_all_dependencies() if lockfile else ():
+        target = owned if row.get_unique_key() in removed_keys else kept
+        target.update(locked_dependency_approval_keys(row))
+    return approval_keys_to_retire(manifest, owned, kept)
+
+
+def planned_uninstall_approval_keys(
+    manifest: Any, removed: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The keys ``apm uninstall --dry-run`` names for *removed*, read from *manifest* (#5694)."""
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+
+    sections = ("dependencies", "devDependencies")
+    declared = [d for s in sections for d in ((manifest.get(s) or {}).get("apm") or [])]
+    dropped = list(manifest_declarations_of(declared, removed))
+    surviving = [declaration for declaration in declared if declaration not in dropped]
+    return uninstall_approval_keys(manifest, dropped, removed, surviving, lockfile, removed_keys)
+
+
 # Env keys whose literal value changes what code loads; always shown in full.
 _CODE_LOADING_ENV = frozenset(
     {
@@ -1329,6 +1522,10 @@ class PinnedItem:
     fingerprint: str | None
     summary: str
     error: str | None = None
+    # Every further command the item runs, one masked line each, and where the
+    # full text is on disk (G1/G2): an approval sees all of it, not the first.
+    details: tuple[str, ...] = ()
+    source: str | None = None
 
 
 def _ascii(text: str) -> str:
@@ -1340,25 +1537,30 @@ def _ascii(text: str) -> str:
 def _env_summary(env: Any) -> str:
     if not isinstance(env, dict) or not env:
         return ""
+    from apm_cli.utils.credential_rendering import is_variable_reference
+
+    # Names only; a value shows only when it is a pure $NAME reference (#5990).
     parts = []
     for key in sorted(env, key=str):
-        value = env[key]
-        text = str(value)
-        if str(key) in _CODE_LOADING_ENV or str(key).startswith("DYLD_") or text.startswith("$"):
-            parts.append(f"{key}={text}")
-        else:
-            parts.append(str(key))
+        text = str(env[key])
+        parts.append(f"{key}={text.strip()}" if is_variable_reference(text) else str(key))
     return "env: " + ", ".join(parts)
 
 
 def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -> str:
-    """One-line description of what an MCP server runs (values hidden)."""
+    """One-line description of what an MCP server runs (values hidden).
+
+    The URL shows its scheme and host, the command its S-1 outline
+    (``utils/credential_rendering``); env and headers show names only.
+    """
+    from apm_cli.utils.credential_rendering import COMMAND_PLACEHOLDER, shape_argv, shape_url
+
     transport = dependency.transport or ("stdio" if dependency.command else "http")
     if dependency.url:
-        target = str(dependency.url)
+        target = shape_url(str(dependency.url)) or COMMAND_PLACEHOLDER
     elif dependency.command:
         args = dependency.args if isinstance(dependency.args, list) else []
-        target = " ".join([str(dependency.command), *(str(a) for a in args)])
+        target = shape_argv([str(dependency.command), *(str(a) for a in args)])
     elif registry_entry is not None:
         version = registry_entry.get("version")
         target = f"registry {registry_entry.get('name', dependency.name)}" + (
@@ -1373,21 +1575,62 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
     return f"{_ascii(transport)}  {_ascii(target)}" + (f"  ({detail})" if detail else "")
 
 
-def _hook_summary(hook_file: Path) -> str:
+# At most this many commands of one hook file are listed for review (#6255).
+HOOK_LINES_SHOWN = 10
+
+
+def _shown_path(path: Path) -> str:
+    """Where *path* is on disk as the user opens it (#6255).
+
+    Relative to the current directory inside the project, absolute otherwise:
+    user-scope packages live outside any project.
+    """
+    import os
+
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+
+    absolute = Path(os.path.abspath(path))
+    user_modules = Path(os.path.abspath(get_modules_dir(InstallScope.USER)))
+    if not absolute.is_relative_to(user_modules):
+        try:
+            relative = os.path.relpath(absolute)
+        except ValueError:  # another drive on Windows
+            relative = ""
+        if relative and not relative.startswith(".."):
+            return _ascii(Path(relative).as_posix())
+    return _ascii(absolute.as_posix())
+
+
+def _hook_lines(hook_file: Path) -> tuple[str, ...]:
+    """``<event>: <command>`` for each distinct command *hook_file* runs (#6255).
+
+    Pairs are deduplicated on their raw values, then each goes through the one
+    display owner (S-1 shaped, values masked, bounded). At most
+    :data:`HOOK_LINES_SHOWN` are listed; when more exist, or a command is cut
+    at the bound, a last line says so and names the file on disk.
+    """
     import logging
 
-    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands
     from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
-    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
-    commands = list(dict.fromkeys(d.command for d in walk_hook_commands(data) if d.command))
-    if not commands:
-        return "no commands"
-    first = _ascii(commands[0])
-    if len(first) > 72:
-        first = first[:69] + "..."
-    more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
-    return first + more
+    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+    if data is None:
+        # It deploys nothing either (same parser), but a review never shows nothing.
+        return (f"commands could not be listed; full text in {_shown_path(hook_file)}",)
+    pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
+    lines = [
+        f"{_ascii(event)}: {display_hook_command(command)}"
+        for event, command in pairs[:HOOK_LINES_SHOWN]
+    ]
+    hidden = len(pairs) - len(lines)
+    cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
+    notes = [f"{hidden} not shown"] if hidden else []
+    notes += [f"{cut} cut at the display bound"] if cut else []
+    if notes:
+        lines.append(f"{', '.join(notes)}; full text in {_shown_path(hook_file)}")
+    return tuple(lines)
 
 
 def package_pins(
@@ -1420,13 +1663,16 @@ def package_pins(
             error = None
         except (UnfingerprintableError, OSError, ValueError) as exc:
             fingerprint, error = None, str(exc)
+        lines = _hook_lines(hook_file) or ("no commands",)
         pins.append(
             PinnedItem(
                 EXEC_TYPE_HOOKS,
                 hook_item_key(root, hook_file),
                 fingerprint,
-                _hook_summary(hook_file),
+                lines[0],
                 error,
+                details=lines[1:],
+                source=_shown_path(hook_file),
             )
         )
 

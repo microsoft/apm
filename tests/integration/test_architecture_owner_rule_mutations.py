@@ -40,6 +40,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.architecture_linter.checks.contracts_lockfile_regular_read import _READ_ROUTES
+from scripts.architecture_linter.diagnostics import render_violations_and_failures
 from scripts.architecture_linter.inventory import build_inventory
 from scripts.architecture_linter.models import Rule
 from scripts.architecture_linter.registry import load_registry
@@ -67,6 +69,18 @@ def _shared_linter_session() -> Iterator[LinterSession]:
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "stream = _BoundedStream(compressed, cap)",
+            "stream = compressed",
+            id="tar-stream-unbounded",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/registry/extractor.py",
+            "open_tar_gz(fileobj=io.BytesIO(data), error_type=UnsafeTarballError)",
+            'tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")',
+            id="registry-tar-opened-raw",
+        ),
+        pytest.param(
             "src/apm_cli/deps/registry/extractor.py",
             "    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError)",
             "    tar.extractall(dest_root)",
@@ -84,6 +98,24 @@ def _shared_linter_session() -> Iterator[LinterSession]:
             'import zipfile\n_SIDE = zipfile.ZipFile("side.zip")\nfrom ..utils.archive import (',
             id="unlisted-archive-opener",
         ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "    problem = portable_name_problem(member_name)\n",
+            "    problem = None\n",
+            id="extract-skips-the-portable-name-check",
+        ),
+        pytest.param(
+            "src/apm_cli/bundle/unpacker.py",
+            "            or portable_name_problem(rel_path) is not None\n",
+            "",
+            id="unpack-skips-the-portable-name-check",
+        ),
+        pytest.param(
+            "src/apm_cli/bundle/unpacker.py",
+            "                    if portable_name_problem(name) is not None:\n",
+            "                    if False:\n",
+            id="unpack-skips-nested-names",
+        ),
     ],
 )
 def test_archive_member_reads_cannot_bypass_the_limits_owner(
@@ -92,6 +124,50 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "transport-platform-archive-extraction-limits"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/download_strategies.py",
+            "        configured = configured_github_host()\n",
+            '        configured = os.getenv("GITHUB_HOST", "").lower()\n',
+            id="github-host-getenv",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/clone_engine.py",
+            "            configured_github_host=configured_github_host(),\n",
+            '            configured_github_host=os.environ["GITHUB_HOST"],\n',
+            id="github-host-environ-index",
+        ),
+        pytest.param(
+            "src/apm_cli/core/auth.py",
+            '            and (host_info.host or "").lower() != strict_credential_host()\n',
+            '            and (host_info.host or "").lower()\n'
+            '            != (strict_credential_host() if "GITHUB_HOST" in os.environ else "")\n',
+            id="github-host-membership",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/self_update.py",
+            '        return configured_github_url(default="")\n',
+            '        return os.environ.get("GITHUB_URL", "").rstrip("/")\n',
+            id="github-url-raw-read",
+        ),
+    ],
+)
+def test_github_host_env_reads_cannot_bypass_the_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """Every read form of GITHUB_HOST / GITHUB_URL outside its owner is refused (#5585)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-github-host-env-owner"
     report = run_selected_rules(
         ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
     )
@@ -140,15 +216,45 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
         ),
         pytest.param(
             "src/apm_cli/install/drift.py",
-            "and _project_has_root_primitives(project_root)",
-            'and (project_root / ".apm").is_dir()',
+            "else _project_has_root_primitives(project_root)",
+            'else (project_root / ".apm").is_dir()',
             id="replay-root-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "_root_holds_only_hook_primitives(self_source_root)",
+            "_project_has_root_primitives(self_source_root)",
+            id="replay-user-root-predicate",
         ),
         pytest.param(
             "src/apm_cli/deps/lockfile.py",
             "lock.dependencies[_SELF_KEY] = lock.project_self_entry()",
             'lock.dependencies[_SELF_KEY] = LockedDependency(repo_url="<self>", local_path=".")',
             id="load-inline-self-entry",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift_records.py",
+            "        served = served_outputs(\n",
+            "        served = _served_without_owner(\n",
+            id="records-serve-without-owner",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift_records.py",
+            "        not is_external_url(match.group(2))\n",
+            '        not match.group(2).startswith("http")\n',
+            id="records-link-rule-without-owner",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info.dependency_ref, ctx)\n",
+            id="replay-selection-takes-the-cli-overlay",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info)\n",
+            id="replay-selection-without-the-locked-ref",
         ),
     ],
 )
@@ -202,6 +308,90 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "        if has_all_dot_component(rel_path):\n",
+            '        if ".." in rel_path:\n',
+            id="deploy-path-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            '            if ".." in stale_path:\n',
+            id="cowork-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            "            if has_all_dot_component(stale_path):\n",
+            id="cowork-drops-min-dots",
+        ),
+    ],
+)
+def test_all_dot_component_gates_cannot_bypass_the_shared_predicate(
+    path: str, original: str, replacement: str
+) -> None:
+    """Deploy and Cowork cleanup gates refuse all-dot components through one predicate (#5889)."""
+    rule = "install-deployment-base-integrator"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "has_all_dot_component" in item.message
+        for item in report.violations
+    ), report.violations
+
+
+def test_install_target_selection_guard_catches_the_projection_site_alone(capsys) -> None:
+    """G2: the pipeline's second target-decision site is guarded on its own; the matrix
+    case drops only the first."""
+    path = "src/apm_cli/install/pipeline.py"
+    lead = "        from apm_cli.models.apm_package import package_target_selection\n\n"
+    old = lead + "        target_decision = resolve_effective_target_decision(\n"
+    new = lead + "        target_decision = _resolve_effective_target_decision_REMOVED(\n"
+    source = _source(path)
+    assert source.count(old) == 1
+    rule = "registry_delegation.install_target_selection"
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: source.replace(old, new)})
+    assert report.failures == ()
+    print(render_violations_and_failures(report.violations, report.failures))  # as the CLI does
+    printed = capsys.readouterr().out.splitlines()
+    assert printed == [
+        f"{path}:1:1: {rule} [legacy AC1] install pipeline must resolve the shared EffectiveTargetDecision "
+        "at both sites"
+    ]
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param("    write_text_lf(target, text)\n", id="non-atomic-write"),
+        pytest.param(
+            "    atomic_write_text(target, text)\n    atomic_write_text(target, text)\n",
+            id="second-publish",
+        ),
+    ],
+)
+def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> None:
+    """dump_yaml_roundtrip publishes apm.yml through exactly one atomic write (#5699)."""
+    rule = "contracts-tooling-project-yaml-write-delegation"
+    path = "src/apm_cli/utils/yaml_io.py"
+    original = "    atomic_write_text(target, text, new_file_mode=umask_file_mode(target))\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
             "src/apm_cli/install/drift.py",
             "skill_subset=selection.skill_subset,",
             "skill_subset=package_info.dependency_ref.skill_subset,",
@@ -209,12 +399,12 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "dep_target_subset=selection.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
-            "dep_target_subset=dependency.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
+            "dep_target_subset=selection.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
+            "dep_target_subset=dependency.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
             id="preflight-local-target-subset",
         ),
         pytest.param(
@@ -256,6 +446,22 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
             "    _deploy(skill_subset=package_info.dependency_ref.skill_subset)\n",
             id="aliased-deploy-call",
         ),
+        pytest.param(
+            "src/apm_cli/install/template.py",
+            "install_skill_winners(ctx, prepared, plans, pairings, subsets)",
+            "None",
+            id="skip-skill-decision",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "source_paths=won.children,\n                # A shadowed skill still satisfies its"
+            " parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            "source_paths=selection.children,\n                # A shadowed skill still satisfies"
+            " its parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            id="use-unfiltered-children",
+        ),
     ],
 )
 def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacement: str) -> None:
@@ -268,6 +474,94 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).\n"
+            "    raise_if_terminated()\n",
+            id="lockfile-entry",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped "
+            "there stops here.\n    raise_if_terminated()\n",
+            id="lockfile-before-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "            # Published, not yet durable: a SIGTERM dropped while publishing puts it "
+            "all back.\n            raise_if_terminated()\n",
+            id="lockfile-after-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/install/diff_apply.py",
+            "            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)\n",
+            id="fast-apply-before-settle",
+        ),
+        pytest.param(
+            "src/apm_cli/install/pipeline.py",
+            "    raise_if_terminated()\n",
+            id="phase-boundary",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "                    if self._deploy_journal is not None:  # nothing durable yet "
+            "(#6457)\n                        raise_if_terminated()\n",
+            id="frozen-commit-before-settle",
+        ),
+    ],
+)
+def test_every_sigterm_safe_point_is_guarded(path: str, original: str) -> None:
+    """Dropping any install SIGTERM safe point fails the termination guard (#6457)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.sigterm_termination_request"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/security/audit_report.py",
+            '"schema_version": JSON_SCHEMA_VERSION,',
+            '"schema_version": 1,',
+            id="audit-report-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/policy.py",
+            "json.dumps(with_schema_version(report), indent=2, sort_keys=True)",
+            'json.dumps({"schema_version": 1, **report}, indent=2, sort_keys=True)',
+            id="policy-status-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/pack.py",
+            "from ..utils.json_output import with_schema_version\n",
+            "with_schema_version = dict\n",
+            id="pack-drops-the-owner",
+        ),
+    ],
+)
+def test_json_schema_version_cannot_bypass_its_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """JSON object emitters take schema_version from utils/json_output.py (#6310)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.output_diagnostics"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
 
 
 @pytest.mark.parametrize(
@@ -315,6 +609,140 @@ def test_dependency_unique_key_cannot_drop_the_port(
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "contracts-tooling-dependency-identity"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_identity_case_cannot_consult_github_host() -> None:
+    """#5965: package identity folds by a fixed host rule, never GITHUB_HOST."""
+    path = "src/apm_cli/models/dependency/identity.py"
+    original = "    if folds_repository_case(host or default_host()):\n"
+    replacement = (
+        "    from ...utils.github_host import is_github_hostname\n\n"
+        "    if is_github_hostname(host or default_host()):\n"
+    )
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-dependency-identity"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
+    """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
+    path = "src/apm_cli/install/phases/lockfile.py"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"  # the merged spelling (main e94e3d43)
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-lock-commit-backstop"
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.rule_id == rule]
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "build_and_save must call the backstop" in item.message
+        for item in report.violations
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            "reference = self._same_repo_child_reference(parent_dep)",
+            "reference = parent_dep.reference",
+            id="child-takes-parent-selector",
+        ),
+        pytest.param(
+            "reference=reference,\n            is_virtual=virtual_path is not None,",
+            "reference=parent_dep.reference,\n            is_virtual=virtual_path is not None,",
+            id="expansion-bypasses-selected-commit",
+        ),
+        pytest.param(
+            "pinned_by_parent=parent_dep.pinned_by_parent or reference != parent_dep.reference,",
+            "pinned_by_parent=reference != parent_dep.reference,",
+            id="nested-child-drops-inherited-marker",
+        ),
+    ],
+)
+def test_same_repo_child_commit_cannot_bypass_the_pin_owner(
+    original: str, replacement: str
+) -> None:
+    """A self-listed file is fetched at the commit same_repo_pin selects (#5525)."""
+    path = "src/apm_cli/deps/apm_resolver.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-dependency-identity"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/lockfile.py",
+            "DeploymentLedgerCodec.load_observes_per_row_projection(dependencies)",
+            'any("://" in path for dep in dependencies for path in dep.deployed_files)',
+            id="loader-rederives-verdict",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile.py",
+            "lock.add_dependency(dep, project_ledger=project_per_row)",
+            "lock.add_dependency(dep, project_ledger=False)",
+            id="loader-hardcodes-skip",
+        ),
+        pytest.param(
+            "src/apm_cli/core/legacy_lock_evidence.py",
+            "cls._legacy_locator(path).kind is LocatorKind.URI",
+            '"://" in path',
+            id="codec-rederives-uri-locator",
+        ),
+    ],
+)
+def test_lockfile_load_row_projection_routes_through_ledger_codec(
+    path: str, original: str, replacement: str
+) -> None:
+    """Skipping per-row legacy projection on load is the ledger codec's decision (#4733)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-provenance-state"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            "elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
+            "elif child_rel in disproved:",
+            id="member-verdict-deleted",
+        ),
+    ],
+)
+def test_a_skill_member_deletion_cannot_drop_its_evidence_verdict(
+    original: str, replacement: str
+) -> None:
+    """A tracked member's deletion still asks its own evidence verdict (#3701, #5865)."""
+    path = "src/apm_cli/integration/cleanup.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-provenance-state"
     report = run_selected_rules(
         ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
     )
@@ -609,8 +1037,13 @@ def test_native_typed_error_guard_retains_legacy_and_rejects_broad_handlers(
         ),
         (
             "src/apm_cli/integration/mcp_config_view.py",
-            "ownership_cache=native_ownership_cache",
-            "ownership_cache=None",
+            " ownership_cache=native_ownership_cache,",
+            " ownership_cache=None,",
+        ),
+        (
+            "src/apm_cli/integration/mcp_config_view.py",
+            "native_ownership_cache=native_ownership_cache,",
+            "native_ownership_cache=None,",
         ),
         (
             "src/apm_cli/codex_plugins/registrar.py",
@@ -665,7 +1098,7 @@ def test_codex_native_content_and_ownership_gates_cannot_be_bypassed(
     """Native integrity and cold-cache identity use their canonical owners."""
     rule_id = "marketplace-integrations-codex-native-lifecycle"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -681,8 +1114,17 @@ def test_codex_native_content_and_ownership_gates_cannot_be_bypassed(
         ),
         (
             "src/apm_cli/install/dry_run_plan.py",
-            "selected_dependency_identity(package, all_apm_dependencies)",
-            "DependencyReference.parse(package).get_identity()",
+            "selected_dependency_identity(package, all_apm_dependencies)\n"
+            "                for package in only_packages",
+            "DependencyReference.parse(package).get_identity()\n"
+            "                for package in only_packages",
+        ),
+        (
+            "src/apm_cli/install/dry_run_plan.py",
+            "selected_dependency_identity(package, all_apm_dependencies)\n"
+            "                for package in updated_packages",
+            "DependencyReference.parse(package).get_identity()\n"
+            "                for package in updated_packages",
         ),
         (
             "src/apm_cli/install/phases/resolve.py",
@@ -734,7 +1176,7 @@ def test_package_selector_identity_cannot_bypass_interpreted_references(
     incomplete-removal claim)."""
     rule_id = "install-deployment-prospective-dry-run-plan"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -745,26 +1187,26 @@ def test_package_selector_identity_cannot_bypass_interpreted_references(
     [
         pytest.param(
             "src/apm_cli/install/pipeline.py",
-            "        transaction.snapshot_deploy_targets(ctx)\n",
+            "        transaction.journal_deploy_writes(ctx)\n",
             "",
-            id="commit-order-snapshot-removed",
+            id="commit-order-journal-never-opened",
         ),
         pytest.param(
             "src/apm_cli/install/pipeline.py",
-            "        transaction.snapshot_deploy_targets(ctx)\n",
-            "        capture_audit_gated_snapshot(ctx)\n",
-            id="commit-order-snapshot-outside-transaction",
+            "        transaction.journal_deploy_writes(ctx)\n",
+            "        DeployJournal(ctx.apm_modules_dir)\n",
+            id="commit-order-journal-outside-transaction",
         ),
         pytest.param(
             "src/apm_cli/install/pipeline.py",
             "        transaction.release_deploy_targets()\n",
             "",
-            id="commit-order-snapshot-never-released",
+            id="commit-order-journal-never-released",
         ),
         pytest.param(
             "src/apm_cli/install/transaction.py",
-            "                    self._restore_deploy_targets()\n",
-            "                    pass\n",
+            "        self._restore_deploy_targets()\n",
+            "        pass\n",
             id="commit-order-rollback-skips-restore",
         ),
         pytest.param(
@@ -775,22 +1217,261 @@ def test_package_selector_identity_cannot_bypass_interpreted_references(
         ),
         pytest.param(
             "src/apm_cli/install/transaction.py",
-            "                    self._remove_created_target_roots()\n",
-            "                    pass\n",
+            "        self._remove_created_target_roots()\n",
+            "        pass\n",
             id="commit-order-rollback-keeps-created-roots",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "                    self._undo_deploys()\n",
+            "                    pass\n",
+            id="commit-order-rollback-skips-undo",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "        return unless_lockfile_commits(self._undo_deploys)\n",
+            "        return unless_lockfile_commits(lambda: None)\n",
+            id="commit-order-uncommitted-update-skips-undo",
+        ),
+        pytest.param(
+            "src/apm_cli/install/pipeline.py",
+            '            _run_phase("services", services, ctx)\n',
+            "",
+            id="commit-order-native-commit-before-services",
         ),
     ],
 )
-def test_audit_gated_deploy_snapshot_is_owned_by_the_transaction(
-    path: str, old: str, new: str
-) -> None:
-    """Dropping or bypassing the transaction's deploy snapshot fails the guard."""
+def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: str) -> None:
+    """Dropping or bypassing the transaction's deploy journal fails the guard."""
     rule_id = "install-deployment-install-commit-order"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/integration/cleanup_support.py",
+            "        write_seam.unlink(target)\n",
+            "        target.unlink()\n",
+            id="raw-path-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
+            "                    shutil.copy2(source_file, target_file)\n",
+            id="raw-shutil-copy",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
+            "                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))\n",
+            "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
+            "                    json_path.write_text(user_config.render_user_json(data))\n",
+            id="raw-write-text",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup_support.py",
+            "        write_seam.unlink(target)\n",
+            '        target.open("w").close()\n',
+            id="raw-path-open-for-write",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
+            "                    source_file.replace(target_file)\n",
+            id="raw-path-replace",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
+            "                    atomic_io.atomic_copy(source_file, target_file)\n",
+            id="raw-atomic-copy-call",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/canvas_integrator.py",
+            "            write_seam.copyfile(src, dest)\n",
+            "            from apm_cli.utils.atomic_io import atomic_copy\n\n"
+            "            atomic_copy(src, dest, metadata=False)\n",
+            id="raw-atomic-copy-import",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/write_seam.py",
+            "    record_before_write(\n"
+            "        destination,\n"
+            "        follow=True,\n"
+            "        expected=_file_hash(source),\n"
+            "        size=_file_size(source),\n"
+            "        walked_at_publish=True,\n"
+            "    )\n"
+            "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
+            "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
+            id="seam-writer-skips-record",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/write_seam.py",
+            "    copied = atomic_io.atomic_copy(source, destination, metadata=False)\n"
+            "    record_after_write(destination, follow=True)\n",
+            "    copied = atomic_io.atomic_copy(source, destination, metadata=False)\n",
+            id="seam-writer-skips-seal",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "        writer(path, text)\n        write_seam.record_after_write(path)\n",
+            "        writer(path, text)\n",
+            id="direct-recorder-skips-seal",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "from __future__ import annotations\n",
+            "from __future__ import annotations\n\n"
+            "from apm_cli.integration.write_seam import record_before_write\n\n\n"
+            "def _unlisted(path):\n    record_before_write(path)\n",
+            id="unlisted-direct-recorder",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "            write_seam.listen(self._record_deploy_write, self._seal_deploy_write,"
+            " journal=token)\n",
+            "            pass\n",
+            id="transaction-not-listening",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup_support.py",
+            "        write_seam.unlink(target)\n",
+            "        with write_seam.private_scratch():\n            write_seam.unlink(target)\n",
+            id="scratch-outside-the-locked-render",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
+            "                    with write_seam.planning():\n                        write_seam.copy2(source_file, target_file)\n",
+            id="planning-outside-the-commit-gate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
+            "                    seam = write_seam\n"
+            "                    with seam.planning():\n"
+            "                        write_seam.copy2(source_file, target_file)\n",
+            id="planning-through-a-module-alias",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "from apm_cli.integration import write_seam\n",
+            "from apm_cli.integration import write_seam\n"
+            "from apm_cli.integration.write_seam import private_scratch\n",
+            id="scratch-imported-directly",
+        ),
+        pytest.param(
+            "src/apm_cli/install/services.py",
+            "                    write_seam.copy2(src, dest)\n",
+            "                    shutil.copy2(src, dest, follow_symlinks=False)\n",
+            id="bundle-raw-copy",
+        ),
+        pytest.param(
+            "src/apm_cli/install/services.py",
+            "                    write_seam.write_text_lf(dest, normalized_text)\n",
+            "                    from apm_cli.utils.atomic_io import write_text_lf\n\n"
+            "                    write_text_lf(dest, normalized_text)\n",
+            id="bundle-raw-helper",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/install.py",
+            "(journaled_local_bundle(_install_lb))(",
+            "(_install_lb)(",
+            id="bundle-entry-unjournaled",
+        ),
+        pytest.param(
+            "src/apm_cli/install/local_bundle_canvas.py",
+            "            write_seam.unlink(path)  # journaled like the deploy (#5130)\n",
+            "            path.unlink()\n",
+            id="bundle-canvas-retire-raw-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "                write_seam.unlink(hook_file)  # journaled like the deploy (#5130)\n",
+            "                hook_file.unlink()\n",
+            id="bundle-hook-retire-raw-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/install/local_bundle_hook_scripts.py",
+            "                write_seam.unlink(path)\n                removed.setdefault(",
+            "                path.unlink()\n                removed.setdefault(",
+            id="bundle-script-retire-raw-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/install/local_bundle_pending.py",
+            "        write_seam.unlink(path, missing_ok=True)  # journaled like its write (#5130)\n",
+            "        path.unlink(missing_ok=True)\n",
+            id="bundle-pending-raw-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/install/local_bundle_canvas.py",
+            "def _retire(\n",
+            "def _drop(path: Path) -> None:\n    path.unlink()\n\n\ndef _retire(\n",
+            id="bundle-retire-new-helper-raw-unlink",
+        ),
+    ],
+)
+def test_integrator_writes_cannot_bypass_the_deploy_write_seam(
+    path: str, old: str, new: str
+) -> None:
+    """A raw write in an integrator is never journaled, so rollback could not restore it."""
+    rule_id = "install-deployment-deploy-write-seam"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new)
+    ast.parse(mutated, filename=path)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, path)
+    }
+
+
+def _qualified_function(tree: ast.Module, qualname: str) -> ast.FunctionDef:
+    scope: list[ast.stmt] = tree.body
+    *owners, name = qualname.split(".")
+    for owner in owners:
+        scope = next(n for n in scope if isinstance(n, ast.ClassDef) and n.name == owner).body
+    return next(n for n in scope if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+@pytest.mark.parametrize(
+    ("path", "function", "reader"),
+    _READ_ROUTES,
+    ids=[f"{path.rsplit('/', 1)[-1]}:{function}" for path, function, _ in _READ_ROUTES],
+)
+def test_every_lockfile_route_is_guarded_against_a_blocking_read(
+    path: str, function: str, reader: str
+) -> None:
+    """Each lockfile reader that opens the file itself again blocks on a FIFO (#5666)."""
+    rule_id = "contracts-tooling-lockfile-regular-read"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    node = _qualified_function(ast.parse(source), function)
+    lines = source.splitlines(keepends=True)
+    head, body, tail = (
+        lines[: node.lineno - 1],
+        "".join(lines[node.lineno - 1 : node.end_lineno]),
+        lines[node.end_lineno :],
+    )
+    assert body.count(f"{reader}(") == 1
+    mutated = "".join(head) + body.replace(f"{reader}(", "open(") + "".join(tail)
+    ast.parse(mutated, filename=path)
+
+    assert run_selected_rules(ROOT, (rule_id,)).violations == ()
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    # Caught at that path (by the routes guard, and by the scan where the path is lexical).
+    assert {(v.rule_id, v.path) for v in report.violations} == {(rule_id, path)}
 
 
 def test_marketplace_source_parsing_guard_covers_packed_sources() -> None:
@@ -818,16 +1499,75 @@ def test_marketplace_source_parsing_guard_covers_packed_sources() -> None:
     ("path", "old", "new"),
     [
         pytest.param(
+            "src/apm_cli/commands/uninstall/engine.py",
+            "        if not install_path.is_dir() or local_source_matches_copy(\n",
+            "        if not install_path.is_dir() or current == compute_local_package_hash(\n",
+            id="survivor-refresh-raw-hash",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/uninstall/local_reanchor.py",
+            "            and local_source_matches_copy(row, source, copy)\n",
+            "            and compute_local_package_hash(source, framed=True)\n",
+            id="reanchor-fresh-copy-raw-hash",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/uninstall/local_reanchor.py",
+            "            if copy.is_dir() and not local_source_matches_copy(row, source, copy):\n",
+            "            if copy.is_dir() and not compute_local_package_hash(source, framed=True):\n",
+            id="reanchor-refresh-raw-hash",
+        ),
+        pytest.param(
+            "src/apm_cli/install/phases/local_content.py",
+            "            _normalize_legacy_local_plugin_for_replay(lock_dep, image)\n",
+            "            pass\n",
+            id="source-compare-skips-normalization",
+        ),
+    ],
+)
+def test_local_source_compare_cannot_bypass_the_normalizing_owner(
+    path: str, old: str, new: str
+) -> None:
+    """#5049: uninstall judges a local source against its copy through one normalizing owner."""
+    rule_id = "install-deployment-single-file-materialization"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule_id for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
             "src/apm_cli/install/template.py",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n"
+            "        skill_pairing=selection.skill_pairing,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n",
+            id="deploy-drops-pairing-integrate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/template.py",
+            "            logger=capture_body(logger, dep_key),\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n"
             "            skill_pairing=selection.skill_pairing,\n",
-            "",
-            id="deploy-drops-pairing",
+            "            logger=capture_body(logger, dep_key),\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n",
+            id="deploy-drops-pairing-captured",
         ),
         pytest.param(
             "src/apm_cli/install/services.py",
-            "        skill_pairing=skill_pairing,\n",
-            "",
-            id="skill-integrator-drops-pairing",
+            "\n        skill_pairing=skill_pairing,\n        ctx=ctx,\n",
+            "\n        ctx=ctx,\n",
+            id="skill-integrator-drops-pairing-direct",
+        ),
+        pytest.param(
+            "src/apm_cli/install/services.py",
+            "            skill_pairing=skill_pairing,\n            scope=scope,\n",
+            "            scope=scope,\n",
+            id="skill-integrator-drops-pairing-projection",
         ),
         pytest.param(
             "src/apm_cli/deps/lockfile.py",
@@ -853,7 +1593,7 @@ def test_skill_pairing_cannot_bypass_selection_owner(path: str, old: str, new: s
     """req-rs-018: every deploy, replay and frozen path keeps the exact pairing (#3763)."""
     rule_id = "install-deployment-selection-merge"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -1098,8 +1838,8 @@ def test_trust_owner_reads_the_scope_manifest_closed_world(path: str, old: str, 
         (
             "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hook_trust.py",
-            '    _retire_per_file(project_root, targets, UnadmittedBundleHooks(slug, reason or "", configs))\n',
-            "",
+            "    kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)\n",
+            "    kept, unwritten = set(), set()\n",
         ),
         (
             "install-deployment-local-bundle-hook-trust",
@@ -1115,15 +1855,42 @@ def test_trust_owner_reads_the_scope_manifest_closed_world(path: str, old: str, 
         ),
         (
             "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "        Path(hook_scripts_parent(target.name, target.root_dir)).as_posix()",
+            '        Path(target.root_dir, "hooks").as_posix()',
+        ),
+        (
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/integration/hook_integrator.py",
+            "        scripts_base = hook_scripts_parent(target, root_dir or default_root) + package_name\n",
+            '        scripts_base = f"{root_dir or default_root}/hooks/{package_name}"\n',
+        ),
+        (
+            "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hooks.py",
             "def _retire_bundle_hooks(",
             'def _marker(slug):\n    return "local-bundle::" + slug\n\n\ndef _retire_bundle_hooks(',
         ),
         (
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_markdown_hooks.py",
+            "def _prefixes(target: Any) -> tuple[str, ...]:",
+            'def _hand_record(files):\n    return {"local-bundle-markdown-hooks": files}\n\n\n'
+            "def _prefixes(target: Any) -> tuple[str, ...]:",
+        ),
+        (
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_markdown_hooks.py",
+            "def _prefixes(target: Any) -> tuple[str, ...]:",
+            "def _hand_write(root):\n"
+            '    (root / "apm-bundle-markdown-hooks.json").write_text("{}")\n\n\n'
+            "def _prefixes(target: Any) -> tuple[str, ...]:",
+        ),
+        (
             "install-deployment-bundle-user-scope-root",
             "src/apm_cli/commands/install.py",
-            "                    user_scope=global_,\n",
-            "                    user_scope=False,\n",
+            "                    _bundle_project_root,\n                    user_scope=global_,\n",
+            "                    _bundle_project_root,\n                    user_scope=False,\n",
         ),
         (
             "install-deployment-update-content-integrity",
@@ -1201,7 +1968,7 @@ def test_trust_and_integrity_owners_reject_bypasses(
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
+            "        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
             "",
             id="omitted-first-party-map",
         ),
@@ -1248,19 +2015,19 @@ def test_deploy_path_allow_map_comes_from_the_trust_owner(path: str, old: str, n
         pytest.param(
             "src/apm_cli/install/services.py",
             "                hooks_approved=_hooks_approved_bundle,\n"
-            "                canvas_approved=_canvas_enabled and _canvas_approved_bundle,\n"
-            "            )\n"
-            "            if _deploy_rel is None:",
-            "                canvas_approved=_canvas_enabled and _canvas_approved_bundle,\n"
-            "            )\n"
-            "            if _deploy_rel is None:",
+            "                canvas_approved=_canvas_ok,\n"
+            "                rendering_extension=_renderings.get(_rel_norm),\n",
+            "                canvas_approved=_canvas_ok,\n"
+            "                rendering_extension=_renderings.get(_rel_norm),\n",
             id="omitted-hooks-approved",
         ),
         pytest.param(
             "src/apm_cli/install/local_bundle_paths.py",
-            "    hooks_approved: bool,\n    canvas_approved: bool,\n) -> str | None:\n"
+            "    hooks_approved: bool,\n    canvas_approved: bool,\n"
+            "    rendering_extension: str | None = None,\n) -> str | None:\n"
             '    """Return a bundle path relative',
-            "    hooks_approved: bool = True,\n    canvas_approved: bool,\n) -> str | None:\n"
+            "    hooks_approved: bool = True,\n    canvas_approved: bool,\n"
+            "    rendering_extension: str | None = None,\n) -> str | None:\n"
             '    """Return a bundle path relative',
             id="fail-open-hooks-approved-default",
         ),
@@ -1298,6 +2065,27 @@ def test_executable_approval_cannot_leave_the_trust_owners(path: str, old: str, 
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(old) == 1
     mutated = source.replace(old, new)
+    ast.parse(mutated, filename=path)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    assert any(violation.rule_id == rule_id for violation in report.violations)
+
+
+def test_frontmatter_fences_stay_in_the_yaml_owner() -> None:
+    """Fence detection outside utils/yaml_io.py is a second frontmatter owner (#5248)."""
+    rule_id = "contracts-tooling-frontmatter-yaml"
+    path = "src/apm_cli/install/local_bundle_paths.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    old = "def markdown_declares_hooks("
+    assert source.count(old) == 1
+    mutated = source.replace(
+        old,
+        "def _fence(text):\n"
+        "    from frontmatter.default_handlers import YAMLHandler\n\n"
+        "    return YAMLHandler.FM_BOUNDARY.match(text)\n\n\n" + old,
+    )
     ast.parse(mutated, filename=path)
 
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
@@ -1580,10 +2368,131 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
             "if trusted is not None:",
             id="receipt-binding-without-bytes",
         ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "        kept = self.keeps_unproven_file(",
+            "        kept = self.keeps_nothing(",
+            id="adopt-adapter-bypasses-owner",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "            elif not self.keeps_edited_output(",
+            "            elif not self.keeps_nothing(",
+            id="hook-file-bypasses-owner",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "        # An edited copied script is kept like any managed file (#4626).\n"
+            "        if integrator.keeps_edited_output(",
+            "        if integrator.keeps_nothing(",
+            id="hook-script-bypasses-owner",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/canvas_integrator.py",
+            "        if self._keeps_edited_bundle(planned",
+            "        if self._keeps_nothing(planned",
+            id="canvas-bundle-not-left-whole",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/kiro_hook_integrator.py",
+            "                if integrator.keeps_edited_output(\n"
+            "                    target_path,\n"
+            "                    hook_file,\n"
+            "                    rel_path,\n"
+            "                    force,\n"
+            "                    diagnostics,\n"
+            "                    target_paths,\n"
+            "                    expected_content=rendered,\n"
+            "                ):\n"
+            "                    files_skipped += 1\n"
+            "                    continue\n",
+            "                integrator.keeps_edited_output(\n"
+            "                    target_path,\n"
+            "                    hook_file,\n"
+            "                    rel_path,\n"
+            "                    force,\n"
+            "                    diagnostics,\n"
+            "                    target_paths,\n"
+            "                    expected_content=rendered,\n"
+            "                )\n",
+            id="gate-result-ignored",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "            elif not self.keeps_edited_output(",
+            "            elif True or not self.keeps_edited_output(",
+            id="gate-short-circuited",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "def hook_containment_root(",
+            "def _refresh_script(source_file: Path, target_file: Path) -> None:\n"
+            "    write_seam.copy2(source_file, target_file)\n\n\n"
+            "def hook_containment_root(",
+            id="new-unguarded-executable-writer",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "def hook_containment_root(",
+            "def _refresh_script(source_file: Path, target_file: Path) -> None:\n"
+            "    write_seam.rename(source_file, target_file)\n\n\n"
+            "def hook_containment_root(",
+            id="new-unguarded-executable-rename",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "def hook_containment_root(",
+            "def _refresh_script(target_file: Path, data: dict) -> None:\n"
+            "    write_seam.write_json_config(target_file, data)\n\n\n"
+            "def hook_containment_root(",
+            id="new-unguarded-executable-json-config",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "def hook_containment_root(",
+            "def _refresh_script(target_file: Path) -> None:\n"
+            "    write_seam.open_for_write(target_file).close()\n\n\n"
+            "def hook_containment_root(",
+            id="new-unguarded-executable-open-for-write",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/kiro_hook_integrator.py",
+            "                    target_path,\n                    hook_file,\n                    rel_path,",
+            "                    hook_file,\n                    hook_file,\n                    rel_path,",
+            id="gate-asks-about-another-path",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "        write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)\n",
+            "        write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)\n"
+            "        write_seam.copy2(json_path, target_dir / 'run.sh')\n",
+            id="executable-copy-in-exempt-function",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_bundle.py",
+            "        write_seam.copy2(source_file, checked)\n",
+            "        checked = source_file\n        write_seam.copy2(source_file, checked)\n",
+            id="destination-rebound-after-gate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/canvas_integrator.py",
+            "            write_seam.copyfile(src, dest)\n",
+            "            write_seam.copyfile(dest, src)\n",
+            id="canvas-writes-the-unjudged-slot",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/kiro_hook_integrator.py",
+            "                atomic_write_text(target_path, rendered, new_file_mode=0o600)\n",
+            "                deferred = lambda: atomic_write_text(  # noqa: E731\n"
+            "                    target_path, rendered, new_file_mode=0o600\n"
+            "                )\n"
+            "                deferred()\n",
+            id="write-deferred-in-a-lambda",
+        ),
     ],
 )
 def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str) -> None:
-    """No write path replaces a managed file without receipt or render evidence (#4360)."""
+    """No write path replaces a managed file without receipt or render evidence (#4360, #4626)."""
     rule_id = "install-deployment-overwrite-evidence"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(old) == 1
@@ -1639,6 +2548,30 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='behavioral = [r for r in rows if r.get("kind") == BEHAVIORAL]',
         new="behavioral = list(rows)",
         intent="Conformance status counts text/shape tests as implementation coverage.",
+    ),
+    MutationCase(
+        guard_id="contracts-tests-journal-kill-points",
+        rule_id="contracts-tests-journal-kill-points",
+        path="tests/lifecycle/crash/kill_points.py",
+        old='        KillPoint(_MANIFEST, "ManifestJournal.seal", "install-package"),\n',
+        new="",
+        intent="A journal phase loses its kill point: the crash grid stops killing it (#5515).",
+    ),
+    MutationCase(
+        guard_id="contracts-tests-journey-oracle-owner",
+        rule_id="contracts-tests-journey-oracle-owner",
+        path="tests/lifecycle/obligation_space.py",
+        old="for oracle in sorted(obligation_oracles(journey, step))",
+        new='for oracle in step.get("oracles", ())',
+        intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
+    ),
+    MutationCase(
+        guard_id="contracts-tests-shipped-entrypoint-launch",
+        rule_id="contracts-tests-shipped-entrypoint-launch",
+        path="tests/integration/test_tls_input_startup.py",
+        old='[*apm_engine_command, "install"],',
+        new='[sys.executable, "-m", ' + '"apm_cli.cli", "install"],',
+        intent="A harness starts APM as python -m apm_cli.cli, skipping the shipped entrypoint.",
     ),
     MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
@@ -1745,6 +2678,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-hook-target-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/integration/kiro_hook_integrator.py",
+        old="existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)",
+        new="existing = target_path.read_bytes() if target_path.exists() else None",
+        intent="A per-file hook target is read with a blocking open again (#5626).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-kept-note-owner",
+        rule_id="contracts-tooling-kept-note-owner",
+        path="src/apm_cli/install/phases/cleanup.py",
+        old='ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)',
+        new='ctx.diagnostics.warn(f"Kept {subject} of {key}: {reason}.", package=key)',
+        intent="A kept-item notice is spelled by hand and drops its next step.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",
@@ -1780,6 +2729,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The facts provider skips the session and re-parses content it already built.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-local-identity",
+        rule_id="contracts-tooling-local-identity",
+        path="src/apm_cli/deps/reachability.py",
+        old="                ref = transitive_local_identity(",
+        new="                ref = replace(",
+        intent="The reachability walk re-keys a local edge itself instead of calling the owner.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-local-path-anchor",
         rule_id="contracts-tooling-local-path-anchor",
         path="src/apm_cli/install/sources.py",
@@ -1789,6 +2746,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
             " or Path(dep_ref.local_path).is_absolute()) and dict("
         ),
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/deps/git_reference_resolver.py",
+        old="        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n",
+        new=(
+            "        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n"
+            "        if not backend.is_github_family:\n"
+            "            return None\n"
+        ),
+        intent="A non-GitHub host's indeterminate commit is again locked without a commit (R63).",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
@@ -1813,6 +2782,38 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    if read_only:\n",
         new="    if False and read_only:\n",
         intent="Read-only lockfile resolution stops guarding the mutating migration path.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_regular.py",
+        old="open_regular_file(path, follow_links=True)",
+        new="open_regular_file(path, follow_links=False)",
+        intent="The lockfile reader starts refusing links, changing lockfile link policy.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-routes",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_generator.py",
+        old="        return read_lockfile_text(path)\n",
+        new='        return path.read_text(encoding="utf-8")\n',
+        intent="The entry gate reads the lockfile with a blocking open again (#5619).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-scan",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/commands/outdated.py",
+        old="    lockfile = LockFile.read(lockfile_path)\n",
+        new='    lockfile = LockFile.from_yaml(lockfile_path.read_text(encoding="utf-8"))\n',
+        intent="A command reads apm.lock.yaml raw, outside the owner, and blocks on a FIFO (#5666).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-write",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile.py",
+        old="    refuse_non_regular(path)\n",
+        new="    pass\n",
+        intent="The writer replaces a FIFO at apm.lock.yaml with a regular file.",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-symlink-write-guard",
@@ -1921,6 +2922,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An emitted drift kind loses its remediation row.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-required-graph-routing",
+        rule_id="contracts-tooling-required-graph-routing",
+        path="src/apm_cli/policy/policy_checks.py",
+        old='evidence=LockEvidence(project_root / "apm_modules"),',
+        new="evidence=None,",
+        intent="Audit judges dependencies.require on direct dependencies, bypassing the graph owner.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-root-context-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="existing = read_compiled_root(output_path)",
+        new='existing = output_path.read_text(encoding="utf-8")',
+        intent="Compile reads a user-root context file with a blocking open again (#5627).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-root-context-write-eligibility",
         rule_id="contracts-tooling-root-context-write-eligibility",
         path="src/apm_cli/compilation/agents_compiler.py",
@@ -1953,6 +2970,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Update plans compare the resolver's default-branch name with the recorded ref.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-vcs-metadata-membership",
+        rule_id="contracts-tooling-vcs-metadata-membership",
+        path="src/apm_cli/install/phases/local_content.py",
+        old="        if is_vcs_metadata_name(entry.name):\n",
+        new='        if entry.name == ".git":\n',
+        intent="The local package copy excludes .git with its own literal, not the gate predicate.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
@@ -1977,6 +3002,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Plugin-root hook command vocabulary loses its canonical constant.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-hook-containment-root",
+        rule_id="mutation_writes.hook_containment_root",
+        path="src/apm_cli/integration/hook_bundle.py",
+        old="    containment = hook_containment_root(target, project_root)",
+        new="    containment = project_root",
+        intent="Hook bundle copies re-decide their containment root instead of asking the owner.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-hook-root-rule",
+        rule_id="mutation_writes.hook_root_rule_owner",
+        path="src/apm_cli/install/local_bundle_hooks.py",
+        old="        reached = root_key(root) in created or hook_writer_reaches(\n",
+        new="        reached = not (merge and merge.require_dir) or hook_writer_reaches(\n",
+        intent="The user-scope hook plan re-derives the root rule instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-jetbrains-mcp-path",
         rule_id="mutation_writes.jetbrains_mcp_path",
         path="src/apm_cli/adapters/client/intellij.py",
@@ -1993,12 +3034,39 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="MCPClientAdapter loses the canonical config-key derivation definition.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-config-link-policy",
+        rule_id="mutation_writes.mcp_config_link_policy",
+        path="src/apm_cli/adapters/client/codex.py",
+        old="        if self._config_is_linked():\n            raise OSError",
+        new="        if False:\n            raise OSError",
+        intent="The Codex writer drops its link check and replaces a symlinked config.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-declaration-scope",
         rule_id="mutation_writes.mcp_declaration_scope",
         path="src/apm_cli/integration/mcp_config_view.py",
         old="root.get_all_mcp_dependencies()",
         new="root.get_mcp_deps()",
         intent="MCP config view stops deriving scope from the aggregated declaration owner.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/registry/operations.py",
+        old="        if not env_prompts_allowed():\n",
+        new="        if not os.sys.stdin.isatty():\n",
+        intent="The registry collector reads the TTY itself instead of asking the prompt owner.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-reference-owner",
+        rule_id="mutation_writes.mcp_env_reference_owner",
+        path="src/apm_cli/adapters/client/gemini.py",
+        old="    def _resolve_environment_variables(self, env_vars, env_overrides=None):\n",
+        new=(
+            "    _supports_runtime_env_substitution: bool = False\n\n"
+            "    def _resolve_environment_variables(self, env_vars, env_overrides=None):\n"
+        ),
+        intent="Gemini pins install-time resolution again instead of reading its row.",
     ),
     MutationCase(
         guard_id="hooks-integrations-mcp-json-config-write",
@@ -2052,9 +3120,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-mcp-remote-transport-normalization",
         rule_id="mutation_writes.mcp_remote_transport_normalization",
         path="src/apm_cli/adapters/client/kiro.py",
-        old='remote, runtime_label="Kiro", server_name=server_name',
-        new='{"transport": remote.get("transport_type")}, runtime_label="Kiro"',
+        old="remote, runtime_label=self._client_label, server_name=server_name",
+        new='{"transport": remote.get("transport_type")}, runtime_label=self._client_label',
         intent="Kiro re-derives the remote transport from the raw legacy key.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-server-table-shape",
+        rule_id="mutation_writes.mcp_server_table_shape",
+        path="src/apm_cli/adapters/client/copilot.py",
+        old="servers = object_server_table(current, self.mcp_servers_key) or {}",
+        new="servers = current.get(self.mcp_servers_key) or {}",
+        intent="An adapter reads a list MCP server table as entries again (#5653).",
     ),
     MutationCase(
         guard_id="hooks-integrations-mcp-target-selection",
@@ -2095,6 +3171,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="raw = self._self_defined_stdio(server_info)",
         new='raw = server_info.get("_raw_stdio")',
         intent="An adapter reads raw stdio directly, writing ${CLAUDE_PLUGIN_ROOT} unrendered.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-sidecar-rebuild-owner",
+        rule_id="mutation_writes.sidecar_rebuild_owner",
+        path="src/apm_cli/integration/hook_source_cleanup.py",
+        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        new="sidecar_out = extract_apm_source_sidecar(hooks)",
+        intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
     ),
     MutationCase(
         guard_id="hooks-integrations-user-hook-home-reference",
@@ -2185,6 +3269,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A -g local bundle keeps its lock under the home directory instead of APM_HOME.",
     ),
     MutationCase(
+        guard_id="install-deployment-carry-equivalence",
+        rule_id="install-deployment-carry-equivalence",
+        path="src/apm_cli/install/target_warnings.py",
+        old="uncarried_primitives(target, PRIMITIVE_CARRIERS)",
+        new="[k for k in PRIMITIVE_CARRIERS if not target_supports_primitive(target, k)]",
+        intent="The unsupported-primitive warning re-derives carriage from declared primitives.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-claude-agents-md-routing",
+        rule_id="install-deployment-claude-agents-md-routing",
+        path="src/apm_cli/integration/instruction_integrator.py",
+        old="            if routes_to_agents_md(",
+        new="            if True or routes_to_agents_md(",
+        intent="Install widens Claude routing beyond the owner's verdict.",
+    ),
+    MutationCase(
         guard_id="install-deployment-cleanup-ownership-release",
         rule_id="install-deployment-cleanup-ownership-release",
         path="src/apm_cli/integration/cleanup.py",
@@ -2199,6 +3299,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="                stale -= set(kept)\n",
         new="                stale -= set()\n",
         intent="Cleanup drops the integrate phase's skip set and deletes a kept member.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-cleanup-spelling-aliases",
+        rule_id="install-deployment-cleanup-spelling-aliases",
+        path="src/apm_cli/integration/cleanup.py",
+        old="        return (key, *self._spellings.aliases(key, self._deploy_root))\n",
+        new="        return (key,)\n",
+        intent="Consent stops pooling case-variant spellings, so one file reads as two claims.",
     ),
     MutationCase(
         guard_id="install-deployment-cleanup-target-roots",
@@ -2220,7 +3328,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-command-render-then-adopt",
         rule_id="install-deployment-command-render-then-adopt",
         path="src/apm_cli/integration/command_integrator.py",
-        old="expected_content=self._rendered_command(prompt_file, target_path, mapping),",
+        old=(
+            "expected_content=self._rendered_command(\n"
+            "                    prompt_file, target_path, mapping, target.name\n"
+            "                ),"
+        ),
         new="expected_content=None,",
         intent="Command adoption compares the raw prompt instead of the rendered command.",
     ),
@@ -2231,6 +3343,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="dump_yaml_roundtrip(data, apm_yml_path)",
         new="dump_yaml(data, apm_yml_path)",
         intent="apm install --mcp strips user comments from apm.yml again.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old="from apm_cli.integration.write_seam import write_text_lf",
+        new="from apm_cli.utils.atomic_io import write_text_lf",
+        intent="An integrator writes deploy files without the seam the transaction journals.",
     ),
     MutationCase(
         guard_id="install-deployment-drift-claim-classification",
@@ -2265,6 +3385,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Executable trust loses its canonical project-context resolver.",
     ),
     MutationCase(
+        guard_id="install-deployment-explicit-policy-source-owner",
+        rule_id="install-deployment-explicit-policy-source-owner",
+        path="src/apm_cli/policy/explicit_source.py",
+        old="inheritance.merge_policies(discovered.policy, explicit.policy)",
+        new="inheritance.merge_policies(explicit.policy, discovered.policy)",
+        intent="The explicit --policy source becomes the parent and can loosen org policy.",
+    ),
+    MutationCase(
         guard_id="install-deployment-frozen-flag-reader",
         rule_id="install-deployment-frozen-flag-reader",
         path="src/apm_cli/install/phases/cleanup.py",
@@ -2283,8 +3411,12 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-gate-retirement",
         rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/engine.py",
-        old="        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),\n",
+        path="src/apm_cli/commands/uninstall/mcp_plan.py",
+        old=(
+            "        admission=McpAdmission.for_project(\n"
+            "            deploy_root, user_scope=user_scope, migrate_user_legacy=not preview\n"
+            "        ),\n"
+        ),
         new="        admission=McpAdmission.admit_all(),\n",
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
@@ -2308,7 +3440,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-install-commit-order",
         rule_id="install-deployment-install-commit-order",
         path="src/apm_cli/install/phases/integrate.py",
-        old="        check_before_deploy(ctx)\n",
+        old="        check_before_deploy(ctx, _write_plan(ctx, materialized, gated, local_plan))\n",
         new="        pass\n",
         intent="Integration deploys before the commit gate checks the install.",
     ),
@@ -2337,6 +3469,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Direct MCP target resolution stops consuming the command's scope decision.",
     ),
     MutationCase(
+        guard_id="install-deployment-install-transactional-pipeline",
+        rule_id="install-deployment-install-transactional-pipeline",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",
@@ -2353,20 +3493,37 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A CLI command lands without a lifecycle serialization classification.",
     ),
     MutationCase(
+        guard_id="install-deployment-link-creation-sites",
+        rule_id="install-deployment-link-creation-sites",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="            os.link(tmp_name, path)",
+        new="            os.symlink(tmp_name, path)",
+        intent="A module outside the closed list creates a link, so no held proof or named "
+        "probe is dropped before it.",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)\n",
+        new="            HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(
         guard_id="install-deployment-local-bundle-hook-trust",
         rule_id="install-deployment-local-bundle-hook-trust",
         path="src/apm_cli/install/local_bundle_hook_trust.py",
-        old="        if None in keys:\n",
-        new="        if not keys:\n",
+        old="        elif None in keys:\n",
+        new="        elif not keys:\n",
         intent="A local-bundle hook with no recorded approval key is admitted instead of retired.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-local-reparent-rule",
+        rule_id="install-deployment-local-reparent-rule",
+        path="src/apm_cli/commands/uninstall/local_reanchor.py",
+        old="        edges = walk.declaring_edges[key]\n",
+        new="        edges = walk.declaring_edges[key]\n        ranked = min(nearest, key=str)\n",
+        intent="Uninstall ranks a re-parented row's parent outside reparent_rows (#5161).",
     ),
     MutationCase(
         guard_id="install-deployment-lock-parent-placement",
@@ -2460,6 +3617,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Acquired metadata reuses the process-lifetime manifest path cache.",
     ),
     MutationCase(
+        guard_id="install-deployment-manifest-text-read",
+        rule_id="install-deployment-manifest-text-read",
+        path="src/apm_cli/install/local_plugin_image.py",
+        old="    if not apm_yml.is_file():\n",
+        new='    if not apm_yml.is_file() or not apm_yml.read_text(encoding="utf-8"):\n',
+        intent="A package manifest is read raw, bypassing the sealed manifest reader.",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-admission",
         rule_id="install-deployment-mcp-admission",
         path="src/apm_cli/integration/mcp_config_view.py",
@@ -2477,6 +3642,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Self-defined MCP comparison falls back to a per-runtime name gate.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-native-comparison-closed",
+        rule_id="install-deployment-mcp-native-comparison",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old='    target_name: str = "intellij"\n',
+        new='    target_name: str = "intellij"\n    compares_native_connections: bool = False\n',
+        intent="JetBrains opts out of comparing an entry with APM's last write (#4792 v3).",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-ownership-migration",
         rule_id="install-deployment-mcp-ownership-migration",
         path="src/apm_cli/install/mcp/ownership.py",
@@ -2491,6 +3664,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def resolve_mcp_registry_url(",
         new="def resolve_mcp_registry_url_disabled(",
         intent="The registry client loses the canonical MCP registry precedence resolver.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator.py",
+        old='                verify=owner("cursor", cursor_client),\n',
+        new="",
+        intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -2523,6 +3704,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='+ b"\\0" + mode',
         new="+ mode",
         intent="The shared tree framing drops the NUL that terminates each path.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-package-hash-writer",
+        rule_id="install-deployment-package-hash-writer",
+        path="src/apm_cli/install/local_plugin_replay.py",
+        old="    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n",
+        new=(
+            "    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n"
+            "    ctx.package_hashes[dep_key] = replay.verified_hashes[0][1]\n"
+        ),
+        intent="A second writer re-keys a package's accepted content hash.",
     ),
     MutationCase(
         guard_id="install-deployment-package-target-authorization",
@@ -2582,12 +3774,20 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-policy-remote-origin-owner",
         rule_id="install-deployment-policy-remote-origin-owner",
         path="src/apm_cli/policy/_remote.py",
-        old='    origin = _git(project_root, "remote", "get-url", "origin")\n',
+        old='        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n',
         new=(
-            '    origin = _git(project_root, "remote", "get-url", "origin")\n'
-            '    origin = _git(project_root, "remote", "get-url", "origin")\n'
+            '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
+            '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
         ),
         intent="A second git-remote origin read appears outside the single canonical reader.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-violation-attribution",
+        rule_id="install-deployment-policy-violation-attribution",
+        path="src/apm_cli/commands/audit.py",
+        old="                            rule_hits=check.rule_hits,\n",
+        new="",
+        intent="The enforcement: warn downgrade drops the rule hits, so warned checks lose attribution.",
     ),
     MutationCase(
         guard_id="install-deployment-policy-violation-subjects",
@@ -2616,6 +3816,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Primitive classification loses its canonical agent-source classifier.",
     ),
     MutationCase(
+        guard_id="install-deployment-project-manifest-discovery",
+        rule_id="install-deployment-project-manifest-discovery",
+        path="src/apm_cli/commands/_helpers.py",
+        old="        if candidate != cwd and is_home is not None and is_home(candidate):\n",
+        new="        if False:\n",
+        intent="Project-root discovery walks past $HOME and adopts a stray ~/apm.yml (#5448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-prospective-dry-run-plan",
         rule_id="install-deployment-prospective-dry-run-plan",
         path="src/apm_cli/install/presentation/dry_run.py",
@@ -2630,6 +3838,25 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="reconcile_owner_references",
         new="reconcile_owner_references_disabled",
         intent="Prune stops reconciling deployment provenance through the state owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-reanchor-receipt-history",
+        rule_id="install-deployment-reanchor-receipt-history",
+        path="src/apm_cli/core/deployment_reanchor.py",
+        old="            self._dirty = True\n        self.flush()\n",
+        new="            self._history.forget(key)\n            self._dirty = True\n        self.flush()\n",
+        intent="A re-anchored owner's receipts lose their hash history (#4889).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-reanchor-writer-prediction",
+        rule_id="install-deployment-reanchor-writer-prediction",
+        path="src/apm_cli/commands/uninstall/local_reanchor_writers.py",
+        old="    ordered, _winners = _select_dependency_winners(nodes)\n",
+        new=(
+            "    ordered = sorted(nodes, key=lambda node: "
+            "(node.depth, node.dependency_ref.repo_url))\n"
+        ),
+        intent="A re-anchor orders shared-path writers by replay order, not install's (#5048).",
     ),
     MutationCase(
         guard_id="install-deployment-receipt-collection",
@@ -2658,6 +3885,29 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The default-contract registries parse accepts any URL without the scheme owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-remote-read-reuse",
+        rule_id="install-deployment-remote-read-reuse",
+        path="src/apm_cli/install/fast_output.py",
+        old="    policy_gate.run(gate)\n",
+        new=(
+            "    from apm_cli.policy._remote import reuse_remote_reads\n\n"
+            "    with reuse_remote_reads():\n"
+            "        policy_gate.run(gate)\n"
+        ),
+        intent="A second caller reuses a remote read outside the record's no-op render.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-replay-allowlists",
+        rule_id="install-deployment-replay-allowlists",
+        path="src/apm_cli/install/static_notices.py",
+        old='    "unsupported_user_scope": _unsupported_user_scope,\n',
+        new=(
+            '    "unsupported_user_scope": _unsupported_user_scope,\n'
+            '    "any_warning": _unsupported_user_scope,\n'
+        ),
+        intent="A second replayable notice joins the closed list without its guard and cells.",
+    ),
+    MutationCase(
         guard_id="install-deployment-request-defaults",
         rule_id="install-deployment-request-defaults",
         path="src/apm_cli/install/request.py",
@@ -2674,12 +3924,44 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-retired-render-stale",
+        rule_id="install-deployment-retired-render-stale",
+        path="src/apm_cli/install/drift.py",
+        old="    begin_capture(scratch_root)",
+        new="    pass",
+        intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-sealed-registry-probe",
+        rule_id="install-deployment-sealed-registry-probe",
+        path="src/apm_cli/utils/yaml_io.py",
+        old="    registry = loaded_sealed_files()\n",
+        new='    registry = sys.modules.get("apm_cli.utils.sealed_files")\n',
+        intent="A second probe site reads a registry another thread is still importing.",
+    ),
+    MutationCase(
         guard_id="install-deployment-selection-merge",
         rule_id="install-deployment-selection-merge",
         path="src/apm_cli/deps/apm_resolver.py",
         old="                        self._record_edge_selection(sub_dep, node)\n",
         new="                        self._note_edge(sub_dep, node)\n",
         intent="A transitive edge reaches queue dedup without being recorded for the merge.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-server-name-rule",
+        rule_id="install-deployment-server-name-rule",
+        path="src/apm_cli/models/dependency/lsp.py",
+        old='        validate_server_name(self.name, "LSP")\n',
+        new='        if not self.name.isprintable():\n            raise ValueError("bad LSP name")\n',
+        intent="LSP server names stop using the shared server-name rule.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-shell-bookkeeping-env",
+        rule_id="install-deployment-shell-bookkeeping-env",
+        path="src/apm_cli/install/local_repass_record.py",
+        old='_VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})',
+        new='_VOLATILE_ENV = frozenset({"_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID", "PWD"})',
+        intent="The re-pass record keeps a local copy of the shell bookkeeping list.",
     ),
     MutationCase(
         guard_id="install-deployment-single-file-materialization",
@@ -2712,6 +3994,25 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Adoption bails on another checkout's receipt and refuses unchanged skill bytes.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-bytecode-cache",
+        rule_id="install-deployment-skill-bytecode-cache",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "        prune_deployed_skill_caches("
+            'destination, directory_entry, diagnostics, owner or "", caches)\n'
+        ),
+        new="",
+        intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-discovery",
+        rule_id="install-deployment-skill-discovery",
+        path="src/apm_cli/integration/skill_discovery.py",
+        old="                elif depth < FALLBACK_DEPTH:",
+        new="                if depth < FALLBACK_DEPTH:",
+        intent="The fallback walk descends below a skill root and finds nested skills.",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-layout",
         rule_id="install-deployment-skill-layout",
         path="src/apm_cli/commands/uninstall/engine.py",
@@ -2723,7 +4024,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skill-preflight",
         rule_id="install-deployment-skill-preflight",
         path="src/apm_cli/install/phases/integrate.py",
-        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, materialized)",
+        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)",
         new="deployment_plans, local_plan = {}, None",
         intent="Integration bypasses whole-plan unmanaged skill preflight before native writes.",
     ),
@@ -2731,8 +4032,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skills-root-derivation",
         rule_id="install-deployment-skills-root-derivation",
         path="src/apm_cli/integration/skill_integrator.py",
-        old="target_skills_root = project_root / target.skills_rel_root",
-        new='target_skills_root = project_root / target.root_dir / "skills"',
+        old="lambda target: project_root / target.skills_rel_root",
+        new='lambda target: project_root / target.root_dir / "skills"',
         intent="Skill integration re-derives the skills root instead of using the target profile.",
     ),
     MutationCase(
@@ -2755,8 +4056,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-trust-fingerprint",
         rule_id="install-deployment-trust-fingerprint",
         path="src/apm_cli/integration/mcp_config_view.py",
-        old="from collections.abc import Callable, Mapping\n",
-        new="import hashlib\nfrom collections.abc import Callable, Mapping\n",
+        old="from collections.abc import Callable, Iterable, Mapping\n",
+        new="import hashlib\nfrom collections.abc import Callable, Iterable, Mapping\n",
         intent="The MCP view grows a second trust hasher beside the fingerprint owner.",
     ),
     MutationCase(
@@ -2776,12 +4077,111 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-unfinished-gate-liveness",
+        rule_id="install-deployment-unfinished-gate-liveness",
+        path="src/apm_cli/cli.py",
+        old="    if advice is None or record_owner_alive(manifest_record_path(workspace)):\n",
+        new="    if advice is None:\n",
+        intent="The reader gate stops on a crash record without asking whether its install runs.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="if not absence_proven(Path(deploy_root), path, pinned=root_pin)",
+        new="if Path(deploy_root, path).exists()",
+        intent="An aborted uninstall sync probes the file itself, following a swapped link.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof-access",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="if not absence_proven(Path(deploy_root), path, pinned=root_pin)",
+        new=(
+            "if os.access(Path(deploy_root, path), os.F_OK)"
+            " or not absence_proven(Path(deploy_root), path, pinned=root_pin)"
+        ),
+        intent="The absence decision consults os.access beside the owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof-binding",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="from .hook_absence import absence_proven, held_hook_scripts, root_identity\n",
+        new=(
+            "from os.path import exists as absence_proven\n"
+            "\n"
+            "from .hook_absence import held_hook_scripts, root_identity\n"
+        ),
+        intent="absence_proven is rebound to a plain path probe under the same spelling.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof-child-no-follow",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/hook_absence.py",
+        old="os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=handle)",
+        new="os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=handle)",
+        intent="The walk below the root follows a parent swapped for a link.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof-helper",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="    failed = list(integration_cleanup.failed_paths)\n",
+        new=(
+            "    def _gone(target):\n"
+            "        return not Path(target).exists()\n"
+            "\n"
+            "    failed = [p for p in integration_cleanup.failed_paths if not _gone(p)]\n"
+        ),
+        intent="A local helper wrapping Path.exists decides absence beside the owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-absence-proof-moved-pin",
+        rule_id="install-deployment-uninstall-absence-proof",
+        path="src/apm_cli/commands/uninstall/cli.py",
+        old="(deploy_root, manifest_path.parent, root_pin)",
+        new="(deploy_root, manifest_path.parent, root_identity(deploy_root))",
+        intent="The root is pinned again after the sync, so a replaced root is trusted.",
+    ),
+    MutationCase(
         guard_id="install-deployment-uninstall-preflight",
         rule_id="install-deployment-uninstall-preflight",
         path="src/apm_cli/commands/uninstall/cli.py",
         old="    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)\n",
         new="",
         intent="Uninstall stops refusing out-of-project paths before any change.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-preflight-consent-kept-link-route",
+        rule_id="install-deployment-uninstall-preflight",
+        path="src/apm_cli/integration/cleanup.py",
+        old="if not _consent_keeps_link(physical, lockfile_consent=self._lockfile_consent):",
+        new="if not (self._lockfile_consent and physical.is_symlink()):",
+        intent="Cleanup's consent link rule forks from the one the read-only hook decision asks.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-preflight-hook-sync-consent-route",
+        rule_id="install-deployment-uninstall-preflight",
+        path="src/apm_cli/integration/cleanup.py",
+        old=(
+            "        and not _consent_keeps_link(project_root / rel_path, "
+            "lockfile_consent=lockfile_consent)\n"
+        ),
+        new="",
+        intent="The read-only hook decision drops the consent link rule the hook sync applies.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-uninstall-preflight-hook-sync-route",
+        rule_id="install-deployment-uninstall-preflight",
+        path="src/apm_cli/policy/allowlist_remedy.py",
+        old=(
+            "return hook_sync_unlinks(\n"
+            "                    path, root, recorded_hash=hashes.get(path), lockfile_consent=False\n"
+            "                )"
+        ),
+        new="return not hashes.get(path)",
+        intent="Audit's advice re-derives the hook sync's link decision beside its owner.",
     ),
     MutationCase(
         guard_id="install-deployment-uninstall-reachability",
@@ -2835,6 +4235,169 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registry update download skips the locked-hash check for an unchanged version.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-config-parse-aliases",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="        from ...integration.user_config_reader import read_user_json_view\n",
+        new=(
+            "        from json import loads as _peek\n\n"
+            "        return _peek(config_path.read_text()) if config_path.exists() else {}\n"
+        ),
+        intent="An aliased json.loads in a new MCP reader bypasses the refusal owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-audit",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/security/file_scanner.py",
+        old=(
+            "        document = parse_strict_json(raw, path, "
+            "object_pairs_hook=_reject_duplicate_keys)\n"
+        ),
+        new="        document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)\n",
+        intent="The audit reads a BOM-prefixed user hook config with json.loads and cannot "
+        "interpret it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-routing",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old=(
+            "            config = parse_user_json("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)\n"
+        ),
+        new=(
+            "            config = json.loads("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))\n"
+        ),
+        intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
+        "refusal owner (#5664).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-link-roots-from-catalog",
+        rule_id="install-deployment-user-link-roots-from-catalog",
+        path="src/apm_cli/integration/user_scope_links.py",
+        old="    for profile in KNOWN_TARGETS.values():",
+        new='    for profile in (KNOWN_TARGETS["claude"],):',
+        intent="The user-link roots come from a hand list, so a catalog harness root is "
+        "neither listed nor probed.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-scope-source-root",
+        rule_id="install-deployment-user-scope-source-root",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old='for candidate in self.find_files_by_glob(package_path, "*.agent.md"):',
+        new='for candidate in self.find_files_by_glob(Path.home(), "*.agent.md"):',
+        intent="A scanner lists a HOME the caller derived itself, not the user scope's source "
+        "root from get_source_root (#6054).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="def _read_nofollow(path):\n    return open(path, 'rb').read()\n",
+        intent="The record re-implements the no-follow read instead of aliasing its owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-annotated-rebinding",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="_read_nofollow = _core.read_nofollow\n_read_nofollow: object = _core.Tee\n",
+        intent="The shim rebinds a private name, annotated, to another owner primitive "
+        "(Gate D T2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-control-flow",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "if True:\n"
+            "    _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level if block (Gate D T1).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-match",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "match 0:\n"
+            "    case _:\n"
+            "        _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level match block (Gate D V2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-walrus",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "(_read_nofollow := lambda path: open(path, 'rb').read())\n"
+        ),
+        intent="The shim rebinds a primitive with a module-level assignment expression "
+        "(Gate D V3).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and",
+        new="        if vr._WARNING_LINE.match(raw) and",
+        intent="The record judges a warning on the raw line, so terminal styling hides it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-definer-only-defines",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_record.py",
+        old="def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n",
+        new=(
+            "def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n"
+            "    if _WARNING_LINE.match(''.join(out.parts)):\n"
+            "        return\n"
+        ),
+        intent="The patterns' definer judges output lines itself, beside the owner (Gate D T4).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-reaching-strip",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        new="        line = raw\n        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        intent="The stripped line is rebound to the raw one before the match, so styling "
+        "hides a warning (Gate D T3).",
+    ),
+    MutationCase(
+        guard_id="marketplace-catalog-origin-fetch-pin",
+        rule_id="marketplace-integrations-catalog-origin",
+        path="src/apm_cli/marketplace/client.py",
+        old="        bound = require_origin_pin(source)",
+        new='        bound = source.ref or ""',
+        intent="A catalog is fetched at a ref the origin does not publish.",
+    ),
+    MutationCase(
+        guard_id="marketplace-catalog-origin-pin-tips",
+        rule_id="marketplace-integrations-catalog-origin",
+        path="src/apm_cli/marketplace/catalog_ref_pins.py",
+        old="        tips = origin_ref_tips(source)",
+        new="        tips = {}",
+        intent="A commit pin is accepted without the origin's branch and tag tips.",
+    ),
+    MutationCase(
+        guard_id="marketplace-catalog-origin-registration-pin",
+        rule_id="marketplace-integrations-catalog-origin",
+        path="src/apm_cli/marketplace/registration.py",
+        old="                check_catalog_ref(explicit)",
+        new="                pass",
+        intent="A registration accepts a catalog ref outside the origin's branches and tags.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-agent-plugin-contract",
         rule_id="marketplace-integrations-agent-plugin-contract",
         path="src/apm_cli/agent_plugins/ir.py",
@@ -2883,7 +4446,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-claude-ownership",
         rule_id="marketplace-integrations-claude-ownership",
         path="src/apm_cli/native_plugins/settings.py",
-        old="if enabled.get(key) is True:",
+        old="if enabled.get(key) is True or (plugin in managed and enabled.get(key) is False):",
         new="if key in enabled:",
         intent="Retiring a native plugin deletes the user's explicit enabledPlugins false.",
     ),
@@ -2907,9 +4470,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-copilot-ownership",
         rule_id="marketplace-integrations-copilot-ownership",
         path="src/apm_cli/copilot_plugins/registrar.py",
-        old="def synchronize_copilot_plugins(",
-        new="def synchronize_copilot_plugins_X(",
-        intent="Copilot marketplace ownership loses its single synchronization owner.",
+        old="def plan_legacy_copilot_retirement(",
+        new="def plan_legacy_copilot_retirement_X(",
+        intent="The legacy Copilot registration loses its single migration owner.",
     ),
     MutationCase(
         guard_id="marketplace-integrations-dependency-confusion",
@@ -2982,11 +4545,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The plugin bundle format packs files without the credential-file refusal.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-pack-lock-check",
+        rule_id="marketplace-integrations-pack-lock-check",
+        path="src/apm_cli/core/build_orchestrator.py",
+        old="            raise LockCommitCheckError(plan.lock_check)\n",
+        new="            pass\n",
+        intent="--strict-lock stops refusing a catalog commit apm.lock.yaml does not record.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
-        old='path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")',
-        new='path = {"codex": ".codex-plugin/plugin.json"}.get(target, "")',
+        old='rel_path = PLUGIN_ECOSYSTEM_PATHS.get(ecosystem, "")',
+        new='rel_path = {"codex": ".codex-plugin/plugin.json"}.get(ecosystem, "")',
         intent="The pack producer re-declares a host manifest path outside the owner.",
     ),
     MutationCase(
@@ -3012,6 +4583,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def project_agent_plugin_package(",
         new="def project_agent_plugin_package_X(",
         intent="Agent-plugin package projection loses its single projection owner.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-prerelease-eligibility",
+        rule_id="marketplace-integrations-prerelease-eligibility",
+        path="src/apm_cli/deps/git_semver_resolver.py",
+        old="            if not (self._include_prerelease or prerelease_allowed(version, constraint)):",
+        new="            if version.is_prerelease and not self._include_prerelease:",
+        intent="Git-tag selection re-derives pre-release eligibility outside the owner (#5982).",
     ),
     MutationCase(
         guard_id="marketplace-integrations-producer-admission",
@@ -3041,9 +4620,20 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-ref-pin-commit",
         rule_id="marketplace-integrations-ref-pin-commit",
         path="src/apm_cli/install/transaction.py",
-        old="            try:\n                self._ref_pins.discard()\n                try:",
-        new="            try:\n                try:",
+        old=(
+            "                self._discard_deploy_evidence()\n"
+            "                self._ref_pins.discard()\n                try:"
+        ),
+        new="                self._discard_deploy_evidence()\n                try:",
         intent="A rolled-back install keeps its staged ref pins for a later commit.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-shared-source",
+        rule_id="marketplace-integrations-shared-source",
+        path="src/apm_cli/marketplace/catalog_origin.py",
+        old="                    raise MarketplaceProvenanceError(\n                        shared_source_message(",
+        new="                    raise MarketplaceProvenanceError(\n                        str(",
+        intent="Update reports a stuck shared-source project with a message the owner does not render.",
     ),
     MutationCase(
         guard_id="marketplace-integrations-source-admission",
@@ -3181,6 +4771,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registered experimental flag loses its only reader.",
     ),
     MutationCase(
+        guard_id="registry-delegation-harness-name-literals",
+        rule_id="registry_delegation.harness_name_literals",
+        path=".apm/architecture/harness-literal-legacy.json",
+        old='    "kiro",\n',
+        new="",
+        intent="A harness whose literals live outside the registry leaves the legacy allowlist.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-harness-user-root-resolution",
         rule_id="registry_delegation.harness_user_root_resolution",
         path="src/apm_cli/integration/lsp_integrator.py",
@@ -3200,10 +4798,25 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="registry-delegation-install-target-selection",
         rule_id="registry_delegation.install_target_selection",
         path="src/apm_cli/install/pipeline.py",
-        old="target_decision = resolve_effective_target_decision(",
-        new="target_decision = _resolve_effective_target_decision_REMOVED(",
+        old="        )\n        target_decision = resolve_effective_target_decision(\n",
+        new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
-        replace_all=True,
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/deps/cli.py",
+        old='source_free_message("Error listing dependencies", e)',
+        new='f"Error listing dependencies: {e}"',
+        intent="A --format json error repeats exception text that may quote MCP values.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-lens-observation",
+        rule_id="registry_delegation.lens_observation",
+        path="src/apm_cli/lens/verdict.py",
+        old="def state(evidence: Evidence) -> State:",
+        new="def _state_removed(evidence: Evidence) -> State:",
+        intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
@@ -3217,12 +4830,36 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Package-target authorization re-reads the raw manifest targets field.",
     ),
     MutationCase(
+        guard_id="registry-delegation-mcp-effective-registries",
+        rule_id="registry_delegation.mcp_effective_registries",
+        path="src/apm_cli/policy/install_preflight.py",
+        old="        registries = manifest_effective_registries(manifest_file(project_root))\n",
+        new="        registries = {}\n",
+        intent="An MCP-only install is judged against no registries again (#5779).",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-mcp-json-value-encoding",
+        rule_id="registry_delegation.mcp_json_value_encoding",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)",
+        new="encoded, reason = config, None",
+        intent="The shared MCP JSON formatter stops applying the registry encoding.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-module-ownership",
         rule_id="registry_delegation.module_ownership",
         path=".apm/architecture/unowned-modules.json",
         old='    "src/apm_cli/__init__.py",\n',
         new="",
         intent="A module with no owner drops off the shrink-only unowned allowlist.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-native-settings-writer",
+        rule_id="registry_delegation.native_settings_writer",
+        path="src/apm_cli/copilot_plugins/settings.py",
+        old="enabled = loaded.get(ENABLED_KEY)",
+        new='enabled = loaded.get("enabledPlugins")',
+        intent="A module outside the native settings owner spells an activation key again.",
     ),
     MutationCase(
         guard_id="registry-delegation-output-diagnostics",
@@ -3239,6 +4876,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    return "[i]" if check.informational else "[+]"'
         ),
         intent="Doctor status icons hard-code glyphs instead of console STATUS_SYMBOLS.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-personal-state-readers",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/pack.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm pack starts reading the private per-checkout personal skill record.",
     ),
     MutationCase(
         guard_id="registry-delegation-policy-target-projection",
@@ -3277,6 +4922,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="return discover_policy_with_chain(_policy_root(ctx))",
         new="return discover_policy_with_chain(ctx.project_root)",
         intent="User-scope install policy discovery reads the deploy root again.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-sigterm-termination-request",
+        rule_id="registry_delegation.sigterm_termination_request",
+        path="src/apm_cli/cli.py",
+        old="    request_termination()\n",
+        new="    raise KeyboardInterrupt\n",
+        intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
     ),
     MutationCase(
         guard_id="registry-delegation-target-vocabulary",
@@ -3373,6 +5026,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="ADO policy fetch regrows a local 401/403 auth classification.",
     ),
     MutationCase(
+        guard_id="transport-platform-auth-phrase-owner",
+        rule_id="transport-platform-auth-phrase-owner",
+        path="src/apm_cli/deps/github_rate_limit.py",
+        old="        if any(signal in normalized for signal in GITHUB_THROTTLE_BODY_SIGNALS):",
+        new=(
+            "        if any(\n"
+            "            signal in normalized\n"
+            '            for signal in ("api rate limit exceeded", "secondary rate limit")\n'
+            "        ):"
+        ),
+        intent="The deps throttle classifier regrows its own phrase table beside auth_outcome.",
+    ),
+    MutationCase(
         guard_id="transport-platform-authenticated-egress",
         rule_id="transport-platform-authenticated-egress",
         path="src/apm_cli/marketplace/builder.py",
@@ -3395,6 +5061,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="return clean_cache_buckets((self._db_root, self._checkouts_root))",
         new="return [str(entry) for entry in self._db_root.iterdir()]",
         intent="GitCache reintroduces its own traversal and outcome authority.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-cached-repo-git",
+        rule_id="transport-platform-cached-repo-git",
+        path="src/apm_cli/cache/git_cache.py",
+        old="if not self._bare_trusted(bare_dir, url=url, env=env):\n            raise RuntimeError(",
+        new="if False:\n            raise RuntimeError(",
+        intent="A fetch into a cached bare runs Git without the owner's trust check.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-checkout-verified",
+        rule_id="transport-platform-checkout-verified",
+        path="src/apm_cli/cache/git_cache.py",
+        old="if verify_checkout(checkout, sha, paths=sparse_paths, cone=cone, env=verify_env):",
+        new="if True:",
+        intent="A cached checkout is returned without verifying it against its commit.",
     ),
     MutationCase(
         guard_id="transport-platform-clone-connect-retry",
@@ -3432,12 +5114,28 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm config echoes a stored registry token outside the owner's mask.",
     ),
     MutationCase(
+        guard_id="transport-platform-deploy-store-verified-reads",
+        rule_id="transport-platform-deploy-store-verified-reads",
+        path="src/apm_cli/cache/deploy_store.py",
+        old="if data is None or canonical_digest(data) != key:",
+        new="if data is None:",
+        intent="A deploy store read returns bytes without re-hashing them against the key.",
+    ),
+    MutationCase(
         guard_id="transport-platform-egress-route-policy",
         rule_id="transport-platform-egress-route-policy",
         path="src/apm_cli/install/pipeline.py",
         old="if is_refused(EgressSurface.SOURCE_PROBE):",
         new="if False:",
         intent="The update auth preflight probes source hosts without asking the egress-route owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/utils/git_env.py",
+        old="        return _resolve_trusted_executable(name)\n",
+        new="        return shutil.which(name)\n",
+        intent="The helper owner searches PATH, working directory included, itself.",
     ),
     MutationCase(
         guard_id="transport-platform-git-cache-identity",
@@ -3476,6 +5174,26 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='    return ("--template=",)',
         new='    return ("--template=.git-templates",)',
         intent="Dependency clones load repository template configuration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/utils/git_env.py",
+        old="        http_url=transport_url if retain_auth else None,",
+        new="        http_url=None,",
+        intent="A credential-free git env follows redirects to other hosts again (#6024 D1).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin-routing",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/marketplace/ref_resolver.py",
+        old=(
+            "            fetch = run_moved_once(\n"
+            "                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)\n"
+            "            )"
+        ),
+        new="            fetch = _fetch(url)",
+        intent="The marketplace commit probe runs git fetch directly, bypassing the owner.",
     ),
     MutationCase(
         guard_id="transport-platform-git-diagnostic-redaction",
@@ -3661,12 +5379,28 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="GitAuthEnvBuilder regains a parallel URL rewrite safety policy.",
     ),
     MutationCase(
+        guard_id="transport-platform-github-api-base-owner",
+        rule_id="transport-platform-github-api-base-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old='api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"',
+        new='api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"',
+        intent="A call site regrows an inline GitHub-family API base outside host_providers.",
+    ),
+    MutationCase(
         guard_id="transport-platform-github-credential-class",
         rule_id="transport-platform-github-credential-class",
         path="src/apm_cli/core/host_providers.py",
         old='return host.endswith(".ghe.com")',
         new='return host.endswith((".ghe.com", ".github.io"))',
         intent="The GitHub token chain widens beyond github.com, *.ghe.com and GITHUB_HOST.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/policy/_github_family.py",
+        old="    gh_host = predicate_github_host()\n",
+        new='    gh_host = os.environ.get("GITHUB_HOST", "").lower()\n',
+        intent="A policy host check reads GITHUB_HOST raw via os.environ.get, bypassing the owner.",
     ),
     MutationCase(
         guard_id="transport-platform-github-throttle",
@@ -3687,6 +5421,38 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        if rest_eligible:",
         new="        if True:  # bypass rest_eligible",
         intent="GitLab file downloads bypass the executed HTTPS plan gate before REST.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-held-directory-release",
+        rule_id="transport-platform-held-directory-release",
+        path="src/apm_cli/core/deployment_reanchor.py",
+        old="            release_held(current)\n            current.rename(target)\n",
+        new="            current.rename(target)\n",
+        intent="A re-anchor move renames a package directory path resolution may still hold.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-held-root-registration",
+        rule_id="transport-platform-held-root-registration",
+        path="src/apm_cli/commands/uninstall/engine.py",
+        old="from ...utils.realpath_win import release_held\n",
+        new="from ...utils.realpath_win import register_held_root, release_held\n",
+        intent="A module other than package activation can register a held directory.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-hidden-forbidden-routing",
+        rule_id="transport-platform-hidden-forbidden-routing",
+        path="src/apm_cli/core/host_providers.py",
+        old="    normalized_host = bare_host(host)\n",
+        new="    normalized_host = host.lower()\n",
+        intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-hook-command-display",
+        rule_id="transport-platform-hook-command-display",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="display_hook_command('; '.join(commands))",
+        new="'; '.join(commands)",
+        intent="The kept-entry notice prints a hook command without the display owner.",
     ),
     MutationCase(
         guard_id="transport-platform-host-credential-resolution",
@@ -3712,9 +5478,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-http-session-construction",
         rule_id="transport-platform-http-session-construction",
         path="src/apm_cli/registry/client.py",
-        old="self.session = CredentialScopedSession(ambient_credentials=False)",
-        new="self.session = requests.Session()",
+        old="self._session = CredentialScopedSession(ambient_credentials=False)",
+        new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-link-copy-release",
+        rule_id="transport-platform-link-copy-release",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        robust_copytree(src, dst, symlinks=True)\n",
+        new="        shutil.copytree(src, dst, symlinks=True)\n",
+        intent="A directory entry is copied with its links without dropping proofs at the destination.",
     ),
     MutationCase(
         guard_id="transport-platform-ls-remote-tag-commits",
@@ -3757,6 +5531,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Registry requests bypass the origin-bounded redirect owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-private-not-found-owner",
+        rule_id="transport-platform-private-not-found-owner",
+        path="src/apm_cli/core/host_providers.py",
+        old="        allow_credential_helper=False,\n        masks_private_as_not_found=False,\n",
+        new="        allow_credential_helper=False,\n",
+        intent="An Azure DevOps 404 reads as a masked private repository and unlocks a fill.",
+    ),
+    MutationCase(
         guard_id="transport-platform-proxy-http-token",
         rule_id="transport-platform-proxy-http-token",
         path="src/apm_cli/deps/registry_proxy.py",
@@ -3781,6 +5563,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Release metadata recovery drops the exact public repository boundary.",
     ),
     MutationCase(
+        guard_id="transport-platform-resolved-ref-display",
+        rule_id="transport-platform-resolved-ref-display",
+        path="src/apm_cli/commands/find.py",
+        old="    ref_part = display_ref(dep.resolved_ref)\n",
+        new="    ref_part = dep.resolved_ref\n",
+        intent="apm find --source prints a lock-only resolved_ref without display_ref.",
+    ),
+    MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
         rule_id="transport-platform-revision-pin-lock-consistency",
         path="src/apm_cli/drift.py",
@@ -3795,6 +5585,43 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="logger.revision_pins_retained(resolution.skips)",
         new="logger.revision_pins_retained(())",
         intent="Update discards resolver-provided retained revision pins.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-rmtree-callback-fallback-attempt",
+        rule_id="transport-platform-rmtree-callback-no-follow-chmod",
+        path="src/apm_cli/utils/file_ops.py",
+        old="os.chmod(path, mode, follow_symlinks=False)",
+        new="os.lstat(path)",
+        intent="A plain chmod sits in a NotImplementedError handler with no no-follow attempt.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-rmtree-callback-fallback-follow",
+        rule_id="transport-platform-rmtree-callback-no-follow-chmod",
+        path="src/apm_cli/utils/file_ops.py",
+        old="os.chmod(path, mode)\n",
+        new="os.chmod(path, mode, follow_symlinks=True)\n",
+        intent="The no-follow fallback asks chmod to follow a link.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-rmtree-callback-fallback-nested",
+        rule_id="transport-platform-rmtree-callback-no-follow-chmod",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        os.chmod(path, mode, follow_symlinks=False)\n",
+        new=(
+            "        try:\n"
+            "            os.chmod(path, mode, follow_symlinks=False)\n"
+            "        except NotImplementedError:\n"
+            "            pass\n"
+        ),
+        intent="An inner handler consumes the no-follow attempt, so the outer fallback follows.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-rmtree-callback-no-follow-chmod",
+        rule_id="transport-platform-rmtree-callback-no-follow-chmod",
+        path="src/apm_cli/utils/file_ops.py",
+        old="os.chmod(path, mode, follow_symlinks=False)",
+        new="os.chmod(path, mode)",
+        intent="The rmtree read-only callback changes a mode through a link again.",
     ),
     MutationCase(
         guard_id="transport-platform-self-update-resolution",
@@ -3845,6 +5672,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="sourceBase parsing skips containment-checked URL path decoding.",
     ),
     MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new='    scrubbed = re.sub(r"(://)[^/@\\s]+@", rf"\\1{_REDACTED}@", text)',
+        intent="The .mcp.json value scrubber regrows its own first-'@' user-info regex.",
+    ),
+    MutationCase(
         guard_id="transport-platform-windows-stable-path",
         rule_id="transport-platform-windows-stable-path",
         path="install.ps1",
@@ -3859,6 +5694,42 @@ CASE_IDS: tuple[str, ...] = tuple(case.guard_id for case in MUTATIONS)
 # Multiple routing edges extend existing owners; they do not allocate competing
 # registry guards. Execute these through the same source-override mutation seam.
 USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/install/verdict_inputs.py",
+        old="    if has_symlink_component(root, root / parent):\n",
+        new="    if os.path.islink(root / parent):\n",
+        intent="The no-op verdict judges a linked deployed parent itself, not through path_security (#5438).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/install/local_bundle_hook_cwd.py",
+        old="        ensure_path_within(spelled, root)\n",
+        new="        Path(os.path.realpath(spelled)).relative_to(root)\n",
+        intent="The hook cwd in-use check computes link containment itself, not through path_security (#5310).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/install/local_bundle_hook_trust.py",
+        old="            ) or runs_through_cwd(document, project_root, scripts):\n",
+        new=(
+            "            ) or runs_through_cwd(document, project_root, scripts) or not Path(\n"
+            "                os.path.realpath(path)\n"
+            "            ).is_relative_to(project_root):\n"
+        ),
+        intent="The bundle in-use check adds an inline realpath containment beside the cwd owner (#5310).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-claude-agents-md-routing",
+        rule_id="install-deployment-claude-agents-md-routing",
+        path="src/apm_cli/integration/instruction_integrator.py",
+        old="blocker = claude_agents_md_blocker(live_root, cache=self._routing_cache)",
+        new="blocker = None",
+        intent="Install routes Claude instructions to AGENTS.md past a hand-authored CLAUDE.md.",
+    ),
     MutationCase(
         guard_id="contracts-tooling-root-context-write-eligibility",
         rule_id="contracts-tooling-root-context-write-eligibility",
@@ -4061,12 +5932,704 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="",
         intent="The trust owner drops an Agent Plugin's root mcp.json types (#4042).",
     ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/azure_cli.py",
+        old="self._az_command = trusted_executable(az_command)",
+        new="self._az_command = shutil.which(az_command)",
+        intent="The az bearer lookup locates az with shutil.which outside the helper owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/install/audit_replay.py",
+        old='(get_git_executable(), "-C", str(project_root)',
+        new='("git", "-C", str(project_root)',
+        intent="The audit tracked-files probe launches a bare git program name.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            '        argv = ["git", *inert_git_args(), *args]\n'
+            "        return subprocess.run(\n            argv,"
+        ),
+        intent="The lock evidence probe launches a bare git name held in a local argv.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        from subprocess import run as launch\n\n"
+            '        return launch(\n            ["git", *inert_git_args(), *args],'
+        ),
+        intent="The lock evidence probe launches a bare git name through an aliased import.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/codex_plugins/client.py",
+        old='                [executable, "--version"],',
+        new='                [executable, "--version"],\n                executable="codex",',
+        intent="The codex version probe overrides its resolved path with a literal executable.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/azure_cli.py",
+        old="            self._az_command = trusted_executable(az_command)",
+        new="            from shutil import which as find\n\n            self._az_command = find(az_command)",
+        intent="The az bearer lookup calls shutil.which through a from-import alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/azure_cli.py",
+        old="            self._az_command = trusted_executable(az_command)",
+        new="            import shutil as sh\n\n            self._az_command = sh.which(az_command)",
+        intent="The az bearer lookup calls shutil.which through a module alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/install/audit_replay.py",
+        old='        completed = subprocess.run(\n            (get_git_executable(), "-C"',
+        new='        completed = subprocess.run(\n            args=("git", "-C"',
+        intent="The audit tracked-files probe passes a bare git name as the args keyword.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        argv: list[str] = ["git", *inert_git_args(), *args]\n        return subprocess.run(\n            argv,',
+        intent="The lock evidence probe holds a bare git name in an annotated local argv.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import functools\n\n        return functools.partial(subprocess.run, executable="git")(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches through functools.partial with a literal executable.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        from asyncio import create_subprocess_exec as spawn\n\n        spawn("git")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through a from-imported asyncio alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import asyncio as aio\n\n        aio.create_subprocess_exec("git")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through an aliased asyncio module.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import functools\n\n        return functools.partial(subprocess.run, ["git", *inert_git_args()])(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe binds a bare git argv into functools.partial.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import functools\n\n        return functools.partial(subprocess.run, args=["git", *inert_git_args()])(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe binds a bare git argv as the args keyword of functools.partial.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        launcher = subprocess.run\n        return launcher(\n            ["git", *inert_git_args(), *args],',
+        intent="The lock evidence probe launches a bare git name through a local launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import functools\n\n        functools.partialmethod(subprocess.run, ["git"])\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe binds a bare git argv into functools.partialmethod.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import asyncio\n\n        asyncio.create_subprocess_shell("git status")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through asyncio.create_subprocess_shell.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        from asyncio import subprocess as aio_sp\n\n        aio_sp.create_subprocess_exec("git")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through a from-imported asyncio.subprocess alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import asyncio.subprocess as aio_sp\n\n        aio_sp.create_subprocess_exec("git")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through an aliased asyncio.subprocess module.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import asyncio.subprocess\n\n        asyncio.subprocess.create_subprocess_exec("git")\n        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],',
+        intent="The lock evidence probe launches git through the asyncio.subprocess attribute chain.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        launcher: object = subprocess.run\n        return launcher(\n            ["git", *inert_git_args(), *args],',
+        intent="The lock evidence probe launches a bare git name through an annotated launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        git.run = subprocess.run\n        return git.run(\n            ["git", *inert_git_args(), *args],',
+        intent="The lock evidence probe launches a bare git name through an attribute launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        second = first\n        first = subprocess.run\n        return second(\n            ["git", *inert_git_args(), *args],',
+        intent="The lock evidence probe launches a bare git name through a chained launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        import asyncio as aio\n\n        aio.subprocess.create_subprocess_exec("git")\n'
+        "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        intent="The lock evidence probe launches git through the subprocess chain of an aliased asyncio.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        from functools import partial as bind\n\n        bind(subprocess.run, ["git"])\n'
+        "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        intent="The lock evidence probe binds a bare git argv through an aliased functools.partial.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        from functools import partialmethod as bind_method\n\n        bind_method(subprocess.run, ["git"])\n'
+        "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        intent="The lock evidence probe binds a bare git argv through an aliased functools.partialmethod.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        launch = os.spawnv\n        launch(os.P_WAIT, "git", ["git"])\n'
+        "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        intent="The lock evidence probe spawns a bare git name through an os.spawnv alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new='        probe.spawn = subprocess.run\n        probe.spawn(["git"])\n'
+        "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        intent="The lock evidence probe launches a bare git name through a run alias spelled spawn.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/cache/paths.py",
+        old="    return cache_root / GIT_DB_BUCKET",
+        new='    launch = os.execv\n    launch("git", ["git"])\n    return cache_root / GIT_DB_BUCKET',
+        intent="The cache path helper execs a bare git name through an os.execv alias in an os-only file.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        def _forward(argv, executable=None):\n"
+            "            return subprocess.run(argv, executable=executable)\n\n"
+            '        _forward([get_git_executable()], executable="git")\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe passes a literal executable through a same-module wrapper.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        def _forward(argv, **options):\n"
+            "            return subprocess.run(argv, **options)\n\n"
+            '        _forward([get_git_executable()], executable="git")\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe passes a literal executable through a wrapper's keyword arguments.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        from apm_cli.utils.tools import run_tool\n\n"
+            '        run_tool([get_git_executable()], executable="git")\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe passes a literal executable to a wrapper from another module.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        launcher = subprocess.run\n\n"
+            "        def _call():\n"
+            "            [launcher for launcher in ()]\n"
+            '            return launcher(["git"])\n\n'
+            "        _call()\n"
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through an alias a comprehension variable does not shadow.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        def _init():\n"
+            "            global launch\n"
+            "            launch = subprocess.run\n\n"
+            '        launch(["git"])\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through a launcher alias assigned under a global declaration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        launch = None\n\n"
+            "        def _init():\n"
+            "            nonlocal launch\n"
+            "            launch = subprocess.run\n\n"
+            '        launch(["git"])\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through a launcher alias assigned under a nonlocal declaration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        launch = os.spawnv\n"
+            "        launch = subprocess.run\n"
+            '        launch(["git"])\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through an alias reassigned to a different launcher.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="from apm_cli.core.deployment_state import LocatorKind\n",
+        new=(
+            "from apm_cli.core.deployment_state import LocatorKind\n\n"
+            "import subprocess\n\n"
+            "run = subprocess.run\n\n\n"
+            "def _outer():\n"
+            "    run = str\n\n"
+            "    def _inner():\n"
+            "        global run\n"
+            '        return run(["git"])\n\n'
+            "    return _inner\n"
+        ),
+        intent="The lock evidence module launches git through a global declaration past an enclosing rebinding.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        launch = subprocess.run\n\n"
+            "        def _middle():\n"
+            "            def _inner():\n"
+            "                nonlocal launch\n"
+            '                return launch(["git"])\n\n'
+            "            return _inner\n\n"
+            "        _middle()\n"
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through a nonlocal declaration two functions deep.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        from subprocess import run as launcher\n\n"
+            '        def _probe(launcher=launcher(["git"])):\n'
+            "            return launcher\n\n"
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git in a parameter default named like the launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        from subprocess import run as launcher\n\n"
+            "        def _probe():\n"
+            "            identity = lambda launcher: launcher\n"
+            '            return launcher(["git"]), identity\n\n'
+            "        _probe()\n"
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git past a lambda parameter named like the launcher alias.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        class _Base:\n"
+            "            def __init__(self):\n"
+            "                self.run = subprocess.run\n\n"
+            "        class _Child(_Base):\n"
+            "            def probe(self):\n"
+            '                return self.run(["git"])\n\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git through an attribute alias a subclass inherits.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        from subprocess import run as launcher\n\n"
+            '        def _probe(launcher=launcher(["git"])):\n'
+            "            launcher = None\n"
+            "            return launcher\n\n"
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe launches git in a definition header its body rebinds.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-external-executable-owner",
+        rule_id="transport-platform-external-executable-owner",
+        path="src/apm_cli/core/legacy_lock_evidence.py",
+        old="        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],",
+        new=(
+            "        class _Runner:\n"
+            "            def __init__(self):\n"
+            "                self.run = subprocess.run\n\n"
+            "        class _Labels:\n"
+            "            def __init__(self):\n"
+            "                self.run = lambda labels: labels\n\n"
+            "            def names(self):\n"
+            '                return self.run(["git"])\n\n'
+            "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+        ),
+        intent="The lock evidence probe calls an attribute spelled like a launcher alias in another class.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/engine.py",
+        old="    for line in retired_kinds_warnings(hooks, skip=denied):\n        logger.warning(line)\n",
+        new="    for line in sorted(hooks):\n        logger.warning(line)\n",
+        intent="Uninstall bypasses the kinds owner when it warns about retired kinds (#4816).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/engine.py",
+        old="        logger.warning(line)\n",
+        new=(
+            "        logger.warning(line)\n"
+            '    logger.warning(f"{key} hooks are no longer allowed; removing them")\n'
+        ),
+        intent="Uninstall adds a hard-coded hooks label beside the owner's warning (#4816).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/engine.py",
+        old="        logger.warning(line)\n",
+        new=(
+            "        logger.warning(line)\n"
+            '    logger.warning("p-mixed hooks are no longer "\n'
+            '                   "allowed; removing them")\n'
+        ),
+        intent="Uninstall splits a hard-coded kinds warning across adjacent literals (#4816).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/security/exec_kinds.py",
+        old='f"{key} {exec_kinds_phrase(kinds)} are no longer allowed',
+        new='f"{key} hooks are no longer allowed',
+        intent="The retirement warning hard-codes 'hooks' instead of install's kind labels.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/install/plan_admission.py",
+        old="    return rebuild_retired_kinds(deployed, retired, dep.deployed_files)\n",
+        new="    return tuple(sorted(retired))\n",
+        intent="Retired kinds skip the deployment-evidence filter and name undeployed canvas.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "            plan = uninstall_mcp_plan(\n"
+            "                deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
+            "            )\n"
+            "            stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "            from apm_cli.models.apm_package import APMPackage\n\n"
+            "            stale = MCPIntegrator.get_server_names(\n"
+            "                APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "            )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/install/transaction.py",
+        old="self._seal_deploy_write, journal=token)",
+        new="self._seal_deploy_write, journal=None)",
+        intent="The install transaction listens at the write seam without its journal token.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/integration/write_seam.py",
+        old=("    if not walked_at_publish:\n        _refuse_foreign_link(path)\n"),
+        new=("    if not walked_at_publish:\n        pass\n"),
+        intent="A -g seam write stops refusing a link another user owns (#5578, R193).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/compilation/output_writer.py",
+        old="            refuse_foreign_user_link(path.parent)\n",
+        new="",
+        intent="compile -g creates an output directory behind a foreign link (AUD G2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="    refuse_foreign_user_link(output_path)\n",
+        new="",
+        intent="compile -g writes a root context behind a foreign link above the root (G2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/install/phases/targets.py",
+        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
+        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        intent="install -g creates a target root behind a foreign link (AUD G1).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="        refuse_foreign_user_link(path.parent)\n",
+        new="        pass\n",
+        intent="An atomic -g publish stops walking HOME to the file right before it writes.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/git_env.py",
+        old="    return root is not None and filesystem_containment(path, root) is not False",
+        new="    return os.path.samefile(path, root) or filesystem_containment(path, root) is not False",
+        intent="Helper exclusion computes containment itself beside the path_security owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/path_security.py",
+        old="def filesystem_containment(path: Path, root: Path) -> bool | None:",
+        new="def _filesystem_containment(path: Path, root: Path) -> bool | None:",
+        intent="The path_security owner stops defining filesystem-aware containment.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/path_security.py",
+        old="    return user_owned_link(Path(text))",
+        new="    return True",
+        intent="A -g command follows any link under a harness root without the owner check (R117).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="    if owned_link_target(json_path) is None:\n        # Another user's",
+        new="    if False:\n        # Another user's",
+        intent="Hook cleanup resolves a config link another user owns (R117).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-trust",
+        rule_id="install-deployment-local-bundle-hook-trust",
+        path="src/apm_cli/install/services.py",
+        old="        record_bundle_canvas(\n            project_root, targets",
+        new="        write_canvas_record(\n            project_root, targets",
+        intent="A local-bundle install records its canvas through another call than the owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_install_support.py",
+        old="            verify=migration_owner_check(\n",
+        new="            _unproven=migration_owner_check(\n",
+        intent="The IntelliJ legacy migration moves obsolete copies without the ownership proof (#4792).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator_install.py",
+        old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
+        new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
+        intent="The Codex legacy migration drops its verified-names gate (#4792).",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))",
+        new="observer.refusal = (UPDATE_FAILED, exc.format_message())",
+        intent="An apm update --format json refusal repeats a Click message that may quote lockfile values.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="        message = source_free_message(_FAILED, exc)\n",
+        new="        message = str(exc)\n",
+        intent="An apm update --format json failure launders exception text through a local.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old='        print(f"[x] {message}", file=sys.stderr)\n',
+        new="        exc.show(file=sys.stdout)\n",
+        intent="An apm update --format json failure prints the raw exception to stdout through click.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/deployment_plan.py",
+        old="        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()\n",
+        new="        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()\n",
+        intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=(
+            '    replacement = r"\\1***@"\n'
+            '    scrubbed = re.sub(r"(://)[^/@\\s]+@", replacement, text)'
+        ),
+        intent="A user-info regex writes its mask through a name bound to the replacement.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
+        intent="A user-info regex runs through a bare sub imported from re.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old='        and getattr(dep, "reference", None) is None\n',
+        new="",
+        intent="The update plan keeps the resolver's branch for an unpinned dependency.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
     case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
 )
+
+
+def test_a_json_failure_may_show_the_click_detail_on_stderr() -> None:
+    """Negative case: click's default show() writes stderr, where diagnostics belong,
+    so it is not a JSON-document write and the guard stays quiet."""
+    path = "src/apm_cli/commands/_update_json.py"
+    original = '        print(f"[x] {message}", file=sys.stderr)\n'
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.json_error_source_free"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "        exc.show()\n")}
+    )
+    assert report.failures == ()
+    assert not any(item.rule_id == rule for item in report.violations), report.violations
 
 
 @cache
@@ -4188,15 +6751,15 @@ def test_owner_rules_report_nothing_before_mutation(
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
             "json_config.setdefault(container, {})",
             id="merged-hooks-stop-retiring-undeclared-events-3665",
         ),
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
-            "drop_source_entries(json_config[container], {source_marker}, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
+            "drop_source_entries(json_config[container], {source_marker}, cleared_events, keeps)",
             id="merged-hooks-retire-without-legacy-leaf-markers",
         ),
         pytest.param(
@@ -4205,6 +6768,41 @@ def test_owner_rules_report_nothing_before_mutation(
             "claude_project_enabled = project_mcp_cleanup_reachable(",
             'claude_project_enabled = (project_root_path / ".claude").is_dir() or bool(',
             id="claude-mcp-cleanup-regates-on-opt-in-dir-3664",
+        ),
+        pytest.param(
+            "install-deployment-mcp-ownership-migration",
+            "src/apm_cli/integration/mcp_integrator.py",
+            "if delete_emptied and delete_emptied_config(config_path, root=config_path.parent, empty=empty):",
+            "if delete_emptied and empty and not write_seam.unlink(config_path):",
+            id="mcp-cleanup-deletes-an-emptied-file-without-provenance-4867",
+        ),
+        pytest.param(
+            "install-deployment-mcp-ownership-migration",
+            "src/apm_cli/integration/hook_ownership.py",
+            "if delete_emptied_config(json_path, root=root, empty=emptied, require_created=True):",
+            "if emptied and not json_path.unlink():",
+            id="hook-cleanup-deletes-an-emptied-file-without-provenance-4867",
+        ),
+        pytest.param(
+            "install-deployment-mcp-ownership-migration",
+            "src/apm_cli/integration/hook_integrator.py",
+            "if modified and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):",
+            "if modified and not write_seam.unlink(json_path):",
+            id="hook-reconcile-deletes-an-emptied-file-without-provenance-4867",
+        ),
+        pytest.param(
+            "install-deployment-mcp-ownership-migration",
+            "src/apm_cli/install/mcp/retired_destinations.py",
+            "if delete_emptied_config(path, root=project_root, empty=emptied):",
+            "if emptied and not path.unlink():",
+            id="retired-heal-deletes-an-emptied-file-without-provenance-4867",
+        ),
+        pytest.param(
+            "install-deployment-mcp-ownership-migration",
+            "src/apm_cli/install/deploy_snapshot.py",
+            "        return vouches_for_current_bytes(path, prior, journal=journal)",
+            "        return True",
+            id="crash-recovery-restores-a-shared-config-without-its-baseline-5009",
         ),
         pytest.param(
             "install-deployment-outcome",
@@ -4384,7 +6982,7 @@ _ORPHAN_RULE = "install-deployment-orphan-selection"
             "src/apm_cli/commands/prune.py",
             "        orphaned_packages = list(decision.removed_paths)\n",
             "        orphaned_packages = list(decision.removed_paths)\n"
-            "        for package in installed_packages:\n"
+            "        for package in _scan_installed_packages(apm_modules_dir):\n"
             "            if package not in declared_deps:\n"
             "                orphaned_packages.append(package)\n",
             "Removal sites must not filter installed or locked sets",
@@ -4403,8 +7001,8 @@ _ORPHAN_RULE = "install-deployment-orphan-selection"
         ),
         pytest.param(
             "src/apm_cli/install/orphans.py",
-            "    deployment_claims: DeploymentClaims | None,\n) -> OrphanRemovalDecision:",
-            "    deployment_claims: DeploymentClaims | None = None,\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str],\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str] = (),\n) -> OrphanRemovalDecision:",
             "must take keyword-only inputs with no defaults",
             id="defaulted-owner-input",
         ),
@@ -4455,7 +7053,7 @@ def test_claude_native_transition_guard_requires_read_only_preservation(old: str
     [
         (
             "src/apm_cli/install/deployment_plan.py",
-            "if codex_native is not None\n        else plan_native_claude_plugin(",
+            "if codex_native is not None or is_first_party\n        else plan_native_claude_plugin(",
             "if False\n        else plan_native_claude_plugin(",
         ),
         (
@@ -4490,8 +7088,8 @@ def test_claude_native_transition_guard_requires_read_only_preservation(old: str
         ),
         (
             "src/apm_cli/native_plugins/settings.py",
-            "for plugin in sorted((owned or frozenset()) - declaration.plugins):",
-            "for plugin in sorted(frozenset(enabled) - declaration.plugins):",
+            "for plugin in sorted((owned or frozenset()) - wanted):",
+            "for plugin in sorted(frozenset(enabled) - wanted):",
         ),
         (
             "src/apm_cli/install/phases/claude_plugins.py",
@@ -4520,7 +7118,17 @@ def test_claude_native_transition_guard_requires_read_only_preservation(old: str
         ),
         (
             "src/apm_cli/claude_plugins/registrar.py",
-            "if fingerprint_native_claude_source(source) != own.record.fingerprint:",
+            "if fingerprint_of(source) != own.record.fingerprint:",
+            "if False:",
+        ),
+        (
+            "src/apm_cli/claude_plugins/registrar.py",
+            "changes[harness] = write_declaration(target, declarations[harness])",
+            "changes[harness] = SettingsChange()",
+        ),
+        (
+            "src/apm_cli/install/drift.py",
+            'if result.get("native_plugin") and lock_dep.native_plugin is not None:',
             "if False:",
         ),
         (
@@ -4562,11 +7170,9 @@ def test_prune_hands_the_reachability_walk_to_the_orphan_owner() -> None:
     """Prune's retained keys still come from deps/reachability.py, via the owner (#3668)."""
     path = "src/apm_cli/commands/prune.py"
     source = _source(path)
-    old = "                reachability=ReachabilityProbe(\n"
+    old = "        reachability=ReachabilityProbe(\n"
     assert source.count(old) == 1
-    mutated = source.replace(
-        old, "                reachability=None if True else ReachabilityProbe(\n", 1
-    )
+    mutated = source.replace(old, "        reachability=None if True else ReachabilityProbe(\n", 1)
     ast.parse(mutated, filename=path)
     rule_id = "install-deployment-uninstall-reachability"
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
@@ -4684,8 +7290,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "verified_keys = require_removable_mcp_connections(\n                codex_client,",
-            "verified_keys = bypass_removal_owner(\n                codex_client,",
+            "        return require_removable_mcp_connections(\n            client,",
+            "        return bypass_removal_owner(\n            client,",
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
@@ -4724,12 +7330,13 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "                codex_cfg,\n                verified_keys,",
-            "                codex_cfg,\n                expanded_stale,",
+            "                    require_removable_mcp_connections(\n"
+            "                        project_client,",
+            "                    bypass_removal_owner(\n                        project_client,",
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
-            "fingerprint = mcp_native_hash(",
+            "fingerprint = self.managed_fingerprint(",
             "fingerprint = unverified_hash(",
         ),
         (
@@ -4749,6 +7356,36 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
             "native_hashes=DeploymentLedgerCodec.mcp_native_hashes(",
             "native_hashes=DeploymentLedgerCodec.unverified_mcp_native_hashes(",
         ),
+        (
+            "src/apm_cli/install/mcp/command.py",
+            "        _refuse_native_mcp_collision(\n            dep,",
+            "        _skip_native_mcp_collision(\n            dep,",
+        ),
+        (
+            "src/apm_cli/install/mcp/command.py",
+            "        refuse_projected_mcp_collisions(\n            [dep],",
+            "        unchecked_mcp_collisions(\n            [dep],",
+        ),
+        (
+            "src/apm_cli/install/mcp/integration.py",
+            "        retire_mcp_claims(\n",
+            "        unrecorded_retirement(\n",
+        ),
+        (
+            "src/apm_cli/install/mcp/integration.py",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
+        ),
+        (
+            "src/apm_cli/install/mcp/retirement.py",
+            "        on_refusal(removed, planned)\n",
+            "        pass\n",
+        ),
+        (
+            "src/apm_cli/install/mcp/integration.py",
+            "def _legacy_cleanup_runtimes(",
+            "def retire_mcp_claims(*_args):\n    return None\n\n\ndef _legacy_cleanup_runtimes(",
+        ),
     ],
     ids=[
         "legacy-resolver",
@@ -4765,6 +7402,12 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         "bundle-deferred-claims",
         "registry-install-routing",
         "rebuild-receipt-routing",
+        "direct-entry-preflight-routing",
+        "direct-entry-preflight-delegation",
+        "retirement-routing",
+        "refusal-persistence",
+        "refusal-callback",
+        "second-retirement-owner",
     ],
 )
 def test_native_mcp_ownership_boundary_mutations(path: str, old: str, new: str) -> None:
@@ -5337,7 +7980,13 @@ def test_version_rendering_guard_rejects_dropped_lazy_delegation() -> None:
     """entrypoint.py must preserve lazy delegation to apm_cli.cli.main."""
     path = "src/apm_cli/entrypoint.py"
     source = _source(path)
-    old = "from apm_cli.cli import main as cli_main\n\n    cli_main()"
+    old = (
+        "with verdict_record.recording(argv), local_repass_record.recording(argv):\n"
+        "        # Imported inside the record: TLS startup reads its settings at import, so\n"
+        "        # the entry state precedes it and the reads are logged.\n"
+        "        from apm_cli.cli import main as cli_main\n\n"
+        "        cli_main()"
+    )
     new = "import apm_cli.commands.install  # bypass"
     assert source.count(old) == 1
     mutated = source.replace(old, new, 1)
@@ -5590,6 +8239,12 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
             id="reinit-bypasses-rewrite-mapping",
         ),
         pytest.param(
+            "src/apm_cli/install/phases/finalize.py",
+            "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
+            "tuple(undeclared)",
+            id="compile-hint-bypasses-replacement-owner",
+        ),
+        pytest.param(
             "src/apm_cli/commands/init.py",
             "    apm_yml_path = manifest_file(project_root)\n",
             "    apm_yml_path = manifest_file(project_root)\n"
@@ -5679,7 +8334,7 @@ def test_manifest_target_declaration_guard_rejects_raw_readers(
     [
         pytest.param(
             "src/apm_cli/models/manifest_io.py",
-            "    reject_manifest_anchors(manifest_path, text)\n",
+            "        reject_manifest_anchors(manifest_path, text)\n",
             "",
             id="read-owner-stops-rejecting-anchors",
         ),
@@ -5691,9 +8346,17 @@ def test_manifest_target_declaration_guard_rejects_raw_readers(
         ),
         pytest.param(
             "src/apm_cli/models/manifest_targets.py",
-            "data = load_manifest(manifest_path)",
-            "data = load_yaml(manifest_path)",
-            id="target-declaration-read-bypasses-owner",
+            "                return None\n            data = load_manifest(manifest_path)\n",
+            "                return None\n            data = load_yaml(manifest_path)\n",
+            id="target-declaration-read-bypasses-owner-optional",
+        ),
+        pytest.param(
+            "src/apm_cli/models/manifest_targets.py",
+            "    try:\n        data = load_manifest(manifest_path)\n"
+            "    except UnicodeDecodeError as exc:\n",
+            "    try:\n        data = load_yaml(manifest_path)\n"
+            "    except UnicodeDecodeError as exc:\n",
+            id="target-declaration-read-bypasses-owner-strict",
         ),
         pytest.param(
             "src/apm_cli/commands/audit.py",
@@ -5718,7 +8381,7 @@ def test_manifest_target_declaration_guard_rejects_raw_readers(
 def test_consumer_manifest_guard_rejects_anchor_bypasses(path: str, old: str, new: str) -> None:
     """Every apm.yml read refuses YAML anchors and aliases (req-mf-020(b), #3858)."""
     source = _source(path)
-    assert source.count(old) >= 1
+    assert source.count(old) == 1
     mutated = source.replace(old, new)
     ast.parse(mutated, filename=path)
     rule_id = "install-deployment-consumer-manifest-rewrite"
@@ -5935,15 +8598,15 @@ _CRED_REPORT_RULE = "transport-platform-credential-report-owner"
     [
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n                subprocess.run(['git', 'credential', 'approve'])\n",
+            "        if cred:\n",
+            "        if cred:\n            subprocess.run(['git', 'credential', 'approve'])\n",
             id="raw-argv-outside-runner",
         ),
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n"
-            "                self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
+            "        if cred:\n",
+            "        if cred:\n"
+            "            self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
             id="runner-called-outside-chain",
         ),
         pytest.param(
@@ -6125,9 +8788,15 @@ def test_lock_target_canonicalisation_guard_rejects_mutations(
         ),
         pytest.param(
             "src/apm_cli/install/mcp/integration.py",
-            "mcp_servers_for_runtime(mcp_deps, owned_target, named_only=True) | bundle_owned",
-            "mcp_servers_for_runtime([], owned_target, named_only=True) | bundle_owned",
+            "mcp_servers_for_runtime(mcp_deps, owned_target, named_only=not flag_narrowed)",
+            "mcp_servers_for_runtime([], owned_target, named_only=not flag_narrowed)",
             id="target-scoped-install-retires-other-targets",
+        ),
+        pytest.param(
+            "src/apm_cli/install/mcp/integration.py",
+            "target_decision is not None and target_decision.from_flag",
+            'target_decision is not None and target_decision.source == "--target flag"',
+            id="narrowed-cleanup-keyed-on-display-label",
         ),
         pytest.param(
             "src/apm_cli/install/service_integration.py",
@@ -6365,11 +9034,8 @@ def test_bundle_lock_stamp_guard_rejects_other_writers(path: str, old: str, new:
         ),
         pytest.param(
             "src/apm_cli/security/trust.py",
-            "                grants_manifest, policy=None, logger=None, include_user=include_user",
-            '                Path(project_root) / "apm.yml",\n'
-            "                policy=None,\n"
-            "                logger=None,\n"
-            "                include_user=include_user,",
+            "                grants_manifest,\n                policy=None,\n",
+            '                Path(project_root) / "apm.yml",\n                policy=None,\n',
             id="registered-caller-derives-apm-yml-from-root",
         ),
     ],
@@ -6646,11 +9312,43 @@ def test_package_content_hash_guard_rejects_second_streams_and_hashers(
 ) -> None:
     """Hash framing hardening keeps one hasher, one recorder and the row's stream (#4000)."""
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     rule = "install-deployment-package-content-hash"
     report = run_selected_rules(ROOT, (rule,), source_overrides={path: source.replace(old, new, 1)})
     assert report.failures == ()
     assert any(violation.rule_id == rule for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old"),
+    [
+        pytest.param(
+            "src/apm_cli/adapters/client/base.py",
+            "        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)\n",
+            id="shared-resolver",
+        ),
+        pytest.param(
+            "src/apm_cli/adapters/client/copilot.py",
+            "        skip_prompting = self._should_skip_env_prompts(env_overrides)\n",
+            id="copilot-resolver",
+        ),
+    ],
+)
+def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: str) -> None:
+    """An adapter resolver that drops its own gate is refused, even when the module
+    still calls the owner elsewhere (#5822 review)."""
+    rule_id = "mutation_writes.mcp_env_prompt_owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, "        skip_prompting = False\n")
+    ast.parse(mutated, filename=path)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, path)
+    }
 
 
 @pytest.mark.parametrize(
@@ -6753,3 +9451,322 @@ def test_every_stale_deleter_consumes_the_skip_set(
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "path", "old", "new"),
+    [
+        pytest.param(
+            "install-deployment-bundle-admission-owner",
+            "src/apm_cli/install/local_bundle_handler.py",
+            "        policy_subjects = bundle_policy_subjects(bundle_info)\n",
+            "        policy_subjects = ()\n",
+            id="bundle-identity-skips-dependency-deny",
+        ),
+        pytest.param(
+            "install-deployment-bundle-admission-owner",
+            "src/apm_cli/bundle/packer.py",
+            "    policy_warnings = pack_policy_preflight(Path(project_root), logger)\n",
+            "    policy_warnings = []\n",
+            id="pack-skips-dependency-policy",
+        ),
+        pytest.param(
+            "install-deployment-bundle-admission-owner",
+            "src/apm_cli/bundle/pack_policy.py",
+            "    bundled = locked_package_refs(",
+            "    bundled = list(",
+            id="pack-policy-ignores-locked-packages",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "    retire_unadmitted_bundle_canvas(\n",
+            "    dict(\n",
+            id="scope-recheck-skips-bundle-canvas",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/policy/ci_checks.py",
+            "        canvas = unadmitted_bundle_canvas(\n",
+            "        canvas = (lambda *a, **k: [])(\n",
+            id="audit-skips-bundle-canvas",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_canvas.py",
+            "holding = found.setdefault((slug, True), BundleCanvas(slug, True))",
+            "holding = found.setdefault((slug, False), BundleCanvas(slug, False))",
+            id="bundle-canvas-ownership-unrecorded",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_canvas.py",
+            "        path = contained_bundle_path(root, value, prefixes)\n",
+            "        path = root / rel\n",
+            id="bundle-canvas-retire-uncontained",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "        hook_file = contained_bundle_path(project_root, value, prefixes)\n",
+            "        hook_file = Path(project_root) / value\n",
+            id="bundle-hook-retire-uncontained",
+        ),
+        pytest.param(
+            "install-deployment-executable-trust-context",
+            "src/apm_cli/install/local_bundle_canvas.py",
+            "package_type_approved(allow_executables, keys, EXEC_TYPE_CANVAS)",
+            "package_type_approved(allow_executables, keys, EXEC_TYPE_HOOKS)",
+            id="bundle-canvas-approved-as-hooks",
+        ),
+    ],
+)
+def test_bundle_policy_and_canvas_gate_routes_are_guarded(
+    rule_id: str, path: str, old: str, new: str
+) -> None:
+    """Local bundle identity, pack and bundle canvas gate, record and re-check route through owners."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id and violation.path == path for violation in report.violations
+    )
+
+
+def _assert_no_diagnostics(report: object) -> None:
+    """The linter prints no diagnostic line for the run."""
+    rendered = render_violations_and_failures(report.violations, report.failures)
+    assert rendered == "", rendered
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        pytest.param(
+            '        registry.partial(subprocess.run, ["git"])\n',
+            id="unrelated-partial-method",
+        ),
+        pytest.param(
+            "        import asyncio\n\n"
+            "        probe.spawn = asyncio.create_subprocess_exec\n"
+            '        probe.spawn(get_git_executable(), "--version")\n',
+            id="exec-alias-spelled-spawn",
+        ),
+    ],
+)
+def test_helper_guard_ignores_calls_that_launch_nothing(new: str) -> None:
+    """Calls that are not launches, or that launch a resolved path, are never reported."""
+    rule_id = "transport-platform-external-executable-owner"
+    path = "src/apm_cli/core/legacy_lock_evidence.py"
+    old = "        return subprocess.run(\n            [get_git_executable(), *inert_git_args(), *args],"
+    source = _source(path)
+    assert source.count(old) == 1
+    mutated = source.replace(old, new + old, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    _assert_no_diagnostics(report)
+
+
+_LENS_YAML = "src/apm_cli/lens/readers/sources.py"
+_LENS_YAML_OWNER = (
+    "    from apm_cli.utils.yaml_io import load_machine_yaml_str\n\n"
+    "    return load_machine_yaml_str(text)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        pytest.param(
+            "    import yaml\n\n    return yaml.safe_load(text)\n",
+            id="lens-yaml-module-call",
+        ),
+        pytest.param(
+            "    from yaml import safe_load\n\n    return safe_load(text)\n",
+            id="lens-yaml-imported-name",
+        ),
+        pytest.param(
+            "    import yaml as y\n\n    return y.safe_load(text)\n",
+            id="lens-yaml-aliased-module",
+        ),
+        pytest.param(
+            '    import importlib\n\n    return importlib.import_module("yaml").safe_load(text)\n',
+            id="lens-yaml-dynamic-import",
+        ),
+    ],
+)
+def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
+    """Lens YAML goes through ``utils/yaml_io``; a parser built in lens/ is refused (#5994)."""
+    rule_id = "registry_delegation.lens_observation"
+    source = (ROOT / _LENS_YAML).read_text(encoding="utf-8")
+    assert source.count(_LENS_YAML_OWNER) == 1
+    mutated = source.replace(_LENS_YAML_OWNER, new)
+    ast.parse(mutated, filename=_LENS_YAML)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={_LENS_YAML: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, _LENS_YAML)
+    }
+
+
+def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
+    """#5938: a hand-built Gemini npm argv (Antigravity inherits it) is a bypass."""
+    rule_id = "mutation_writes.mcp_package_launcher"
+    path = "src/apm_cli/adapters/client/gemini.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    start = source.index('            config["args"] = self._build_non_container_launcher_argv(\n')
+    end = source.index('                launcher_prefix=("-y",),\n            )\n', start)
+    end += len('                launcher_prefix=("-y",),\n            )\n')
+    mutated = (
+        source[:start]
+        + '            config["args"] = ["-y", package_name] + processed_rt + processed_pkg\n'
+        + source[end:]
+    )
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id and violation.path == path for violation in report.violations
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "_read_nofollow = _core.read_nofollow\n",
+            "_read_nofollow = _core.read_nofollow\n"
+            "read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n",
+            id="shim-binds-a-lambda",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "installed_record: object = dict\n",
+            id="annotated-binding-elsewhere",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="second-build-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            "def _frozen_manifest() -> bytes:\n"
+            '    return b"{}"\n\n\n'
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            id="second-build-manifest-reader",
+        ),
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "FROZEN_MANIFEST = _core.FROZEN_MANIFEST\n",
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="shim-redefines-the-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "try:\n"
+            '    FROZEN_MANIFEST = "apm-build-manifest.json"\n'
+            "except ImportError:\n"
+            "    pass\n",
+            id="try-block-manifest-name",
+        ),
+    ],
+)
+def test_verdict_core_guard_sees_module_level_bindings(path: str, old: str, new: str) -> None:
+    """A record primitive bound at module level (lambda, alias of another callable) is a
+    second implementation too, not only a def or class (#6050 G4)."""
+    rule = "install-deployment-verdict-core-owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "        _record_user_scope_source_root(home)\n",
+            "",
+            id="source-root-unrecorded",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "dirs = [] if is_user_scope_source_root(package_path) else [package_path]",
+            "dirs = [package_path]",
+            id="glob-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "if not is_user_scope_source_root(package_path) and hooks_dir.exists():",
+            "if hooks_dir.exists():",
+            id="hook-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/deployable_source_plan.py",
+            "if is_user_scope_source_root(root) or not source_directory(root, on_symlink):",
+            "if not source_directory(root, on_symlink):",
+            id="direct-match-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            '        hooks_dir = package_path / "hooks"\n',
+            '        hooks_dir = package_path / "hooks"\n'
+            "        is_user_home = lambda p: p == Path.home()  # noqa: E731\n",
+            id="a-second-home-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "        known = integrator.find_hook_files(package_path)\n",
+            '        known = integrator.find_hook_files(Path(os.path.expanduser("~")))\n',
+            id="expanduser-root",
+        ),
+    ],
+)
+def test_user_scope_source_root_guard_is_closed_world(path: str, old: str, new: str) -> None:
+    """HOME's top level is excluded only for the user scope, through one owner predicate that
+    every scanner asks and only get_source_root feeds (#6054, #6055)."""
+    rule = "install-deployment-user-scope-source-root"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+def test_verdict_output_judge_has_no_second_matcher() -> None:
+    """A record site that matches warning lines itself, outside the owner, is refused (#4977)."""
+    rule = "install-deployment-verdict-output-judge"
+    path = "src/apm_cli/install/verdict_attest.py"
+    old = "def note_run_targets(line: str) -> None:\n"
+    new = (
+        "def note_run_targets(line: str) -> None:\n"
+        "    if vr._WARNING_LINE.match(line):\n"
+        "        return\n"
+    )
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)

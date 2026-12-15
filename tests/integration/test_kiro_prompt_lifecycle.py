@@ -19,6 +19,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -229,4 +230,4 @@ def test_kiro_prompt_installed_lifecycle(
     assert saved_edit.read_text() == "USER_EDITED_MANAGED_PROMPT\n"
     assert user_file.read_text() == "USER_PROMPT\n"
     assert collision.read_text() == "USER_COLLISION\n"
-    assert not (state_root / "apm.lock.yaml").exists()
+    assert is_empty_lock(state_root / "apm.lock.yaml")

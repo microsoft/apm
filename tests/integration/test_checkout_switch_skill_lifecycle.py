@@ -175,12 +175,13 @@ def _manifest(ref: str, *, name: str = "consumer") -> dict:
 def _committed_kit_project(world: _World, ref: str) -> None:
     dump_yaml(_manifest(ref), world.project / "apm.yml")
     _write(world.project / ".gitignore", "apm_modules/\n.apm-local/\n")
+    # A git repository first, so the commit carries the .gitattributes block (#3207).
+    _init_repo(world)
     first = world.apm("install")
     assert first.returncode == 0, _output(first)
     rendered = (world.project / ".agents/skills/alpha/SKILL.md").read_text(encoding="ascii")
     assert "](../../../docs/guide.md)" not in rendered, "fixture must exercise link rendering"
     assert (world.project / ".github/instructions/style.instructions.md").is_file()
-    _init_repo(world)
     _commit_all(world, "deploy kit")
 
 
@@ -348,10 +349,11 @@ def _deployed(world: _World) -> dict[str, bytes]:
 def test_branch_switch_then_source_edit_never_deletes_skill_members(
     tmp_path: Path, apm_binary_path: Path, variant: str
 ) -> None:
-    """Install keeps every member and lock entry; an unprovable edit refuses with a recovery.
+    """Install keeps every member; a source edit after the round trip installs (#4428).
 
-    The printed recovery is scoped to the refused skill: running it never
-    overwrites a genuine user edit in another deployed skill.
+    The deployed bytes of the edited skill equal a render APM wrote earlier on
+    this checkout, so the receipt history proves them and no recovery step is
+    needed. A genuine user edit in another deployed skill is kept and named.
     """
     world = _new_world(tmp_path, apm_binary_path)
     _committed_local_project(world)
@@ -391,45 +393,30 @@ def test_branch_switch_then_source_edit_never_deletes_skill_members(
     other.write_text(other.read_text(encoding="ascii") + _USER_EDIT, encoding="ascii")
     other_bytes = other.read_bytes()
     before = _deployed(world)
-    lock_before = (world.project / "apm.lock.yaml").read_bytes()
 
-    refused = world.apm("install")
-    output = _output(refused)
+    installed = world.apm("install")
+    output = _output(installed)
     _assert_nothing_deleted(before, world.project)
-    assert refused.returncode == 1, output
-    assert _REFUSAL in output, output
-    assert f"move {_X}/ aside" in output, output
-    assert "then run 'apm install'" in output, output
+    assert installed.returncode == 0, output
+    assert _REFUSAL not in output, output
     assert "--force" not in output, output
     assert "Cleaned" not in output, output
-    assert _deployed(world) == before
-    assert (world.project / "apm.lock.yaml").read_bytes() == lock_before
     assert (world.project / ".apm/skills/x/SKILL.md").read_text(encoding="ascii") == edited
-
-    # Execute the printed recovery: move the deployed skill aside, then install.
-    aside = world.isolated.root / "x-aside"
-    shutil.move(str(world.project / _X), aside)
-    recovered = world.apm("install")
-    output = _output(recovered)
-    assert recovered.returncode == 0, output
-    assert _REFUSAL not in output and "Cleaned" not in output, output
-    # The genuine edit in another skill survives the advised recovery.
+    assert (world.project / _X / "SKILL.md").read_text(encoding="ascii") == edited
+    assert (world.project / _X / "references/a.md").read_text(encoding="ascii") == (
+        "reference a, version A\n"
+    )
+    # The genuine edit in another skill is kept and named, never overwritten.
     assert other.read_bytes() == other_bytes
-    # The recovery converges: a further install changes nothing.
+    assert _MODIFIED in output, output
+    # A further install changes nothing.
     converged = _tree(world.project, ".agents")
     lock_converged = (world.project / "apm.lock.yaml").read_bytes()
     again = world.apm("install")
     assert again.returncode == 0, _output(again)
     assert _tree(world.project, ".agents") == converged
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_converged
-    assert (world.project / _X / "SKILL.md").read_text(encoding="ascii") == edited
-    assert (world.project / _X / "references/a.md").read_text(encoding="ascii") == (
-        "reference a, version A\n"
-    )
-    kept = {
-        p.relative_to(aside).as_posix(): p.read_bytes() for p in aside.rglob("*") if p.is_file()
-    }
-    assert kept == {path[len(_X) + 1 :]: data for path, data in before.items()}
+    assert set(_deployed(world)) == members
 
 
 def _discard(world: _World, how: str, root: Path | None = None) -> None:
@@ -599,7 +586,7 @@ def test_member_skipped_as_modified_is_never_stale(
         _assert_nothing_deleted(before, root)
         assert result.returncode == 0, output
         assert _MODIFIED in output, output
-        for cleanup_line in ("Kept user-edited file", "Skipped removing", "Cleaned"):
+        for cleanup_line in ("edited since APM deployed it", "Skipped removing", "Cleaned"):
             assert cleanup_line not in output, output
         assert edited.read_text(encoding="ascii").endswith("USER EDIT\n")
         assert (root / _X / "references/a.md").read_bytes() == sibling
@@ -631,9 +618,10 @@ def test_user_edit_variants_never_lose_bytes(
     _assert_nothing_deleted(before, world.project)
     assert result.returncode == (1 if case in ("R2", "R4") else 0), output
     assert _MODIFIED in output, output
-    assert "Cleaned" not in output and "Kept user-edited file" not in output, output
+    assert "Cleaned" not in output and "edited since APM deployed it" not in output, output
     assert deployed.read_text(encoding="ascii").endswith(_USER_EDIT)
-    expected_a = "reference a v2\n" if case in ("R1", "R4") else "reference a, version A\n"
+    # R4 fails before its lockfile commits, so it restores what it wrote (#4282).
+    expected_a = "reference a v2\n" if case == "R1" else "reference a, version A\n"
     assert (world.project / _X / "references/a.md").read_text(encoding="ascii") == expected_a
     missing = sorted(p for p in _locked_files(world.project) if not (world.project / p).exists())
     assert not missing, missing
@@ -669,20 +657,12 @@ def test_user_scope_discarded_deploy_then_source_edit_installs(
     assert not missing, missing
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#4428: multi-hash receipt history (step 5 of #4230 fails closed today)",
-)
-def test_source_edit_after_branch_round_trip_installs_without_recovery(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """STRICT KNOWN CELL: step 5 of the #4230 repro should install the edit directly.
+def _branch_round_trip(world: _World) -> None:
+    """Deploy on main and B, round-trip both, then return to main without an install.
 
-    The deployed bytes match a render APM wrote earlier in this installation,
-    but receipts keep only the latest hash, so install refuses (exit 1). A
-    multi-hash receipt history would prove them and let this pass.
+    The receipts then hold branch B's bytes while main's checked-out deploys
+    hold bytes APM wrote earlier in this installation (#4428).
     """
-    world = _new_world(tmp_path, apm_binary_path)
     _committed_local_project(world)
     world.git("checkout", "-q", "-b", "B")
     _write(world.project / ".apm/skills/x/SKILL.md", _LOCAL_SKILL + "Read a (B).\n")
@@ -692,11 +672,164 @@ def test_source_edit_after_branch_round_trip_installs_without_recovery(
     for branch in ("main", "B"):
         world.git("checkout", "-q", branch)
         assert world.apm("install").returncode == 0
-    # Back on main without an install: the receipts still hold branch B's bytes.
     world.git("checkout", "-q", "main")
+
+
+def test_source_edit_after_branch_round_trip_installs_without_recovery(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Step 5 of the #4230 repro installs the edit directly (#4428).
+
+    The deployed bytes match a render APM wrote earlier in this installation;
+    the receipt history proves them, so no manual recovery step is needed.
+    """
+    world = _new_world(tmp_path, apm_binary_path)
+    _branch_round_trip(world)
     edited = _LOCAL_SKILL + "Read a (A2).\n"
     _write(world.project / ".apm/skills/x/SKILL.md", edited)
+    before = _deployed(world)
 
     result = world.apm("install")
-    assert result.returncode == 0, _output(result)
+    output = _output(result)
+    _assert_nothing_deleted(before, world.project)
+    assert result.returncode == 0, output
+    assert _REFUSAL not in output and _MODIFIED not in output, output
     assert (world.project / _X / "SKILL.md").read_text(encoding="ascii") == edited
+    assert (world.project / _X / "references/a.md").read_text(encoding="ascii") == (
+        "reference a, version A\n"
+    )
+
+
+def test_user_edit_after_branch_round_trip_is_still_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """History proves only bytes this installation wrote: a user edit stays refused (#4428)."""
+    world = _new_world(tmp_path, apm_binary_path)
+    _branch_round_trip(world)
+    _write(world.project / ".apm/skills/x/SKILL.md", _LOCAL_SKILL + "Read a (A2).\n")
+    member = world.project / _X / "references/a.md"
+    member.write_text(member.read_text(encoding="ascii") + _USER_EDIT, encoding="ascii")
+    before = _deployed(world)
+    lock_before = (world.project / "apm.lock.yaml").read_bytes()
+
+    refused = world.apm("install")
+    output = _output(refused)
+    _assert_nothing_deleted(before, world.project)
+    assert refused.returncode == 1, output
+    assert _REFUSAL in output, output
+    assert f"move {_X}/ aside" in output, output
+    assert _deployed(world) == before
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+@pytest.mark.parametrize("removed", ["member", "skill"])
+def test_removal_after_branch_round_trip_needs_todays_deletion_evidence(
+    tmp_path: Path, apm_binary_path: Path, removed: str
+) -> None:
+    """History is never deletion evidence: removed content is kept without it (#4428).
+
+    After the round trip the receipt holds branch B's bytes and the deployed
+    files hold main's bytes; only the history proves those, and cleanup does
+    not consult it. Removing one member, or the whole local skill (the
+    uninstall of local content), leaves the deployed bytes on disk.
+    """
+    world = _new_world(tmp_path, apm_binary_path)
+    _branch_round_trip(world)
+    if removed == "member":
+        (world.project / ".apm/skills/x/references/a.md").unlink()
+        _write(world.project / ".apm/skills/x/SKILL.md", _LOCAL_SKILL + "No references.\n")
+        kept = {"references/a.md": (world.project / _X / "references/a.md").read_bytes()}
+    else:
+        shutil.rmtree(world.project / ".apm/skills/x")
+        kept = {path[len(_X) + 1 :]: data for path, data in _deployed(world).items()}
+
+    result = world.apm("install")
+    output = _output(result)
+    assert result.returncode == 0, output
+    assert {name: (world.project / _X / name).read_bytes() for name in kept} == kept, output
+    assert "Cleaned" not in output, output
+
+
+# ---------------------------------------------------------------------------
+# #5399: an older lock taken back (a merge-conflict resolution) while SKILL.md
+# changes. The skill's own file that a later install deployed is still this
+# installation's write: one install records it and --frozen passes. A file APM
+# never wrote at that path stays unmanaged.
+# ---------------------------------------------------------------------------
+
+_DEMO = "---\nname: demo\ndescription: Demo skill for a lockfile repro. Use when testing.\n---\n\n# Demo\n"
+_DEMO_DIR = ".claude/skills/demo"
+_HELPER = f"{_DEMO_DIR}/scripts/helper.py"
+_UNMANAGED = "not managed by APM"
+
+
+def _restored_lock_project(world: _World, *, apm_wrote_helper: bool) -> None:
+    init = world.apm("init", "-y", "--target", "claude")
+    assert init.returncode == 0, _output(init)
+    _write(world.project / ".apm/skills/demo/SKILL.md", _DEMO)
+    first = world.apm("install")
+    assert first.returncode == 0, _output(first)
+    older_lock = (world.project / "apm.lock.yaml").read_bytes()
+    _write(world.project / ".apm/skills/demo/scripts/helper.py", "print(1)\n")
+    if apm_wrote_helper:
+        added = world.apm("install")
+        assert added.returncode == 0, _output(added)
+        assert _HELPER in _locked_files(world.project)
+    else:
+        _write(world.project / _HELPER, "print(1)\n")  # hand-made, the same bytes
+    (world.project / "apm.lock.yaml").write_bytes(older_lock)
+    source = world.project / ".apm/skills/demo/SKILL.md"
+    source.write_text(_DEMO + "\nEdited.\n", encoding="ascii")
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_restored_older_lock_records_the_skills_own_file_in_one_install(
+    tmp_path: Path, apm_binary_path: Path, sibling: bool
+) -> None:
+    """A hand-made sibling in the skill directory never blocks reclaiming APM's own file."""
+    world = _new_world(tmp_path, apm_binary_path)
+    _restored_lock_project(world, apm_wrote_helper=True)
+    notes = world.project / _DEMO_DIR / "personal-notes.txt"
+    if sibling:
+        notes.write_text("my notes\n", encoding="ascii")
+    before = _tree(world.project, ".claude")
+
+    installed = world.apm("install")
+
+    output = _output(installed)
+    _assert_nothing_deleted(before, world.project)
+    _assert_converged(world, installed, world.project)
+    assert _UNMANAGED not in output, output
+    assert "replaced" not in output, output
+    assert _HELPER in _locked_files(world.project), output
+    assert (world.project / _HELPER).read_text(encoding="ascii") == "print(1)\n"
+    assert (
+        (world.project / _DEMO_DIR / "SKILL.md").read_text(encoding="ascii").endswith("Edited.\n")
+    )
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    converged = _tree(world.project, ".claude")
+    frozen = world.apm("install", "--frozen")
+    assert frozen.returncode == 0, _output(frozen)
+    again = world.apm("install")
+    assert again.returncode == 0, _output(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert _tree(world.project, ".claude") == converged
+    if sibling:
+        assert notes.read_text(encoding="ascii") == "my notes\n"
+        assert f"{_DEMO_DIR}/personal-notes.txt" not in _locked_files(world.project)
+
+
+def test_restored_older_lock_keeps_a_hand_made_file_unmanaged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No receipt proves APM wrote the file, even with the source's own bytes."""
+    world = _new_world(tmp_path, apm_binary_path)
+    _restored_lock_project(world, apm_wrote_helper=False)
+    hand_made = (world.project / _HELPER).read_bytes()
+
+    installed = world.apm("install")
+
+    output = _output(installed)
+    assert _UNMANAGED in output, output
+    assert _HELPER not in _locked_files(world.project), output
+    assert (world.project / _HELPER).read_bytes() == hand_made

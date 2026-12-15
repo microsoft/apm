@@ -32,6 +32,8 @@ from tests.utils.scenario_rows import (
     ScenarioRow,
 )
 
+pytestmark = pytest.mark.e2e
+
 _AUDIT_ARGS = (
     "audit",
     "--ci",
@@ -287,6 +289,7 @@ def _assert_lifecycle_receipt(receipt: _LifecycleReceipt) -> None:
         "total": len(report["checks"]),
         "passed": len(report["checks"]),
         "failed": 0,
+        "warned": 0,
     }
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["content-integrity"]["passed"] is True

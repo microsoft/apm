@@ -1,0 +1,6 @@
+{
+  "id": "reference.unpinned_uses_remote_default",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "An unpinned dependency resolves the remote's default branch (its HEAD), never a guessed branch name."
+}

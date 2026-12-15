@@ -40,11 +40,12 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 | `--include-prerelease` | off | Marketplace: allow pre-release tags to satisfy version ranges. |
 | `-m`, `--marketplace FORMATS` | all configured | Comma-separated list of marketplace formats to build. Sentinels: `all` (every configured format), `none` (skip marketplace entirely). |
 | `--marketplace-path FORMAT=PATH` | manifest default | Override the output path for a specific format. Repeatable. Example: `--marketplace-path codex=./dist/codex.json`. |
-| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
+| `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `schema_version` (`1`), `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
 | `--legacy-skill-paths` | off | Bundle skills under per-client paths (e.g. `.cursor/skills/`) instead of the converged `.agents/skills/`. Compatibility flag. |
 | `--check-versions` | off | Release gate: verify per-package versions agree with the configured `marketplace.versioning.strategy` (`lockstep`, `tag_pattern`, or `per_package`). Exits `3` on misalignment. Composes with `--check-clean` and `--dry-run`. |
 | `--check-clean` | off | Read-only release gate: regenerate every configured marketplace output in memory and diff against the same effective path used by `apm pack`, including `--marketplace-path` overrides. Exits `4` for drift or uncertifiable remote Claude metadata. It automatically suppresses normal pack writes. |
 | `--strict-metadata` | off | Claude marketplace: fail before writing when remote package metadata cannot be fetched. Use it in publishing CI to require those fetches to succeed. Exits `5` before `--check-clean` runs when both flags are present. |
+| `--strict-lock` | off | Marketplace: fail before writing when a remote Git catalog commit differs from `apm.lock.yaml`, or has no single lock row to compare. Local and archive-only entries never fail. Exits `6`; see [Lockfile commit check](#lockfile-commit-check). |
 | `--target`, `-t VALUE` | auto-detect | **Deprecated.** Recorded as informational `pack.target` metadata only; ignored by `apm install`. Will be removed in a future release. |
 
 :::caution[Migrating automation from `.tar.gz`?]
@@ -165,16 +166,24 @@ apm pack --archive --dry-run -v
 
 A Claude Code plugin directory under `--output`. Contains:
 
-- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. If `apm pack` generated that file from `target:`, re-run with `--force` to regenerate it (see [Overwrite and dry-run](#overwrite-and-dry-run)).
+- `plugin.json` -- schema-conformant manifest. Convention-dir keys are stripped because Claude Code auto-discovers them. Its `version` always comes from `apm.yml`, matching the bundle directory name, even when an authored `plugin.json` declares another version; `apm pack` warns and names that file but does not edit it. A manifest the same pack writes into the project is never read as its input (see [Overwrite and dry-run](#overwrite-and-dry-run)).
 - Plugin-native subdirs populated from local source and installed dependencies: `agents/`, `skills/`, `commands/`, `instructions/`, `hooks/`, `extensions/` (canvas extensions, when the `canvas` experimental flag is enabled).
-  - When `.apm/` exists, local primitives and hooks are sourced from `.apm/`. Root convention sources are skipped with actionable warnings.
+  - When `.apm/` exists, local primitives and hooks are sourced from `.apm/`. Root convention sources are skipped with actionable warnings, except a root `skills/` when `.apm/skills/` has no skill: `apm install` deploys those skills, so pack ships them too.
   - Symlinked source files are not followed, matching own-project `apm install`; each skipped link is named in a warning. Replace it with a regular file to ship it.
   - Without `.apm/`, supported plugin-native root directories remain pack sources, including after `apm init` writes [`includes: auto`](../../manifest-schema/#39-includes).
   - An explicit `includes:` list is exhaustive. A missing or unpackable listed path stops packing instead of falling back to implicit discovery.
 - Installed dependencies are packed exclusively from lockfile-attested `deployed_files`; the `apm_modules` cache is never packed (it has no provenance or integrity guarantee). Each attested file is verified against its `deployed_file_hashes` SHA-256 before inclusion.
   - If the dependency declares `skills:`, only the named skills are included; the cache cannot add extras.
   - If a dependency has cached primitives but no `deployed_files`, `apm pack` fails and tells you to run `apm install`.
-- A merged `hooks.json` from the producer's own hooks. When present, root `plugin.json` and `.claude-plugin/plugin.json` declare `"hooks": "./hooks.json"` for native Claude discovery. Dependency hook-configs and MCP-configs are not merged into the bundle; dependencies contribute only their attested `deployed_files` (hook scripts recorded there still map into `hooks/`).
+  - A canvas extension the executables gate kept from deploying (not approved, denied, or revoked after deploy) is not packed, as parked hooks and LSP servers are not. `apm pack` names it in one `[!]` line, with `apm approve <package>` (or `apm policy explain <package>` for a deny) as the way to include it.
+  - A dependency installed whole as a native plugin (under `.agents/plugins/<plugin>/`, recorded as `native_plugin` in `apm.lock.yaml`) is not packed. `apm pack` names it in one `[!]` line; a consumer that needs it declares it as its own dependency.
+  - A bundle's `apm.lock.yaml` carries no `native_plugin` record: a bundle never carries a native plugin root, so only loose files a row records in `deployed_files` are packed.
+- One rendering per primitive. A multi-target install deploys a primitive once per target, for example `.claude/agents/rv.md` and `.github/agents/rv.agent.md`. The bundle keeps one file per primitive and prints one `[i]` line that names the dropped renderings:
+  - Agents and commands keep the Claude plugin rendering (`agents/rv.md`), which Claude Code and Copilot CLI both load, also over another target's `.md` rendering such as a Kiro prompt.
+  - Instructions keep the APM rendering (`instructions/py.instructions.md` with `applyTo`) when the install deployed one (a `copilot` or `grok-build` target, which copy instructions under their source name). `apm install <bundle>` converts it to each target's rule format, for example `.claude/rules/py.md` with `paths:`. Without it, each target's rule rendering is kept (for example `py.md` and `py.mdc` from `[claude, cursor]`), because one rule format does not convert to another. Two rule renderings with the same file name (Claude and Kiro `py.md`) are reported as a collision.
+  - Renderings are matched by the target that deployed them, so two distinct agents such as `rv.md` and `rv.agent.md` from one Claude install are both kept. Distinct primitives that export to one plugin path (a Claude `rv.agent.md` and a Copilot `rv.agent.md`) are reported as a collision. The bundle's `apm.lock.yaml` records each packed file's deploying extension under `pack.renderings`, and `apm install <bundle>` names the deployed file from it.
+  - When a bundle holds several files that deploy to the same target file, install keeps the target's own rendering and prints one `[!]` line naming the skipped files.
+- A merged `hooks.json` from the producer's own hooks. When present, root `plugin.json` and `.claude-plugin/plugin.json` declare `"hooks": "./hooks.json"` for native Claude discovery. Dependency hook-configs and MCP-configs are not merged into the bundle; dependencies contribute only their attested `deployed_files` (hook files and scripts recorded there map into `hooks/`). `apm pack` warns, naming the dependency, only for hook or MCP config that no attested file carries into the bundle.
 - Referenced first-party hook scripts and selected sibling assets, with plugin-root command paths rewritten to their packed locations. A `./` script reference is resolved as `apm install` resolves it (hook file directory first, then package root) and anchored on the installed plugin root, for example `"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/fmt.sh"`, so it runs from any working directory. Missing, excluded, symlinked, escaping or collision-displaced resources fail before replacing an existing bundle. Packing never executes scripts; see [Hook resources in Claude plugin bundles](../../../producer/build-a-plugin/).
 - `apm.lock.yaml` -- enriched copy with `pack:` metadata and a `bundle_files` map of per-file SHA-256 digests, used by `apm install` for install-time integrity verification.
 - `devDependencies` are excluded.
@@ -200,7 +209,7 @@ legacy Claude client format.
 LSP configuration gets its own guidance in the same error, since neither bundle format carries it: configure LSP servers directly in the target client instead.
 
 :::note[Installing what you packed]
-Declare the packed plugin as a dependency in `apm.yml` and run `apm install --target copilot`: APM keeps the whole unit under `apm_modules/` and registers it without locating or executing Copilot. Stable Copilot CLI 1.0.81 or newer loads the projection live; older clients may create private copies outside APM ownership. Non-Copilot targets remain outside this native route -- use the default Claude plugin bundle (or `--format apm`) for those. See [Install Agent Plugins for Copilot](../../../consumer/install-plugins/).
+Declare the packed plugin as a dependency in `apm.yml` and run `apm install --target copilot`: APM deploys the whole unit to `.agents/plugins/` and declares it in `.github/copilot/settings.json` without locating or executing Copilot. Stable Copilot CLI 1.0.81 or newer loads it; older clients may create private copies outside APM ownership. Non-Copilot targets remain outside this native route -- use the default Claude plugin bundle (or `--format apm`) for those. See [Native plugins](../../../consumer/install-plugins/#native-plugins).
 :::
 
 ### APM bundle (`--format apm`)
@@ -219,6 +228,33 @@ lockfile_version: '1'
 dependencies:
   - repo_url: owner/repo
 ```
+
+### Lockfile commit check
+
+Before writing a catalog, `apm pack` compares each remote Git entry's resolved
+commit (the peeled commit for annotated tags) with the one `apm.lock.yaml` row
+for the same host, repository and subdirectory. It never fetches, never
+rewrites the lockfile and never changes the catalog.
+
+- A different commit prints a `[!]` warning naming the entry and both commits.
+  Keep the reviewed commit with `ref: <locked sha>` on the marketplace entry,
+  or review the change, point the `apm.yml` dependency at the new commit and
+  run `apm install` to record it.
+- Entries with nothing to compare are listed once as not verified: local
+  paths, listings with no lock row (or no lockfile), several matching rows,
+  and rows locked by an archive hash instead of a commit. `--verbose` names
+  the reason for each.
+- `--strict-lock` turns mismatches and unverifiable remote Git entries into
+  exit `6` before any output is written. Local and archive-only entries never
+  fail.
+
+With `--json`, `lock_check` (`null` when no marketplace output is built) names
+the `lockfile` it read and lists `verified`, `mismatched` and `not_verified`
+package names, and `entries` carries each `package`, `status` (`verified`,
+`mismatch`, `no_lock_row`, `ambiguous`, `no_lock_commit`, `no_catalog_commit`,
+`lock_unreadable`, `local` or `archive_only`), `source`, `catalog_commit` and
+`lock_commit`. A `--strict-lock` failure reports `lock_commit_mismatch` or
+`lock_commit_unverified` errors.
 
 ### Marketplace artifacts
 
@@ -283,7 +319,7 @@ Use `targets: [claude, copilot, codex]` instead to emit all three manifests from
 
 The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). Per-ecosystem differences:
 
-- **Claude:** includes `mcpServers` from the self-defined (`registry: false`) MCP servers in `apm.yml` (except those whose `targets:` leave out `claude`) and the servers you wrote in `.mcp.json`, after credential stripping. `apm.yml` servers are read from `apm.yml`, never from the copy `apm install` writes to `.mcp.json`, so the output is the same before and after `apm install`. Other servers `apm install` manages in `.mcp.json` (recorded in `apm.lock.yaml` for a runtime that writes that file, such as a dependency's servers) are left out with a warning.
+- **Claude:** includes `mcpServers` from the self-defined (`registry: false`) MCP servers in `apm.yml` (except those whose `targets:` leave out `claude`) and the servers you wrote in `.mcp.json`, after credential stripping. `apm.yml` servers are read from `apm.yml`, never from the copy `apm install` writes to `.mcp.json`, so the output is the same before and after `apm install`. Their passthrough keys (for example `oauth`, bare or under `extra:`) ship as `apm install` writes them: they fill only fields APM does not set and never replace `type`, `url` or `command`. Other servers `apm install` manages in `.mcp.json` (recorded in `apm.lock.yaml` for a runtime that writes that file, such as a dependency's servers) are left out with a warning.
 - **Copilot:** omits `mcpServers`.
 - **Codex:** writes the [Codex compatibility manifest](https://developers.openai.com/plugins/deploy/submission#manifest-fields). It adds `"skills": "./skills/"` when a root `skills/` directory exists and `"mcpServers": "./.mcp.json"` when a root `.mcp.json` exists (symlinks are skipped) and holds no server that `apm install` manages. `apm install` writes your `apm.yml` MCP servers to that file, credentials included, so once it holds any of them the file is not referenced, and `apm pack` warns if it also holds servers you wrote. Skills under `.apm/skills/` and MCP servers declared in `apm.yml` are not referenced, so keep Codex-visible content at the package root. Codex reads that file directly, so no MCP server data is copied and no credentials are stripped or rewritten. No `interface` block is generated, and Codex does not derive one from this manifest, so the plugin has no Codex listing presentation metadata (display name, descriptions, developer). Codex expects `version`, `description`, and `author`; `apm pack` warns when `apm.yml` lacks any of them, and when `name` does not start with a letter or digit or uses characters other than letters, digits, `.`, `_` and `-` (`apm install -g --target codex` rejects such names).
 
@@ -300,6 +336,8 @@ A warning lists everything dropped or redacted, led by the consequence (secrets 
 
 If a `plugin.json` already exists at the target path it is **preserved**: `apm pack` warns and skips the write. Re-run with `--force` to overwrite it (the same flag that governs bundle collisions). The `--dry-run` flag prevents any writes -- the manifest content is computed but not persisted.
 
+A bundle build never reads back a manifest the same pack writes (`.claude-plugin/plugin.json` for `claude` in the Claude plugin format, `.github/plugin/plugin.json` for `copilot`): the bundle's `plugin.json` comes from `apm.yml`, or from a root `plugin.json` you write. So an `apm.yml` edit always reaches the next bundle, even while the project copy stays as it was until `--force`. When a kept manifest differs from `apm.yml`, `apm pack` prints `[i] <path> differs from apm.yml; the bundle manifest comes from apm.yml. Move custom fields to a root plugin.json to keep them.`
+
 :::note[Planned]
 The generated manifest is intentionally minimal. Enrichment fields (`homepage`, `repository`, `keywords`, `author.url`) are planned for a follow-up release ([#1621](https://github.com/microsoft/apm/issues/1621)).
 :::
@@ -309,7 +347,8 @@ Plugin manifest generation runs after BUNDLE and MARKETPLACE phases so the gener
 ## Behavior
 
 - **Lockfile-attested dependencies.** Dependency content is packed exclusively from lockfile `deployed_files` and verified against `deployed_file_hashes`; the `apm_modules` cache is never packed. If a dependency has cached primitives but no `deployed_files`, `apm pack` errors and tells you to run `apm install`.
-- **Newer lockfiles fail closed.** If `apm.lock.yaml` was written by a newer APM, `apm pack` refuses before writing, names both versions, and tells you how to upgrade.
+- **Org dependency deny list.** Before writing anything (including with `--dry-run`), `apm pack` checks the project's declared dependencies and every package in `apm.lock.yaml` against the org policy's `dependencies.deny`. Allow, require and pin rules do not apply to pack. Under `enforcement: block`, a denied package fails the pack with `Pack blocked by org policy: <package>` and exit `1`; nothing is packed. Under `enforcement: warn`, the pack proceeds and prints a `Policy warning: <package> -- ...` line for each denied package (also in the `--json` `warnings` list). A project with no declared or locked packages is not checked. `APM_POLICY_DISABLE=1` skips the check.
+- **Unsupported lockfile formats fail closed.** `apm pack` refuses an unsupported lockfile format before writing and tells you how to upgrade. A lockfile written by a newer APM in a supported format prints one warning, and the bundle keeps the fields this APM does not know.
 - **Credential files are refused.** In every bundle format, and with `--dry-run`, `apm pack` refuses to pack a file named `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa` or `id_ed25519`. It names each matching path, writes no bundle and exits `1`. Remove those files from the package sources, then pack again.
 - **Hidden-character scan.** Source files are scanned before bundling. Findings are reported as warnings only -- packing is non-blocking. Consumers are protected at install time, where critical findings block.
 - **Empty bundle warning.** If no package files match after dependency resolution, `apm pack` emits a warning and exits `0` with an empty bundle. Missing dependency content is an error, not an empty bundle.
@@ -323,11 +362,12 @@ Plugin manifest generation runs after BUNDLE and MARKETPLACE phases so the gener
 | Code | Meaning |
 |---|---|
 | `0` | Success. Requested artifacts written, planned with `--dry-run`, or validated without writes by `--check-clean`. |
-| `1` | Build or runtime error: invalid or unparseable `apm.yml` (including marketplace config and `target:` / `targets:` conflicts), network failure, ref not found, no tag matches a marketplace range, lockfile read error, or unhandled packer exception. |
+| `1` | Build or runtime error: invalid or unparseable `apm.yml` (including marketplace config and `target:` / `targets:` conflicts), network failure, ref not found, no tag matches a marketplace range, lockfile read error, a dependency the org policy refuses, or unhandled packer exception. |
 | `2` | Usage error: unknown option or conflicting flags (for example two bundle format selectors, or `--archive-format` without `--archive`). |
 | `3` | `--check-versions` failed: per-package versions disagree with the configured marketplace versioning strategy. |
 | `4` | `--check-clean` failed: marketplace working tree is dirty (regenerated output differs from on-disk file), or remote Claude metadata could not be fetched to certify the comparison. |
 | `5` | `--strict-metadata` failed: remote marketplace metadata was unavailable, so APM did not write the artifact. |
+| `6` | `--strict-lock` failed: a remote Git catalog commit differs from `apm.lock.yaml` or has no single lock row to compare, so APM wrote nothing. |
 
 ## Related
 

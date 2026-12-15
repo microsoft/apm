@@ -112,3 +112,66 @@ def test_user_scope_removes_the_target_root_it_created(
     )
     assert removed.returncode == 0, _evidence(removed)
     assert not claude_root.exists(), sorted(p.as_posix() for p in claude_root.rglob("*"))
+
+
+def _undetected_root_target() -> tuple[str, str]:
+    """A target whose root no target detects and that deploys more than skills.
+
+    Its root is created by the first write, so retiring the last file must
+    leave the next installs at a fixed point (registry data, no name literal).
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    detected = {p.root_dir for p in KNOWN_TARGETS.values() if p.detect_by_dir}
+    name, profile = next(
+        (name, profile)
+        for name, profile in sorted(KNOWN_TARGETS.items())
+        if not profile.skills_only
+        and "skills" in profile.primitives
+        and profile.root_dir not in detected
+        and profile.capability.experimental_flag is None
+    )
+    return name, profile.root_dir
+
+
+def test_retiring_the_last_file_of_an_undetected_root_is_a_fixed_point(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A root nothing detects goes with its last file and is not recreated empty."""
+    target, root_dir = _undetected_root_target()
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lazy", base_env=dict(os.environ))
+    packages = LocalPackageFactory(isolated.work_root)
+    project = packages.create("lazy-consumer", targets=(target,))
+    root = project.root
+    dependencies = LocalPackageFactory(root / "packages")
+    retired = dependencies.create("retired-skill")
+    dependencies.add_skill(retired, "retired", "---\nname: retired\ndescription: r\n---\n\nGo.\n")
+    kept = dependencies.create("kept-agent")
+    dependencies.add_agent(kept, "kept", "---\nname: kept\ndescription: k\n---\n\nStay.\n")
+    packages.replace_apm_dependencies(
+        project,
+        (
+            {"path": "./packages/retired-skill", "alias": retired.name},
+            {"path": "./packages/kept-agent", "alias": kept.name},
+        ),
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    env = isolated.subprocess_env()
+
+    def install(label: str) -> CommandResult:
+        result = runner.run(("install",), cwd=root, env=env, scenario_id=f"lazy-{label}")
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    install("deploy")
+    assert any(path.is_file() for path in (root / root_dir).rglob("*")), root_dir
+
+    packages.replace_apm_dependencies(
+        project, ({"path": "./packages/kept-agent", "alias": kept.name},)
+    )
+    install("retire")
+    assert not (root / root_dir).exists(), f"{root_dir} kept after its last file was retired"
+
+    converged = _tree(root)
+    install("repeat")
+    assert _tree(root) == converged, f"the repeated install recreated {root_dir}"

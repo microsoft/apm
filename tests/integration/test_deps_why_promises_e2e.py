@@ -26,6 +26,8 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 
+pytestmark = pytest.mark.component
+
 # ---------------------------------------------------------------------------
 # Shared helpers / fixtures
 # ---------------------------------------------------------------------------
@@ -206,7 +208,7 @@ def test_promise_c_json_mode_emits_valid_json_to_stdout_and_errors_to_stderr(
         f"stdout must stay clean under --json failure; got: {missing.stdout!r}"
     )
     err_payload = json.loads(missing.stderr.strip().splitlines()[-1])
-    assert err_payload == {"error": "no_lockfile"}
+    assert err_payload == {"schema_version": 1, "error": "no_lockfile"}
 
 
 # ---------------------------------------------------------------------------

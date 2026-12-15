@@ -59,6 +59,48 @@ def _collect_submodule_packages(source: str) -> list[str]:
     ]
 
 
+def _spec_entry_parts(tree: ast.Module) -> list[str]:
+    """The path segments of the spec's ``entry_point = repo_root / '...' / ...``."""
+    value = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and [target.id for target in node.targets if isinstance(target, ast.Name)]
+        == ["entry_point"]
+    )
+    parts: list[str] = []
+    while isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div):
+        parts.insert(0, value.right.value)
+        value = value.left
+    assert isinstance(value, ast.Name) and value.id == "repo_root"
+    return parts
+
+
+def _main_guard_calls(tree: ast.Module) -> list[str]:
+    """The functions an ``if __name__ == "__main__":`` block calls, in order."""
+    return [
+        statement.value.func.id
+        for node in tree.body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
+        for statement in node.body
+        if isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Name)
+    ]
+
+
+def _analysis_scripts(tree: ast.Module) -> list[str]:
+    """The script names passed to ``Analysis([...])``, as ``str(<name>)`` calls."""
+    call = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Analysis"
+    )
+    return [ast.unparse(item.args[0]) for item in call.args[0].elts]
+
+
 def _extract_spec_helpers() -> str:
     """Return a self-contained Python source snippet with only the helper
     function definitions extracted from the spec file.
@@ -72,7 +114,13 @@ def _extract_spec_helpers() -> str:
     tree = ast.parse(spec_source)
     lines = spec_source.splitlines()
 
-    wanted = {"is_upx_available", "should_use_upx", "_read_version_from_pyproject"}
+    wanted = {
+        "is_upx_available",
+        "should_use_upx",
+        "_read_version_from_pyproject",
+        "_write_build_manifest",
+        "_BUILD_MANIFEST",
+    }
 
     # Standard-library imports the helper functions rely on.
     preamble = [
@@ -84,7 +132,10 @@ def _extract_spec_helpers() -> str:
 
     func_parts: list[str] = []
     for node in tree.body:  # iterate in source order
-        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+        if (isinstance(node, ast.FunctionDef) and node.name in wanted) or (
+            isinstance(node, ast.Assign)
+            and [getattr(target, "id", "") for target in node.targets] == ["_BUILD_MANIFEST"]
+        ):
             func_src = "\n".join(lines[node.lineno - 1 : node.end_lineno])
             func_parts.append(func_src)
 
@@ -180,6 +231,20 @@ class TestSpecFileSyntax:
         source = _SPEC_FILE.read_text(encoding="utf-8")
         collected_packages = _collect_submodule_packages(source)
         assert collected_packages.count("apm_cli.commands") == 1
+
+    def test_the_binary_freezes_the_console_script_entry(self):
+        """The frozen binary and a pip install run the same entry (#5838)."""
+        import tomllib
+
+        pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        module, function = pyproject["project"]["scripts"]["apm"].split(":")
+        spec = ast.parse(_SPEC_FILE.read_text(encoding="utf-8"))
+        script = _REPO_ROOT.joinpath(*_spec_entry_parts(spec))
+        entry = ast.parse(script.read_text(encoding="utf-8"))
+
+        assert script == _REPO_ROOT / "src" / Path(*module.split(".")).with_suffix(".py")
+        assert _main_guard_calls(entry) == [function]
+        assert _analysis_scripts(spec) == ["entry_point"]
 
     def test_linux_bundle_excludes_host_libgcc_s(self):
         """Regression guard: the build host's libgcc_s.so.1 must not be bundled.
@@ -328,3 +393,52 @@ class TestReadVersionFromPyproject:
         assert isinstance(result, tuple), "Must return a tuple"
         assert len(result) == 4, "Tuple must have exactly 4 elements"
         assert all(isinstance(x, int) for x in result), "All elements must be int"
+
+
+# ---------------------------------------------------------------------------
+# The build manifest the frozen identity binds (#6069, AUD B1)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildManifest:
+    """The spec writes one manifest of every bundled file into the contents directory."""
+
+    @staticmethod
+    def _bundle(root: Path) -> Path:
+        (root / "_internal").mkdir(parents=True)
+        (root / "apm").write_bytes(b"bootloader")
+        (root / "_internal" / "LICENSE").write_text("MIT", encoding="utf-8")
+        return root
+
+    def test_the_manifest_names_every_bundled_file_by_its_hash(self, tmp_path):
+        import hashlib
+        import json
+
+        bundle = self._bundle(tmp_path / "apm")
+        written = _make_helpers_ns()["_write_build_manifest"](bundle, "_internal", "1.2.3", "abc")
+
+        body = json.loads(written.read_text(encoding="utf-8"))
+        assert written == bundle / "_internal" / "apm-build-manifest.json"
+        assert body["version"] == "1.2.3" and body["sha"] == "abc"
+        assert body["files"] == {
+            "apm": hashlib.sha256(b"bootloader").hexdigest(),
+            "_internal/LICENSE": hashlib.sha256(b"MIT").hexdigest(),
+        }
+
+    def test_one_changed_bundled_byte_changes_the_manifest(self, tmp_path):
+        write = _make_helpers_ns()["_write_build_manifest"]
+        bundle = self._bundle(tmp_path / "apm")
+        before = write(bundle, "_internal", "1.2.3", "abc").read_bytes()
+        (bundle / "_internal" / "LICENSE").write_text("MIT.", encoding="utf-8")
+
+        after = write(bundle, "_internal", "1.2.3", "abc").read_bytes()
+
+        assert after != before
+
+    def test_the_spec_writes_the_manifest_the_runtime_reads(self):
+        from apm_cli.install import verdict_record
+
+        spec = _SPEC_FILE.read_text(encoding="utf-8")
+
+        assert _make_helpers_ns()["_BUILD_MANIFEST"] == verdict_record.FROZEN_MANIFEST
+        assert "_write_build_manifest(\n    os.path.join(DISTPATH, 'apm')," in spec

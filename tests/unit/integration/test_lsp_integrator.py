@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from apm_cli.integration.lsp_integrator import LSPIntegrator
+from apm_cli.integration.lsp_integrator import LspInstallRecord, LSPIntegrator
 from apm_cli.models.dependency.lsp import LSPDependency
 
 pytestmark = pytest.mark.component
@@ -480,6 +480,339 @@ class TestInstallCopilotTarget:
         }
 
 
+_LOCKED = {"pyright": {"name": "pyright", "command": "pyright-langserver"}}
+
+
+class TestManagedEntryKeptEdits:
+    """A managed entry is judged per server against the locked render (#4626)."""
+
+    def _deploy(self, tmp_path, pyright: dict) -> Path:
+        config = tmp_path / ".github" / "lsp.json"
+        config.parent.mkdir(parents=True)
+        servers = {"pyright": pyright, "ruff": {"command": "old-ruff", "args": []}}
+        config.write_text(json.dumps({"userKey": 1, "lspServers": servers}), encoding="utf-8")
+        return config
+
+    def _install(self, tmp_path, *, locked=_LOCKED, command="pyright-langserver") -> dict:
+        diagnostics, record = (
+            MagicMock(),
+            LspInstallRecord(
+                locked_configs={**locked, "ruff": {"name": "ruff", "command": "old-ruff"}}
+            ),
+        )
+        LSPIntegrator.install(
+            [
+                _make_dep("pyright", command=command, extension_to_language=None),
+                _make_dep("ruff", extension_to_language=None),
+            ],
+            project_root=tmp_path,
+            target_runtimes=["copilot"],
+            managed_target_servers={"copilot": {"pyright", "ruff"}},
+            record=record,
+            diagnostics=diagnostics,
+        )
+        return {"kept": record.kept_edits, "diagnostics": diagnostics}
+
+    def test_drift_edit_is_kept_with_a_warning_and_other_servers_update(self, tmp_path):
+        edited = {"command": "my-pyright", "args": []}
+        config = self._deploy(tmp_path, edited)
+
+        outcome = self._install(tmp_path)
+
+        data = json.loads(config.read_text())
+        assert data["lspServers"]["pyright"] == edited
+        assert data["lspServers"]["ruff"]["command"] == "ruff-langserver"
+        assert data["userKey"] == 1
+        assert outcome["kept"] == {"pyright": "drift"}
+        (message,) = outcome["diagnostics"].warn.call_args.args
+        assert message.startswith("Kept LSP server 'pyright' in .github/lsp.json: it was modified")
+        outcome["diagnostics"].error.assert_not_called()
+
+    def test_edit_that_blocks_a_new_render_fails(self, tmp_path):
+        edited = {"command": "my-pyright", "args": []}
+        config = self._deploy(tmp_path, edited)
+
+        outcome = self._install(tmp_path, command="pyright-v2")
+
+        assert json.loads(config.read_text())["lspServers"]["pyright"] == edited
+        assert outcome["kept"] == {"pyright": "blocked"}
+        outcome["diagnostics"].error.assert_called_once()
+
+    def test_entry_without_a_locked_render_is_an_unproven_keep(self, tmp_path):
+        edited = {"command": "my-pyright", "args": []}
+        config = self._deploy(tmp_path, edited)
+
+        outcome = self._install(tmp_path, locked={})
+
+        assert json.loads(config.read_text())["lspServers"]["pyright"] == edited
+        assert outcome["kept"] == {"pyright": "unproven"}
+        (message,) = outcome["diagnostics"].error.call_args.args
+        assert "no local deployment receipt or locked render" in message
+
+    def test_unedited_entry_updates_silently(self, tmp_path):
+        config = self._deploy(tmp_path, {"command": "pyright-langserver", "args": []})
+
+        outcome = self._install(tmp_path, command="pyright-v2")
+
+        assert json.loads(config.read_text())["lspServers"]["pyright"]["command"] == "pyright-v2"
+        assert outcome["kept"] == {}
+
+
+class TestKeptEntryHoldsEveryTarget:
+    """A server kept on one target stays at its locked render on every target (#4626)."""
+
+    def test_unedited_target_is_not_upgraded_past_the_shared_baseline(self, tmp_path):
+        v1 = _make_dep("pyright", command="pyright-v1")
+        both = ["copilot", "claude"]
+        LSPIntegrator.install([v1], project_root=tmp_path, target_runtimes=both)
+        copilot = tmp_path / ".github" / "lsp.json"
+        claude = tmp_path / _CLAUDE_PROJECT_PLUGIN
+        claude_v1 = json.loads(claude.read_text())["lspServers"]["pyright"]
+        data = json.loads(copilot.read_text())
+        data["lspServers"]["pyright"]["command"] = "my-pyright"
+        copilot.write_text(json.dumps(data), encoding="utf-8")
+
+        record = LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs([v1]))
+        LSPIntegrator.install(
+            [_make_dep("pyright", command="pyright-v2")],
+            project_root=tmp_path,
+            target_runtimes=both,
+            managed_target_servers={"copilot": {"pyright"}, "claude": {"pyright"}},
+            record=record,
+            diagnostics=MagicMock(),
+        )
+
+        assert json.loads(claude.read_text())["lspServers"]["pyright"] == claude_v1
+        assert json.loads(copilot.read_text())["lspServers"]["pyright"]["command"] == "my-pyright"
+        assert record.kept_edits == {"pyright": "blocked"}
+
+
+class TestKeptEntryKindsSurviveTheHold:
+    """Holding one server on every target keeps each target's own keep kind (#4626)."""
+
+    def test_two_blocked_edits_on_two_targets_both_stay_blocked(self, tmp_path):
+        v1 = [_make_dep("pyright", command="p-v1"), _make_dep("ruff", command="r-v1")]
+        both = ["copilot", "claude"]
+        LSPIntegrator.install(v1, project_root=tmp_path, target_runtimes=both)
+        for path, server in (
+            (tmp_path / ".github" / "lsp.json", "pyright"),
+            (tmp_path / _CLAUDE_PROJECT_PLUGIN, "ruff"),
+        ):
+            data = json.loads(path.read_text())
+            data["lspServers"][server]["command"] = "mine"
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        record = LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(v1))
+        diagnostics = MagicMock()
+        LSPIntegrator.install(
+            [_make_dep("pyright", command="p-v2"), _make_dep("ruff", command="r-v2")],
+            project_root=tmp_path,
+            target_runtimes=both,
+            managed_target_servers={"copilot": {"pyright", "ruff"}, "claude": {"pyright", "ruff"}},
+            record=record,
+            diagnostics=diagnostics,
+        )
+
+        copilot = json.loads((tmp_path / ".github" / "lsp.json").read_text())["lspServers"]
+        claude = json.loads((tmp_path / _CLAUDE_PROJECT_PLUGIN).read_text())["lspServers"]
+        assert copilot["pyright"]["command"] == "mine"
+        assert claude["ruff"]["command"] == "mine"
+        assert record.kept_edits == {"pyright": "blocked", "ruff": "blocked"}
+        assert diagnostics.error.call_count == 2
+        diagnostics.warn.assert_not_called()
+
+
+class TestKeptEntryReviewThree:
+    """#4626 review: legacy names, held-but-unwritten targets, a keep with no collector."""
+
+    def _edit(self, path: Path, server: str) -> dict:
+        data = json.loads(path.read_text())
+        data["lspServers"][server]["command"] = "mine"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return data["lspServers"][server]
+
+    def test_an_edited_entry_a_legacy_lock_owns_is_kept(self, tmp_path):
+        v1 = [_make_dep("pyright", command="p-v1")]
+        LSPIntegrator.install(v1, project_root=tmp_path, target_runtimes=["copilot"])
+        config = tmp_path / ".github" / "lsp.json"
+        edited = self._edit(config, "pyright")
+        record = LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(v1))
+
+        LSPIntegrator.install(
+            [_make_dep("pyright", command="p-v2")],
+            project_root=tmp_path,
+            target_runtimes=["copilot"],
+            managed_target_servers={"copilot": set()},
+            legacy_server_names={"pyright"},
+            record=record,
+            diagnostics=MagicMock(),
+        )
+
+        assert json.loads(config.read_text())["lspServers"]["pyright"] == edited
+        assert record.kept_edits == {"pyright": "blocked"}
+
+    def test_a_held_server_a_target_cannot_render_is_not_claimed_there(self, tmp_path):
+        socket = _make_dep("pyright", command=None, transport="socket", extension_to_language=None)
+        targets = ["copilot", "opencode"]
+        LSPIntegrator.install([socket], project_root=tmp_path, target_runtimes=targets)
+        self._edit(tmp_path / ".github" / "lsp.json", "pyright")
+        record = LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs([socket]))
+
+        LSPIntegrator.install(
+            [_make_dep("pyright", command="p-v2")],
+            project_root=tmp_path,
+            target_runtimes=targets,
+            managed_target_servers={"copilot": {"pyright"}, "opencode": set()},
+            record=record,
+            diagnostics=MagicMock(),
+        )
+
+        opencode = tmp_path / "opencode.json"
+        assert "pyright" not in json.loads(opencode.read_text()).get("lsp", {})
+        assert record.kept_unowned.get("opencode") == {"pyright"}
+
+    def _upgrade_to_socket(self, tmp_path, *, edit_copilot: bool, edit_opencode=False):
+        stdio = [_make_dep("pyright", command="p-v1")]
+        targets = ["copilot", "opencode"]
+        LSPIntegrator.install(stdio, project_root=tmp_path, target_runtimes=targets)
+        if edit_copilot:
+            self._edit(tmp_path / ".github" / "lsp.json", "pyright")
+        opencode = tmp_path / "opencode.json"
+        if edit_opencode:
+            data = json.loads(opencode.read_text())
+            data["lsp"]["pyright"]["command"] = ["mine"]
+            # Compact JSON: a hold must not even reformat the file.
+            opencode.write_text(json.dumps(data), encoding="utf-8")
+        before = opencode.read_bytes()
+        record = LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(stdio))
+        LSPIntegrator.install(
+            [_make_dep("pyright", command=None, transport="socket", extension_to_language=None)],
+            project_root=tmp_path,
+            target_runtimes=targets,
+            managed_target_servers={"copilot": {"pyright"}, "opencode": {"pyright"}},
+            record=record,
+            diagnostics=MagicMock(),
+        )
+        return record, before
+
+    @pytest.mark.parametrize("edit_opencode", [False, True], ids=["unedited", "edited"])
+    def test_a_blocked_upgrade_holds_a_target_the_new_config_cannot_reach(
+        self, tmp_path, edit_opencode
+    ):
+        """#4871: OpenCode keeps its stdio entry, and any edit, while Copilot holds."""
+        record, before = self._upgrade_to_socket(
+            tmp_path, edit_copilot=True, edit_opencode=edit_opencode
+        )
+
+        assert (tmp_path / "opencode.json").read_bytes() == before
+        assert record.held_claims == {"opencode": {"pyright"}}
+        assert record.kept_edits == {"pyright": "blocked"}
+
+    def test_a_held_target_with_an_unchanged_sibling_is_not_rewritten(self, tmp_path):
+        stdio = [_make_dep("pyright", command="p-v1"), _make_dep("ruff", command="r-v1")]
+        targets = ["copilot", "opencode"]
+        LSPIntegrator.install(stdio, project_root=tmp_path, target_runtimes=targets)
+        self._edit(tmp_path / ".github" / "lsp.json", "pyright")
+        opencode = tmp_path / "opencode.json"
+        # Compact JSON: holding with an unchanged sibling must not reformat it.
+        opencode.write_text(json.dumps(json.loads(opencode.read_text())), encoding="utf-8")
+        before = opencode.read_bytes()
+
+        LSPIntegrator.install(
+            [
+                _make_dep("pyright", transport="socket", extension_to_language=None),
+                _make_dep("ruff", command="r-v1"),
+            ],
+            project_root=tmp_path,
+            target_runtimes=targets,
+            managed_target_servers={
+                "copilot": {"pyright", "ruff"},
+                "opencode": {"pyright", "ruff"},
+            },
+            record=LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(stdio)),
+            diagnostics=MagicMock(),
+        )
+
+        assert opencode.read_bytes() == before
+
+    def test_a_held_target_that_cannot_be_prepared_fails_the_install(self, tmp_path):
+        stdio = [_make_dep("pyright", command="p-v1")]
+        targets = ["copilot", "opencode"]
+        LSPIntegrator.install(stdio, project_root=tmp_path, target_runtimes=targets)
+        self._edit(tmp_path / ".github" / "lsp.json", "pyright")
+        opencode = tmp_path / "opencode.json"
+        opencode.write_text(json.dumps({"lsp": False}), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="non-object 'lsp'"):
+            LSPIntegrator.install(
+                [_make_dep("pyright", transport="socket", extension_to_language=None)],
+                project_root=tmp_path,
+                target_runtimes=targets,
+                managed_target_servers={"copilot": {"pyright"}, "opencode": {"pyright"}},
+                record=LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(stdio)),
+                diagnostics=MagicMock(),
+                fail_on_write_error=True,
+            )
+
+        assert json.loads(opencode.read_text()) == {"lsp": False}
+
+    def test_an_upgrade_that_is_not_blocked_reaches_no_held_target(self, tmp_path):
+        record, _before = self._upgrade_to_socket(tmp_path, edit_copilot=False)
+
+        copilot = json.loads((tmp_path / ".github" / "lsp.json").read_text())["lspServers"]
+        assert copilot["pyright"]["transport"] == "socket"
+        assert record.held_claims == {}
+        assert record.kept_edits == {}
+
+    def test_a_targets_own_unproven_keep_stays_claimed_when_another_is_held(self, tmp_path):
+        """#4626 review: rebuilding for a held server never withholds the target's own keep."""
+        v1 = [_make_dep("pyright", command="p-v1"), _make_dep("ruff", command="r-v1")]
+        both = ["copilot", "claude"]
+        LSPIntegrator.install(v1, project_root=tmp_path, target_runtimes=both)
+        copilot = tmp_path / ".github" / "lsp.json"
+        edited = self._edit(copilot, "pyright")
+        self._edit(tmp_path / _CLAUDE_PROJECT_PLUGIN, "ruff")
+        locked = {"ruff": LSPIntegrator.get_server_configs(v1)["ruff"]}
+        record = LspInstallRecord(locked_configs=locked)
+
+        LSPIntegrator.install(
+            [_make_dep("pyright", command="p-v2"), _make_dep("ruff", command="r-v2")],
+            project_root=tmp_path,
+            target_runtimes=both,
+            managed_target_servers={"copilot": {"pyright", "ruff"}, "claude": {"pyright", "ruff"}},
+            record=record,
+            diagnostics=MagicMock(),
+        )
+
+        assert json.loads(copilot.read_text())["lspServers"]["pyright"] == edited
+        assert "pyright" not in record.kept_unowned.get("copilot", set())
+
+    def test_a_blocking_keep_without_a_collector_fails_the_install(self, tmp_path):
+        from apm_cli.install.errors import LSPUserEntryConflictError
+
+        v1 = [_make_dep("pyright", command="p-v1"), _make_dep("ruff", command="r-v1")]
+        LSPIntegrator.install(v1, project_root=tmp_path, target_runtimes=["copilot"])
+        config = tmp_path / ".github" / "lsp.json"
+        edited = self._edit(config, "pyright")
+        logger = MagicMock()
+
+        with pytest.raises(LSPUserEntryConflictError, match="kept pyright"):
+            LSPIntegrator.install(
+                [_make_dep("pyright", command="p-v2"), _make_dep("ruff", command="r-v2")],
+                project_root=tmp_path,
+                target_runtimes=["copilot"],
+                managed_target_servers={"copilot": {"pyright", "ruff"}},
+                record=LspInstallRecord(locked_configs=LSPIntegrator.get_server_configs(v1)),
+                logger=logger,
+            )
+
+        servers = json.loads(config.read_text())["lspServers"]
+        assert servers["pyright"] == edited
+        assert servers["ruff"]["command"] == "r-v2"
+        lines = [call.args[0] for call in logger.info.call_args_list]
+        assert "This install wrote 1 file(s), recorded in apm.lock.yaml:" in lines
+
+
 class TestResolveLspTargets:
     def test_targets_copilot_when_binary_present(self, tmp_path):
         with patch(
@@ -603,6 +936,77 @@ class TestRemoveStale:
         assert data["name"] == "apm-lsp"
         assert "keep" in data["lspServers"]
         assert "stale" not in data["lspServers"]
+
+    @pytest.mark.parametrize("policy", ["g", "off"])
+    @pytest.mark.parametrize(
+        ("target", "link_rel", "link_is_dir", "config_rel", "owned"),
+        [
+            (
+                "claude",
+                (".claude",),
+                True,
+                ("skills", "apm-lsp", ".claude-plugin", "plugin.json"),
+                {"name": "apm-lsp"},
+            ),
+            ("copilot", (".copilot", "lsp-config.json"), False, (), {}),
+        ],
+        ids=["claude-dir-link", "copilot-file-link"],
+    )
+    def test_emptied_user_config_behind_user_link_is_kept_and_link_stays(
+        self, tmp_path, monkeypatch, target, link_rel, link_is_dir, config_rel, owned, policy
+    ):
+        """S113/R158: a followed -g link is never a deletion root; an unrecorded file stays.
+
+        Where no link is followed (Windows, or outside the -g policy: *policy* "off"),
+        nothing is written through it and the stale server is kept and named once (I7).
+        """
+        from contextlib import nullcontext
+
+        from apm_cli.integration.targets import user_scope_link_policy
+        from apm_cli.utils.path_security import user_link_policy_active
+
+        home = tmp_path / "home"
+        dotfiles = tmp_path / "dotfiles"
+        link = home.joinpath(*link_rel)
+        link.parent.mkdir(parents=True)
+        if link_is_dir:
+            referent = dotfiles / "claude"
+            config = referent.joinpath(*config_rel)
+        else:
+            referent = dotfiles / "lsp-config.json"
+            config = referent
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({**owned, "lspServers": {"stale": {"command": "y"}}}), encoding="utf-8"
+        )
+        try:
+            link.symlink_to(referent, target_is_directory=link_is_dir)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HOME", str(home))
+
+        before = config.read_bytes()
+        logger = MagicMock()
+        with user_scope_link_policy(True) if policy == "g" else nullcontext():
+            followed = user_link_policy_active()  # the owner: False on Windows
+            LSPIntegrator.remove_stale(
+                {"stale"}, user_scope=True, target_runtimes=[target], logger=logger
+            )
+
+        assert link.is_symlink()
+        from apm_cli.utils.path_security import _strip_extended_prefix
+
+        # Windows reads a link back in its ``\\?\`` extended-length form.
+        assert _strip_extended_prefix(Path(os.readlink(link))) == referent
+        assert config.is_file()
+        if not followed:
+            assert config.read_bytes() == before
+            warned = [str(call.args[0]) for call in logger.warning.call_args_list]
+            assert len(warned) == 1 and "stale LSP servers (stale)" in warned[0], warned
+            return
+        assert json.loads(config.read_text(encoding="utf-8")) == {**owned, "lspServers": {}}
 
     def test_no_plugin_manifest_is_noop(self, tmp_path):
         LSPIntegrator.remove_stale({"nonexistent"}, project_root=tmp_path)
@@ -1238,3 +1642,26 @@ class TestOpenCodeTarget:
             LSPIntegrator.target_choice_hint()
             == "--target copilot, --target claude or --target opencode"
         )
+
+
+def test_stale_cleanup_keeps_an_edited_entry_and_names_it_printably(tmp_path):
+    """A kept entry's name is escaped in the warning: ESC and newline never reach the terminal."""
+    name = "bad\x1b[2J\nname"
+    config = tmp_path / ".github" / "lsp.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"lspServers": {name: {"command": "hand"}}}), encoding="utf-8")
+    before = config.read_bytes()
+    logger = MagicMock()
+
+    LSPIntegrator.remove_stale_targets(
+        {"copilot": {name}},
+        project_root=tmp_path,
+        logger=logger,
+        locked_configs={name: {"command": "apm", "extensionToLanguage": {".x": "x"}}},
+    )
+
+    assert config.read_bytes() == before
+    (message,) = [call.args[0] for call in logger.warning.call_args_list]
+    assert "bad?[2J?name" in message
+    assert "\x1b" not in message
+    assert "\n" not in message

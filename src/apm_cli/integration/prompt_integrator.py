@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.utils.atomic_io import write_text_lf
+from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
@@ -100,6 +101,31 @@ class PromptIntegrator(BaseIntegrator):
         write_text_lf(target, content)
         return links_resolved
 
+    @staticmethod
+    def _prompts_dir(target, mapping, project_root: Path) -> Path:
+        return project_root / (mapping.deploy_root or target.root_dir) / mapping.subdir
+
+    def verbatim_destinations(
+        self, package_info, project_root: Path, target, source_plan=None
+    ) -> dict[Path, Path] | None:
+        """``{target_path: source}`` this integrator copies for *target*, or ``None`` if it renders.
+
+        The same directory and ``get_target_filename`` the file-based prompt
+        path uses; Kiro prompts and the Copilot App workflow surface are not
+        byte copies, so they are ``None``.
+        """
+        mapping = target.primitives.get("prompts")
+        if not mapping:
+            return {}
+        if target.name == "copilot-app" or mapping.format_id == "kiro_prompt":
+            return None
+        prompts_dir = self._prompts_dir(target, mapping, project_root)
+        name = getattr(getattr(package_info, "package", None), "name", "")
+        files = self.find_prompt_files(package_info.install_path, source_plan)
+        return self.unique_destinations(
+            (prompts_dir / self.get_target_filename(f, name), f) for f in files
+        )
+
     def get_target_filename(self, source_file: Path, package_name: str) -> str:
         """Generate target filename (clean, no suffix).
 
@@ -128,6 +154,8 @@ class PromptIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate prompts for a single *target*."""
         mapping = target.primitives.get("prompts")
@@ -171,6 +199,8 @@ class PromptIntegrator(BaseIntegrator):
             diagnostics=diagnostics,
             target=target,
             source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
         )
 
     def sync_for_target(
@@ -274,6 +304,8 @@ class PromptIntegrator(BaseIntegrator):
         logger=None,
         target: TargetProfile | None = None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate all prompts from a package into the target prompts directory.
 
@@ -291,8 +323,6 @@ class PromptIntegrator(BaseIntegrator):
         Returns:
             IntegrationResult: Results of the integration operation
         """
-        self.init_link_resolver(package_info, project_root)
-
         if target is None:
             from apm_cli.integration.targets import KNOWN_TARGETS
 
@@ -311,9 +341,13 @@ class PromptIntegrator(BaseIntegrator):
                 files_skipped=0,
                 target_paths=[],
             )
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         effective_root = mapping.deploy_root or target.root_dir
-        prompts_dir = project_root / effective_root / mapping.subdir
+        prompts_dir = self._prompts_dir(target, mapping, project_root)
         is_kiro_prompt = mapping.format_id == "kiro_prompt"
 
         # Process each prompt file
@@ -405,7 +439,7 @@ class PromptIntegrator(BaseIntegrator):
                 files_skipped += int(not adopted)
                 continue
 
-            prompts_dir.mkdir(parents=True, exist_ok=True)
+            write_seam.mkdir(prompts_dir, parents=True, exist_ok=True)
             if rendered is not None:
                 write_text_lf(target_path, rendered)
             else:

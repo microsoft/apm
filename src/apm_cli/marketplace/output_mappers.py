@@ -376,12 +376,12 @@ class CopilotMarketplaceMapper(MarketplaceOutputMapper):
                 )
             plugin: dict[str, Any] = OrderedDict({"name": pkg.name})
             meta = remote_metadata.get(pkg.name, {})
+            display_version = (
+                entry.version if entry.is_local or _is_display_version(entry.version) else None
+            )
             for field, value in (
                 ("description", entry.description),
-                (
-                    "version",
-                    entry.version if entry.is_local or _is_display_version(entry.version) else None,
-                ),
+                ("version", (not entry.is_local and _resolved_version(pkg)) or display_version),
             ):
                 _apply_field_with_precedence(
                     plugin,
@@ -404,6 +404,19 @@ MARKETPLACE_OUTPUT_MAPPERS: dict[str, MarketplaceOutputMapper] = {
     "codex": CodexMarketplaceMapper(),
     "copilot": CopilotMarketplaceMapper(),
 }
+
+
+def _resolved_version(pkg: ResolvedPackage) -> str | None:
+    """The version the effective tag pattern reads from the resolved tag, if any.
+
+    The Copilot output records it as the plugin ``version`` so a consumer can
+    recover the pattern from the rendered ``ref`` (#5963).
+    """
+    if not pkg.effective_tag_pattern or not pkg.ref:
+        return None
+    from .tag_pattern import parse_tag_version
+
+    return parse_tag_version(pkg.ref, pkg.effective_tag_pattern, name=pkg.name)
 
 
 def _set_effective_tag_pattern(

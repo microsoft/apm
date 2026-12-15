@@ -1527,6 +1527,34 @@ class TestRunBaselineChecks:
         assert not result.passed
         assert len(result.failed_checks) >= 2
 
+    def test_mcp_config_consistency_off_skips_only_that_check(self, tmp_path):
+        """The fast install hands MCP consistency to the install's MCP phase.
+
+        With the flag off the audit view's drift verdict is not computed, while
+        7b and every later check still run (fail-fast stays on).
+        """
+        _write_apm_yml(tmp_path, mcp=[{"name": "my-server", "transport": "stdio"}])
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+                mcp_configs:
+                  my-server:
+                    name: my-server
+            """),
+        )
+        drifted = run_baseline_checks(tmp_path, fail_fast=True)
+        assert [c.name for c in drifted.failed_checks] == ["config-consistency"]
+
+        result = run_baseline_checks(tmp_path, fail_fast=True, mcp_config_consistency=False)
+        names = [check.name for check in result.checks]
+        assert "config-consistency" not in names
+        assert "native-mcp-ownership" in names
+        assert "content-integrity" in names
+        assert result.passed
+
 
 class TestExternalBeforeInternalCheckOrdering:
     """Ordering contract: the external manifest<->lockfile identity check
@@ -2388,3 +2416,61 @@ def test_mcp_config_consistency_has_no_package_manifest_traversal() -> None:
     )
 
     assert all(token not in source for token in forbidden)
+
+
+def test_a_lost_bundle_content_hash_is_a_named_failed_check_with_valid_json(tmp_path):
+    """#5653 G9: a local-bundle row lost its content_hash while its legacy hash is
+    still recorded. ``audit --ci`` reports a failed check, never a raw exception."""
+    import json
+
+    path = ".claude/skills/s0/SKILL.md"
+    digest = "sha256:" + "a" * 64
+    _write_apm_yml(tmp_path, deps=[])
+    _write_lockfile(
+        tmp_path,
+        textwrap.dedent(f"""\
+            lockfile_version: '4'
+            apm_version: 0.37.0
+            dependencies: []
+            deployments:
+            - kind: project-relative
+              target: claude
+              value: {path}
+              runtime: null
+              scope: project
+              owners:
+              - .
+              - local-bundle
+              active_owner: local-bundle
+            local_deployed_files:
+            - {path}
+            local_deployed_file_hashes:
+              {path}: {digest}
+        """),
+    )
+
+    result = run_baseline_checks(tmp_path)
+
+    assert not result.passed
+    [failed] = result.failed_checks
+    assert failed.name == "lockfile-exists"
+    assert "has an invalid deployment record" in failed.message
+    assert path in failed.message
+    assert json.loads(json.dumps(result.to_json()))["passed"] is False
+
+
+def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
+    """Rebased external findings carry backslashes on Windows; grouping still applies (#6016)."""
+    from apm_cli.install.drift import DriftFinding
+    from apm_cli.policy.ci_checks import _group_vcs_findings
+
+    live = "C:\\Users\\me\\.claude\\skills\\pkg"
+    findings = [
+        DriftFinding(path=f"{live}\\.git\\config", kind="orphaned"),
+        DriftFinding(path=f"{live}\\.git\\HEAD", kind="orphaned"),
+        DriftFinding(path=f"{live}\\SKILL.md", kind="orphaned"),
+    ]
+
+    grouped = [finding.path for finding in _group_vcs_findings(findings)]
+
+    assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]

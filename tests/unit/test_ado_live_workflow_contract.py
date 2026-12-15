@@ -26,7 +26,7 @@ INTEGRATION_SCRIPT = ROOT / "scripts" / "test-integration.sh"
 LIVE_ADO_SELECTOR = "live and requires_ado_pat"
 RELEASE_INTEGRATION_STEPS = (
     ("build-and-validate-macos-intel", "Run platform-sensitive integration tests"),
-    ("build-and-validate-macos-arm", "Run platform-sensitive integration tests"),
+    ("integration-macos-arm", "Run platform-sensitive integration tests"),
     ("integration-linux-x86", "Run integration tests (Unix)"),
     ("integration-linux-arm", "Run integration tests (Unix)"),
     ("integration-network", "Run network-dependent integration tests"),
@@ -116,6 +116,7 @@ def _assert_auth_acceptance_selects_live_ado(workflow: dict[str, Any]) -> None:
 def test_ado_e2e_is_live_and_credential_gated() -> None:
     """The real ADO fixture requires both opt-in scheduling and a PAT."""
     assert {mark.name for mark in test_ado_e2e.pytestmark} == {
+        "e2e",
         "live",
         "requires_ado_pat",
     }
@@ -158,7 +159,7 @@ def test_release_live_selector_mutation_is_rejected() -> None:
     """Publication cannot silently regain live external-service nodes."""
     workflow = deepcopy(load_workflow(RELEASE_WORKFLOW))
     step = workflow_step(
-        workflow_job(workflow, "build-and-validate-macos-arm"),
+        workflow_job(workflow, "integration-macos-arm"),
         "Run platform-sensitive integration tests",
     )
     step["env"]["PYTEST_MARK_EXPR"] = "live"

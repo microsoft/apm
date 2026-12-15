@@ -17,10 +17,12 @@ import ast
 import re
 from collections.abc import Sequence
 
+from scripts.architecture_linter.checks.agent_plugin_scan_primitives import _call_name
 from scripts.architecture_linter.checks.contracts_generation_footer import (
     check_generation_footer_authority,
 )
 from scripts.architecture_linter.checks.contracts_legacy import LEGACY_CHECKS
+from scripts.architecture_linter.checks.contracts_same_repo_pin import same_repo_pin_findings
 from scripts.architecture_linter.checks.contracts_strip_charset import (
     check_strip_charset_literals,
 )
@@ -35,6 +37,7 @@ from scripts.architecture_linter.checks.contracts_test_shared import (
     _python_paths,
     _summary,
 )
+from scripts.architecture_linter.checks.frontmatter_boundary import frontmatter_fence_uses
 from scripts.architecture_linter.checks.lexical_shared import (
     body_has as _body_has,
 )
@@ -549,8 +552,6 @@ def check_taxonomy_classification(provider: FactsProvider) -> tuple[Violation, .
 
 
 _IDENTITY_OWNER = "src/apm_cli/models/dependency/identity.py"
-
-
 _MATERIALIZATION_OWNER = "src/apm_cli/models/dependency/materialization.py"
 
 
@@ -558,8 +559,6 @@ _REFERENCE_OWNER = "src/apm_cli/models/dependency/reference.py"
 
 
 _RESOLVE_PHASE = "src/apm_cli/install/phases/resolve.py"
-
-
 _DOWNLOAD_PHASE = "src/apm_cli/install/phases/download.py"
 
 
@@ -696,6 +695,7 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
                 "Nested root package directories must be rejected via nested_materialization_pairs",
             )
         )
+    findings.extend([] if errors else same_repo_pin_findings(resolver, rule_id))
     # #3696: distinct packages sharing one host-blind directory are rejected by
     # the materialization owner before the resolver fetches or stages them.
     replacement_path = "src/apm_cli/models/dependency/replacement.py"
@@ -757,14 +757,15 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
                 "materialization must preserve source casing",
             )
         )
-    if not _present(identity, "if is_github_hostname(effective_host):") or _present_re(
-        identity, re.compile(r"effective_host.*==.*default_host|configured_default_host")
+    env_case_rule = r"effective_host.*==.*default_host|configured_default_host|is_github_hostname"
+    if not _present(identity, "if folds_repository_case(host or default_host()):") or _present_re(
+        identity, re.compile(env_case_rule + r"|GITHUB_HOST\"|predicate_github_host")
     ):
         findings.append(
             _summary(
                 rule_id,
                 _IDENTITY_OWNER,
-                "Package identity casing must route through is_github_hostname",
+                "Package identity casing must use folds_repository_case, never GITHUB_HOST",
             )
         )
     # #3927: a non-default port names another server, so both identity models
@@ -1382,6 +1383,7 @@ def check_frontmatter_yaml(provider: FactsProvider) -> tuple[Violation, ...]:
                 )
             )
 
+    findings.extend(frontmatter_fence_uses(provider, rule_id, _FRONTMATTER_OWNER))
     for path in _python_paths(provider, _SRC_PREFIX):
         facts, facts_fail = _facts_for(provider, path, rule_id)
         findings.extend(facts_fail)
@@ -1471,29 +1473,25 @@ def check_frontmatter_yaml(provider: FactsProvider) -> tuple[Violation, ...]:
                     )
                 )
             prepare_function = facts.tree_index.function(
-                "InstructionIntegrator._prepare_instruction"
+                "InstructionIntegrator.decoded_frontmatter_blocked"
             )
             prepare_scope = (
                 facts.tree_index.own_scope(prepare_function) if prepare_function is not None else ()
             )
+            # One decoded-frontmatter scan owner, called with force=force (#3686).
+            caller = facts.tree_index.function("InstructionIntegrator._prepare_instruction")
+            owner_calls = [
+                node
+                for node in (facts.tree_index.own_scope(caller) if caller is not None else ())
+                if isinstance(node, ast.Call)
+                and _call_name(node) == "self.decoded_frontmatter_blocked"
+                and _keyword_is_name(node, "force", "force")
+            ]
+            calls = [node for node in prepare_scope if isinstance(node, ast.Call)]
             security_calls = [
-                node
-                for node in prepare_scope
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "SecurityGate"
-                and node.func.attr == "scan_text"
+                node for node in calls if _call_name(node) == "SecurityGate.scan_text"
             ]
-            json_calls = [
-                node
-                for node in prepare_scope
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "json"
-                and node.func.attr == "dumps"
-            ]
+            json_calls = [node for node in calls if _call_name(node) == "json.dumps"]
             force_value = (
                 next(
                     (item.value for item in security_calls[0].keywords if item.arg == "force"),
@@ -1513,11 +1511,11 @@ def check_frontmatter_yaml(provider: FactsProvider) -> tuple[Violation, ...]:
             block_checks = [
                 node
                 for node in prepare_scope
-                if isinstance(node, ast.If)
-                and isinstance(node.test, ast.Attribute)
-                and isinstance(node.test.value, ast.Name)
-                and node.test.value.id == "verdict"
-                and node.test.attr == "should_block"
+                if isinstance(node, ast.Return)
+                and isinstance(node.value, ast.Attribute)
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == "verdict"
+                and node.value.attr == "should_block"
             ]
             if (
                 len(security_calls) != 1
@@ -1527,6 +1525,7 @@ def check_frontmatter_yaml(provider: FactsProvider) -> tuple[Violation, ...]:
                 or not isinstance(ensure_ascii, ast.Constant)
                 or ensure_ascii.value is not False
                 or len(block_checks) != 1
+                or len(owner_calls) != 1
             ):
                 findings.append(
                     _summary(
@@ -1542,7 +1541,8 @@ def check_project_yaml_write_delegation(provider: FactsProvider) -> tuple[Violat
     """Project YAML writers must delegate to the canonical text-write owner."""
     rule_id = _GUARD_PROJECT_YAML_WRITES
     contracts = (
-        (_FRONTMATTER_OWNER, "dump_yaml_roundtrip", "write_text_lf"),
+        # The apm.yml rewrite publishes atomically: a crash never tears it (#5699).
+        (_FRONTMATTER_OWNER, "dump_yaml_roundtrip", "atomic_write_text"),
         (_FRONTMATTER_OWNER, "write_yaml_text_atomic", "atomic_write_text"),
         (_REVISION_PINS, "apply_revision_pin_updates", "write_yaml_text_atomic"),
     )

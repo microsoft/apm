@@ -227,7 +227,8 @@ class TestTryWithFallbackUnauthFirst:
             def op(token, git_env):
                 calls.append(token)
                 if token is None:
-                    raise RuntimeError("rate-limited")
+                    # D1/#5672: only a classified challenge escalates, never a throttle.
+                    raise RuntimeError("Unauthorized")
                 return "ok"
 
             result = resolver.try_with_fallback(
@@ -236,6 +237,34 @@ class TestTryWithFallbackUnauthFirst:
 
             assert result == "ok"
             assert calls == [None, "ghp_fallback"]
+
+    def test_unauth_first_throttle_never_resolves_a_credential(self):
+        """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
+        env = {"GITHUB_APM_PAT": "ghp_fallback"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            _NO_GIT_CRED as fill,
+            # The gh CLI's I/O seam: never reached on a throttle.
+            patch(
+                "apm_cli.core.token_manager.get_gh_executable", return_value="gh-not-installed"
+            ) as gh_cli,
+        ):
+            resolver = AuthResolver()
+            calls: list = []
+
+            def op(token, git_env):
+                calls.append(token)
+                raise RuntimeError("rate-limited")
+
+            with pytest.raises(RuntimeError, match="rate-limited"):
+                resolver.try_with_fallback("github.com", op, org="microsoft", unauth_first=True)
+
+            assert calls == [None]
+            assert resolver.describe_credential_tried("github.com", org="microsoft") == (
+                "no credential sent"
+            )
+        assert gh_cli.call_count == 0
+        assert fill.call_count == 0
 
     def test_ghe_cloud_never_tries_unauth(self):
         """GHE Cloud hosts skip the unauth attempt entirely."""
@@ -296,9 +325,7 @@ class TestClassifyHostVariants:
         """Verify API base URLs for each host kind."""
         with patch.dict(os.environ, {}, clear=True):
             assert AuthResolver.classify_host("github.com").api_base == "https://api.github.com"
-            assert (
-                AuthResolver.classify_host("acme.ghe.com").api_base == "https://acme.ghe.com/api/v3"
-            )
+            assert AuthResolver.classify_host("acme.ghe.com").api_base == "https://api.acme.ghe.com"
             assert AuthResolver.classify_host("dev.azure.com").api_base == "https://dev.azure.com"
             assert AuthResolver.classify_host("gitlab.com").api_base == "https://gitlab.com/api/v4"
 

@@ -45,7 +45,7 @@
 # Lanes (all on the tentative merge commit):
 #   - hermetic integration, duration-balanced shards planned by the same
 #     planner as build-release.yml (scripts/ci_sharding.py), while the binary
-#     builds; at most 16 shards, about 16-18 min end to end;
+#     builds; at most 24 shards, about 18-20 min end to end;
 #   - network-dependent integration in one small lane that retries only
 #     failed tests, so a DNS blip cannot fail a long hermetic shard;
 #   - release validation, in parallel with integration.
@@ -67,9 +67,19 @@ on:
   pull_request:
     branches: [ main ]
     types: [ labeled, synchronize, reopened ]
+  # merge-train.yml calls Tier 2 on a speculative queue/* ref (#4574). Only
+  # write-access users can push those refs, the same trust boundary as
+  # merge_group; the caller passes secrets with `secrets: inherit`.
+  workflow_call:
+    inputs:
+      base_sha:
+        description: Base main SHA of the train.
+        required: false
+        type: string
 
 # A newer push or label event on the same PR supersedes the older full run;
-# merge_group and dispatch runs are never cancelled.
+# merge_group, dispatch and workflow_call runs are never cancelled (called
+# from merge-train.yml, the group is ci-integration-<caller run_id>).
 concurrency:
   group: ci-integration-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -91,9 +101,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --extra build
@@ -118,13 +129,15 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
   # Plans duration-balanced hermetic shards while the binary builds. Same
   # planner and durations as build-release.yml's integration-plan: the
   # nightly integration-durations artifact, or the committed seed. Those are
-  # measured without --cov. Coverage barely slows the subprocess-driven
-  # lifecycle tests but slows the in-process architecture suites about 3x,
-  # so their weights are tripled before planning (merge-queue.json).
+  # measured without --cov, so the seconds measured on real merge-time shards
+  # (.github/ci-durations/linux-x86_64-merge-queue.json, --cov and -n 4)
+  # replace them for every module they cover before planning (merge-queue.json,
+  # scripts.ci_sharding.merge_time_durations; #6505).
   integration-plan:
     name: Integration Shard Plan (Linux)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-integration')
@@ -145,9 +158,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev
@@ -162,19 +176,19 @@ jobs:
         env:
           APM_E2E_TESTS: "1"
         run: |
-          python3 - <<'PY'
+          uv run --frozen python - <<'PY'
           import json
-          durations = json.load(open("shard-plan/linux-x86_64.json"))
-          weighted = {
-              node: seconds * 3 if node.startswith("tests/integration/test_architecture") else seconds
-              for node, seconds in durations.items()
-          }
+          from scripts.ci_sharding import load_durations, merge_time_durations
+          weighted = merge_time_durations(
+              load_durations("shard-plan/linux-x86_64.json"),
+              load_durations("shard-plan/linux-x86_64-merge-queue.json"),
+          )
           json.dump(weighted, open("shard-plan/merge-queue.json", "w"))
           PY
           uv run --frozen python -m pytest tests/integration --collect-only -q \
             -p no:cacheprovider -p scripts.ci_sharding -m "$HERMETIC_MARK_EXPR" \
             --shard-durations shard-plan/merge-queue.json --shard-plan-out shard-plan/plan.json \
-            --shard-target-seconds 300 --shard-workers 4 --shard-max 16 | tail -n 1
+            --shard-target-seconds 300 --shard-workers 4 --shard-max 24 | tail -n 1
           cat shard-plan/plan.json
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
@@ -190,6 +204,7 @@ jobs:
           path: shard-plan/*.json
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
   smoke-test:
     name: Smoke Test (Linux)
@@ -217,9 +232,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev
@@ -250,9 +266,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev
@@ -301,6 +318,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -308,11 +326,14 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install Unix shell startup test runtimes
+        # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+        timeout-minutes: 11
         run: bash scripts/ci-apt-install.sh fish zsh
 
       - name: Install test dependencies
@@ -326,8 +347,12 @@ jobs:
         id: cache-bucket
         run: echo "week=$(date -u +'%Y-%U')" >> "$GITHUB_OUTPUT"
 
-      - name: Cache APM resolved git/HTTP fetches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore here, save after the tests (as actions/cache would) except on
+      # a push: main-push-gate.yml and merge-train.yml call this workflow on
+      # push, and neither may save a cache.
+      - name: Restore APM resolved git/HTTP fetches
+        id: apm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/apm
           key: apm-cache-shard${{ matrix.shard }}-${{ steps.cache-bucket.outputs.week }}-${{ hashFiles('uv.lock') }}
@@ -335,24 +360,28 @@ jobs:
             apm-cache-shard${{ matrix.shard }}-${{ steps.cache-bucket.outputs.week }}-
             apm-cache-shard${{ matrix.shard }}-
 
+      - name: Select shard test files
+        run: >-
+          uv run --frozen python -m scripts.ci_sharding files
+          --shard-count ${{ needs.integration-plan.outputs.count }} --shard-index ${{ matrix.shard }}
+          --shard-durations shard-plan/merge-queue.json
+          -m "$HERMETIC_MARK_EXPR" --out shard-files.txt tests/integration
+
       - name: Run integration tests (sharded + parallelized)
         env:
           APM_E2E_TESTS: "1"
           APM_RUN_INTEGRATION_TESTS: "1"
+          # Public runtime release metadata (setup-codex.sh) uses the job token, not the
+          # private-module PAT, as build-release.yml does (INFRA-1).
+          GITHUB_API_TOKEN: ${{ github.token }}
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           ADO_APM_PAT: ${{ secrets.ADO_APM_PAT }}
           PYTEST_MARK_EXPR: ${{ env.HERMETIC_MARK_EXPR }}
-          # Sharded + parallel pytest invocation passed through to
-          # scripts/test-integration.sh, which still owns runtime setup
-          # (apm runtime setup copilot/codex/llm) and token resolution.
-          # Every shard computes the planner's partition from the same
-          # durations. --dist loadgroup is required: it is the only xdist
-          # scheduler that honors pytest.mark.xdist_group, which keeps
-          # HOME-mutating tests serialized on a single worker.
+          # --dist loadgroup keeps HOME-mutating xdist groups on one worker.
+          PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
-            -p scripts.ci_sharding
-            --shard-count ${{ needs.integration-plan.outputs.count }} --shard-index ${{ matrix.shard }}
-            --shard-durations shard-plan/merge-queue.json
             -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15
         run: |
           chmod +x scripts/test-integration.sh
@@ -360,6 +389,13 @@ jobs:
         # Keep an outer cap above the runtime setup and sharded integration
         # suite so runner variance does not turn into an unbounded job.
         timeout-minutes: 25
+
+      - name: Save APM resolved git/HTTP fetches
+        if: success() && github.event_name != 'push' && steps.apm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apm
+          key: apm-cache-shard${{ matrix.shard }}-${{ steps.cache-bucket.outputs.week }}-${{ hashFiles('uv.lock') }}
 
       - name: Rename coverage data for shard
         if: always()
@@ -377,6 +413,7 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
+          overwrite: true
 
   # Network-dependent tests (GitHub tokens, live registries) in one small
   # lane. A failure re-runs only the failed tests, at most twice.
@@ -402,6 +439,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -409,11 +447,14 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+          save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install Unix shell startup test runtimes
+        # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+        timeout-minutes: 11
         run: bash scripts/ci-apt-install.sh fish zsh
 
       - name: Install test dependencies
@@ -423,6 +464,9 @@ jobs:
         env:
           APM_E2E_TESTS: "1"
           APM_RUN_INTEGRATION_TESTS: "1"
+          # Public runtime release metadata (setup-codex.sh) uses the job token, not the
+          # private-module PAT, as build-release.yml does (INFRA-1).
+          GITHUB_API_TOKEN: ${{ github.token }}
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           ADO_APM_PAT: ${{ secrets.ADO_APM_PAT }}
           PYTEST_MARK_EXPR: ${{ env.NETWORK_MARK_EXPR }}
@@ -449,6 +493,7 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
+          overwrite: true
 
   # Fan-in job that preserves the gate-required check name
   # "Integration Tests (Linux)". merge-gate.yml requires this exact name;
@@ -548,6 +593,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -577,6 +623,9 @@ jobs:
       - name: Run release validation tests
         env:
           APM_E2E_TESTS: "1"
+          # Public runtime release metadata (setup-codex.sh) uses the job token, not the
+          # private-module PAT, as build-release.yml does (INFRA-1).
+          GITHUB_API_TOKEN: ${{ github.token }}
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           ADO_APM_PAT: ${{ secrets.ADO_APM_PAT }}
         run: |

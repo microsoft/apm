@@ -19,6 +19,7 @@ graphs and tag shapes are authored inside each test.
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import pytest
 
@@ -46,6 +47,8 @@ pytestmark = [
         "P-OWN-ls-remote-tag-commits",
         "P-OWN-git-semver-preflight-resolution",
         "P-OWN-prospective-dry-run-install-plan",
+        "P-OWN-dependency-identity-materialization",
+        "P-LAW-reference.depth_reuses_canonical_shallowest_node_identity",
     ),
 ]
 
@@ -180,6 +183,120 @@ def test_constraint_compatibility(lifecycle_world, root_ref, parent_ref, exit_co
     scenario.finish()
 
 
+def test_max_depth_reuses_a_direct_dependency_across_declared_refs(lifecycle_world) -> None:
+    """A direct org/b#main remains depth 1 when org/a also declares unpinned org/b."""
+    factory = LocalPackageFactory(lifecycle_world.root / "depth-identity")
+    package_a = skill_package(factory, "a", dependencies=("org/b",))
+    package_b = skill_package(factory, "b")
+    lifecycle_world.services.publish("org/a", package_a, tag=None)
+    lifecycle_world.services.publish("org/b", package_b, tag=None)
+    use_policy(lifecycle_world, "max-depth-1")
+    scenario = Scenario(
+        lifecycle_world,
+        {"a": "org/a", "b": "org/b#main"},
+        kinds={"a": ("skill",), "b": ("skill",)},
+        policy="allow",
+        requires={"a": ("b",)},
+    )
+
+    installed = scenario.run("install a b")
+
+    assert_changes(
+        installed.changed,
+        (*INSTALL_WRITES, *_skills("a", "b")),
+        label="install first-wins dependency graph",
+    )
+    rows = scenario.lock().get_package_dependencies()
+    assert {row.repo_url: row.depth for row in rows} == {"org/a": 1, "org/b": 1}, rows
+    child = next(row for row in rows if row.repo_url == "org/b")
+    assert child.resolved_ref == "main"
+
+    audit = scenario.run("audit --ci", read_only=True)
+    assert audit.result.returncode == 0, audit.output
+    assert "All dependencies within depth limit (1)" in audit.output
+    frozen = scenario.run("install --frozen")
+    assert frozen.result.returncode == 0, frozen.output
+    scenario.finish()
+
+
+def test_max_depth_refuses_a_dependency_reached_only_at_depth_two(lifecycle_world) -> None:
+    factory = LocalPackageFactory(lifecycle_world.root / "depth-two")
+    package_a = skill_package(factory, "a", dependencies=("org/b",))
+    package_b = skill_package(factory, "b")
+    lifecycle_world.services.publish("org/a", package_a, tag=None)
+    lifecycle_world.services.publish("org/b", package_b, tag=None)
+    scenario = _scenario(
+        lifecycle_world,
+        {"a": "org/a", "b": "org/b"},
+        kinds={"a": ("skill",), "b": ("skill",)},
+        requires={"a": ("b",)},
+    )
+
+    installed = scenario.run("install a")
+    assert_changes(
+        installed.changed,
+        (*INSTALL_WRITES, *_skills("a", "b")),
+        label="install depth-two graph",
+    )
+    rows = scenario.lock().get_package_dependencies()
+    assert {row.repo_url: row.depth for row in rows} == {"org/a": 1, "org/b": 2}, rows
+    scenario.pair()
+
+    use_policy(lifecycle_world, "max-depth-1")
+    scenario.source_moved()
+    refused = scenario.run("install", exit=1)
+    assert_changes(refused.changed, (), label="refuse dependency at depth two")
+    assert "dependencies.max_depth" in refused.output
+    assert "ask your policy admin to raise dependencies.max_depth" in refused.output
+
+    audit = scenario.run("audit --ci", read_only=True, exit=1)
+    assert "depth 2 exceeds limit 1" in audit.output
+    scenario.finish()
+
+
+def test_max_depth_does_not_reuse_a_different_origin_with_the_same_repo_name(
+    lifecycle_world,
+) -> None:
+    factory = LocalPackageFactory(lifecycle_world.root / "depth-origin")
+    package_a = skill_package(factory, "a", dependencies=("fork/b",))
+    package_b = skill_package(factory, "b")
+    package_fork_b = skill_package(factory, "fork-b")
+    lifecycle_world.services.publish("org/a", package_a, tag=None)
+    lifecycle_world.services.publish("org/b", package_b, tag=None)
+    lifecycle_world.services.publish("fork/b", package_fork_b, tag=None)
+    scenario = _scenario(
+        lifecycle_world,
+        {"a": "org/a", "b": "org/b#main", "fork-b": "fork/b"},
+        kinds={"a": ("skill",), "b": ("skill",), "fork-b": ("skill",)},
+        requires={"a": ("fork-b",)},
+    )
+
+    installed = scenario.run("install b a")
+    assert_changes(
+        installed.changed,
+        (*INSTALL_WRITES, *_skills("a", "b", "fork-b")),
+        label="install same-name dependencies from distinct origins",
+    )
+    rows = scenario.lock().get_package_dependencies()
+    assert {row.repo_url: row.depth for row in rows} == {
+        "org/a": 1,
+        "org/b": 1,
+        "fork/b": 2,
+    }, rows
+    scenario.pair()
+
+    use_policy(lifecycle_world, "max-depth-1")
+    scenario.source_moved()
+    refused = scenario.run("install", exit=1)
+    assert_changes(refused.changed, (), label="refuse dependency from a different origin")
+    assert "dependencies.max_depth" in refused.output
+    assert "ask your policy admin to raise dependencies.max_depth" in refused.output
+
+    audit = scenario.run("audit --ci", read_only=True, exit=1)
+    assert "depth 2 exceeds limit 1" in audit.output
+    scenario.finish()
+
+
 @pytest.fixture
 def tagged_repository(lifecycle_world):
     """``lifecycle/g-tags``: v1.0.0 lightweight, v2.0.0 annotated, on distinct commits."""
@@ -228,5 +345,146 @@ def test_dry_run_lists_indirect_dependencies(lifecycle_world) -> None:
     for child in CHAIN[1:]:
         assert f"../{child} -> install" in step.output, f"I7: dry-run hides {child}"
     assert f"would install {len(CHAIN)} APM dependencies" in step.output
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def _set_range(package: str, old: str, new: str) -> None:
+    manifest = Path(package) / "apm.yml"
+    text = manifest.read_text(encoding="ascii")
+    assert f"#{old}" in text
+    manifest.write_text(text.replace(f"#{old}", f"#{new}"), encoding="ascii")
+
+
+def _range_parents(lifecycle_world, one: str, two: str) -> tuple[Scenario, dict[str, str]]:
+    """g-one and g-two each require ``lifecycle/g-tags`` through a version range."""
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    specs = {
+        name: str(skill_package(factory, name, dependencies=(f"lifecycle/g-tags#{ref}",)))
+        for name, ref in (("g-one", one), ("g-two", two))
+    }
+    kinds = {"g-one": ("skill",), "g-two": ("skill",), "g-tags": ("skill",)}
+    requires = {"g-one": ("g-tags",), "g-two": ("g-tags",)}
+    packages = {**specs, "g-tags": f"lifecycle/g-tags#{one}"}
+    return _scenario(lifecycle_world, packages, kinds=kinds, requires=requires), specs
+
+
+def test_disjoint_version_ranges_fail_closed_naming_both_chains(
+    lifecycle_world, tagged_repository
+) -> None:
+    """req-rs-001: an unsatisfiable set of ranges never resolves first-wins (#5959)."""
+    scenario, specs = _range_parents(lifecycle_world, "^1.0.0", "^2.0.0")
+
+    step = scenario.run("install g-one g-two", exit=1)
+
+    assert_changes(step.changed, (), label="conflicting ranges")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
+    assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
+    assert "which does not satisfy ^2.0.0" in step.output
+    assert "Change the version ranges in the root or parent manifests" in step.output
+
+    # The printed hint: change the range so one release satisfies both, then install.
+    _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    scenario.source_moved()
+    healed = scenario.run("install g-one g-two")
+    assert_changes(
+        healed.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="hint"
+    )
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def test_disjoint_ranges_fail_when_the_selected_release_has_a_child(lifecycle_world) -> None:
+    """The selected release declares a child, so resolution walks another level
+    after its download rewrote the range to its tag; the conflict still fails
+    closed naming both chains (#5977 review)."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    packages = LocalPackageFactory(lifecycle_world.root / "tag-src")
+    leaf = factory.create("g-leaf", source_tree=skill_package(packages, "g-leaf"))
+    factory.commit(leaf, message="g-leaf")
+    serve_repository(lifecycle_world, "lifecycle/g-leaf", leaf.origin)
+    tree = skill_package(packages, "g-tags", dependencies=("lifecycle/g-leaf",))
+    repository = factory.create("g-tags", source_tree=tree)
+    factory.tag(repository, "v1.0.0", factory.commit(repository, message="g-tags v1"))
+    (repository.worktree / "skills" / "g-tags" / "SKILL.md").write_text(
+        "---\nname: g-tags\ndescription: Scenario skill g-tags v2.\n---\n\nUse g-tags v2.\n",
+        encoding="ascii",
+    )
+    factory.tag(repository, "v2.0.0", factory.commit(repository, message="g-tags v2"))
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+    scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "^2.0.0")
+
+    step = scenario.run("install g-one g-two", exit=1)
+
+    assert_changes(step.changed, (), label="conflicting ranges, winner with a child")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
+    assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
+    assert "which does not satisfy ^2.0.0" in step.output
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_repository) -> None:
+    """Ranges the selected release satisfies together keep resolving (#5959 control)."""
+    scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
+
+    step = scenario.run("install g-one g-two")
+
+    assert_changes(
+        step.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="compatible"
+    )
+    rows = [
+        row
+        for row in scenario.lock().get_package_dependencies()
+        if row.repo_url == "lifecycle/g-tags"
+    ]
+    assert [row.resolved_ref for row in rows] == ["v1.0.0"]
+    scenario.assert_deployed()
+    scenario.pair()
+    scenario.finish()
+
+
+def _relock_local_content(scenario: Scenario, package: str) -> None:
+    """Record *package*'s current bytes in the lock, as the install that wrote it would.
+
+    Reproduces a lock an earlier, first-wins APM wrote while the conflicting
+    ranges were already declared: every row matches the manifests on disk.
+    """
+    from apm_cli.install.phases.local_content import compute_local_package_hash
+
+    lock = scenario.lock()
+    name = Path(package).name
+    (row,) = [
+        row
+        for row in lock.get_package_dependencies()
+        if row.local_path and Path(row.local_path).name == name
+    ]
+    row.content_hash = compute_local_package_hash(Path(package), framed=row.content_hash_framed)
+    lock.write(scenario.lock_path)
+    scenario.source_moved()
+
+
+def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
+    lifecycle_world, tagged_repository
+) -> None:
+    """``install --frozen`` detects the same conflict against the lock's release (#5959)."""
+    scenario, specs = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
+    scenario.run("install g-one g-two")
+    _set_range(specs["g-two"], "~1.0.0", "^2.0.0")
+    _relock_local_content(scenario, specs["g-two"])
+
+    step = scenario.run("install --frozen", exit=1)
+
+    assert_changes(step.changed, (), label="frozen conflicting ranges")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "apm.lock.yaml selects v1.0.0, which does not satisfy ^2.0.0" in step.output
+    assert "--frozen never rewrites it" in step.output
+
+    # The printed hint: change the range back into agreement, then a plain install.
+    _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    scenario.source_moved()
+    scenario.run("install")
     scenario.assert_deployed()
     scenario.finish()

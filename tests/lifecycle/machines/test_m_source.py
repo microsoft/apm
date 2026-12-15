@@ -37,14 +37,16 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
 
 import pytest
 from hypothesis import strategies as st
 from hypothesis.stateful import initialize, rule, run_state_machine_as_test
 
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.generator.rules import FIRST_PARTY_MCP_CELL
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.machines._kit import (
     Bench,
     KnownCell,
@@ -60,7 +62,11 @@ from tests.lifecycle.oracles import Evidence, Observation, check_obligation
 from tests.lifecycle.receipts import current_node
 from tests.lifecycle.rows import _PROJECT_HOME_ALLOWED, _SURFACE_GLOBS
 from tests.lifecycle.world import registry
+from tests.lifecycle.world.packages import _BIN as BIN
+from tests.lifecycle.world.packages import _CANVAS as CANVAS
+from tests.lifecycle.world.packages import _SESSION_HOOK as SESSION_HOOK
 from tests.lifecycle.world.packages import INERT_COMMAND
+from tests.lifecycle.world.packages import _skill as skill_text
 from tests.lifecycle.world.routes import PROXY_HOST, PROXY_PREFIX
 from tests.lifecycle.world.scopes import use_registry_proxy
 from tests.lifecycle.world.services import (
@@ -74,6 +80,7 @@ from tests.lifecycle.world.services import (
     REGISTRY_HOST,
     REGISTRY_SERVER,
 )
+from tests.utils.local_package import LocalPackageFactory
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +110,17 @@ pytestmark = [
     ),
 ]
 
-OPS = ("install", "update", "uninstall", "prune", "compile", "lock", "marketplace")
+OPS = (
+    "install",
+    "update",
+    "uninstall",
+    "prune",
+    "compile",
+    "lock",
+    "marketplace",
+    "audit",
+    "approve-deny",
+)
 FORMS = (
     "shorthand",
     "git-object",
@@ -115,6 +132,8 @@ FORMS = (
     "pkg-registry",
     "mcp-registry",
     "inline-mcp",
+    "local-mkt",
+    "file-mkt",
 )
 # A GHES host on a non-default port: the lock key carries host and port (HOSTID).
 PORTED = "ghes-port"
@@ -146,13 +165,24 @@ _MCP_NAMES = {
     INLINE_SERVER: frozenset({INLINE_SERVER}),
 }
 _CLOSED_PROXY = "http://127.0.0.1:9"
-_NO_DRY_RUN = frozenset({"lock", "marketplace"})
+_NO_DRY_RUN = frozenset({"lock", "marketplace", "approve-deny"})
 # Ops that do not resolve: they may keep what is deployed (``apm lock`` never deletes).
 _KEEPING = frozenset({"lock", "compile", "marketplace"})
+# Ops that act with a local bundle in place: they keep it (keeps_local_bundles).
+_BUNDLE_OPS = frozenset({"lock", "compile"})
+# A local package that ships only an instruction (author_doc).
+DOC_PACKAGE = "p-doc"
 # Forms a marketplace catalog declares: ``apm marketplace update`` acts on their source.
-_MARKET_FORMS = frozenset({"marketplace-object", "plugin-at-mkt"})
+# Local catalogs: a directory (marketplace-local) and a direct marketplace.json file
+# (marketplace-file); each lists one plugin carrying every observable primitive.
+LOCAL_CATALOGS: Mapping[str, tuple[str, str]] = {
+    "local-mkt": ("lifecycle-local", "p-lmkt"),
+    "file-mkt": ("lifecycle-file", "p-fmkt"),
+}
+_MARKET_FORMS = frozenset({"marketplace-object", "plugin-at-mkt", *LOCAL_CATALOGS})
 _MARKET_CACHE = ".apm/cache/marketplace"
 _PINS = f"{_MARKET_CACHE}/version-pins.json"
+_PINS_LOCK = f"{_MARKET_CACHE}/version-pins.lock"  # writers serialize on it (#5169)
 # The marketplace catalog cache a project install may refresh under APM_HOME.
 _CATALOG_CACHE = (
     f"{_MARKET_CACHE}/{MARKETPLACE_NAME}.json",
@@ -162,6 +192,8 @@ _CATALOG_CACHE = (
 # bookkeeping such as ``resolved_by`` (a diamond child re-parented on uninstall).
 _ROW_CONTENT = ("resolved_commit", "version", "content_hash", "deployed_file_hashes")
 _INCOMPLETE = re.compile(r"Orphan removals are not previewed|Dry run incomplete")
+_BUNDLE_PREVIEW = re.compile(r"Would deploy \d+ file\(s\) from local bundle")
+_PREVIEW_PATH = re.compile(r"^\s*\.?[\w-]+(?:/[\w.-]+)+\s*$")
 _PREVIEW_LINE = re.compile(r"^\s*\[[i!+\-~]\]\s+(?:-\s+)?(\S+)")
 
 
@@ -192,6 +224,8 @@ class Choice:
 
 
 _SKILL = frozenset({"skill"})
+# The world's kit packages (p-kit from the registry, p-pack as a local bundle).
+_KIT = frozenset({"skill", "hook", "canvas", "lsp", "other-file"})
 _EXEC = frozenset({"hook", "bin", "mcp"})
 _NATIVE = frozenset({"native"})
 CHOICES = (
@@ -201,19 +235,62 @@ CHOICES = (
     Choice("plugin-at-mkt", "p-exec", _EXEC),
     Choice("bundle", "p-exec-bundle", _EXEC),
     Choice("bundle", "p-lsp-bundle", frozenset({"lsp"})),
+    Choice("bundle", "p-pack-bundle", _KIT),
     Choice("local-path", "p-parent", _SKILL),
     Choice("local-path", "p-parent2", _SKILL),
     Choice("local-path", "p-lsp", frozenset({"lsp"})),
     Choice("local-path", "p-canvas", frozenset({"canvas"})),
     Choice("native", "p-native-claude", _NATIVE, frozenset({"skill", "mcp"})),
     Choice("native", "p-native-claude-bin", _NATIVE, frozenset({"skill", "bin"})),
+    Choice("native", "p-native-claude-exec", _NATIVE, frozenset({"skill", "hook", "lsp"})),
+    Choice("local-path", DOC_PACKAGE, frozenset({"other-file"})),
     Choice("pkg-registry", "p-skill", _SKILL),
     Choice("pkg-registry", "p-exec", _EXEC),
+    Choice("pkg-registry", "p-kit", _KIT),
     Choice("mcp-registry", "p-registry", frozenset({"mcp"})),
+    *(
+        Choice(
+            form,
+            package,
+            frozenset({"skill", "hook", "bin", "mcp", "lsp", "canvas", "other-file"}),
+        )
+        for form, (_, package) in LOCAL_CATALOGS.items()
+    ),
     Choice("inline-mcp", INLINE_SERVER, frozenset({"mcp"})),
+    # The LSP and canvas packages from git, from the world's git catalog and from the
+    # package registry (one identity with the local package: declaring any of them
+    # replaces it; see remote_source_pass).
+    *(
+        Choice(form, package, frozenset({kind}))
+        for package, kind in (("p-lsp", "lsp"), ("p-canvas", "canvas"))
+        for form in ("shorthand", "marketplace-object", "pkg-registry")
+    ),
+    # The native plugin with bin/ from the world's git catalog (a skill next to an
+    # executable, so approve decides it).
+    Choice("marketplace-object", "p-native-claude-bin", _NATIVE, frozenset({"skill", "bin"})),
 )
-_BY_FORM = {choice.form: choice for choice in CHOICES}
-_REGISTRY_SKILL, _REGISTRY_EXEC = (c for c in CHOICES if c.form == "pkg-registry")
+_BY_FORM: dict[str, Choice] = {}
+for _choice in CHOICES:
+    _BY_FORM.setdefault(_choice.form, _choice)
+_SWAPPED = ("p-lsp", "p-canvas", "p-native-claude-bin")
+_LOCAL_FORMS = frozenset({"local-path", "native"})
+_REMOTE_SWAPS = tuple(c for c in CHOICES if c.package in _SWAPPED and c.form not in _LOCAL_FORMS)
+_LOCAL_SWAPS = tuple(c for c in CHOICES if c.package in _SWAPPED and c.form in _LOCAL_FORMS)
+_REMOTE_FORMS = frozenset(
+    {
+        "shorthand",
+        "git-object",
+        "marketplace-object",
+        "plugin-at-mkt",
+        "pkg-registry",
+        "mcp-registry",
+    }
+)
+_REGISTRY_SKILL, _REGISTRY_EXEC = (
+    next(c for c in CHOICES if c.form == "pkg-registry" and c.package == name)
+    for name in ("p-skill", "p-exec")
+)
+_REGISTRY_KIT = next(c for c in CHOICES if c.form == "pkg-registry" and c.package == "p-kit")
 _MCP_FORMS = frozenset({"mcp-registry", "inline-mcp"})
 _CLI_FORMS = frozenset({"plugin-at-mkt", "bundle", *_MCP_FORMS})
 _DIAMOND = frozenset({"p-parent", "p-parent2"})
@@ -224,18 +301,65 @@ KINDS: Mapping[str, frozenset[str]] = {
     "p-child": _SKILL,
     # A native plugin is gated as one unit; its carried skill and MCP server are observed
     # too, so an unapproved native deployment is an I4 violation (bin/ has no surface here).
-    **{c.package: c.kinds | c.prims for c in CHOICES if c.form in ("local-path", "native")},
+    **{
+        c.package: c.kinds | c.prims
+        for c in CHOICES
+        if c.form in ("local-path", "native", *LOCAL_CATALOGS)
+    },
+    "p-kit": _KIT,
+    "p-pack": _KIT,
+}
+# Local bundles whose surfaces the model tracks, by the package name they deploy as
+# (p-pack's skill deploys ungated on install; the other bundles only park executables).
+_MODELED_BUNDLES: Mapping[str, str] = {"p-pack-bundle": "p-pack"}
+# At project scope a Claude plugin deploys whole to .agents/plugins for claude and copilot
+# (#3921): its carried skill and MCP server get no loose surface. The model expects only
+# the gated native unit; the oracle still observes the carried kinds, so a loose deploy fails.
+_EXPECTED_KINDS: Mapping[str, frozenset[str]] = {
+    **KINDS,
+    **{c.package: c.kinds for c in CHOICES if c.form == "native"},
 }
 _NAMES = sorted({*KINDS, "p-registry", INLINE_SERVER}, key=len, reverse=True)
+
+
+# The p-lsp bundle's LSP server shares the name of the local p-lsp package's: once the
+# bundle is approved and installed it owns the server, and the manifest install of p-lsp
+# is refused (an installed bundle owner never transfers). The spine leaves it parked.
+_PARKED_BUNDLES = frozenset({"p-lsp-bundle"})
+
+
+def decides(choice: Choice) -> bool:
+    """Whether ``apm approve``/``apm deny`` decide *choice*: a package with executables.
+
+    A root-declared MCP server is first-party: the gate never governs it and
+    ``approve`` finds no installed package to decide (U-FIRST-PARTY-MCP).
+    """
+    return (
+        choice.form not in _MCP_FORMS
+        and choice.package not in _PARKED_BUNDLES
+        and bool(choice.prims - UNGATED_KINDS)
+    )
+
+
+_DECIDED_FORMS = frozenset(c.form for c in CHOICES if decides(c))
 
 
 def applies(op: str, form: str) -> bool:
     """Whether *op* acts on a dependency of *form* (see the module docstring)."""
     if op == "marketplace":
         return form in _MARKET_FORMS
+    if op == "audit":
+        return True  # audit scans every deployed package, local bundles included
+    if op == "approve-deny":
+        return form in _DECIDED_FORMS
     if form == "bundle":
-        return op == "install"
+        return op == "install" or op in _BUNDLE_OPS
     return not (form in _MCP_FORMS and op == "uninstall")
+
+
+def acts(op: str, choice: Choice) -> bool:
+    """Whether *op* acts on the package of *choice* (its T3 cells)."""
+    return applies(op, choice.form) and (op != "approve-deny" or decides(choice))
 
 
 def t3_cells() -> frozenset[str]:
@@ -244,7 +368,7 @@ def t3_cells() -> frozenset[str]:
         f"T3|{op}|{choice.form}|{kind}"
         for op in OPS
         for choice in CHOICES
-        if applies(op, choice.form)
+        if acts(op, choice)
         for kind in choice.prims
     )
 
@@ -270,6 +394,10 @@ _COMMON = (
     "UPDATE=on",
 )
 _UNAPPROVED = "GATE=unapproved-exec"
+# ModelState decision -> its GATE factor value.
+_GATE_LEVEL = {"denied": "denied-executable"}
+# Executable-gate levels decide_pass drives each package with executables through.
+_DECIDED = ("GATE=allowed", "GATE=denied-executable", "GATE=revoked-after-deploy")
 # GATE=none: the gate-off pass (no ``executables`` block, the default user path).
 _MANIFEST_CONTEXT = (*_COMMON, _UNAPPROVED, "GATE=none", "FROZEN=on")
 # A root-declared MCP server has no executable-gate level (first-party, never parked).
@@ -311,6 +439,18 @@ X_CONTEXT: Mapping[tuple[str, str], tuple[str, ...]] = {
     },
     **{(op, "shorthand"): _hostid("proxy-logical", lock) for op, lock in _HOST_LOCKS},
     ("update", "pkg-registry"): ("DEPLOYED=clean",),
+    **{("install", form): (*_MANIFEST_CONTEXT, "DEPLOYED=clean") for form in LOCAL_CATALOGS},
+}
+# decide_pass: each package with executables is installed at every decided gate level;
+# a local bundle is installed again once approved.
+X_CONTEXT = {
+    **X_CONTEXT,
+    **{
+        ("install", form): (*X_CONTEXT[("install", form)], *_DECIDED)
+        for form in ("plugin-at-mkt", "native", "pkg-registry", *LOCAL_CATALOGS)
+    },
+    ("install", "bundle"): (*X_CONTEXT[("install", "bundle")], "GATE=allowed"),
+    ("marketplace", "plugin-at-mkt"): (*X_CONTEXT[("marketplace", "plugin-at-mkt")], *_DECIDED),
 }
 _FLAG_CONTEXT = {
     "--force": "FORCE=on",
@@ -346,6 +486,18 @@ def preview_names(output: str) -> frozenset[str]:
         for match in map(_PREVIEW_LINE.match, output.splitlines())
         if match
     }
+    # A local bundle preview lists the paths it would deploy, one per line, after
+    # "Would deploy N file(s) from local bundle"; each names its package in a segment.
+    listing = False
+    for line in output.splitlines():
+        if _BUNDLE_PREVIEW.search(line):
+            listing = True
+        elif listing and _PREVIEW_PATH.match(line):
+            parts = PurePosixPath(line.strip()).parts
+            names |= {package_name(part) for part in parts}
+            names |= {package_name(PurePosixPath(line.strip()).stem.split(".")[0])}
+        else:
+            listing = False
     return frozenset(name for name in names if name)
 
 
@@ -383,9 +535,70 @@ def _mcp_servers(observation: Observation) -> frozenset[str]:
     return frozenset(json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {})
 
 
-# Strict known cells this machine discharges; #4214 and #4572 are fixed (LSP-only
-# packages survive uninstall; a git -> registry switch drops the stale .apm-pin).
+# Strict known cells this machine discharges; #4214, #4572 and #4639 are fixed (LSP-only
+# packages survive uninstall; a git -> registry switch drops the stale .apm-pin; a
+# local-catalog plugin keeps its marketplace identity under install --frozen).
 KNOWN_CELLS: tuple[KnownCell, ...] = ()
+
+
+def _instruction_text(package: str) -> str:
+    # A file-type glob keeps a per-file rule on every deployed target; Claude routes
+    # '**' instructions to AGENTS.md through compile instead (#3939, #4005).
+    return f'---\napplyTo: "**/*.py"\n---\n\nFollow the {package} conventions.\n'
+
+
+def author_catalog(root: Path, name: str, package: str, *, as_file: bool) -> Path:
+    """A local catalog listing one plugin: skill, hook, bin, MCP, LSP, canvas and an instruction.
+
+    Returns the source ``apm marketplace add`` takes: the catalog directory, or (with
+    *as_file*) its ``marketplace.json``, whose relative plugin sources resolve from
+    the file's own directory (marketplace/resolver.py resolve_local_plugin_path).
+    """
+    factory = LocalPackageFactory(root / "plugins")
+    plugin = factory.create(
+        package,
+        version="1.0.0",
+        mcp_dependencies=[
+            {
+                "name": f"{package}-mcp",
+                "registry": False,
+                "transport": "stdio",
+                "command": INERT_COMMAND,
+                "args": ["--stdio"],
+            }
+        ],
+        lsp_dependencies=[
+            {
+                "name": f"{package}-server",
+                "command": INERT_COMMAND,
+                "args": ["--stdio"],
+                "extensionToLanguage": {".fixture": "fixture"},
+            }
+        ],
+    )
+    factory.add_skill(plugin, package, skill_text(package, f"Use {package}."))
+    factory.add_instruction(plugin, package, _instruction_text(package))
+    factory.add_hook(plugin, "session", SESSION_HOOK)
+    factory.add_canvas(plugin, package, CANVAS, assets={PurePosixPath("icon.txt"): b"c\n"})
+    script = plugin.root / "bin" / package
+    script.parent.mkdir(parents=True)
+    script.write_text(BIN, encoding="ascii")
+    script.chmod(0o755)
+    document = {
+        "name": name,
+        "owner": {"name": "APM Lifecycle"},
+        "plugins": [
+            {
+                "name": package,
+                "description": f"Lifecycle local catalog plugin {package}",
+                "source": f"./{plugin.root.relative_to(root).as_posix()}",
+            }
+        ],
+    }
+    catalog = root / "marketplace.json" if as_file else root / ".claude-plugin" / "marketplace.json"
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    catalog.write_text(json.dumps(document, indent=2) + "\n", encoding="ascii")
+    return catalog if as_file else root
 
 
 class SourceMachine(MachineBase):
@@ -404,23 +617,42 @@ class SourceMachine(MachineBase):
         # Slot -> targets of the last resolving step that handled it: a later step under
         # the same targets is "unchanged" for that slot.
         self.resolved_targets: dict[str, frozenset[str]] = {}
+        # Bundle slot -> targets its files were copied into: ``apm install <bundle>`` is
+        # imperative (reference/cli/install.md), so a manifest install after a target
+        # widening deploys nothing new for it; a dropped target stays dropped.
+        self.bundle_targets: dict[str, frozenset[str]] = {}
         self.lock_before = "absent"
         self.proxy = False
+        # Local catalog form -> its marketplace.json (the file ``marketplace update`` reads).
+        self.catalogs: dict[str, Path] = {}
+        # A dependency left apm_modules/ (undeclared, or moved between a local path and a
+        # remote checkout): install drops its files and lock rows and keeps the checkout,
+        # which ``apm prune`` then removes (docs: reference/cli/install.md, stale files).
+        self.prune_pending = False
 
     # -- model -----------------------------------------------------------------
 
     def declared_model(self) -> ModelState:
         names = {c.package for c in self.slots.values() if c.package in KINDS}
+        names |= {
+            _MODELED_BUNDLES[c.package]
+            for c in self.slots.values()
+            if c.package in _MODELED_BUNDLES
+        }
         names |= {"p-skill"} if "remote-skill" in self.slots else set()
         names |= {"p-exec"} if "remote-exec" in self.slots else set()
         if names & _DIAMOND:
             names.add("p-child")
         return ModelState(
-            declared=frozenset(names), targets=self.model.targets, exec_gate=self.model.exec_gate
+            declared=frozenset(names),
+            decisions=self.model.decisions,
+            revoked=self.model.revoked,
+            targets=self.model.targets,
+            exec_gate=self.model.exec_gate,
         )
 
     def remote(self) -> bool:
-        return bool({"remote-skill", "remote-exec", "p-registry"} & set(self.slots))
+        return any(choice.form in _REMOTE_FORMS for choice in self.slots.values())
 
     def exits(self, op: str, *, dry_run: bool = False) -> frozenset[int]:
         if op == "compile" and not self.bench.lock_path.is_file():
@@ -432,7 +664,7 @@ class SourceMachine(MachineBase):
     def cells(self, op: str, mode: str, choices: Collection[Choice]) -> list[str]:
         cells = []
         for choice in choices:
-            if not applies(op, choice.form):
+            if not acts(op, choice):
                 continue
             cells.append(f"T5|{mode}|{op}|{choice.form}")
             cells += [f"T3|{op}|{choice.form}|{kind}" for kind in choice.prims]
@@ -451,13 +683,16 @@ class SourceMachine(MachineBase):
             found.add("SELECT=on")  # ``apm marketplace update NAME`` names one catalog
         # GATE=none is "no executables gate configured" (factors.py GateLevel "none");
         # with the gate on, only the executable kinds of a package have a gate level.
+        # A local bundle is modeled (approved, deployed) under its package's name.
+        name = _MODELED_BUNDLES.get(choice.package, choice.package)
         if "executables" not in self.bench.manifest():
             found.add("GATE=none")
         elif choice.form not in _MCP_FORMS:
             # The project's own MCP servers are first-party: the gate never parks them.
             gated = choice.kinds - UNGATED_KINDS
-            found |= {f"GATE={self.model.gate(choice.package, kind)}" for kind in gated}
-        if any(cell.startswith(f"{choice.package}/") for cell in step.before.deployed):
+            levels = {self.model.gate(name, kind) for kind in gated}
+            found |= {f"GATE={_GATE_LEVEL.get(level, level)}" for level in levels}
+        if any(cell.startswith(f"{name}/") for cell in step.before.deployed):
             found.add("DEPLOYED=clean")
         hostid = None
         if any(c.startswith("HOSTID=") for c in X_CONTEXT.get((op, choice.form), ())):
@@ -473,17 +708,21 @@ class SourceMachine(MachineBase):
     def entry(self, choice: Choice) -> object:
         packages = self.bench.world.packages
         if choice.form == "shorthand":
-            return f"lifecycle/p-skill#{REF}"
+            return f"lifecycle/{choice.package}#{REF}"
         if choice.form == "git-object":
-            return {"git": f"{self.host_url()}/p-skill.git", "ref": REF}
+            return {"git": f"{self.host_url()}/{choice.package}.git", "ref": REF}
         if choice.form == "marketplace-object":
-            return {"name": "p-skill", "marketplace": MARKET}
+            return {"name": choice.package, "marketplace": MARKET}
+        if choice.form in LOCAL_CATALOGS:
+            return {"name": choice.package, "marketplace": LOCAL_CATALOGS[choice.form][0]}
         if choice.form == "pkg-registry":
             return {
                 "registry": registry.NAME,
                 "id": f"lifecycle/{choice.package}",
                 "version": "1.0.0",
             }
+        if choice.package == DOC_PACKAGE:
+            return str(self.author_doc())
         return packages[choice.package].spec
 
     def host_url(self) -> str:
@@ -530,6 +769,8 @@ class SourceMachine(MachineBase):
         """The ``apm uninstall`` argument that selects *choice*."""
         if choice.form in ("marketplace-object", "plugin-at-mkt"):
             return f"{choice.package.split('-bundle')[0]}@{MARKET}"
+        if choice.form in LOCAL_CATALOGS:
+            return f"{choice.package}@{LOCAL_CATALOGS[choice.form][0]}"
         if choice.form in ("shorthand", "pkg-registry"):
             return f"lifecycle/{choice.package}"
         entry = self.entries[choice.slot]
@@ -567,24 +808,29 @@ class SourceMachine(MachineBase):
         allowed = requested if op not in _KEEPING else self._keeping(requested)
         preview = self.preview(op, args, choices) if dry_run and op not in _NO_DRY_RUN else None
         converged = self.converged and self.network != "offline" and op != "uninstall"
+        converged = converged and not (op == "prune" and self.prune_pending)
         step = self.step(
             (op, *args),
             exits=self.exits(op),
             cells=self.cells(op, "real", choices),
             converged=converged,
             model=allowed,
-            allowed={"home": (*_PROJECT_HOME_ALLOWED, *_CATALOG_CACHE, _PINS)},
+            allowed={"home": (*_PROJECT_HOME_ALLOWED, *_CATALOG_CACHE, _PINS, _PINS_LOCK)},
         )
         self.egress(step)
         if step.result.returncode == 0:
             if verify is not None:
                 verify(step)
+            if op == "prune":
+                self.prune_pending = False
             self.credit(step, op, args, choices, preview)
             self.model = requested
             self.converged = op not in _KEEPING or self.converged
             if op not in _KEEPING:
                 for choice in choices:
                     self.resolved_targets[choice.slot] = self.model.targets
+            for slot in self.bundle_targets:
+                self.bundle_targets[slot] &= self.model.targets
         return step
 
     def preview(
@@ -626,6 +872,7 @@ class SourceMachine(MachineBase):
             if "*incomplete" not in named:
                 unnamed |= removed - named
             observed, expected = sorted(unnamed), []
+        self.instructions_witnessed(step, op, choices)
         cells = self.cells(op, "real", choices)
         for choice in choices:
             if applies(op, choice.form):
@@ -646,6 +893,41 @@ class SourceMachine(MachineBase):
                     observed=observed,
                 ),
             )
+
+    def instructions_witnessed(self, step: Step, op: str, choices: Collection[Choice]) -> None:
+        """An other-file credit needs its evidence: each package's instruction under every
+        current target that deploys instructions, with its text, recorded in the lock."""
+        docs = [c for c in choices if "other-file" in c.prims and acts(op, c)]
+        if not docs or op == "uninstall":
+            return
+        from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+        lock = step.after.lock
+        recorded: set[str] = set()
+        if lock is not None:
+            recorded |= {p for dep in lock.get_package_dependencies() for p in dep.deployed_files}
+            recorded |= set(lock.local_deployed_files)
+            recorded |= set(DeploymentLedgerCodec.local_bundle_paths(lock))
+            recorded |= set(DeploymentLedgerCodec.deployed_file_hashes(lock))
+        for choice in docs:
+            # A local bundle deploys its source package's instruction (p-pack-bundle -> p-pack).
+            name = _MODELED_BUNDLES.get(choice.package, choice.package)
+            targets = self.model.targets
+            if choice.form == "bundle":
+                targets &= self.bundle_targets.get(choice.slot, targets)
+            for target in sorted(targets):
+                mapping = KNOWN_TARGETS[target].primitives.get("instructions")
+                if mapping is None:
+                    continue
+                relative = (
+                    f"{KNOWN_TARGETS[target].root_dir}/{mapping.subdir}/{name}{mapping.extension}"
+                )
+                path = step.after.deploy_root / relative
+                where = f"{op} {choice.form} {choice.package}: {relative}"
+                assert path.is_file(), f"{where} is not deployed"
+                text = path.read_text(encoding="utf-8")
+                assert f"Follow the {name} conventions." in text, f"{where}: {text!r}"
+                assert relative in recorded, f"{where} is not recorded in the lock"
 
     def egress(self, step: Step) -> None:
         """Proxy-only law: online, every request reaches a world host through the proxy."""
@@ -685,17 +967,46 @@ class SourceMachine(MachineBase):
         self.egress(self.marketplace_add(url.rsplit("/", 1)[0] + "/no-such-catalog", {1}, False))
         self.registered = True
 
-    def refresh_marketplace(self) -> None:
-        """``apm marketplace update NAME``: revalidates the catalog cache, never the project."""
-        choices = [c for c in self._choices() if c.form in _MARKET_FORMS]
-        args = ("marketplace", "update", MARKET)
+    def ensure_catalog(self, form: str) -> None:
+        """Author and register the local catalog of *form* once (``apm marketplace add``)."""
+        if form in self.catalogs:
+            return
+        name, package = LOCAL_CATALOGS[form]
+        root = self.bench.world.root / "catalogs" / name
+        source = author_catalog(root, name, package, as_file=form == "file-mkt")
+        self.egress(self.marketplace_add(str(source), {0}, False))
+        self.catalogs[form] = (
+            source if source.is_file() else root / ".claude-plugin" / "marketplace.json"
+        )
+
+    def refresh_marketplace(self, *, every: bool = False) -> None:
+        """``apm marketplace update [NAME]``: revalidates catalog caches, never the project.
+
+        Named, it revalidates the world's git catalog; with *every*, all registered ones.
+        A local catalog is read without a cache, so each one gains a probe plugin first:
+        its refreshed plugin count proves the command re-read that catalog.
+        """
+        choices = [
+            c
+            for c in self._choices()
+            if c.form in _MARKET_FORMS and (every or c.form not in LOCAL_CATALOGS)
+        ]
+        args = ("marketplace", "update") if every else ("marketplace", "update", MARKET)
+        probed = {c.form: self.catalogs[c.form] for c in choices if c.form in LOCAL_CATALOGS}
+        saved = {form: path.read_bytes() for form, path in probed.items()}
+        for path in probed.values():
+            document = json.loads(path.read_text(encoding="ascii"))
+            probe = {**document["plugins"][0]}
+            probe["name"] = f"{probe['name']}-probe"
+            document["plugins"].append(probe)
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="ascii")
         step = self.step(
             args,
             exits={0},
             cells=self.cells("marketplace", "real", choices),
             mutating=True,
             forbidden={"project": ("*",), "outside": ("*",)},
-            allowed={"home": (*_PROJECT_HOME_ALLOWED, *_CATALOG_CACHE, _PINS)},
+            allowed={"home": (*_PROJECT_HOME_ALLOWED, *_CATALOG_CACHE, _PINS, _PINS_LOCK)},
         )
         catalog = [
             entry
@@ -703,6 +1014,12 @@ class SourceMachine(MachineBase):
             if entry["status"] == 200 and f"/{ORG}/{MARKETPLACE_REPO}" in entry["path"]
         ]
         assert catalog, "marketplace update revalidated nothing (no catalog request)"
+        output = f"{step.result.stdout}\n{step.result.stderr}"
+        for form, path in probed.items():
+            name = LOCAL_CATALOGS[form][0]
+            refreshed = re.search(rf"^\s*{re.escape(name)} \(2 plugins\)\s*$", output, re.M)
+            assert refreshed, f"marketplace update did not re-read {name}: {output}"
+            path.write_bytes(saved[form])
         self.egress(step)
         cells = self.cells("marketplace", "real", choices)
         for choice in choices:
@@ -729,6 +1046,8 @@ class SourceMachine(MachineBase):
 
     @rule(choice=st.sampled_from(CHOICES), dry_run=st.booleans())
     def declare(self, choice: Choice, dry_run: bool) -> None:
+        if choice.form in LOCAL_CATALOGS:
+            self.ensure_catalog(choice.form)
         if choice.form in _CLI_FORMS:
             self.declare_by_cli(choice, dry_run)
             return
@@ -737,7 +1056,10 @@ class SourceMachine(MachineBase):
         def change() -> None:
             self.write_slot(choice.slot, entry)
 
+        had = self.slots.get(choice.slot)
         self.edit(f"declare-{choice.form}", change)
+        if had is not None and had.form != choice.form and _LOCAL_FORMS & {had.form, choice.form}:
+            self.prune_pending = True  # the checkout moves between _local/ and a remote path
         self.entries[choice.slot] = entry
         self.slots[choice.slot] = choice
         self.converged = False
@@ -759,8 +1081,15 @@ class SourceMachine(MachineBase):
         before = self._apm_entries()
         self.slots[choice.slot] = choice
         self.converged = False
+        copied = self.bundle_targets.get(choice.slot)
+        if choice.form == "bundle":
+            self.bundle_targets[choice.slot] = self.model.targets
         step = self.command("install", args, (choice,), dry_run and choice.form not in _MCP_FORMS)
         if step.result.returncode != 0:
+            if choice.form == "bundle":
+                self.bundle_targets.pop(choice.slot)
+                if copied is not None:
+                    self.bundle_targets[choice.slot] = copied
             if had is None:
                 self.slots.pop(choice.slot)
             return
@@ -776,6 +1105,7 @@ class SourceMachine(MachineBase):
         if slot not in self.slots:
             return
         self.edit(f"undeclare-{self.slots[slot].form}", lambda: self.write_slot(slot, None))
+        self.prune_pending = True
         self.slots.pop(slot)
         self.entries.pop(slot, None)
         self.converged = False
@@ -785,8 +1115,36 @@ class SourceMachine(MachineBase):
     )
     def reconcile(self, op: str, dry_run: bool) -> None:
         args = ("--yes",) if op == "update" else ()
-        choices = [c for c in self._choices() if c.form != "bundle"]
-        self.command(op, args, choices, dry_run)
+        choices = [c for c in self._choices() if applies(op, c.form)]
+        bundles = op in _BUNDLE_OPS and any(c.form == "bundle" for c in choices)
+        self.command(
+            op, args, choices, dry_run, verify=self.keeps_local_bundles if bundles else None
+        )
+
+    def keeps_local_bundles(self, step: Step) -> None:
+        """lock and compile keep every local bundle's deployment-ledger record (a bundle has no
+        manifest entry, so nothing may resolve it away)."""
+        from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+        def bundles(observation: Observation) -> frozenset[str]:
+            lock = observation.lock
+            if lock is None:
+                return frozenset()
+            return DeploymentLedgerCodec.local_bundle_values(
+                DeploymentLedgerCodec.from_lockfile(lock)
+            )
+
+        recorded, kept = bundles(step.before), bundles(step.after)
+        assert kept == recorded, f"{step.op.name}: {sorted(recorded)} -> {sorted(kept)}"
+
+    def author_doc(self) -> Path:
+        """A local package that ships only an instruction (other-file), authored once."""
+        root = self.bench.world.root / "authored" / DOC_PACKAGE
+        if not root.exists():
+            factory = LocalPackageFactory(root.parent)
+            package = factory.create(DOC_PACKAGE, version="1.0.0")
+            factory.add_instruction(package, DOC_PACKAGE, _instruction_text(DOC_PACKAGE))
+        return root
 
     def gate_off_pass(self) -> None:
         """No executables gate: every declared form deploys without approval (GATE=none).
@@ -812,18 +1170,208 @@ class SourceMachine(MachineBase):
         self.converged = False
         manifest = [c for c in self._choices() if c.form != "bundle"]
         self.command("install", (), manifest, False, verify=self.gate_off_deploys_everything)
-        self.refresh_marketplace()
+        self.refresh_marketplace(every=True)
         self.edit("executables-gate-on", set_gate(saved))
         self.model = self.model.with_exec_gate(True)
         self.converged = False
         self.command("install", (), manifest, False, verify=self.gate_on_keeps_first_party_mcp)
 
+    def audit_pass(self) -> None:
+        """``apm audit --dry-run`` then ``apm audit`` on the converged project.
+
+        Read-only for every declared form, local bundles included; without ``--strip``
+        the dry run audits the same way and changes nothing.
+        """
+        choices = [c for c in self._choices() if acts("audit", c)]
+        for mode, args in (("dry-run", ("audit", "--dry-run")), ("real", ("audit",))):
+            cells = self.cells("audit", mode, choices)
+            step = self.step(
+                args,
+                exits={0},
+                cells=cells,
+                read_only=True,
+                mutating=False,
+                allowed={"home": (*_PROJECT_HOME_ALLOWED, *_CATALOG_CACHE)},
+            )
+            self.egress(step)
+            credited = cells if mode == "real" else [c for c in cells if c.startswith("T5|")]
+            for cell in dict.fromkeys(credited):
+                check_obligation(
+                    cell,
+                    strength="e2e-evidence",
+                    before=step.before,
+                    after=step.after,
+                    result=step.result,
+                    evidence=Evidence(unchanged=_DURABLE, exit=0),
+                )
+
+    def decide(self, args: tuple[str, ...], choices: Collection[Choice], says: str) -> Step:
+        """One ``apm approve`` / ``apm deny`` step: it writes only the project's apm.yml.
+
+        *says* is the line each decided package must print (``{name}`` is its name).
+        """
+        cells = self.cells("approve-deny", "real", choices)
+        step = self.step(
+            args,
+            exits={0},
+            cells=cells,
+            mutating=True,
+            forbidden={"project": ("*",), "outside": ("*",)},
+            allowed={"project": ("apm.yml",), "home": _PROJECT_HOME_ALLOWED},
+        )
+        self.egress(step)
+        lines = [says.format(name=re.escape(c.package.removesuffix("-bundle"))) for c in choices]
+        for cell in dict.fromkeys(cells):
+            check_obligation(
+                cell,
+                strength="e2e-evidence",
+                before=step.before,
+                after=step.after,
+                result=step.result,
+                evidence=Evidence(
+                    unchanged={"project": ("apm.lock.yaml",), "outside": ("*",)},
+                    exit=0,
+                    output_matches=lines,
+                ),
+            )
+        return step
+
+    def _decided(self, verdict: str, choices: Collection[Choice]) -> ModelState:
+        model = self.model
+        for choice in choices:
+            name = _MODELED_BUNDLES.get(choice.package, choice.package)
+            kinds = KINDS.get(name, choice.prims)
+            model = getattr(model, verdict)(name, kinds)
+        return model
+
+    def reinstall(self, manifest: list[Choice], *, refresh: bool) -> None:
+        """``apm install`` under the current gate decisions (I4), then the catalog refresh."""
+        self.converged = False
+        self.command("install", (), manifest, False, verify=self.deploys_what_the_model_allows)
+        if refresh:
+            self.refresh_marketplace(every=True)
+
+    def decide_pass(self, *, refresh: bool = True) -> None:
+        """``apm approve`` / ``apm deny`` on the converged project, every hint executed.
+
+        Each package with executables goes through every executable-gate level, and an
+        install (and, with *refresh*, ``marketplace update``) runs at each one:
+
+        - allowed: ``approve --all`` pins them (never a root-declared MCP server: R5,
+          U-FIRST-PARTY-MCP);
+        - denied-executable: ``deny`` of every one, then the ``apm install`` its hint
+          names retires their executables (I4);
+        - revoked-after-deploy: approved again, with each local bundle approved by the
+          content key ``approve --pending`` prints and installed again as that hint
+          says (after the deny: the p-exec bundle's hook file shares the p-exec
+          package's name), then the approvals are withdrawn from apm.yml; the
+          install retires what they allowed.
+        """
+        saved = self.bench.manifest().get("executables")
+        decisions = self.model.decisions
+        manifest = [c for c in self._choices() if c.form != "bundle"]
+        packages = [c for c in manifest if acts("approve-deny", c)]
+        approved = r"\[\+\] Approved \S*{name} at these exact"
+        step = self.decide(("approve", "--all"), packages, approved)
+        ids = re.findall(r"^\[\+\] Approved (\S+) at these exact", step.result.stdout, re.M)
+        self.model = self._decided("approve", packages)
+        self.reinstall(manifest, refresh=refresh)
+
+        step = self.decide(("deny", *ids), packages, r"\[i\] Denied \S*{name}")
+        hint = "Run 'apm install' to remove executables already deployed"
+        assert hint in step.result.stdout, step.result.stdout
+        self.model = self._decided("deny", packages)
+        self.reinstall(manifest, refresh=refresh)
+
+        self.decide(("approve", *ids), packages, approved)
+        self.model = self._decided("approve", packages)
+        bundles = [c for c in self._choices() if c.form == "bundle" and decides(c)]
+        if bundles:
+            pending = self.step(
+                ("approve", "--pending"),
+                exits={0},
+                read_only=True,
+                mutating=False,
+                allowed={"home": _PROJECT_HOME_ALLOWED},
+            )
+            keys = re.findall(r"^\s*apm approve '([^']+)'\s*$", pending.result.stdout, re.M)
+            for choice in bundles:
+                source = choice.package.removesuffix("-bundle")
+                key = next(k for k in keys if k.startswith(f"{source}#"))
+                self.decide(("approve", key), [choice], "{name}")
+                self.model = self._decided("approve", [choice])
+                self.declare_by_cli(choice, False)  # the hint: install the bundle again
+        self.reinstall(manifest, refresh=False)
+
+        def restore() -> None:
+            data = self.bench.manifest()
+            data.pop("executables", None)
+            if saved is not None:
+                data["executables"] = saved
+            self.bench.write_manifest(data)
+
+        self.edit("executables-revoke", restore)
+        self.model = self._decided("revoke", [*packages, *bundles])
+        self.reinstall(manifest, refresh=refresh)
+        self.model = replace(self.model, decisions=decisions, revoked=frozenset())
+
+    def remote_source_pass(self) -> None:
+        """The LSP and canvas packages from git, the git catalog and the registry.
+
+        Each remote form replaces the local package (one identity), is reconciled,
+        audited, approved by name and installed (allowed), has that approval withdrawn
+        and is installed again (revoked-after-deploy, I4), then is uninstalled; the
+        local packages are declared again.
+        """
+        approved = r"\[\+\] Approved \S*{name} at these exact"
+        for choice in _REMOTE_SWAPS:
+            self.declare(choice, False)
+            for op in ("install", "update", "prune", "compile", "lock"):
+                self.reconcile(op, False)
+            self.audit_pass()
+            if choice.form in _MARKET_FORMS:
+                self.refresh_marketplace()
+            saved = self.bench.manifest().get("executables")
+            decisions = self.model.decisions
+            manifest = [c for c in self._choices() if c.form != "bundle"]
+            self.decide(("approve", choice.package), [choice], approved)
+            self.model = self._decided("approve", [choice])
+            self.reinstall(manifest, refresh=False)
+
+            def restore(saved: object = saved) -> None:
+                data = self.bench.manifest()
+                data.pop("executables", None)
+                if saved is not None:
+                    data["executables"] = saved
+                self.bench.write_manifest(data)
+
+            self.edit("executables-revoke", restore)
+            self.model = self._decided("revoke", [choice])
+            self.reinstall(manifest, refresh=False)
+            self.model = replace(self.model, decisions=decisions, revoked=frozenset())
+            self.uninstall(choice.slot, True)
+        for choice in _LOCAL_SWAPS:
+            self.declare(choice, False)
+        self.reconcile("install", False)
+
     def deploys_what_the_model_allows(self, step: Step) -> None:
-        """A resolving step deploys exactly the observable surfaces the model allows."""
+        """A resolving step deploys exactly the observable surfaces the model allows.
+
+        A local bundle's executables deploy only with an approval of that exact bundle
+        content and a bundle install; a manifest install never re-installs a bundle, so
+        the project gate (even off) does not deploy them.
+        """
+        model = self.declared_model()
+        bundled = set(_MODELED_BUNDLES.values())
         wanted = {
             "/".join(cell)
-            for cell in expected_deployed(self.declared_model(), self.kinds)
+            for cell in expected_deployed(model, _EXPECTED_KINDS)
             if (cell[1], cell[2]) in _SURFACE_GLOBS
+            and not (
+                cell[0] in bundled
+                and cell[1] not in UNGATED_KINDS
+                and model.decisions.get((cell[0], cell[1])) != "allowed"
+            )
         }
         deployed = set(step.after.deployed)
         assert deployed == wanted, f"deployed {sorted(deployed)}, model {sorted(wanted)}"
@@ -849,6 +1397,22 @@ class SourceMachine(MachineBase):
     def gate_off_deploys_everything(self, step: Step) -> None:
         """No gate: every allowed surface is deployed and no MCP server is parked."""
         self.deploys_what_the_model_allows(step)
+        # A plugin that ships bin/ stays parked without --trust-bin, gate or not.
+        plugins = self.bench.deploy_root / ".agents" / "plugins"
+        missing = [
+            c.package
+            for c in self._choices()
+            if c.form == "native"
+            and "bin" not in c.prims
+            and not (plugins / c.package / ".claude-plugin").is_dir()
+        ]
+        assert not missing, f"native plugins not deployed whole: {missing}"
+        parked = [
+            c.package
+            for c in self._choices()
+            if c.form == "native" and "bin" in c.prims and (plugins / c.package).exists()
+        ]
+        assert not parked, f"bin/ plugins deployed without --trust-bin: {parked}"
         problems = self.root_mcp_problems(step)
         assert not problems, "; ".join(problems)
         output = f"{step.result.stdout}\n{step.result.stderr}"
@@ -890,7 +1454,7 @@ class SourceMachine(MachineBase):
             # The first install under the new targets widens them; the second is unchanged.
             self.declare_by_cli(bundle, False)
             self.declare_by_cli(bundle, False, ("--force", *selected))
-        self.refresh_marketplace()
+        self.refresh_marketplace(every=True)
         self.retarget(TARGET_SETS[0])
         self.reconcile("install", False)
 
@@ -903,6 +1467,17 @@ class SourceMachine(MachineBase):
         if self.entries.get(slot) not in self._apm_entries():
             self.slots.pop(slot, None)
             self.entries.pop(slot, None)
+
+    def uninstall_together(self, choices: Collection[Choice], dry_run: bool) -> None:
+        """One ``apm uninstall`` naming several declared packages."""
+        chosen = [c for c in choices if self.slots.get(c.slot) is c]
+        if not chosen:
+            return
+        self.command("uninstall", tuple(map(self.selector, chosen)), chosen, dry_run)
+        for choice in chosen:
+            if self.entries.get(choice.slot) not in self._apm_entries():
+                self.slots.pop(choice.slot, None)
+                self.entries.pop(choice.slot, None)
 
     @rule(mode=st.sampled_from(NETWORK))
     def network_mode(self, mode: str) -> None:
@@ -963,7 +1538,7 @@ class SourceMachine(MachineBase):
 
 
 _DURABLE = {
-    "home": (_PINS,),
+    "home": (_PINS, _PINS_LOCK),
     "project": (
         "apm.yml",
         "apm.lock.yaml",
@@ -981,8 +1556,9 @@ def replay_spine(machine: SourceMachine) -> None:
     """Visit every T3 and T5 cell: each form through each op, with and without --dry-run."""
     machine.register_marketplace()
     for choice in CHOICES:
-        if choice.form in ("local-path", "native"):
+        if choice.form in ("local-path", "native", *LOCAL_CATALOGS):
             machine.declare(choice, False)
+    machine.declare(_REGISTRY_KIT, False)
     for form in ("plugin-at-mkt", "bundle", "mcp-registry", "inline-mcp"):
         for choice in CHOICES:
             if choice.form == form:
@@ -993,11 +1569,14 @@ def replay_spine(machine: SourceMachine) -> None:
         machine.declare(choice, False)
         for op in ("install", "update", "prune", "compile", "lock"):
             machine.reconcile(op, True)
+        machine.audit_pass()
         if choice.form == "marketplace-object":
             machine.refresh_marketplace()
         if choice is _REGISTRY_SKILL:
             machine.context_pass()
             machine.gate_off_pass()
+            machine.decide_pass()
+    machine.remote_source_pass()
     # p-lsp still survives this uninstall (#4214).
     machine.uninstall("remote-skill", False)
     for slot in ("remote-exec", "p-lsp"):
@@ -1005,12 +1584,23 @@ def replay_spine(machine: SourceMachine) -> None:
     machine.declare(_REGISTRY_EXEC, False)
     for op in ("install", "update", "prune", "compile", "lock"):
         machine.reconcile(op, True)
+    machine.decide_pass(refresh=False)
+    machine.audit_pass()
     machine.uninstall("remote-exec", True)
     for choice in remote_skills:
         machine.declare(choice, False)
         machine.reconcile("install", False)
         machine.uninstall("remote-skill", True)
-    for slot in ("p-parent", "p-canvas", "p-native-claude", "p-native-claude-bin"):
+    machine.uninstall_together([c for c in CHOICES if c.form in LOCAL_CATALOGS], True)
+    for slot in (
+        "p-parent",
+        "p-canvas",
+        "p-native-claude",
+        "p-native-claude-bin",
+        "p-native-claude-exec",
+        DOC_PACKAGE,
+        "p-kit",
+    ):
         machine.uninstall(slot, True)
     for slot in _MCP_SERVERS:
         machine.undeclare(slot)
@@ -1108,5 +1698,6 @@ def test_source_generated_sequences_keep_cross_cutting_laws(
     )
 
 
-# T3/T5 cells whose oracle fails on main -> tracking issue (a strict known cell discharges them).
-KNOWN_CELLS_BY_ID: dict[str, str] = {}
+# T3/T5/X cells whose oracle fails on main -> their known failure (tracking issue and
+# failure signature); the generator marks the obligations they imply known-failing.
+KNOWN_CELLS_BY_ID: dict[str, KnownFailure] = {}

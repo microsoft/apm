@@ -14,6 +14,7 @@ from apm_cli.install.package_resolution import (
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-consumer-manifest-rewrite")]
 
@@ -22,7 +23,9 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-consumer-manifes
 def _enable_package_registry(monkeypatch):
     import apm_cli.config as _conf
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
 
 
 def test_unchanged_install_preserves_manifest_bytes_and_skips_writer(tmp_path: Path) -> None:

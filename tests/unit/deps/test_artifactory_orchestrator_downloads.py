@@ -248,8 +248,13 @@ class TestDownloadPackageDelegation:
             repo_url="owner/repo",
             reference="main",
         )
+        target = tmp_path / "pkg"
+        target.mkdir()
+        (target / "apm.yml").write_bytes(b"name: installed\n")
         with pytest.raises(RuntimeError, match=r"404"):
-            orch.download_package(dep, tmp_path / "pkg")
+            orch.download_package(dep, target)
+        # A failed download keeps the previously installed copy (#3110).
+        assert (target / "apm.yml").read_bytes() == b"name: installed\n"
 
 
 class TestDownloadSubdirectoryResolution:

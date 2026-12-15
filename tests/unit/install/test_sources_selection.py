@@ -32,6 +32,7 @@ def _make_ctx(
 ) -> MagicMock:
     """Build a minimal InstallContext-shaped MagicMock."""
     ctx = MagicMock()
+    ctx.resolved_local_plugins = {}
     ctx.scope = scope
     ctx.project_root = project_root or Path("/fake/project")
     ctx.targets = targets if targets is not None else ["copilot"]

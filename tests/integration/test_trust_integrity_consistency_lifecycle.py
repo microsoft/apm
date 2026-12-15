@@ -8,8 +8,10 @@ Hermetic chains against the installed CLI:
 * uninstall's survivor rebuild reads trust through the same policy-outcome
   owner, so an unverifiable org policy fails closed instead of dropping the
   org layer;
-* ``apm update`` on an unchanged commit refuses altered bytes and leaves the
-  lock untouched, while a moved commit is accepted;
+* ``apm update`` on an unchanged commit rebuilds a modified cache copy from
+  its commit with a warning; when the commit can no longer be fetched it
+  refuses, names the package and leaves the lock untouched, while a moved
+  commit is accepted;
 * ``apm update`` verifies an unchanged registry version against its locked
   hash, while a new registry version re-locks (#4125);
 * ``apm unpack`` never deploys executable content;
@@ -23,6 +25,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -32,6 +35,7 @@ import pytest
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.security.executables import local_bundle_approval_key
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._lockfile_compat_kit import assert_newer_warning_once
 from tests.integration._policy_scope_kit import (
     ORG,
     PolicyScopeWorld,
@@ -258,7 +262,18 @@ def _cached_checkout(world: PolicyScopeWorld, name: str) -> list[Path]:
     ]
 
 
-def test_update_refuses_altered_bytes_for_an_unchanged_commit(
+def _drop_committed_skill(pkg: PublishedPackage, env: dict) -> None:
+    """Remove the skill blob of the locked commit from the served repository."""
+    origin = pkg.repository.origin
+    rel = f".apm/skills/{pkg.name}-skill/SKILL.md"
+    blob = _git(origin, env, "rev-parse", f"{pkg.commit.sha}:{rel}").strip()
+    loose = origin / "objects" / blob[:2] / blob[2:]
+    assert loose.is_file(), loose
+    loose.chmod(0o644)
+    loose.unlink()
+
+
+def test_update_refuses_a_modified_cache_copy_it_cannot_rebuild(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = PolicyScopeWorld(tmp_path, dict(os.environ))
@@ -271,10 +286,14 @@ def test_update_refuses_altered_bytes_for_an_unchanged_commit(
         run_step(runner, ("install", "--no-policy"), cwd=project, env=env, step="install")
         cached = _cached_checkout(world, "pkg-a")
         assert cached, sorted(str(p) for p in world.isolated.cache_root.rglob("*"))[:80]
+        altered = b"# altered\n"
         for path in cached:
-            path.write_text("# altered\n", encoding="utf-8")
+            path.write_bytes(altered)
         shutil.rmtree(project / "apm_modules")
+        # The tag still resolves, but the commit can no longer be fetched.
+        _drop_committed_skill(pkg, world.git_env())
         lock_before = file_digest(project / "apm.lock.yaml")
+        project_before = tree_snapshot(project, exclude=(".git", "apm_modules"))
 
         result = run_step(
             runner,
@@ -285,8 +304,18 @@ def test_update_refuses_altered_bytes_for_an_unchanged_commit(
             expected=1,
         )
 
-        assert "Content hash mismatch" in output(result), output(result)
+        text = " ".join(output(result).split())
+        assert re.search(
+            r"Cached copy of \S*pkg-a \(\S+ @ [0-9a-f]{12}\) failed verification against its commit",
+            text,
+        ), output(result)
+        assert re.search(r"\[x\][^\[]*contoso/pkg-a", text), output(result)
         assert file_digest(project / "apm.lock.yaml") == lock_before
+        assert tree_snapshot(project, exclude=(".git", "apm_modules")) == project_before
+        modules = project / "apm_modules"
+        assert not any(
+            path.read_bytes() == altered for path in modules.rglob("*") if path.is_file()
+        ), sorted(str(path) for path in modules.rglob("*"))
 
 
 def test_update_accepts_new_content_for_a_moved_commit(
@@ -833,13 +862,22 @@ def test_reinstalling_an_approved_bundle_records_a_missing_key(
 def _packed_skill_bundle(
     world: PolicyScopeWorld, runner: ApmLifecycleRunner, env: dict, out: Path
 ) -> Path:
-    """Pack a ``--format apm`` bundle whose one dependency is ``contoso/pkg-a``."""
+    """Pack a ``--format apm`` bundle whose one dependency is ``contoso/pkg-a``.
+
+    The producer packs outside the org policy (``apm pack`` refuses a denied
+    dependency), so the bundle reaches the consumer whose unpack is judged.
+    """
     pkg = world.packages["pkg-a"]
     producer = world.consumer("producer", dependencies=[f"{pkg.slug}#v1.0.0"], targets=("claude",))
     (producer / ".claude").mkdir()
     run_step(runner, ("install", "--no-policy"), cwd=producer, env=env, step="producer")
+    unpoliced = {**env, "APM_POLICY_DISABLE": "1"}
     run_step(
-        runner, ("pack", "--format", "apm", "-o", str(out)), cwd=producer, env=env, step="pack"
+        runner,
+        ("pack", "--format", "apm", "-o", str(out)),
+        cwd=producer,
+        env=unpoliced,
+        step="pack",
     )
     return next(out.iterdir())
 
@@ -1040,7 +1078,7 @@ def _write_lockfile_case(project: Path, case: str) -> None:
         lock.symlink_to(real.name)
 
 
-@pytest.mark.parametrize("case", ["malformed", "symlink", "newer"])
+@pytest.mark.parametrize("case", ["malformed", "symlink"])
 def test_unpack_refuses_an_unwritable_project_lockfile_before_writing(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
@@ -1065,6 +1103,40 @@ def test_unpack_refuses_an_unwritable_project_lockfile_before_writing(
     assert "Unpacked" not in text, text
     assert tree_snapshot(project) == before, text
     assert not (project / _SKILL).exists()
+
+
+def test_unpack_warns_and_unpacks_over_a_newer_project_lockfile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5549: a project lockfile a newer APM stamped in a readable format only warns.
+
+    unpack runs, records the bundle's files, stamps the running APM and never
+    carries bundle-only keys into the project lockfile.
+    """
+    world = PolicyScopeWorld(tmp_path, dict(os.environ))
+    world.publish_package("pkg-a")
+    world.publish_policy(_POLICY)
+    runner = _runner(apm_binary_path)
+
+    with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fx:
+        env = fx.child_environment(world.git_env())
+        bundle = _packed_skill_bundle(world, runner, env, tmp_path / "out")
+        running = str(load_yaml(bundle / "apm.lock.yaml")["apm_version"])
+        project = _unpack_target(world)
+        _write_lockfile_case(project, "newer")
+        before = tree_snapshot(project)
+
+        result = run_step(runner, _unpack(bundle, project), cwd=project, env=env, step="newer")
+
+    _ascii_output(result)
+    assert_newer_warning_once(result, "999.0.0", running)
+    after = tree_snapshot(project)
+    assert set(after) - set(before) == {_SKILL}
+    assert {k for k in before if after.get(k) != before[k]} == {"apm.lock.yaml"}
+    lock = load_yaml(project / "apm.lock.yaml")
+    assert lock["local_deployed_files"] == [_SKILL]
+    assert str(lock["apm_version"]) == running
+    assert "pack" not in lock, sorted(lock)
 
 
 def test_unpack_verifies_cross_target_mapped_files_under_require_hashes(

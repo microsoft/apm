@@ -16,6 +16,7 @@ from ..utils.archive import (
     MAX_ZIP_UNCOMPRESSED,
     ArchiveError,
     _extract_tar_gz_file,
+    portable_name_problem,
     safe_extract_zip,
 )
 
@@ -150,12 +151,13 @@ def unpack_bundle(
         # Extract pack: metadata (written by apm pack) before structured parse
         pack_meta: dict = {}
         try:
-            from ..utils.yaml_io import load_yaml
+            from ..deps.lockfile_regular import read_lockfile_text
+            from ..utils.yaml_io import load_yaml_str
 
             # Bounded loader: an untrusted bundle lockfile cannot hang the
             # unpacker with a merge-key bomb (the except below cannot catch a
-            # non-terminating safe_load loop).
-            raw = load_yaml(lockfile_path)
+            # non-terminating safe_load loop), nor with a FIFO (#5666).
+            raw = load_yaml_str(read_lockfile_text(lockfile_path))
             if isinstance(raw, dict):
                 val = raw.get("pack", {})
                 pack_meta = val if isinstance(val, dict) else {}
@@ -186,6 +188,18 @@ def unpack_bundle(
                     unique_files.append(f)
             if dep_files:
                 dep_file_map[dep_key] = dep_files
+
+        # Version-control metadata is never unpacked, whatever the bundle lists (#6016).
+        from ..security.gate import has_vcs_metadata_part
+
+        # Dropped paths still get the destination check: an unmanaged one refuses the bundle.
+        vcs_files = [f for f in unique_files if has_vcs_metadata_part(f)]
+        unique_files = [f for f in unique_files if not has_vcs_metadata_part(f)]
+        dep_file_map = {
+            key: kept
+            for key, files in dep_file_map.items()
+            if (kept := [f for f in files if not has_vcs_metadata_part(f)])
+        }
 
         # Feature gate: canvas extensions are executable Node bundles
         # (``extension.mjs``). With the canvas flag OFF their paths are
@@ -281,7 +295,14 @@ def unpack_bundle(
         from ..utils.path_security import has_symlink_component
 
         output_dir = Path(output_dir)
-        destinations = _validated_unpack_destinations(unique_files, source_dir, output_dir)
+        dropped = frozenset(vcs_files)
+        destinations = [
+            (rel_path, dest)
+            for rel_path, dest in _validated_unpack_destinations(
+                [*unique_files, *vcs_files], source_dir, output_dir
+            )
+            if rel_path not in dropped
+        ]
         skipped = 0
         written_paths: list[Path] = []
 
@@ -359,7 +380,12 @@ def _validated_unpack_destinations(
     destinations: list[tuple[str, Path]] = []
     for rel_path in rel_paths:
         p = Path(rel_path)
-        if p.is_absolute() or rel_path.startswith("/") or ".." in p.parts:
+        if (
+            p.is_absolute()
+            or rel_path.startswith("/")
+            or ".." in p.parts
+            or portable_name_problem(rel_path) is not None
+        ):
             raise ValueError(f"Refusing to unpack unsafe path from bundle lockfile: {rel_path!r}")
         dest = output_dir / rel_path
         if dest.is_symlink() or not BaseIntegrator.validate_deploy_path(
@@ -376,6 +402,11 @@ def _validated_unpack_destinations(
         if src.is_dir() and not has_symlink_component(source_dir, src):
             for walk_root, dirs, files in os.walk(src):
                 for name in (*dirs, *files):
+                    if portable_name_problem(name) is not None:
+                        raise ValueError(
+                            f"Refusing to unpack unsafe path from bundle lockfile: {rel_path!r} "
+                            f"holds {name!r}"
+                        )
                     dest_file = dest / Path(walk_root).relative_to(src) / name
                     if has_symlink_component(output_dir, dest_file):
                         raise ValueError(

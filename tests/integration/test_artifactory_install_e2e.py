@@ -229,6 +229,7 @@ class _LocalArchiveDownloader:
         target_path: Path,
         *,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> None:
         import urllib.error
         import urllib.request
@@ -283,10 +284,12 @@ def _real_archive_downloader(
     When ``registry_host`` is given, a real ``RegistryConfig`` scopes ``token``
     to that ``http://`` origin, exactly as ``PROXY_REGISTRY_URL`` does.
     """
+    name, _, port = (registry_host or "").rpartition(":")
     registry_config = (
         RegistryConfig(
             url=f"http://{registry_host}/{_PROXY_PREFIX}",
-            host=registry_host,
+            host=name,
+            port=int(port),
             prefix=_PROXY_PREFIX,
             scheme="http",
             token=token,

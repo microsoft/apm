@@ -48,6 +48,14 @@ from ..init import _perform_init, _refuse_ide_target_first
     is_flag=True,
     help="Scaffold the legacy Claude-compatible layout (current no-flag default)",
 )
+@click.option(
+    "--name",
+    default=None,
+    help=(
+        "Plugin name written to apm.yml and plugin.json. "
+        "Ignored when a positional project name is given."
+    ),
+)
 @click.option("--description", default=None, help="Plugin description (default: auto-detected)")
 @click.option(
     "--version",
@@ -65,6 +73,7 @@ def init(
     fmt,
     claude_plugin,
     verbose,
+    name=None,
     description=None,
     version=None,
     author=None,
@@ -85,6 +94,7 @@ def init(
         yes=yes,
         plugin=True,
         target_flag=target_flag,
+        name=name,
         description=description,
         version=version,
         author=author,

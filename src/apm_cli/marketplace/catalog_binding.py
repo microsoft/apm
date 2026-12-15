@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from ..core.auth import AuthResolver
 from ..core.auth_outcome import CATALOG_HOST_KIND, classify_auth_outcome
 from ..core.catalog_credentials import (
+    TOKEN_PREFIX,
     CatalogCredential,
     CatalogCredentialError,
     anonymous_catalog_credential,
@@ -127,4 +128,33 @@ def access_denied_error(
         credential.marketplace,
         _denied_message(credential, outcome.detail or "authentication required"),
         status=outcome.status,
+    )
+
+
+# Catalog URLs already warned about in this process: one warning per URL.
+_warned_credential_urls: set[str] = set()
+
+
+def warn_credential_query(url: str) -> None:
+    """Warn once when a catalog URL's query carries a credential-shaped key.
+
+    The URL is still used as written (exit 0); its query is recorded in the
+    lockfile, so the warning names where a credential belongs instead.
+    """
+    from .models import credential_query_keys
+
+    keys = credential_query_keys(url)
+    if not keys or url in _warned_credential_urls:
+        return
+    _warned_credential_urls.add(url)
+    from ..utils.console import _rich_warning
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    named = ", ".join(f"'{key}'" for key in keys)
+    _rich_warning(
+        f"Catalog URL {redact_url_userinfo(url, drop_query=True)} has a credential in its "
+        f"query ({named}). APM records the full URL, query included, in apm.lock.yaml.\n"
+        f"Set {TOKEN_PREFIX}<NAME> instead, and rotate the credential in this URL.",
+        symbol="warning",
+        err=True,
     )

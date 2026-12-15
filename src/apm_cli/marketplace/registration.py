@@ -66,6 +66,8 @@ class ParsedSource:
     ref: str
     fragment_ref: str
     is_direct_url: bool
+    # An explicit HTTPS URL ending in ``.json`` that still routes as git (#5950).
+    git_routed_json: bool = False
 
 
 def is_valid_alias(value: str) -> bool:
@@ -98,8 +100,9 @@ def parse_registration_source(
     """Parse SOURCE plus an optional explicit ref exactly like ``marketplace add``.
 
     Raises:
-        ValueError: The source is malformed or combines a ``#ref`` fragment
-            with an explicit ref.
+        ValueError: The source is malformed, combines a ``#ref`` fragment
+            with an explicit ref, or names a ref that is not a branch, tag
+            or commit of the catalog origin.
         PathTraversalError: The source contains a traversal sequence.
     """
     from .source_identity import parse_marketplace_source
@@ -110,7 +113,17 @@ def parse_registration_source(
             "Do not combine a git URL #ref with --ref or --branch. Use one ref source."
         )
     identity = parse_marketplace_source(source_arg, host)
-    is_direct_url = url_names_remote_manifest(identity.url)
+    explicit_url = source_arg.lower().startswith("https://")
+    is_direct_url = url_names_remote_manifest(identity.url, shorthand=not explicit_url)
+    if not is_direct_url:
+        from .catalog_ref_pins import check_catalog_ref
+
+        for explicit in (fragment_ref or None, ref):
+            if explicit is not None:
+                check_catalog_ref(explicit)
+    from .catalog_binding import warn_credential_query
+
+    warn_credential_query(identity.url)
     return ParsedSource(
         url=identity.url,
         kind=identity.kind,
@@ -118,6 +131,11 @@ def parse_registration_source(
         ref="" if is_direct_url else (fragment_ref or ref or "main"),
         fragment_ref=fragment_ref,
         is_direct_url=is_direct_url,
+        git_routed_json=(
+            explicit_url
+            and not is_direct_url
+            and urlsplit(identity.url).path.rstrip("/").lower().endswith(".json")
+        ),
     )
 
 

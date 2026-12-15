@@ -42,7 +42,8 @@ KNOWN_LARGE_MODULES = {
     # Deletion evidence (#3701) threads one required evidence argument through
     # every reconciliation deleter and skill path migration. Decomposition
     # tracked as follow-up.
-    "pipeline.py": 1005,
+    # R-5720 pins recorded user links before the first -g write (#5720).
+    "pipeline.py": 1027,
     "manifest_reconcile.py": 1010,
     # services.py grew past 1000 when exec-gate delegation helpers (main)
     # and canvas integration helpers (canvas PR) merged concurrently.
@@ -54,6 +55,10 @@ KNOWN_LARGE_MODULES = {
     # Local plugin bundle hooks route through HookIntegrator (#3700).
     # Bundle Codex agents render through AgentIntegrator (#3714).
     "services.py": 1210,
+    # #5455: the manifest refusal (one local dependency directory spelled twice)
+    # runs in InstallService.run before pre-install scripts can write.
+    # #3188: the frozen leftover refusal raises here, after every preflight.
+    "service.py": 1008,
     # drift.py crossed 1000 when replay target-root claim scoping (#2655)
     # merged atop main's replay growth. Decomposition tracked as follow-up.
     # Replay builds the project's own package through the install builder (#3151).

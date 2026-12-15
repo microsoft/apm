@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import AuthAttemptFailed
 from ..deps.git_remote_ops import tag_commit_shas
+from ..utils.git_askpass_scope import askpass_scope
 from ..utils.git_env import redact_git_diagnostic, run_git_text
 from ..utils.github_host import (
     build_ado_https_clone_url,
@@ -427,9 +428,12 @@ class RefResolver:
 
             clear_git_auth_env(env)
             env.pop("GIT_ASKPASS", None)
-        env["GIT_TERMINAL_PROMPT"] = "0"
+        from ..utils.git_env import set_non_answering_prompts
+
         if not use_ssh:
-            env["GIT_ASKPASS"] = "echo"
+            set_non_answering_prompts(env)
+        else:
+            env["GIT_TERMINAL_PROMPT"] = "0"
         return url, env
 
     def list_remote_refs(
@@ -681,6 +685,7 @@ class RefResolver:
     # Commit reachability (no cache)
     # -----------------------------------------------------------------
 
+    @askpass_scope()  # the probe's own askpass folder goes with it, on every path (#6499)
     def commit_exists(self, owner_repo: str, sha: str) -> bool:
         """Return whether the remote serves commit *sha* to a fetch.
 
@@ -705,11 +710,13 @@ class RefResolver:
             raise OfflineMissError(package="", remote=owner_repo)
 
         from ..config import get_apm_temp_dir
+        from ..utils.git_credential_origin import refusal_in, run_moved_once
         from ..utils.git_env import (
             get_git_executable,
             git_network_env,
             git_no_templates_args,
             git_subprocess_env,
+            offline_git_env,
         )
         from ..utils.path_security import safe_rmtree
 
@@ -727,25 +734,34 @@ class RefResolver:
                 stdin=subprocess.DEVNULL,
                 timeout=timeout,
             )
-            fetch_env = git_network_env(url, env, git_dir=bare)
-            fetch = run_git_text(
-                [
-                    git_exe,
-                    "--git-dir",
-                    str(bare),
-                    "fetch",
-                    "--no-tags",
-                    "--depth=1",
-                    "--filter=tree:0",
-                    url,
-                    sha,
-                ],
-                capture_output=True,
-                env=fetch_env,
-                stdin=subprocess.DEVNULL,
-                timeout=timeout,
+
+            def _fetch(remote_url: str):
+                return run_git_text(
+                    [
+                        git_exe,
+                        "--git-dir",
+                        str(bare),
+                        "fetch",
+                        "--no-tags",
+                        "--depth=1",
+                        "--filter=tree:0",
+                        remote_url,
+                        sha,
+                    ],
+                    capture_output=True,
+                    env=git_network_env(remote_url, env, git_dir=bare),
+                    stdin=subprocess.DEVNULL,
+                    timeout=timeout,
+                )
+
+            # A credentialed move on the same host is fetched once at its new URL.
+            fetch = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)
             )
             if fetch.returncode != 0:
+                refusal = refusal_in(str(fetch.stderr or ""))
+                if refusal is not None:  # a move to another host, not an unavailable commit
+                    raise GitLsRemoteError(package="", summary=refusal, hint="")
                 return False
             verify = run_git_text(
                 [
@@ -758,7 +774,7 @@ class RefResolver:
                     sha + "^{commit}",
                 ],
                 capture_output=True,
-                env=git_subprocess_env(env),
+                env=offline_git_env(env),  # reads the probe bare only, never a lazy fetch
                 stdin=subprocess.DEVNULL,
                 timeout=timeout,
             )

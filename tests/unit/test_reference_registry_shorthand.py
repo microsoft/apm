@@ -18,6 +18,17 @@ from __future__ import annotations
 import pytest
 
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.lifecycle.known import KnownFailure
+from tests.utils.config_cache import config_cache_for
+
+# @registry shorthand: a deferred design, its tracker stays open (#4543).
+_REGISTRY_SHORTHAND = KnownFailure(
+    "#4543",
+    "@registry shorthand deferred to v2",
+    r"Shorthand '@alias' is not supported",
+    kind="deferred-design",
+    raises=(ValueError, AssertionError),
+)
 
 pytestmark = pytest.mark.unit
 
@@ -30,17 +41,17 @@ def _enable_package_registry(monkeypatch):
     monkeypatch.setattr(
         _conf,
         "_config_cache",
-        {"experimental": {"registries": True}},
+        config_cache_for({"experimental": {"registries": True}}),
     )
 
 
 def _disable_package_registry(monkeypatch):
     import apm_cli.config as _conf
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {}})
+    monkeypatch.setattr(_conf, "_config_cache", config_cache_for({"experimental": {}}))
 
 
-@pytest.mark.xfail(reason="#4543 @registry shorthand deferred to v2", strict=True)
+@_REGISTRY_SHORTHAND.mark()
 class TestRegistryScopeRouting:
     """Strings of the form ``owner/repo@<name>#<semver>`` route to a registry."""
 
@@ -86,7 +97,7 @@ class TestRegistryScopeRouting:
 
 
 class TestPackageRegistryExperimentalGate:
-    @pytest.mark.xfail(reason="#4543 @registry shorthand deferred to v2", strict=True)
+    @_REGISTRY_SHORTHAND.mark()
     def test_registry_scope_requires_flag(self, monkeypatch):
         _disable_package_registry(monkeypatch)
         with pytest.raises(ValueError, match="apm experimental enable registries"):
@@ -112,7 +123,7 @@ class TestPackageRegistryExperimentalGate:
         assert local_dep.is_local
 
 
-@pytest.mark.xfail(reason="#4543 @registry shorthand deferred to v2", strict=True)
+@_REGISTRY_SHORTHAND.mark()
 class TestSemverEnforcement:
     """Parse-time semver validation per design §3.3."""
 
@@ -467,7 +478,7 @@ class TestObjectFormRegistry:
             )
 
 
-@pytest.mark.xfail(reason="#4543 @registry shorthand deferred to v2", strict=True)
+@_REGISTRY_SHORTHAND.mark()
 class TestRegistryFieldsRoundTrip:
     """The parser sets ``source`` + ``registry_name`` consistently with the
     object-form path (Phase 4 will add a parallel parser for object form)."""

@@ -1,9 +1,9 @@
-"""Canonical parsing for plugin-root paths in hook commands."""
+"""Canonical parsing for plugin-root paths in hook commands, and the copied script layout."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -84,9 +84,37 @@ def residual_plugin_root_has_path(command: str, reference: str) -> bool:
     return re.search(suffix, command) is not None
 
 
-def iter_relative_script_paths(command: str) -> Iterator[re.Match[str]]:
-    """Yield relative script references without re-matching plugin-root paths."""
-    return iter(_RELATIVE_SCRIPT_PATH.finditer(command))
+def iter_relative_script_paths(
+    command: str, rewritten: Iterable[tuple[int, int, str]] = ()
+) -> Iterator[re.Match[str]]:
+    """Yield relative script references without re-matching plugin-root paths.
+
+    *rewritten* holds the edits that produced *command* (``splice_references``
+    input). Text those edits inserted is APM output, such as Antigravity's
+    ``./hooks/<pkg>/...``, never an authored reference. It is blanked before
+    matching, keeping offsets, so an authored path that directly follows it
+    (``...x.sh;./scripts/a.sh``) is still found on its own.
+    """
+    masked = command
+    offset = 0
+    for start, end, replacement in sorted(rewritten):
+        low = start + offset
+        masked = masked[:low] + " " * len(replacement) + masked[low + len(replacement) :]
+        offset += len(replacement) - (end - start)
+    return iter(_RELATIVE_SCRIPT_PATH.finditer(masked))
+
+
+# Hook targets whose runners use only shells where single quotes keep ``$`` and
+# backticks literal: bash or POSIX sh on Linux and macOS, PowerShell on Windows
+# (#5613; vendor evidence in PR #5600). Copilot renders as "vscode".
+SINGLE_QUOTE_SAFE_HOOK_TARGETS = frozenset({"vscode", "copilot", "cursor", "gemini", "windsurf"})
+
+
+def shell_literal_path(path: str) -> str:
+    """Single-quote a rendered script path a shell would expand (``$`` or a backtick)."""
+    if any(char in path for char in "$`") and "'" not in path:
+        return f"'{path}'"
+    return path
 
 
 def plugin_root_script_reference(relative_path: str, quote: str) -> str:
@@ -128,3 +156,15 @@ def splice_references(text: str, edits: list[tuple[int, int, str]]) -> str:
         position = end
     parts.append(text[position:])
     return "".join(parts)
+
+
+# Copilot (rewritten as "vscode") copies a package's hook scripts to
+# hooks/scripts/<package>/; every other hook target copies them to hooks/<package>/.
+SCRIPTS_SUBDIR_HOOK_TARGETS = frozenset({"vscode", "copilot"})
+
+
+def hook_scripts_parent(target: str, root_dir: str) -> str:
+    """Return the directory holding each package's copied hook scripts for *target*."""
+    if target in SCRIPTS_SUBDIR_HOOK_TARGETS:
+        return f"{root_dir}/hooks/scripts/"
+    return f"{root_dir}/hooks/"

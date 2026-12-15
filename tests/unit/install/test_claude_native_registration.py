@@ -24,7 +24,7 @@ from apm_cli.claude_plugins.registrar import (
     marketplace_binding,
     marketplace_name,
     native_ownership,
-    reconcile_claude_plugins,
+    reconcile_native_plugins,
     verify_claude_native_cache,
 )
 from apm_cli.core.scope import InstallScope
@@ -34,7 +34,9 @@ from apm_cli.native_plugins.settings import (
     BINDING_CONFLICT,
     NativeSettingsError,
     SettingsDeclaration,
+    apply_declaration,
     write_declaration,
+    write_settings_document,
 )
 
 _NAME = "apm-u-3f9c"
@@ -43,7 +45,7 @@ _NAME = "apm-u-3f9c"
 def test_unparseable_settings_fail_closed_without_a_write(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
     settings.write_text("{broken", encoding="utf-8")
-    declaration = SettingsDeclaration(_NAME, tmp_path, frozenset({"a"}), frozenset())
+    declaration = SettingsDeclaration(_NAME, str(tmp_path), frozenset({"a"}), frozenset())
     with pytest.raises(NativeSettingsError):
         write_declaration(settings, declaration)
     assert settings.read_text(encoding="utf-8") == "{broken"
@@ -55,7 +57,9 @@ def test_symlinked_settings_are_written_through_to_their_target(tmp_path: Path) 
     real.write_text('{"theme": "dark"}', encoding="utf-8")
     link = tmp_path / "settings.json"
     link.symlink_to(real)
-    write_declaration(link, SettingsDeclaration(_NAME, tmp_path, frozenset({"a"}), frozenset()))
+    write_declaration(
+        link, SettingsDeclaration(_NAME, str(tmp_path), frozenset({"a"}), frozenset())
+    )
     assert link.is_symlink()
     assert json.loads(real.read_text())["enabledPlugins"] == {f"a@{_NAME}": True}
 
@@ -109,7 +113,7 @@ class _Home:
         self.lock.dependencies[repo] = dependency
 
     def reconcile(self, previous, prepared=None) -> None:
-        reconcile_claude_plugins(
+        reconcile_native_plugins(
             modules_dir=self.modules,
             scope=InstallScope.USER,
             previous=previous,
@@ -318,3 +322,89 @@ def test_unchanged_deployed_root_is_tightened_to_owner_only_on_upgrade(tmp_path:
     assert outcome.changed is False
     assert stat.S_IMODE(deployed.stat().st_mode) == 0o700
     assert compute_native_plugin_hash(root / "tool") == fingerprint
+
+
+def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path: Path) -> None:
+    """#4874: APM retires its own enable entry in a dropped harness; a user's own enable
+    under the same marketplace keeps loading, so the binding stays."""
+    declaration = SettingsDeclaration(
+        _NAME,
+        "./.agents/plugins",
+        frozenset(),
+        frozenset({"alpha"}),
+        catalog=frozenset({"alpha", "beta"}),
+    )
+    document = {
+        "extraKnownMarketplaces": {_NAME: declaration.marketplace_value},
+        "enabledPlugins": {f"alpha@{_NAME}": True, f"beta@{_NAME}": True},
+    }
+
+    change = apply_declaration(document, declaration, tmp_path / "settings.json")
+
+    assert document["enabledPlugins"] == {f"beta@{_NAME}": True}
+    assert _NAME in document["extraKnownMarketplaces"]
+    assert change.removed == [f"enabledPlugins.alpha@{_NAME}"]
+
+
+def test_write_settings_document_preserves_unicode(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+    document = {
+        "hooks": {
+            "Stop": [{"statusMessage": "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"}]
+        }
+    }
+
+    write_settings_document(settings, document)
+
+    content = settings.read_text(encoding="utf-8")
+
+    assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
+    assert "\\u578b" not in content
+    assert json.loads(content) == document
+
+
+def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+
+    document = {
+        "hooks": {
+            "Stop": [{"statusMessage": "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"}]
+        }
+    }
+
+    settings.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    declaration = SettingsDeclaration(
+        _NAME,
+        str(tmp_path),
+        frozenset({"alpha"}),
+        frozenset(),
+    )
+
+    write_declaration(settings, declaration)
+
+    content = settings.read_text(encoding="utf-8")
+
+    assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
+    assert json.loads(content)["hooks"] == document["hooks"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_replay_refuses_a_root_wider_than_owner_on_posix(tmp_path: Path) -> None:
+    """The full run narrows a deployed root to owner-only modes (#1620)."""
+    deployed = tmp_path / "plugin.json"
+    deployed.write_text("{}", encoding="utf-8")
+    deployed.chmod(0o666)
+    assert registrar._wider_than_owner(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reports no POSIX modes")
+def test_the_replay_ignores_mode_bits_on_windows(tmp_path: Path) -> None:
+    """Windows reports a writable file as 0666 even after the chmod (#6376)."""
+    deployed = tmp_path / "plugin.json"
+    deployed.write_text("{}", encoding="utf-8")
+    deployed.chmod(0o600)
+    assert not registrar._wider_than_owner(tmp_path)

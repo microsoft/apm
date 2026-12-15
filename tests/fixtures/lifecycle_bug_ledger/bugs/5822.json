@@ -1,0 +1,24 @@
+{
+  "issue": 5822,
+  "fixed_in": "Unreleased",
+  "summary": "apm install with no terminal on stdin and no CI marker no longer aborts with 'EOF when reading a line' when a registry MCP server needs an unset environment variable: it takes the non-interactive path CI takes and never prompts. A typed value with no registry default is never echoed, and only required variables nothing fills are named, once. A config file APM writes a resolved environment value into is staged owner-only before the value reaches it, so it is never group- or other-readable while it holds the value (one warning names it); an unchanged file is tightened in place only if the user owns it, and reference-only writes keep their mode.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_registry_env_prompt_without_terminal_never_prompts",
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_cursor_registry_env_references_keep_optional_semantics",
+    "tests/unit/utils/test_env_prompt.py::test_env_prompts_allowed_table",
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_a_typed_mcp_value_is_never_echoed_on_a_terminal",
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_a_secret_env_value_reaches_only_the_config_that_inlines_it",
+    "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_a_config_holding_a_resolved_value_loses_group_and_other_access",
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_symlink_and_its_target_are_untouched",
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_another_users_file_is_named_once_not_changed",
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_resolved_value_is_never_written_into_a_file_others_can_read",
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_hermes_config_is_never_written_into_while_others_can_read_it"
+  ]
+}

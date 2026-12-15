@@ -10,6 +10,7 @@ Tests cover:
 """
 
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -277,7 +278,7 @@ class TestVSCodeIntegration:
 
         # Verify rewritten paths
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert ".github/hooks/scripts/hookify/hooks/pretooluse.py" in cmd
         assert cmd.startswith("python3 ")
@@ -338,7 +339,7 @@ class TestVSCodeIntegration:
         # Verify rewritten paths
         target_json = temp_project / ".github" / "hooks" / "learning-output-style-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["sessionStart"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["sessionStart"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert "learning-output-style" in cmd
         assert "session-start.sh" in cmd
@@ -373,7 +374,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "ralph-loop-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["agentStop"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["agentStop"][0]["command"]
         assert "ralph-loop" in cmd
         assert "stop-hook.sh" in cmd
 
@@ -439,7 +440,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "format-pkg-format.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert cmd == "npx prettier --check ."
 
     def test_invalid_json_skipped(self, temp_project):
@@ -1379,9 +1380,10 @@ class TestCursorIntegration:
         assert len(config["hooks"]["stop"]) == 2
         assert all("_apm_source" not in entry for entry in config["hooks"]["stop"])
         sidecar = json.loads((temp_project / ".cursor" / "apm-hooks.json").read_text())
+        # One canonical order by source, whatever the addition order (#5285).
         assert [entry["_apm_source"] for entry in sidecar["stop"]] == [
-            "ralph-loop",
             "other-pkg",
+            "ralph-loop",
         ]
 
     def test_scripts_copied_to_cursor_hooks_dir(self, temp_project):
@@ -1454,18 +1456,34 @@ class TestCursorIntegration:
         assert stats["files_removed"] == 1
         assert not (temp_project / ".cursor" / "hooks").exists()
 
-    def test_sync_removes_empty_hooks_key_cursor(self, temp_project):
-        """Test that empty hooks key is removed from hooks.json after cleanup."""
+    def test_sync_removes_empty_hooks_key_cursor(self, temp_project, tmp_path, monkeypatch):
+        """A hooks.json APM created, left with only Cursor's version skeleton, is deleted (#4852)."""
+        from apm_cli.integration.config_file_provenance import recorded_config_write
+
+        monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
         hooks_path = temp_project / ".cursor" / "hooks.json"
-        hooks_path.write_text(
-            json.dumps({"hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}})
-        )
+        with recorded_config_write(hooks_path, manifest_root=temp_project):
+            hooks_path.write_text(
+                json.dumps(
+                    {"version": 1, "hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}}
+                )
+            )
 
         integrator = HookIntegrator()
         integrator.sync_integration(None, temp_project)
 
-        updated = json.loads(hooks_path.read_text())
-        assert "hooks" not in updated
+        assert not hooks_path.exists()
+
+    def test_sync_keeps_cursor_hooks_with_a_non_default_version_type(self, temp_project):
+        """``version: true`` is not Cursor's injected ``version: 1``: the file stays."""
+        hooks_path = temp_project / ".cursor" / "hooks.json"
+        hooks_path.write_text(
+            json.dumps({"version": True, "hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}})
+        )
+
+        HookIntegrator().sync_integration(None, temp_project)
+
+        assert json.loads(hooks_path.read_text()) == {"version": True}
 
     def test_cursor_version_emitted_on_fresh_install(self, temp_project):
         """Fresh .cursor/hooks.json must contain top-level "version": 1."""
@@ -1689,19 +1707,125 @@ class TestSyncIntegration:
         assert stats["files_removed"] == 0
         assert stats["errors"] == 0
 
-    def test_sync_removes_empty_hooks_key(self, temp_project):
-        """Test that empty hooks key is removed from settings.json after cleanup."""
+    def test_sync_removes_empty_hooks_key(self, temp_project, tmp_path, monkeypatch):
+        """Empty hooks key goes; a settings.json APM created and left empty is deleted (#4852)."""
+        from apm_cli.integration.config_file_provenance import recorded_config_write
+
+        monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
         claude_dir = temp_project / ".claude"
         claude_dir.mkdir()
         settings_path = claude_dir / "settings.json"
         settings = {"hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}}
-        settings_path.write_text(json.dumps(settings))
+        with recorded_config_write(settings_path, manifest_root=temp_project):
+            settings_path.write_text(json.dumps(settings))
 
         integrator = HookIntegrator()
         integrator.sync_integration(None, temp_project)
 
-        updated = json.loads(settings_path.read_text())
-        assert "hooks" not in updated  # Completely removed when empty
+        assert not settings_path.exists()
+
+    def test_user_scope_cleanup_skips_a_link_to_a_fifo(self, tmp_path):
+        """A user-scope config linked to a FIFO is counted and kept, never opened blocking (#5541)."""
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("needs a FIFO")
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        link = tmp_path / "settings.json"
+        link.symlink_to(fifo)
+        stats = {"files_removed": 0, "errors": 0}
+
+        HookIntegrator._clean_apm_entries_from_json(link, stats, root=None)
+
+        assert stats["errors"] == 1
+        assert link.is_symlink() and os.readlink(link) == str(fifo)
+
+    def test_user_scope_cleanup_never_deletes_a_link_target(self, tmp_path, monkeypatch):
+        """Emptying a -g config reached through a dotfiles link keeps its target and link (#5541)."""
+        from apm_cli.integration import config_file_provenance as provenance
+
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("APM_HOME", raising=False)
+        target = home / "dotfiles" / "settings.json"
+        target.parent.mkdir(parents=True)
+        with provenance.recorded_config_write(target, skeleton={}):  # APM created it
+            target.write_text(json.dumps({"hooks": {"Stop": [{"_apm_source": "pkg"}]}}))
+        link = home / ".claude" / "settings.json"
+        link.parent.mkdir()
+        link.symlink_to(target)
+        stats = {"files_removed": 0, "errors": 0}
+
+        HookIntegrator._clean_apm_source_from_json(
+            link,
+            frozenset({"pkg"}),
+            stats,
+            container="hooks",
+            sidecar_path=link.parent / "apm-hooks.json",
+            defaults={},
+            root=home,
+            user_scope=True,
+        )
+
+        assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
+        assert target.is_file() and "_apm_source" not in target.read_text()
+
+    def test_cleanup_never_deletes_below_a_symlinked_ancestor(self, tmp_path):
+        """A hook file under a symlinked ancestor below the root is kept, never written (#5541)."""
+        outside = tmp_path / "outside"
+        (outside / "windsurf").mkdir(parents=True)
+        hooks_path = outside / "windsurf" / "hooks.json"
+        hooks_path.write_text(
+            json.dumps({"hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}})
+        )
+        root = tmp_path / "home"
+        root.mkdir()
+        (root / ".codeium").symlink_to(outside, target_is_directory=True)
+        stats = {"files_removed": 0, "errors": 0}
+
+        before = hooks_path.read_bytes()
+
+        HookIntegrator._clean_apm_entries_from_json(
+            root / ".codeium" / "windsurf" / "hooks.json", stats, root=root
+        )
+
+        assert hooks_path.read_bytes() == before
+        assert stats["errors"] == 1
+
+    def test_sync_never_deletes_through_a_symlinked_target_dir(self, temp_project, tmp_path):
+        """A settings.json behind a symlinked .claude is kept, never written (#5541)."""
+        outside = tmp_path / "outside-claude"
+        outside.mkdir()
+        settings_path = outside / "settings.json"
+        settings_path.write_text(
+            json.dumps({"hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}})
+        )
+        (temp_project / ".claude").symlink_to(outside, target_is_directory=True)
+        before = settings_path.read_bytes()
+
+        stats = HookIntegrator().sync_integration(None, temp_project)
+
+        assert settings_path.read_bytes() == before
+        assert stats["errors"] >= 1
+
+    @pytest.mark.parametrize(
+        "user_keys",
+        [{"permissions": {"allow": ["Bash(ls)"]}}, {"version": 1}],
+        ids=["permissions", "cursor-default-is-claude-user-key"],
+    )
+    def test_sync_keeps_settings_with_user_keys(self, temp_project, user_keys):
+        """A settings.json that also holds the user's keys stays, without APM's hooks.
+
+        Cursor's injected ``version: 1`` is a user key in Claude's settings.
+        """
+        claude_dir = temp_project / ".claude"
+        claude_dir.mkdir()
+        settings_path = claude_dir / "settings.json"
+        settings = {**user_keys, "hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}}
+        settings_path.write_text(json.dumps(settings))
+
+        HookIntegrator().sync_integration(None, temp_project)
+
+        assert json.loads(settings_path.read_text()) == user_keys
 
 
 # ─── Script path rewriting tests ─────────────────────────────────────────────
@@ -2151,17 +2275,19 @@ class TestScriptPathRewriting:
         secret = temp_project / "secrets.txt"
         secret.write_text("top-secret")
 
-        integrator = HookIntegrator()
-        cmd, scripts = integrator._rewrite_command_for_target(
-            "cat ${CLAUDE_PLUGIN_ROOT}/../secrets.txt",
-            pkg_dir,
-            "evil-pkg",
-            "vscode",
+        # R76 (regent 17:47): the escaping entry is refused, never deployed as raw text (#5565).
+        kept = {"type": "command", "command": "true"}
+        data = {
+            "hooks": {
+                "Stop": [{"hooks": [{"command": "cat ${CLAUDE_PLUGIN_ROOT}/../secrets.txt"}, kept]}]
+            }
+        }
+        rewritten, scripts = HookIntegrator()._rewrite_hooks_data(
+            data, pkg_dir, "evil-pkg", "vscode"
         )
 
-        # The traversal path should NOT be rewritten and no scripts copied
-        assert "${CLAUDE_PLUGIN_ROOT}/../secrets.txt" in cmd
-        assert len(scripts) == 0
+        assert rewritten == {"hooks": {"Stop": [{"hooks": [kept]}]}}
+        assert scripts == []
 
     def test_rewrite_rejects_relative_path_traversal(self, temp_project):
         """Test that ./../../ paths are rejected (path traversal via relative refs)."""
@@ -2172,18 +2298,14 @@ class TestScriptPathRewriting:
         secret = temp_project / "secrets.txt"
         secret.write_text("top-secret")
 
-        integrator = HookIntegrator()
-        cmd, scripts = integrator._rewrite_command_for_target(
-            "./../../secrets.txt",
-            pkg_dir,
-            "evil-pkg",
-            "claude",
-            hook_file_dir=hooks_dir,
+        # R76 (regent 17:47): the escaping entry is refused, never deployed as raw text (#5565).
+        data = {"hooks": {"Stop": [{"hooks": [{"command": "./../../secrets.txt"}]}]}}
+        rewritten, scripts = HookIntegrator()._rewrite_hooks_data(
+            data, pkg_dir, "evil-pkg", "claude", hook_file_dir=hooks_dir
         )
 
-        # The traversal path should NOT be rewritten and no scripts copied
-        assert cmd == "./../../secrets.txt"
-        assert len(scripts) == 0
+        assert rewritten == {"hooks": {}}
+        assert scripts == []
 
     def test_rewrite_bash_key(self, temp_project):
         """Test rewriting the bash key (GitHub Copilot format)."""
@@ -2736,7 +2858,7 @@ class TestScriptPathRewriting:
             "hooks": {
                 "PostToolUse": [
                     {
-                        "matcher": {"tool_name": "write_to_file"},
+                        # Match-all: Copilot skips a group with a specific matcher (#6061).
                         "hooks": [
                             {"type": "command", "command": "./scripts/lint.sh", "timeout": 10}
                         ],
@@ -2758,7 +2880,7 @@ class TestScriptPathRewriting:
         # Verify the rewritten command points to the bundled script
         target_json = temp_project / ".github" / "hooks" / "lint-hooks-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["postToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["postToolUse"][0]["command"]
         assert ".github/hooks/scripts/lint-hooks/scripts/lint.sh" in cmd
         assert "./" not in cmd
 
@@ -3107,6 +3229,50 @@ class TestGeminiHookIntegration:
         assert "_apm_source" not in settings["hooks"]["SessionEnd"][0]
         sidecar = json.loads((temp_project / ".gemini" / "apm-hooks.json").read_text())
         assert sidecar["SessionEnd"][0]["_apm_source"] == "ralph-loop"
+
+    def test_hookless_package_survives_a_malformed_ownership_marker(self, temp_project):
+        """A non-string _apm_source in the sidecar never fails a package without hooks (#5541)."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "plain"
+        pkg_dir.mkdir(parents=True)
+        (temp_project / ".gemini" / "apm-hooks.json").write_text(
+            json.dumps({"SessionEnd": [{"_apm_source": []}, {"_apm_source": {"x": 1}}]})
+        )
+
+        result = HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "plain"), temp_project
+        )
+
+        assert result.files_integrated == 0
+
+    def test_hookless_packages_share_one_sidecar_parse(self, temp_project, monkeypatch):
+        """N packages without hooks read a target's sidecar once per command (#5541)."""
+        from apm_cli.core.invocation_memo import invocation_scope
+        from apm_cli.integration import hook_ownership
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        sidecar = temp_project / ".gemini" / "apm-hooks.json"
+        sidecar.write_text(json.dumps({"SessionEnd": [{"_apm_source": "other", "hooks": []}]}))
+        reads: list[Path] = []
+        real_open = hook_ownership.open_regular_file
+
+        def counting_open(path):
+            reads.append(Path(path))
+            return real_open(path)
+
+        # Count at the I/O seam the owner reads through; the owner itself runs unpatched.
+        monkeypatch.setattr(hook_ownership, "open_regular_file", counting_open)
+        integrator = HookIntegrator()
+        with invocation_scope():
+            for name in ("a", "b", "c", "d"):
+                pkg_dir = temp_project / "apm_modules" / name
+                pkg_dir.mkdir(parents=True)
+                integrator.integrate_hooks_for_target(
+                    KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, name), temp_project
+                )
+
+        assert reads.count(sidecar) == 1
 
     def test_skips_when_no_gemini_dir(self, temp_project):
         """Gemini hooks are not deployed when .gemini/ does not exist."""
@@ -4497,7 +4663,7 @@ class TestIssue1007Fixes:
         integrator.integrate_package_hooks_claude(root_info, temp_project)
 
         sources = self._claude_sources(temp_project, "PreToolUse")
-        assert sources == ["dep-hooks", "_local/sample-project"]
+        assert sources == ["_local/sample-project", "dep-hooks"]  # canonical order (#5285)
 
     @pytest.mark.parametrize(
         "relative_path",
@@ -4564,7 +4730,7 @@ class TestIssue1007Fixes:
         integrator.integrate_package_hooks_claude(root_info, temp_project)
 
         sources = self._claude_sources(temp_project, "PreToolUse")
-        assert sources == ["dep-hooks", "_local/sample-project"]
+        assert sources == ["_local/sample-project", "dep-hooks"]  # canonical order (#5285)
 
     def test_dependency_hook_sources_uses_lockfile_paths(
         self,
@@ -4762,7 +4928,7 @@ class TestIssue1007Fixes:
         integrator.integrate_package_hooks_claude(root_info, temp_project)
 
         sources = self._claude_sources(temp_project, "PreToolUse")
-        assert sources == ["matching-dep", "_local/matching-dep"]
+        assert sources == ["_local/matching-dep", "matching-dep"]  # canonical order (#5285)
 
     def test_root_local_heals_stale_source_for_multiple_hook_files_same_event(
         self,

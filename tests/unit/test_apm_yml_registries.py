@@ -15,6 +15,17 @@ from pathlib import Path
 import pytest
 
 from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+from tests.lifecycle.known import KnownFailure
+from tests.utils.config_cache import config_cache_for
+
+# @registry shorthand: a deferred design, its tracker stays open (#4543).
+_REGISTRY_SHORTHAND = KnownFailure(
+    "#4543",
+    "@registry scope shorthand not yet implemented",
+    r"Shorthand '@alias' is not supported",
+    kind="deferred-design",
+    raises=(ValueError, AssertionError),
+)
 
 pytestmark = pytest.mark.component
 
@@ -40,7 +51,7 @@ def _enable_package_registry(monkeypatch):
     monkeypatch.setattr(
         _conf,
         "_config_cache",
-        {"experimental": {"registries": True}},
+        config_cache_for({"experimental": {"registries": True}}),
     )
 
 
@@ -48,7 +59,7 @@ def _disable_package_registry(monkeypatch):
     import apm_cli.config as _conf
 
     clear_apm_yml_cache()
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {}})
+    monkeypatch.setattr(_conf, "_config_cache", config_cache_for({"experimental": {}}))
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -372,7 +383,7 @@ class TestDefaultRouting:
             assert dep.source == "registry"
             assert dep.registry_name == "corp"
 
-    @pytest.mark.xfail(reason="#4543 @registry scope shorthand not yet implemented", strict=True)
+    @_REGISTRY_SHORTHAND.mark()
     def test_at_scope_overrides_default(self, write_yml):
         p = write_yml("""
             name: x
@@ -607,15 +618,17 @@ class TestConfigJsonDefaultRegistry:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {
-                "experimental": {"registries": True},
-                "registries": {
-                    "corp-main": {
-                        "url": "https://corp.example.com/apm",
-                        "default": True,
-                    }
-                },
-            },
+            config_cache_for(
+                {
+                    "experimental": {"registries": True},
+                    "registries": {
+                        "corp-main": {
+                            "url": "https://corp.example.com/apm",
+                            "default": True,
+                        }
+                    },
+                }
+            ),
         )
         p = write_yml("""
             name: x
@@ -637,15 +650,17 @@ class TestConfigJsonDefaultRegistry:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {
-                "experimental": {"registries": True},
-                "registries": {
-                    "config-only": {
-                        "url": "https://config.example.com/apm",
-                        "default": True,
-                    }
-                },
-            },
+            config_cache_for(
+                {
+                    "experimental": {"registries": True},
+                    "registries": {
+                        "config-only": {
+                            "url": "https://config.example.com/apm",
+                            "default": True,
+                        }
+                    },
+                }
+            ),
         )
         p = write_yml("""
             name: x

@@ -37,6 +37,17 @@ def test_non_copilot_target_is_refused_with_a_precise_reason() -> None:
     assert capability.target is None
 
 
+def test_pi_alone_is_refused_with_the_registry_derived_reason() -> None:
+    """Pi has no native Agent Plugins host, so the dependency stays opaque (req-tg-011)."""
+    capability = resolve_native_registration_capability(_targets("pi"))
+
+    assert capability.supported is False
+    assert capability.reason == (
+        "Agent Plugins v1.0.0 packages install natively only for the 'copilot' target; "
+        "selected target(s): pi. Re-run with --target copilot."
+    )
+
+
 def test_no_targets_is_refused_and_names_none_selected() -> None:
     """An empty/None target selection is refused, not admitted by default."""
     for targets in (None, [], _targets()):

@@ -1,6 +1,5 @@
 """GitHub package downloader for APM dependencies."""
 
-import contextlib
 import logging
 import os
 import re
@@ -12,13 +11,14 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Union
+from typing import TYPE_CHECKING, Any, Union
 
-import git  # noqa: F401  -- re-exported; tests patch apm_cli.deps.github_downloader.git
 import requests
-from git import RemoteProgress, Repo
-from git.exc import GitCommandError
 
+from ..cache.cached_repo import validate_cached_links
+from ..cache.checkout_verify import require_verified_checkout, require_verified_copy
+from ..cache.commit_reachability import name_a_lost_admitted_commit
+from ..cache.git_cache import dir_size, raise_if_tampered
 from ..core.auth import AuthContext, AuthResolver
 from ..models.apm_package import (
     DependencyReference,
@@ -45,20 +45,23 @@ from ..utils.git_sparse import (
     apply_sparse_cone,
     materialize_tracked_symlinks,
     sparse_checkout_active,
-    validate_materialized_symlinks,
 )
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
+from .artifactory_orchestrator import ArtifactoryRouter
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,
+    fetch_commit_worktree,
     fetch_sha_into_bare,
     materialize_from_bare,
 )
-from .carried_license import carry_licenses, read_repository_license
+from .carried_license import carry_licenses, checked_license
 from .download_strategies import DownloadDelegate
+from .git_lazy import bind_git_name, close_repo, git_command_error
 from .git_remote_ops import (
     parse_ls_remote_output,
     semver_sort_key,
@@ -71,6 +74,9 @@ from .transport_selection import (
     initial_transport_scheme,
 )
 from .virtual_file import materialize_virtual_file_package
+
+if TYPE_CHECKING:
+    from git import Repo
 
 _log = logging.getLogger(__name__)
 
@@ -89,14 +95,8 @@ def _debug(message: str) -> None:
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
 
 
-def _close_repo(repo) -> None:
-    """Release GitPython handles so directories can be deleted on Windows."""
-    if repo is None:
-        return
-    with contextlib.suppress(Exception):
-        repo.git.clear_cache()
-    with contextlib.suppress(Exception):
-        repo.close()
+# Moved to git_lazy.close_repo; the name stays for importers and patch targets.
+_close_repo = close_repo
 
 
 def _rmtree(path) -> None:
@@ -110,91 +110,88 @@ def _rmtree(path) -> None:
     robust_rmtree(path, ignore_errors=True)
 
 
-def _dir_size_bytes(path: Path) -> int:
-    """Return the total on-disk size of a directory tree in bytes.
+def _git_progress_reporter_class() -> type:
+    """Return ``GitProgressReporter``, defining it (and importing GitPython) on first use."""
+    cls = globals().get("GitProgressReporter")
+    if cls is not None:
+        return cls
+    RemoteProgress = bind_git_name(globals(), "RemoteProgress")
 
-    Best-effort: silently skips files that disappear or cannot be
-    stat-ed mid-walk (e.g. transient .git lock files). Uses ``lstat``
-    so symlinks contribute the size of the link itself, never the
-    target -- this keeps the measurement bounded to the directory
-    tree and matches :func:`apm_cli.cache.git_cache._dir_size`. Used
-    only for verbose-mode perf diagnostics (#1433) -- never gates
-    behavior.
-    """
-    total = 0
-    try:
-        for dirpath, _dirnames, filenames in os.walk(str(path)):
-            for fname in filenames:
-                fpath = os.path.join(dirpath, fname)
-                try:
-                    total += os.lstat(fpath).st_size
-                except OSError:
-                    continue
-    except OSError:
-        return 0
-    return total
+    class GitProgressReporter(RemoteProgress):
+        """Report git clone progress to Rich Progress."""
+
+        def __init__(self, progress_task_id=None, progress_obj=None, package_name=None):
+            super().__init__()
+            self.task_id = progress_task_id
+            self.progress = progress_obj
+            self.package_name = package_name  # Keep consistent name throughout download
+            self.last_op = None
+            self.disabled = False  # Flag to stop updates after download completes
+
+        def update(self, op_code, cur_count, max_count=None, message=""):
+            """Called by GitPython during clone operations."""
+            if not self.progress or self.task_id is None or self.disabled:
+                return
+
+            # Keep the package name consistent - don't change description to git operations
+            # This keeps the UI clean and scannable
+
+            # Update progress bar naturally - let it reach 100%
+            if max_count and max_count > 0:
+                # Determinate progress (we have total count)
+                self.progress.update(
+                    self.task_id,
+                    completed=cur_count,
+                    total=max_count,
+                    # Note: We don't update description - keep the original package name
+                )
+            else:
+                # Indeterminate progress (just show activity)
+                self.progress.update(
+                    self.task_id,
+                    total=100,  # Set fake total for indeterminate tasks
+                    completed=min(cur_count, 100) if cur_count else 0,
+                    # Note: We don't update description - keep the original package name
+                )
+
+            self.last_op = cur_count
+
+        def _get_op_name(self, op_code):
+            """Convert git operation code to human-readable name."""
+            from git import RemoteProgress
+
+            # Extract operation type from op_code
+            if op_code & RemoteProgress.COUNTING:
+                return "Counting objects"
+            elif op_code & RemoteProgress.COMPRESSING:
+                return "Compressing objects"
+            elif op_code & RemoteProgress.WRITING:
+                return "Writing objects"
+            elif op_code & RemoteProgress.RECEIVING:
+                return "Receiving objects"
+            elif op_code & RemoteProgress.RESOLVING:
+                return "Resolving deltas"
+            elif op_code & RemoteProgress.FINDING_SOURCES:
+                return "Finding sources"
+            elif op_code & RemoteProgress.CHECKING_OUT:
+                return "Checking out files"
+            else:
+                return "Cloning"
+
+    GitProgressReporter.__qualname__ = "GitProgressReporter"
+    globals()["GitProgressReporter"] = GitProgressReporter
+    return GitProgressReporter
 
 
-class GitProgressReporter(RemoteProgress):
-    """Report git clone progress to Rich Progress."""
-
-    def __init__(self, progress_task_id=None, progress_obj=None, package_name=None):
-        super().__init__()
-        self.task_id = progress_task_id
-        self.progress = progress_obj
-        self.package_name = package_name  # Keep consistent name throughout download
-        self.last_op = None
-        self.disabled = False  # Flag to stop updates after download completes
-
-    def update(self, op_code, cur_count, max_count=None, message=""):
-        """Called by GitPython during clone operations."""
-        if not self.progress or self.task_id is None or self.disabled:
-            return
-
-        # Keep the package name consistent - don't change description to git operations
-        # This keeps the UI clean and scannable
-
-        # Update progress bar naturally - let it reach 100%
-        if max_count and max_count > 0:
-            # Determinate progress (we have total count)
-            self.progress.update(
-                self.task_id,
-                completed=cur_count,
-                total=max_count,
-                # Note: We don't update description - keep the original package name
-            )
-        else:
-            # Indeterminate progress (just show activity)
-            self.progress.update(
-                self.task_id,
-                total=100,  # Set fake total for indeterminate tasks
-                completed=min(cur_count, 100) if cur_count else 0,
-                # Note: We don't update description - keep the original package name
-            )
-
-        self.last_op = cur_count
-
-    def _get_op_name(self, op_code):
-        """Convert git operation code to human-readable name."""
-        from git import RemoteProgress
-
-        # Extract operation type from op_code
-        if op_code & RemoteProgress.COUNTING:
-            return "Counting objects"
-        elif op_code & RemoteProgress.COMPRESSING:
-            return "Compressing objects"
-        elif op_code & RemoteProgress.WRITING:
-            return "Writing objects"
-        elif op_code & RemoteProgress.RECEIVING:
-            return "Receiving objects"
-        elif op_code & RemoteProgress.RESOLVING:
-            return "Resolving deltas"
-        elif op_code & RemoteProgress.FINDING_SOURCES:
-            return "Finding sources"
-        elif op_code & RemoteProgress.CHECKING_OUT:
-            return "Checking out files"
-        else:
-            return "Cloning"
+def __getattr__(name: str) -> Any:
+    # GitPython names stay module attributes (stable patch targets such as
+    # ``apm_cli.deps.github_downloader.Repo``) but import only on first use, so
+    # building a downloader on a no-op install never loads GitPython.
+    if name in ("git", "Repo", "RemoteProgress", "GitCommandError"):
+        return bind_git_name(globals(), name)
+    if name == "GitProgressReporter":
+        return _git_progress_reporter_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class GitHubPackageDownloader:
@@ -398,6 +395,7 @@ class GitHubPackageDownloader:
                     locked_sha=locked_sha,
                     env=attempt_env,
                     sparse_paths=sparse_paths,
+                    label=dep_ref.get_unique_key(),
                 )
 
             checkout = self.auth_resolver.try_with_fallback(
@@ -422,6 +420,7 @@ class GitHubPackageDownloader:
                     remote_url=None if cache_remote == repository_url else cache_remote,
                 ),
                 sparse_paths=sparse_paths,
+                label=dep_ref.get_unique_key(),
             )
         resolver = getattr(self, "_tiered_resolver", None)
         if (
@@ -528,6 +527,7 @@ class GitHubPackageDownloader:
         file_path: str,
         ref: str,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> bytes:
         """Backward-compat stub -- delegates to download strategies."""
         return self._strategies.download_file_from_artifactory(
@@ -538,6 +538,7 @@ class GitHubPackageDownloader:
             file_path,
             ref,
             scheme=scheme,
+            fold_case=fold_case,
         )
 
     @staticmethod
@@ -684,7 +685,7 @@ class GitHubPackageDownloader:
         dep_ref: DependencyReference = None,
         verbose_callback=None,
         **clone_kwargs,
-    ) -> Repo:
+    ) -> "Repo":
         """Thin delegate to :func:`bare_cache.clone_with_fallback` (kept on the class so test patches still work)."""
         return clone_with_fallback(
             self._execute_transport_plan,
@@ -693,7 +694,7 @@ class GitHubPackageDownloader:
             progress_reporter=progress_reporter,
             dep_ref=dep_ref,
             verbose_callback=verbose_callback,
-            repo_cls=Repo,
+            repo_cls=bind_git_name(globals(), "Repo"),
             **clone_kwargs,
         )
 
@@ -778,6 +779,23 @@ class GitHubPackageDownloader:
             sparse_paths=sparse_paths,
         )
 
+    def _require_commit_in_bare(
+        self, bare_path: Path, sha: str | None, dep_ref: "DependencyReference"
+    ) -> None:
+        """Fetch admitted full commit *sha* into a cached bare that predates it (#5199).
+
+        A no-op for a ref that is not a full commit, or when the bare holds it.
+        Raises ``RuntimeError`` when it cannot be fetched, so no other commit is
+        ever checked out in its place.
+        """
+        if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return
+        if not self._fetch_sha_into_bare(bare_path, sha, dep_ref=dep_ref):
+            raise RuntimeError(
+                f"The cached clone of {dep_ref.repo_url} does not hold the admitted "
+                f"commit {sha[:12]} and it could not be fetched."
+            )
+
     def _fetch_sha_into_bare(
         self,
         bare_path: Path,
@@ -818,6 +836,10 @@ class GitHubPackageDownloader:
         """
         return self._refs.list_remote_refs(dep_ref)
 
+    def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+        """Branches and tags through the run's listing memo (one ls-remote per origin)."""
+        return self._refs.memoized_remote_refs(dep_ref)
+
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only without cloning."""
         return self._refs.list_remote_tag_refs(dep_ref)
@@ -838,12 +860,12 @@ class GitHubPackageDownloader:
         return self._refs.resolve(repo_ref)
 
     def _resolve_commit_sha_for_ref(self, dep_ref: DependencyReference, ref: str) -> str | None:
-        """Resolve a Git ref to its 40-char commit SHA via the cheap commits API.
-
-        Delegates to :class:`GitReferenceResolver`. Stub kept on the
-        downloader for backward compatibility with internal callers.
-        """
+        """Resolve *ref* via the commits API (delegates to :class:`GitReferenceResolver`)."""
         return self._refs.resolve_commit_sha_for_ref(dep_ref, ref)
+
+    def unresolved_commit_repositories(self):
+        """Repository -> remedy for commits this run could not resolve (#5552)."""
+        return self._refs.unresolved_commit_repositories()
 
     def download_raw_file(
         self,
@@ -873,31 +895,9 @@ class GitHubPackageDownloader:
         """
         _ = dep_ref.host or default_host()
 
-        # Check if this is Artifactory (Mode 1: explicit FQDN)
-        if dep_ref.is_artifactory():
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                dep_ref.host,
-                dep_ref.artifactory_prefix,
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-            )
-
-        # Check if this should go through Artifactory proxy (Mode 2)
-        art_proxy = self._parse_artifactory_base_url()
-        if art_proxy and self._should_use_artifactory_proxy(dep_ref):
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                art_proxy[0],
-                art_proxy[1],
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-                scheme=art_proxy[2],
-            )
+        proxied = ArtifactoryRouter.download_file_via_proxy(self, dep_ref, file_path, ref)
+        if proxied is not None:
+            return proxied
 
         # Check if this is Azure DevOps
         if dep_ref.is_azure_devops():
@@ -1049,17 +1049,17 @@ class GitHubPackageDownloader:
                 f"Must end with one of: {', '.join(DependencyReference.VIRTUAL_FILE_EXTENSIONS)}"
             )
 
-        # Determine the ref to use
-        ref = dep_ref.reference or "main"
+        # No declared ref: the origin's default branch (HEAD), never a guessed name (#5560).
+        ref = dep_ref.reference or "HEAD"
 
-        # Resolve the commit SHA cheaply BEFORE the file download. This is one
-        # short HTTP call (Accept: application/vnd.github.sha returns just the
-        # 40-char SHA in the body) and the result is propagated into PackageInfo
-        # so the lockfile and per-dep header can render the SHA suffix instead
-        # of just the ref name. On non-GitHub hosts or any failure this returns
-        # None and we fall back to ref-name only -- the install never fails on
-        # SHA resolution.
-        resolved_commit = self._resolve_commit_sha_for_ref(dep_ref, ref)
+        # Resolve and admit the commit BEFORE the file download. A ref is
+        # fetched by its resolved commit, never by name (#5583), and the commit
+        # is propagated into PackageInfo so the lockfile records it. A ref
+        # that names no origin branch or tag, or an unreachable commit,
+        # raises CommitNotReachableError.
+        from ..cache.commit_reachability import admit_ref_commit, fetched_at_commit
+
+        fetch_ref, resolved_commit = admit_ref_commit(self, dep_ref, ref)
 
         # Update progress - downloading
         if progress_obj and progress_task_id is not None:
@@ -1070,7 +1070,7 @@ class GitHubPackageDownloader:
         # sparse-Git fallback and use its observed commit for lock provenance.
         api_throttle: GitHubThrottleError | None = None
         try:
-            file_content = self.download_raw_file(dep_ref, dep_ref.virtual_path, ref)
+            file_content = self.download_raw_file(dep_ref, dep_ref.virtual_path, fetch_ref)
         except GitHubThrottleError as throttle:
             api_throttle = throttle
         except RuntimeError as e:
@@ -1082,11 +1082,13 @@ class GitHubPackageDownloader:
             fetched = self._strategies.download_github_file_via_throttle_fallback(
                 dep_ref,
                 dep_ref.virtual_path,
-                ref,
+                fetch_ref,
                 api_throttle,
             )
             file_content = fetched.content
-            resolved_commit = fetched.resolved_commit
+            resolved_commit = fetched_at_commit(
+                dep_ref, fetch_ref, resolved_commit, fetched.resolved_commit
+            )
 
         # Update progress - processing
         if progress_obj and progress_task_id is not None:
@@ -1181,6 +1183,7 @@ class GitHubPackageDownloader:
                 )
 
                 def _fetch(token: str | None, git_env: dict[str, str]) -> None:
+                    from ..utils.git_credential_origin import run_origin_moved_once
                     from ..utils.git_env import git_network_env
 
                     winning_url = anonymous_url
@@ -1217,11 +1220,11 @@ class GitHubPackageDownloader:
                                 output=remote_result.stdout,
                                 stderr=remote_result.stderr,
                             )
-                    fetch_result = run_git_text(
+                    fetch_result = run_origin_moved_once(
                         [get_git_executable(), "fetch", "origin", ref or "HEAD", "--depth=1"],
                         cwd=str(temp_clone_path),
                         env=git_env,
-                        capture_output=True,
+                        remote_url=winning_url,
                         timeout=120,
                     )
                     if fetch_result.returncode != 0:
@@ -1277,6 +1280,7 @@ class GitHubPackageDownloader:
                 )
                 env = self.auth_resolver.git_env_for_remote(generic_ctx, auth_url)
 
+            from ..utils.git_credential_origin import run_origin_moved_once
             from ..utils.git_env import init_git_remote_worktree
 
             env = init_git_remote_worktree(
@@ -1304,11 +1308,11 @@ class GitHubPackageDownloader:
             ]
 
             for step_name, cmd in checkout_steps:
-                result = run_git_text(
+                result = run_origin_moved_once(
                     cmd,
                     cwd=str(temp_clone_path),
                     env=env,
-                    capture_output=True,
+                    remote_url=auth_url,
                     timeout=120,
                 )
                 if result.returncode != 0:
@@ -1319,6 +1323,8 @@ class GitHubPackageDownloader:
                     return False
 
             return _repair(env)
+        except InvalidGitHubHostError:
+            raise
         except Exception as e:
             _debug(f"Sparse-checkout failed: {git_subprocess_error_text(e)}")
             return False
@@ -1373,6 +1379,9 @@ class GitHubPackageDownloader:
 
         # WS3 (#1116): try persistent cross-run cache first.
         # Build a canonical URL for cache key derivation.
+        from ..cache.commit_reachability import admit_fetch_ref
+
+        ref = admit_fetch_ref(self, dep_ref, ref)  # before any cache, bare or clone fetch
         _persistent_cache = self.persistent_git_cache
         _persistent_checkout: Path | None = None
         _resolved_sha_for_cache: str | None = None
@@ -1383,9 +1392,9 @@ class GitHubPackageDownloader:
                 # calling get_checkout so the cache skips its internal
                 # ls-remote. Same pattern as the non-subdir path at
                 # line ~1604 which passes locked_sha=resolved.
-                try:
-                    _resolved = self.resolve_git_reference(dep_ref)
-                    _resolved_sha_for_cache = _resolved.resolved_commit
+                try:  # An admitted ref is already its commit; never resolve it again.
+                    _resolved = None if ref else self.resolve_git_reference(dep_ref)
+                    _resolved_sha_for_cache = _resolved.resolved_commit if _resolved else ref
                 except Exception:
                     _resolved_sha_for_cache = None
                 # Sparse-cone (#1433): keying the persistent shard by
@@ -1402,7 +1411,9 @@ class GitHubPackageDownloader:
                     locked_sha=_resolved_sha_for_cache,
                     sparse_paths=[subdir_path],
                 )
-            except Exception:
+            except Exception as exc:
+                # A read-only reader reports a tampered cache instead of cloning past it.
+                raise_if_tampered(exc)
                 # Cache miss or failure -- fall through to normal clone path.
                 _persistent_checkout = None
 
@@ -1414,15 +1425,15 @@ class GitHubPackageDownloader:
 
         temp_dir = None
         shared_bare_path: Path | None = None
-        # WS2 path resolves the SHA from the BARE so we don't pay
-        # rev-parse twice (or open the working-tree Repo unnecessarily).
-        # See design.md sec 5.5: _ws2_resolved_commit threads the SHA past
-        # the generic Repo(temp_clone_path).head.commit.hexsha block below.
+        # WS2 resolves the SHA from the bare and a persistent hit from its
+        # verified shard, so neither re-reads the working tree's mutable HEAD
+        # (design.md sec 5.5: this threads the SHA past the block below).
         _ws2_resolved_commit: str | None = None
         try:
             if _persistent_checkout is not None:
                 # WS3: persistent cache hit -- use the cached checkout directly.
                 temp_clone_path = _persistent_checkout
+                _ws2_resolved_commit = _persistent_checkout.parent.name
                 if _perf_logger is not None and getattr(_perf_logger, "verbose", False):
                     _sha_short = (
                         (ref or "")[:12] if ref and re.match(r"^[a-f0-9]{7,40}$", ref) else ""
@@ -1440,7 +1451,7 @@ class GitHubPackageDownloader:
                             _persistent_checkout,
                             env=self._git_env_dict(),
                         ),
-                        consumer_size_bytes=_dir_size_bytes(_persistent_checkout),
+                        consumer_size_bytes=dir_size(_persistent_checkout),
                     )
             elif use_shared:
                 # WS2 (#1126): shared cache holds BARE clones keyed by
@@ -1460,6 +1471,8 @@ class GitHubPackageDownloader:
                         ref=ref,
                         is_commit_sha=bool(is_commit_sha),
                     )
+                    # Under the cache lock, before the bare is shared (#5199).
+                    self._require_commit_in_bare(bare_target, ref, dep_ref)
 
                 def _shared_bare_fetch_fn(existing_bare: Path, ref_or_sha: str) -> bool:
                     # get_or_clone passes `ref` here; for SHA pins it is the SHA.
@@ -1537,7 +1550,7 @@ class GitHubPackageDownloader:
                             temp_clone_path,
                             env=self._git_env_dict(),
                         ),
-                        consumer_size_bytes=_dir_size_bytes(temp_clone_path),
+                        consumer_size_bytes=dir_size(temp_clone_path),
                     )
             else:
                 # Legacy per-dep clone path (no shared cache).
@@ -1562,7 +1575,9 @@ class GitHubPackageDownloader:
 
                     package_display_name = subdir_path.split("/")[-1]
                     progress_reporter = (
-                        GitProgressReporter(progress_task_id, progress_obj, package_display_name)
+                        _git_progress_reporter_class()(
+                            progress_task_id, progress_obj, package_display_name
+                        )
                         if progress_task_id and progress_obj
                         else None
                     )
@@ -1625,12 +1640,8 @@ class GitHubPackageDownloader:
 
             if not source_subdir.is_dir():
                 raise RuntimeError(f"Path '{subdir_path}' is not a directory")
-            validate_materialized_symlinks(
-                "git",
-                temp_clone_path,
-                [subdir_path],
-                env=self._git_env_dict(),
-            )
+            _env, _scope = self._git_env_dict(), [subdir_path]
+            validate_cached_links(temp_clone_path, _scope, _env)
 
             # Create target directory
             target_path.mkdir(parents=True, exist_ok=True)
@@ -1642,18 +1653,16 @@ class GitHubPackageDownloader:
 
             # Copy subdirectory contents to target (retry on transient
             # file-lock errors caused by antivirus scanning on Windows).
-            from ..utils.file_ops import robust_copy2, robust_copytree
+            from ..utils.file_ops import robust_copy_entry
 
             for item in source_subdir.iterdir():
-                src = source_subdir / item.name
-                dst = target_path / item.name
-                if src.is_dir():
-                    robust_copytree(src, dst)
-                else:
-                    robust_copy2(src, dst)
+                robust_copy_entry(source_subdir / item.name, target_path / item.name)
+            require_verified_copy(
+                target_path, temp_clone_path, _ws2_resolved_commit, subdir_path, _env
+            )
             # Sparse cones keep ancestor-directory files, so read the repository
             # licence before cleanup; it is written after validation (#3556).
-            repository_license = read_repository_license(temp_clone_path, subdir_path)
+            repository_license = checked_license(temp_clone_path, subdir_path, _ws2_resolved_commit)
 
             # Capture commit SHA; close the Repo object immediately so its file
             # handles are released before _rmtree() runs in the finally block.
@@ -1708,8 +1717,8 @@ class GitHubPackageDownloader:
 
         # Get the resolved reference for metadata
         resolved_ref = ResolvedReference(
-            original_ref=ref or "default",
-            ref_name=ref or "default",
+            original_ref=dep_ref.reference or "default",
+            ref_name=dep_ref.reference or "default",
             ref_type=GitReferenceType.BRANCH,
             resolved_commit=resolved_commit,
         )
@@ -1774,6 +1783,7 @@ class GitHubPackageDownloader:
             progress_obj=progress_obj,
         )
 
+    @name_a_lost_admitted_commit
     def download_package(
         self,
         repo_ref: Union[str, "DependencyReference"],
@@ -1827,7 +1837,7 @@ class GitHubPackageDownloader:
             # SUBDIRECTORY (the only other virtual type after #1094 dropped
             # the `.collection.yml` form): includes Artifactory modes.
             if dep_ref.is_artifactory():
-                proxy_info = (dep_ref.host, dep_ref.artifactory_prefix, "https")
+                proxy_info = ArtifactoryRouter.explicit_target(dep_ref)
                 return self._download_subdirectory_from_artifactory(
                     dep_ref, target_path, proxy_info, progress_task_id, progress_obj
                 )
@@ -1859,8 +1869,10 @@ class GitHubPackageDownloader:
                 "Set PROXY_REGISTRY_URL or use explicit Artifactory FQDN syntax."
             )
 
-        # Regular package download (existing logic)
-        resolved_ref = self.resolve_git_reference(dep_ref)
+        # Regular package download: a declared commit is admitted before resolution can fetch it.
+        from ..cache.commit_reachability import admit_and_resolve, admitted_full_commit
+
+        resolved_ref = admit_and_resolve(self, dep_ref)
 
         # Create target directory if it doesn't exist
         target_path.mkdir(parents=True, exist_ok=True)
@@ -1888,18 +1900,14 @@ class GitHubPackageDownloader:
                 )
                 # A shard keeps unresolvable links as text; the clone path
                 # below then raises the strict diagnostic (#3457).
-                validate_materialized_symlinks("git", _cached, None, env=self._git_env_dict())
-                from ..utils.file_ops import robust_copy2, robust_copytree
+                validate_cached_links(_cached, None, self._git_env_dict())
+                from ..utils.file_ops import robust_copy_entry
 
                 for item in _cached.iterdir():
                     if item.name == ".git":
                         continue
-                    src = _cached / item.name
-                    dst = target_path / item.name
-                    if src.is_dir():
-                        robust_copytree(src, dst)
-                    else:
-                        robust_copy2(src, dst)
+                    robust_copy_entry(_cached / item.name, target_path / item.name)
+                require_verified_copy(target_path, _cached, _cached.parent.name)
 
                 # Validate, then return without cloning.
                 route_agent_plugin_package(target_path)
@@ -1937,7 +1945,8 @@ class GitHubPackageDownloader:
                 if target_path.exists():
                     _rmtree(target_path)
                 raise
-            except Exception:
+            except Exception as exc:
+                raise_if_tampered(exc)
                 # Any cache failure -> fall back to network clone.
                 if target_path.exists() and any(target_path.iterdir()):
                     _rmtree(target_path)
@@ -1949,15 +1958,12 @@ class GitHubPackageDownloader:
         package_display_name = repo_segments[-1] if repo_segments else dep_ref.repo_url
 
         try:
-            # Clone the repository using fallback authentication methods
-            # Use shallow clone for performance if we have a specific commit
+            progress_reporter = (
+                _git_progress_reporter_class()(progress_task_id, progress_obj, package_display_name)
+                if progress_task_id and progress_obj
+                else None
+            )
             if resolved_ref.ref_type == GitReferenceType.COMMIT:
-                # For commits, we need to clone and checkout the specific commit
-                progress_reporter = (
-                    GitProgressReporter(progress_task_id, progress_obj, package_display_name)
-                    if progress_task_id and progress_obj
-                    else None
-                )
                 self._clone_with_fallback(
                     dep_ref.repo_url,
                     target_path,
@@ -1966,13 +1972,18 @@ class GitHubPackageDownloader:
                     verbose_callback=verbose_callback,
                 )
                 checkout_git_worktree(target_path, resolved_ref.resolved_commit, env=self.git_env)
-            else:
-                # For branches and tags, we can use shallow clone
-                progress_reporter = (
-                    GitProgressReporter(progress_task_id, progress_obj, package_display_name)
-                    if progress_task_id and progress_obj
-                    else None
+            elif dep_ref.reference or admitted_full_commit(resolved_ref):
+                # A named ref (#5138) or the default branch (#5199): its admitted
+                # commit, fetched shallowly by commit
+                fetch_commit_worktree(
+                    self._execute_transport_plan,
+                    dep_ref.repo_url,
+                    target_path,
+                    dep_ref=dep_ref,
+                    sha=resolved_ref.resolved_commit,
+                    verbose_callback=verbose_callback,
                 )
+            else:
                 self._clone_with_fallback(
                     dep_ref.repo_url,
                     target_path,
@@ -1989,13 +2000,14 @@ class GitHubPackageDownloader:
 
             # Links become their Git-object content while .git exists (#3457).
             materialize_tracked_symlinks("git", target_path, None, env=self._git_env_dict())
+            require_verified_checkout(target_path, resolved_ref.resolved_commit)
 
             # Remove .git directory to save space and prevent treating as a Git repository
             git_dir = target_path / ".git"
             if git_dir.exists():
                 _rmtree(git_dir)
 
-        except (GitCommandError, subprocess.CalledProcessError) as e:
+        except (git_command_error(), subprocess.CalledProcessError) as e:
             # Check if this might be a private repository access issue
             if "Authentication failed" in str(e) or "remote: Repository not found" in str(e):
                 error_msg = f"Failed to clone repository {dep_ref.repo_url}. "

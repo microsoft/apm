@@ -66,6 +66,8 @@ _TRUST_OWNER_CALLERS = frozenset(
         ("src/apm_cli/security/trust.py", "pins"),
         (_EXEC_GATE, "_trust_ctx"),
         (_EXEC_GATE, "_resolve"),
+        # apm audit --ci judges withheld hooks on its own routed policy (#4821).
+        (_EXEC_GATE, "trust_context_for_policy"),
         (_EXECUTABLES, "effective_exec_map_for_project"),
         # The offline dry-run preview reads the same layers, policy-free (#4018).
         ("src/apm_cli/install/dry_run_plan.py", "with_allowed_lsp_dependencies"),
@@ -194,6 +196,10 @@ def check_executable_trust_context(provider: FactsProvider) -> tuple[Violation, 
                     "resolve_project_exec_allow_map(project_root, apm_package, user_scope",
                 ),
                 _AUDIT_COMMAND: ("policy_provider=replay_policy",),
+                "src/apm_cli/install/local_bundle_canvas.py": (
+                    "keys = () if approval_key is None else (approval_key,)",
+                    "package_type_approved(allow_executables, keys, EXEC_TYPE_CANVAS)",
+                ),
                 _LOCAL_BUNDLE: (
                     "bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)",
                     "    return local_bundle_approval_key(",
@@ -204,7 +210,7 @@ def check_executable_trust_context(provider: FactsProvider) -> tuple[Violation, 
                     # Bundle hooks and canvas are approved for the exact bundle content.
                     "_bundle_keys = () if approval_key is None else (approval_key,)",
                     "package_type_approved(allow_executables, _bundle_keys, EXEC_TYPE_HOOKS)",
-                    "allow_executables, _bundle_keys, EXEC_TYPE_CANVAS",
+                    "_canvas_ok, _canvas_blocked = gate_bundle_canvas(",
                     # A gated package's hooks retire through the hook owner (#3924).
                     "reconcile_package_targets(package_info, project_root, targets),",
                 ),
@@ -445,6 +451,8 @@ def _trust_owner_closed_world(provider: FactsProvider) -> list[Violation]:
     return findings
 
 
+_TARGET_READ = "data = load_manifest(manifest_path)"
+_TARGET_READER = "read_manifest_target_declaration"
 _CONSUMER_MANIFEST_TOKENS: dict[str, tuple[str, ...]] = {
     _MANIFEST_IO: (
         "def reject_duplicate_manifest_keys(",
@@ -496,6 +504,19 @@ def check_consumer_manifest_rewrite(provider: FactsProvider) -> tuple[Violation,
             _CONSUMER_MANIFEST_TOKENS,
         )
     )
+    # Each branch (optional and strict) of the target-declaration read uses the owner (G2).
+    facts, failures = _facts_for(provider, _MANIFEST_TARGETS, GUARD_CONSUMER_MANIFEST_REWRITE)
+    reader = [d for d in getattr(facts, "definitions", ()) if d.name == _TARGET_READER]
+    body = _lines(facts)[reader[0].line - 1 : reader[0].end_line] if len(reader) == 1 else []
+    reads = sum(_TARGET_READ in line for line in body)
+    if not failures and reads < 2:
+        findings.append(
+            _summary(
+                GUARD_CONSUMER_MANIFEST_REWRITE,
+                _MANIFEST_TARGETS,
+                f"both branches of {_TARGET_READER} must use {_TARGET_READ} ({reads} found)",
+            )
+        )
     for path in _TARGET_REWRITE_PATHS:
         facts, failures = _facts_for(provider, path, GUARD_CONSUMER_MANIFEST_REWRITE)
         findings.extend(failures)

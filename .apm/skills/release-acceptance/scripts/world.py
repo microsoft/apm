@@ -98,6 +98,7 @@ def build_world(parent: Path, name: str, apm_bin: str | None, git_host: str) -> 
         "HERMES_HOME": str(home / ".hermes"),
         "CODEX_HOME": str(home / ".codex"),
         "COPILOT_HOME": str(home / ".copilot"),
+        "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
         "TMPDIR": str(root / "scratch"),
         "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
         "GIT_CONFIG_NOSYSTEM": "1",

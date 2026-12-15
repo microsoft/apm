@@ -5,6 +5,7 @@ cleanup_empty_parents, sync_remove_files, find_files_by_glob, and
 the IntegrationResult dataclass.
 """
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -212,8 +213,54 @@ class TestValidateDeployPath:
     def test_traversal_rejected(self):
         assert BaseIntegrator.validate_deploy_path("../evil.md", self.root) is False
 
-    def test_traversal_in_middle_rejected(self):
-        assert BaseIntegrator.validate_deploy_path(".github/../etc/passwd", self.root) is False
+    @pytest.mark.parametrize(
+        "suffix",
+        ["template/src/pages/[...slug].astro", "a..b.md"],
+    )
+    def test_skill_filenames_with_consecutive_dots_are_allowed(self, suffix: str) -> None:
+        """Accept consecutive dots within a skill filename."""
+        assert BaseIntegrator.validate_deploy_path(f".agents/skills/example/{suffix}", self.root)
+
+    @pytest.mark.windows_compat
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "a/../b",
+            "a/./b",
+            r"a\..\b",
+            r"a\.\b",
+            ".../x",
+            "a/.../b",
+            r"a\....\b",
+            # Win32 drops trailing dots and spaces, so these act as all-dot components.
+            "a/.. /b",
+            r"a\. .\b",
+            "a/ ../b",
+            r"a\.. .\b",
+            "a/...  /b",
+        ],
+    )
+    def test_dot_components_in_middle_rejected(self, suffix: str) -> None:
+        """Reject all-dot components with either path separator."""
+        assert not BaseIntegrator.validate_deploy_path(
+            f".agents/skills/example/{suffix}", self.root
+        )
+
+    def test_skill_filename_with_consecutive_dots_still_requires_containment(
+        self, tmp_path: Path
+    ) -> None:
+        """An allowed filename does not make an out-of-root symlink safe."""
+        outside = tmp_path / "outside.md"
+        outside.touch()
+        rel_path = ".agents/skills/example/a..b.md"
+        link = self.root / rel_path
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links are unavailable")
+
+        assert not BaseIntegrator.validate_deploy_path(rel_path, self.root)
 
     def test_unknown_prefix_rejected(self):
         assert BaseIntegrator.validate_deploy_path("random/file.md", self.root) is False
@@ -244,6 +291,26 @@ class TestValidateDeployPath:
     def test_codex_hooks_json_valid(self):
         assert BaseIntegrator.validate_deploy_path(".codex/hooks.json", self.root) is True
 
+    def test_cowork_final_link_allowed_only_with_parent_contained(self, tmp_path, monkeypatch):
+        """cowork:// follows the project rule for final links: contain the parent (#5022)."""
+        cowork = tmp_path / "cowork-skills"
+        (cowork / "alpha").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "refs").mkdir(parents=True)
+        (outside / "notes.md").write_text("outside\n", encoding="utf-8")
+        try:
+            (cowork / "alpha" / "notes.md").symlink_to(outside / "notes.md")
+            (cowork / "alpha" / "refs").symlink_to(outside / "refs", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links are unavailable")
+        monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+        link, nested = "cowork://skills/alpha/notes.md", "cowork://skills/alpha/refs/guide.md"
+
+        assert BaseIntegrator.validate_deploy_path(link, self.root) is False
+        assert BaseIntegrator.validate_deploy_path(link, self.root, allow_final_symlink=True)
+        assert not BaseIntegrator.validate_deploy_path(nested, self.root, allow_final_symlink=True)
+        assert (outside / "notes.md").read_text(encoding="utf-8") == "outside\n"
+
 
 # ---------------------------------------------------------------------------
 # partition_bucket_key
@@ -251,29 +318,22 @@ class TestValidateDeployPath:
 
 
 class TestPartitionBucketKey:
-    def test_prompts_copilot_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("prompts", "copilot") == "prompts"
-
-    def test_agents_copilot_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("agents", "copilot") == "agents_github"
-
-    def test_instructions_copilot_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("instructions", "copilot") == "instructions"
-
-    def test_instructions_cursor_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("instructions", "cursor") == "rules_cursor"
-
-    def test_instructions_claude_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("instructions", "claude") == "rules_claude"
-
-    def test_commands_claude_aliased(self):
-        assert BaseIntegrator.partition_bucket_key("commands", "claude") == "commands"
-
-    def test_no_alias_falls_through(self):
-        assert BaseIntegrator.partition_bucket_key("agents", "claude") == "agents_claude"
-
-    def test_no_alias_opencode(self):
-        assert BaseIntegrator.partition_bucket_key("agents", "opencode") == "agents_opencode"
+    @pytest.mark.parametrize(
+        ("prim_name", "target", "expected"),
+        [
+            ("prompts", "copilot", "prompts"),
+            ("agents", "copilot", "agents_github"),
+            ("instructions", "copilot", "instructions"),
+            ("instructions", "cursor", "rules_cursor"),
+            ("instructions", "claude", "rules_claude"),
+            ("commands", "claude", "commands"),
+            ("agents", "claude", "agents_claude"),
+            ("agents", "cursor", "agents_cursor"),
+            ("agents", "opencode", "agents_opencode"),
+        ],
+    )
+    def test_bucket_key(self, prim_name, target, expected):
+        assert BaseIntegrator.partition_bucket_key(prim_name, target) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +441,24 @@ class TestCleanupEmptyParents:
         BaseIntegrator.cleanup_empty_parents(deleted, self.root)
         # stop_at (root) should never be removed
         assert self.root.exists()
+
+    def test_project_detection_roots_stay_but_the_shared_agents_root_goes(self):
+        """A detected target root signals the harness (#4132); .agents signals nothing."""
+        for root in (".codex", ".agents/skills"):
+            (self.root / root).mkdir(parents=True)
+        deleted = [self.root / ".agents" / "skills" / "foo", self.root / ".codex" / "x.toml"]
+        BaseIntegrator.cleanup_empty_parents(deleted, self.root)
+        assert (self.root / ".codex").is_dir()
+        assert not (self.root / ".agents").exists()
+
+    @pytest.mark.parametrize("kept", [".agents/notes.md", ".agents/skills/mine/SKILL.md"])
+    def test_shared_agents_root_with_a_user_file_stays(self, kept):
+        """Only an empty .agents/ goes; a non-APM file at any depth keeps it."""
+        (self.root / ".agents" / "skills").mkdir(parents=True)
+        (self.root / kept).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / kept).write_text("user-owned")
+        BaseIntegrator.cleanup_empty_parents([self.root / ".agents/skills/apm-skill"], self.root)
+        assert (self.root / kept).is_file()
 
     def test_does_not_remove_non_empty_parent(self):
         subdir = self.root / "a" / "b"
@@ -719,7 +797,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @pytest.mark.parametrize("has_recorded_root", [False, True])
     @patch("apm_cli.integration.base_integrator.discover_primitives")
@@ -742,7 +820,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, tmp_path)
 
-        mock_discover.assert_called_once_with(install_path)
+        mock_discover.assert_called_once_with(install_path, report_undecodable=False)
         assert bi.link_resolver is mock_resolver_cls.return_value
         assert bi.link_resolver.package_root == install_path
         assert bi.link_resolver.deployment_package_root == install_path
@@ -759,7 +837,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @patch("apm_cli.integration.base_integrator.discover_primitives")
     @patch("apm_cli.integration.base_integrator.UnifiedLinkResolver")
@@ -1379,3 +1457,45 @@ class TestSyncRemoveFilesOrphanWarning:
         )
 
         assert messages == []
+
+
+def _glob_home(home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bool):
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope, get_source_root
+
+    prompts = home / ".apm" / "prompts"
+    prompts.mkdir(parents=True)
+    (prompts / "mine.prompt.md").write_text("# mine\n", encoding="utf-8")
+    (home / "top.prompt.md").write_text("# top level\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    with invocation_scope():
+        get_source_root(InstallScope.USER if user_scope else InstallScope.PROJECT)
+        found = BaseIntegrator.find_files_by_glob(home, "*.prompt.md", subdirs=[".apm/prompts"])
+    return sorted(p.name for p in found), str(home) in listed
+
+
+def test_the_user_scope_source_root_is_never_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: at user scope HOME's own top level is not content; only its APM source dirs are."""
+    names, home_listed = _glob_home(tmp_path / "home", monkeypatch, user_scope=True)
+
+    assert names == ["mine.prompt.md"]
+    assert not home_listed
+
+
+def test_a_project_rooted_at_home_is_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: a project whose root is HOME keeps its top-level content."""
+    names, _ = _glob_home(tmp_path / "home", monkeypatch, user_scope=False)
+
+    assert names == ["mine.prompt.md", "top.prompt.md"]

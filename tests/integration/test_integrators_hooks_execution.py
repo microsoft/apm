@@ -52,6 +52,7 @@ from apm_cli.integration.skill_integrator import (
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from apm_cli.models.validation import PackageType
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = [pytest.mark.integration, pytest.mark.platform_sensitive]
 
@@ -1287,12 +1288,14 @@ class TestSyncIntegrationHooks:
 
     def test_clean_apm_entries_deletes_empty_event_key(self, tmp_path: Path) -> None:
         hooks_json = tmp_path / "hooks.json"
+        # A user key keeps the file; an emptied file APM created goes (#4852).
         data = {
+            "model": "user-choice",
             "hooks": {
                 "PreToolUse": [
                     {"command": "apm", "_apm_source": "pkg"},
                 ]
-            }
+            },
         }
         hooks_json.write_text(json.dumps(data))
 
@@ -1493,7 +1496,18 @@ class TestSkillIntegratorPromoteSubSkillsForce:
 class TestSkillIntegratorIntegrateSkillBundle:
     """_integrate_skill_bundle: skill subset filtering."""
 
-    def test_skill_subset_filters_to_named_skills_only(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "skill_subset",
+        [
+            pytest.param(("skill-alpha",), id="leaf"),
+            pytest.param(("category/skill-alpha",), id="source-prefixed"),
+        ],
+    )
+    def test_skill_subset_filters_to_named_skills_only(
+        self,
+        tmp_path: Path,
+        skill_subset: tuple[str, ...],
+    ) -> None:
         project_root = _make_copilot_project(tmp_path)
         _make_lockfile(project_root)
 
@@ -1508,7 +1522,7 @@ class TestSkillIntegratorIntegrateSkillBundle:
 
         integrator = SkillIntegrator()
         result = integrator.integrate_package_skill(
-            pkg_info, project_root, skill_subset=("skill-alpha",)
+            pkg_info, project_root, skill_subset=skill_subset
         )
         assert isinstance(result, SkillIntegrationResult)
         # Only skill-alpha should be deployed
@@ -1630,12 +1644,12 @@ class TestMCPIntegratorRemoveStaleVscode:
             json.dumps({"servers": {"stale-srv": {"command": "stale"}, "keep-srv": {}}})
         )
 
-        with patch("apm_cli.factory.ClientFactory") as mock_cf:
-            mock_cf.supported_clients.return_value = ["vscode"]
+        with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode"]):
             MCPIntegrator.remove_stale(
                 {"stale-srv"},
                 project_root=str(tmp_path),
                 logger=NullCommandLogger(),
+                **owned_baseline("vscode", {"stale-srv"}, project_root=str(tmp_path)),
             )
 
         config = json.loads(mcp_json.read_text())
@@ -1678,12 +1692,12 @@ class TestMCPIntegratorRemoveStaleCursor:
         mcp_json = cursor_dir / "mcp.json"
         mcp_json.write_text(json.dumps({"mcpServers": {"old-srv": {}, "new-srv": {}}}))
 
-        with patch("apm_cli.factory.ClientFactory") as mock_cf:
-            mock_cf.supported_clients.return_value = ["cursor"]
+        with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["cursor"]):
             MCPIntegrator.remove_stale(
                 {"old-srv"},
                 project_root=str(tmp_path),
                 logger=NullCommandLogger(),
+                **owned_baseline("cursor", {"old-srv"}, project_root=str(tmp_path)),
             )
 
         config = json.loads(mcp_json.read_text())

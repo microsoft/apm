@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.remediation import ROOT_CONTEXT_COMPILE, USER_ROOT_CONTEXT_COMPILE
+from apm_cli.core.remediation import (
+    ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_DECLARE,
+)
 from apm_cli.utils.console import _rich_success
 
 if TYPE_CHECKING:
@@ -123,8 +127,6 @@ def _compile_hint_targets(
             continue
         if scoped.compile_family not in _ROOT_CONTEXT_ONLY_FAMILIES:
             continue
-        if not user_scope and scoped.compile_family == "claude":
-            continue
         if scoped_instructions_only and not scoped.include_scoped_in_user_root_context:
             continue
         families.add(scoped.compile_family)
@@ -211,6 +213,27 @@ def _project_compile_hint(target_names: list[str], families: frozenset[str], ver
     return f"Instructions {verb} for {targets}. {advice}"
 
 
+def _report_rules_moved_to_agents_md(ctx: InstallContext) -> None:
+    """Name each Claude rule this install retired because AGENTS.md now carries it (#5343)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.paths import portable_relpath
+
+    integrator = (getattr(ctx, "integrators", None) or {}).get("instruction")
+    carried = getattr(integrator, "agents_md_carried", None)
+    if not isinstance(carried, dict) or ctx.dry_run or not ctx.logger:
+        return
+    root = Path(ctx.project_root)
+    for rule, agents_md in sorted(carried.items()):
+        if rule.exists():
+            continue  # kept (edited by hand or not owned): nothing moved
+        ctx.logger.info(
+            f"Retired {printable_ascii_text(portable_relpath(rule, root))}: "
+            f"{printable_ascii_text(portable_relpath(agents_md, root))} now carries it "
+            "for Claude Code.",
+            symbol="info",
+        )
+
+
 def _hint_project_compile_needed(ctx: InstallContext) -> None:
     """Hint to run ``apm compile`` after installing packages with compile-only instructions.
 
@@ -223,19 +246,29 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
     2. At least one installed dependency directory contains ``.instructions.md``
        files under its ``.apm/instructions/`` subtree.
 
+    It also fires whenever install routed a Claude instruction -- local
+    ``.apm/`` ones included -- to compiled ``AGENTS.md`` instead of
+    ``.claude/rules/`` (#3939) and no compiled ``AGENTS.md`` carries it yet:
+    until ``apm compile`` runs, Claude Code has no copy of it. A no-op
+    reinstall after compile stays quiet.
+
     No file is written.  Compilation stays explicit: the user runs
     ``apm compile`` to materialise AGENTS.md / GEMINI.md / CLAUDE.md.
     """
     if ctx.dry_run:
         return
-    if ctx.installed_count == 0:
+    routed = getattr(
+        (getattr(ctx, "integrators", None) or {}).get("instruction"), "agents_md_stale", None
+    )
+    routed_to_agents_md = isinstance(routed, set) and bool(routed)
+    if ctx.installed_count == 0 and not routed_to_agents_md:
         return
 
     target_names, families = _compile_hint_targets(ctx.targets, user_scope=False)
     if not target_names:
         return
 
-    if not _has_dep_instruction_files(ctx):
+    if not routed_to_agents_md and not _has_dep_instruction_files(ctx):
         return
 
     if ctx.logger:
@@ -294,6 +327,28 @@ def hint_compile_after_removal(
     logger.info(message, symbol="info")
 
 
+def _recorded_instruction_lists(ctx: InstallContext) -> Any:
+    """Package root -> its instruction list: this run's, else the store's hint record (#5838)."""
+    import os
+
+    from apm_cli.cache.deploy_store import DeployStore
+
+    stores: list = []
+
+    def lookup(root: str) -> list | None:
+        entry = ctx.root_context_lists.get(os.path.normpath(root))
+        if entry is None:
+            return None
+        key, entries = entry
+        if entries is not None:
+            return entries
+        if not stores:
+            stores.append(DeployStore.open_default())
+        return stores[0].instruction_record(key) if stores[0] is not None else None
+
+    return lookup
+
+
 def _hint_global_root_context(ctx: InstallContext) -> None:
     """Print a one-line hint pointing at ``apm compile -g`` after ``install -g``.
 
@@ -309,10 +364,12 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     kept lazy to avoid pulling the compilation package into the hot install
     path and to prevent import cycles.
     """
-    if ctx.dry_run:
+    if ctx.dry_run or not ctx.logger:
         return
+    if not _compile_hint_targets(ctx.targets, user_scope=True)[0]:
+        return  # no root-context-only target can print the hint: skip the walk (#5838)
 
-    from apm_cli.compilation.user_root_context import discover_global_instructions
+    from apm_cli.compilation.user_root_context import global_instruction_presence
     from apm_cli.core.scope import InstallScope, get_apm_dir
 
     source_root = get_apm_dir(InstallScope.USER)
@@ -321,23 +378,113 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         for target in ctx.targets
         if (scoped := target.for_scope(user_scope=True)) is not None
     )
-    instructions = discover_global_instructions(source_root, include_scoped=include_scoped)
-    if not instructions:
+    found, any_global = global_instruction_presence(
+        source_root,
+        include_scoped=include_scoped,
+        package_lists=_recorded_instruction_lists(ctx),
+    )
+    if not found:
         return
 
     target_names, _ = _compile_hint_targets(
         ctx.targets,
         user_scope=True,
-        scoped_instructions_only=not any(not instruction.apply_to for instruction in instructions),
+        scoped_instructions_only=not any_global,
     )
     if not target_names:
         return
 
-    if ctx.logger:
-        targets = ", ".join(target_names)
-        advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
-        message = f"Applicable instructions are available. {advice}"
+    covered, undeclared, declaration = _split_by_declaration(target_names, source_root)
+    advice = []
+    if covered:
+        advice.append(USER_ROOT_CONTEXT_COMPILE.bind(targets=", ".join(covered)))
+    if undeclared:
+        from apm_cli.compilation.root_context_protection import _user_display
+        from apm_cli.core.scope import manifest_file
+
+        manifest = _user_display(manifest_file(source_root))
+        targets = ", ".join(undeclared)
+        change: str | None = f"add {targets} to targets:"
+        if declaration is not None and declaration.spelling == "target":
+            # target: and targets: cannot both be declared: the declaration owner
+            # respells it (None: no targets: list deploys the same, so no advice).
+            listed = declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))
+            change = (
+                None if listed is None else f"replace target: with targets: [{', '.join(listed)}]"
+            )
+        if change is not None:
+            advice.append(
+                USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, change=change, manifest=manifest)
+            )
+    for remedy in advice:
+        message = f"Applicable instructions are available. {remedy.sentence()}"
         ctx.logger.info(message, symbol="info")
+
+
+def _split_by_declaration(names: list[str], source_root: Path) -> tuple[list[str], list[str], Any]:
+    """Split hinted targets into those 'apm compile -g' writes and those it skips (#6572).
+
+    ``apm compile -g`` writes only the targets the user manifest declares, or
+    every target when it declares none. A manifest it cannot read leaves the
+    hint unchanged: ``apm compile -g`` then reports the manifest problem itself.
+    Also returns the user manifest's target declaration (``None`` when absent).
+    """
+    import yaml
+
+    from apm_cli.compilation.user_root_context import compile_target_declaration
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models.manifest_io import InvalidManifestError
+
+    try:
+        declared, declaration = compile_target_declaration(source_root)
+    except (OSError, yaml.YAMLError, InvalidManifestError, TargetResolutionError):
+        return names, [], None
+    if declared is None:
+        return names, [], declaration
+    written = {normalize_target_name(name) for name in declared}
+    covered = [name for name in names if normalize_target_name(name) in written]
+    return covered, [name for name in names if name not in covered], declaration
+
+
+def _hint_project_trust(ctx: InstallContext) -> None:
+    """Print each active target's registry ``trust_hint`` after a project install.
+
+    A project deploying only its own ``.apm`` skills or prompts installs no
+    dependency, yet still writes files the harness gates behind trust.
+    """
+    if ctx.dry_run or not ctx.logger or not (ctx.installed_count or ctx.local_files_changed):
+        return
+    hints = (getattr(t, "trust_hint", None) for t in ctx.targets)
+    emit_trust_hints(hints, lambda hint: ctx.logger.info(hint, symbol="info"))
+
+
+def emit_trust_hints(hints: Any, info: Any) -> None:
+    """Print each distinct harness trust hint once per command (package and MCP stages)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo("harness-trust-hints")
+    for hint in dict.fromkeys(hint for hint in hints if hint):
+        if shown is not None and shown.setdefault(hint, False):
+            continue
+        if shown is not None:
+            shown[hint] = True
+        info(hint)
+
+
+def _report_skill_read_overlap(ctx: InstallContext) -> None:
+    """Print one line naming each harness that reads a skill from two written folders."""
+    if ctx.dry_run or not ctx.logger:
+        return
+    from apm_cli.install.skill_read_overlap import report_skill_read_overlap
+
+    entries = [entry for files in ctx.package_deployed_files.values() for entry in files]
+    report_skill_read_overlap(
+        ctx.logger,
+        [*entries, *ctx.local_deployed_files],
+        (target.name for target in ctx.targets),
+        root=Path(ctx.project_root),
+    )
 
 
 def run(ctx: InstallContext) -> InstallResult:
@@ -376,14 +523,23 @@ def run(ctx: InstallContext) -> InstallResult:
 
     if ctx.scope is InstallScope.USER:
         _hint_global_root_context(ctx)
+        _report_skill_read_overlap(ctx)
     elif ctx.scope is InstallScope.PROJECT:
+        _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
+        _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
 
     from apm_cli.install.outcome import result_from_install_context
 
     return result_from_install_context(ctx)
+
+
+def kept_overwrites_fail_install(ctx: InstallContext) -> bool:
+    """Whether finalize will fail this install on kept managed files (#4360)."""
+    kinds = getattr(ctx, "kept_overwrite_kinds", {})
+    return any(kinds.get(entry) != "drift" for _owner, entry in ctx.kept_overwrites or ())
 
 
 def _report_kept_overwrites(ctx: InstallContext) -> None:

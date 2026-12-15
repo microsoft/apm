@@ -28,19 +28,6 @@ def _marketplaces_path() -> str:
     return os.path.join(CONFIG_DIR, _MARKETPLACES_FILENAME)
 
 
-def _ensure_file() -> str:
-    """Ensure the marketplaces file exists, creating it if needed."""
-    from ..config import CONFIG_DIR
-
-    # Only the directory: config.json is written by 'apm config set' alone.
-    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
-    path = _marketplaces_path()
-    if not os.path.exists(path):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({"marketplaces": []}, f, indent=2)
-    return path
-
-
 def _invalidate_cache() -> None:
     global _registry_cache
     with _registry_lock:
@@ -60,19 +47,19 @@ def _marketplace_mutation():
         yield
 
 
-def _load(*, create: bool = True) -> list[MarketplaceSource]:
+def _load() -> list[MarketplaceSource]:
     """Load registered marketplaces from disk (cached per-process).
 
-    With ``create=False`` a missing registry reads as empty and no file or
-    directory is created.
+    A read never writes: a missing registry reads as empty and no file or
+    directory is created (#4600). Only ``_save`` creates the registry.
     """
     global _registry_cache
     with _registry_lock:
         if _registry_cache is not None:
             return list(_registry_cache)
-        if not create and not os.path.exists(_marketplaces_path()):
+        path = _marketplaces_path()
+        if not os.path.exists(path):
             return []
-        path = _ensure_file() if create else _marketplaces_path()
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -86,6 +73,10 @@ def _load(*, create: bool = True) -> list[MarketplaceSource]:
             except (KeyError, TypeError, ValueError) as exc:
                 logger.debug("Skipping invalid marketplace entry: %s", exc)
         _registry_cache = sources
+        from .catalog_binding import warn_credential_query
+
+        for source in sources:
+            warn_credential_query(source.url)
         return list(sources)
 
 
@@ -95,7 +86,12 @@ def _save(sources: list[MarketplaceSource]) -> None:
     # A root project's ``marketplaces:`` map is never registered (#2903 D3).
     if any(s.origin not in PERSISTED_ORIGINS for s in sources):
         raise ValueError("Project-declared marketplaces are never written to the registry")
-    path = _ensure_file()
+    _adopt_ref_pins(_leaving(_load(), sources))
+    from ..config import CONFIG_DIR
+
+    # Only the directory: config.json is written by 'apm config set' alone.
+    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
+    path = _marketplaces_path()
     data = {"marketplaces": [s.to_dict() for s in sources]}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -109,13 +105,8 @@ def _save(sources: list[MarketplaceSource]) -> None:
 
 
 def get_registered_marketplaces() -> list[MarketplaceSource]:
-    """Return all registered marketplaces."""
+    """Return all registered marketplaces; a missing registry reads as empty."""
     return _load()
-
-
-def read_registered_marketplaces() -> list[MarketplaceSource]:
-    """Return all registered marketplaces without creating the registry file."""
-    return _load(create=False)
 
 
 def get_marketplace_by_name(name: str) -> MarketplaceSource:
@@ -139,6 +130,37 @@ def get_marketplace_by_name(name: str) -> MarketplaceSource:
     from ..utils.github_host import default_host
 
     raise MarketplaceNotFoundError(name, host=default_host())
+
+
+def _leaving(
+    before: Sequence[MarketplaceSource], after: Sequence[MarketplaceSource]
+) -> list[MarketplaceSource]:
+    """Registrations whose name is removed or now names another catalog."""
+    from .source_identity import catalog_pin_identity
+
+    def identity(source: MarketplaceSource) -> str | None:
+        try:
+            return catalog_pin_identity(source)
+        except ValueError:
+            return None
+
+    kept = {(s.name.lower(), identity(s)) for s in after}
+    return [s for s in before if (s.name.lower(), identity(s)) not in kept]
+
+
+def _adopt_ref_pins(leaving: Sequence[MarketplaceSource]) -> None:
+    """Move legacy alias pins to the catalog each leaving registration names (#4966)."""
+    if not leaving:
+        return
+    from .source_identity import catalog_pin_identity
+    from .version_pins import adopt_alias_ref_pins
+
+    for source in leaving:
+        try:
+            catalog = catalog_pin_identity(source)
+        except ValueError:
+            continue
+        adopt_alias_ref_pins(source.name, catalog)
 
 
 def add_marketplace(source: MarketplaceSource) -> None:

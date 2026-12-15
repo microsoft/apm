@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from apm_cli.core.receipt_history import is_canonical_bundle_hash
 
 if TYPE_CHECKING:
     from apm_cli.integration.targets import TargetProfile
@@ -76,11 +78,26 @@ class DeploymentRecord:
     owners: tuple[str, ...]
     active_owner: str
     content_hash: str | None
+    # Row fields a newer APM wrote that this APM does not know (#5549). Opaque:
+    # never a path, never an ownership claim; kept only on rewrite.
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     def __post_init__(self) -> None:
         """Reject records whose active owner has no ownership claim."""
         if self.active_owner not in self.owners:
             raise ValueError("active_owner must be present in owners")
+
+    @staticmethod
+    def row_extra(row: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the keys of a persisted row the field registry does not know."""
+        from apm_cli.deps.lockfile_fields import DEPLOYMENT_FIELDS
+
+        return {key: value for key, value in row.items() if key not in DEPLOYMENT_FIELDS}
+
+    def with_extra(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Return *row* with this record's unknown fields appended after its own."""
+        row.update((key, value) for key, value in self.extra.items() if key not in row)
+        return row
 
 
 @dataclass(frozen=True)
@@ -88,6 +105,115 @@ class DeploymentLedger:
     """Immutable deployment record collection keyed by locator key."""
 
     records: Mapping[str, DeploymentRecord]
+
+
+class MalformedBundleHashError(ValueError):
+    """A recorded local bundle hash that is not one canonical digest: a corrupt lock (R140)."""
+
+    def __init__(
+        self, path: str, lockfile: str = "apm.lock.yaml", *, user_scope: bool = False
+    ) -> None:
+        from apm_cli.core.remediation import LOCKFILE_UNREADABLE
+
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+        if user_scope:
+            remedy = remedy.with_command("apm install -g")
+        remedy = remedy.sentence()
+        super().__init__(
+            f"{lockfile} local_deployed_file_hashes[{path}] is not a sha256:<hex> digest. {remedy}"
+        )
+        self.path = path
+
+    def at(self, lock_path: Path) -> str:
+        """The message naming the lock actually read: cwd-relative, else ``~/``-relative.
+
+        A user-scope (-g) lock lives under ``$APM_HOME``, not in the project, so
+        the bare ``apm.lock.yaml`` would point at the wrong file.
+        """
+        from apm_cli.core.scope import is_user_workspace
+
+        # The lock's own workspace decides, never containment: APM_HOME may be HOME.
+        user_scope = is_user_workspace(Path(lock_path).parent)
+        shown = _shown_lock_path(lock_path)
+        return str(MalformedBundleHashError(self.path, shown, user_scope=user_scope))
+
+
+def _shown_lock_path(lock_path: Path) -> str:
+    from apm_cli.utils.paths import relative_posix
+
+    lock_path = Path(lock_path).absolute()
+    in_cwd = relative_posix(lock_path, Path.cwd().absolute())
+    if in_cwd is not None and in_cwd != ".":
+        return in_cwd
+    in_home = relative_posix(lock_path, Path.home().absolute())
+    return f"~/{in_home}" if in_home not in (None, ".") else lock_path.as_posix()
+
+
+def require_local_bundle_hash(
+    path: str, content_hash: str | None, *, unrecorded_ok: bool = False
+) -> None:
+    """Reject imperative provenance without one canonical SHA-256 digest.
+
+    *unrecorded_ok* admits a flat local claim whose hash was never recorded (an
+    older lock, R140): it is unprovable, not corrupt. A present hash that is not
+    canonical always raises :class:`MalformedBundleHashError`.
+    """
+    if content_hash is None and unrecorded_ok:
+        return
+    if content_hash is not None and not is_canonical_bundle_hash(content_hash):
+        raise MalformedBundleHashError(path)
+    if not is_canonical_bundle_hash(content_hash):
+        raise ValueError(
+            f"Local bundle deployment {path!r} requires a canonical sha256:<hex> content hash"
+        )
+
+
+_LOCATOR_KINDS = frozenset(kind.value for kind in LocatorKind)
+
+
+def validate_deployment_rows(rows: object) -> None:
+    """Reject any malformed deployment row before ledger construction."""
+    if not isinstance(rows, list):
+        raise ValueError("Lockfile deployments must be a list")
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"Lockfile deployment row {index} must be a mapping")
+        kind = row.get("kind")
+        if isinstance(kind, str) and kind not in _LOCATOR_KINDS:
+            from apm_cli.deps.lockfile import UnsupportedLockfileValueError
+
+            raise UnsupportedLockfileValueError(
+                f"Lockfile deployment row {index} has invalid locator",
+                field="kind",
+                value=kind,
+                located=True,
+            )
+        try:
+            LocatorKind(str(row["kind"]))
+            target = row["target"]  # architecture-authority-exempt: ledger-row
+            value = row["value"]
+            scope = row["scope"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Lockfile deployment row {index} has invalid locator") from exc
+        if not all(isinstance(item, str) and item for item in (target, value, scope)):
+            raise ValueError(
+                f"Lockfile deployment row {index} locator fields must be non-empty strings"
+            )
+        owners = row.get("owners")
+        active_owner = row.get("active_owner")
+        if (
+            not isinstance(owners, list)
+            or not owners
+            or not all(isinstance(owner, str) and owner for owner in owners)
+            or not isinstance(active_owner, str)
+            or active_owner not in owners
+        ):
+            raise ValueError(f"Lockfile deployment row {index} has invalid owners")
+        content_hash = row.get("content_hash")
+        if content_hash is not None and not isinstance(content_hash, str):
+            raise ValueError(
+                f"Lockfile deployment row {index} content_hash must be a string or null"
+            )
 
 
 @dataclass(frozen=True)
@@ -121,6 +247,8 @@ class DeploymentIntent:
     verified_absent_values: frozenset[str] = frozenset()
     retained_values: frozenset[str] = frozenset()
     """Values this run declared but skipped, kept or refused: never stale (#4230)."""
+    hook_script_dir: str | None = None
+    """The owner's hook-scripts directory name (its install dir; an alias names it)."""
 
 
 @dataclass(frozen=True)
@@ -166,6 +294,36 @@ class DeploymentReconciler:
         self.project_root = project_root
         self.target_profiles = target_profiles
         self.diagnostics = diagnostics
+
+    @staticmethod
+    def reattribute_own_rows(
+        records: Mapping[str, DeploymentRecord],
+        owner: str,
+        target_for: Callable[[str], str | None],
+    ) -> dict[str, DeploymentRecord]:
+        """Re-key *owner*'s own unattributed rows that *target_for* attributes (R187, #5570).
+
+        A row an older APM wrote under the ``legacy`` target is never stale for
+        any target. Only a row *owner* alone holds is re-attributed; a co-owned
+        row stays as it is.
+        """
+        from dataclasses import replace
+
+        from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
+
+        result: dict[str, DeploymentRecord] = {}
+        for key, record in records.items():
+            locator = record.locator
+            target = (
+                target_for(locator.value)
+                if locator.target == UNATTRIBUTED_TARGET and record.owners == (owner,)
+                else None
+            )
+            if target:
+                record = replace(record, locator=replace(locator, target=target))
+                key = record.locator.key
+            result[key] = record
+        return result
 
     @staticmethod
     def current_claimed_paths(
@@ -276,6 +434,18 @@ class DeploymentReconciler:
             proofs = successful.get(key)
             if proofs is None:
                 proofs = self._superseding_generic_proofs(prior, successful_by_value)
+            if self._departing_only(proofs, intent):
+                # A departing owner's proof neither establishes nor erases
+                # ownership: keep the row's remaining owners, else drop it, and
+                # the per-key pass must not process those proofs again (#4703).
+                superseded_success_keys.update(proof.locator.key for proof in proofs or ())
+                preserved = self._filter_absent_owners(prior, intent)
+                if preserved is None:
+                    removed.append(prior.locator)
+                else:
+                    next_records[key] = preserved
+                    retained.append(prior.locator)
+                continue
             if proofs:
                 next_record = self._record_from_proofs(proofs, intent)
                 if next_record is None:
@@ -488,6 +658,20 @@ class DeploymentReconciler:
             ):
                 proven.add(value)
         return frozenset(proven)
+
+    @staticmethod
+    def _departing_only(
+        proofs: list[MaterializationResult] | None, intent: DeploymentIntent
+    ) -> bool:
+        """Whether every current proof comes from an owner this run removes (#4703).
+
+        An ownerless proof is not departing: it still reaches the ownership error.
+        """
+        if not proofs or intent.desired_owners is None:
+            return False
+        if not all(proof.owners for proof in proofs):
+            return False
+        return not any(owner in intent.desired_owners for proof in proofs for owner in proof.owners)
 
     def _record_from_proofs(
         self,

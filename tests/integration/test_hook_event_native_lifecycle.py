@@ -13,6 +13,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.legacy_lock import record_as_pre_037_lock
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -74,6 +75,12 @@ def _commands(entries: list[dict[str, Any]]) -> list[str]:
     return [entry["hooks"][0]["command"] for entry in entries]
 
 
+def _flat_commands(entries: list[dict[str, Any]]) -> list[str]:
+    """Copilot hook entries are flat handlers, never nested groups (#6061)."""
+    assert all("hooks" not in entry for entry in entries), entries
+    return [entry["command"] for entry in entries]
+
+
 def _run_success(
     runner: ApmLifecycleRunner,
     args: tuple[str, ...],
@@ -103,12 +110,13 @@ def _assert_project_native_hooks(
 ) -> None:
     copilot = _read_hooks(project_root / _COPILOT_GENERATED)
     assert list(copilot) == ["agentStop", "sessionStart"]
-    assert _commands(copilot["agentStop"]) == expected_agent_commands
-    assert _commands(copilot["sessionStart"]) == expected_session_commands
+    assert _flat_commands(copilot["agentStop"]) == expected_agent_commands
+    assert _flat_commands(copilot["sessionStart"]) == expected_session_commands
     assert (project_root / _COPILOT_USER).read_bytes() == expected_user_bytes
 
     claude = _read_hooks(project_root / _CLAUDE_SETTINGS)
-    assert list(claude) == ["stop", "Stop", "SessionStart"]
+    # The user event keeps its slot; APM-only events sort by name (#5285).
+    assert list(claude) == ["stop", "SessionStart", "Stop"]
     assert _commands(claude["stop"]) == ["echo user-stop"]
     assert _commands(claude["Stop"]) == expected_agent_commands
     assert _commands(claude["SessionStart"]) == expected_session_commands
@@ -212,6 +220,8 @@ def test_claude_install_handles_quoted_and_malformed_plugin_roots(
 
     output = malformed_result.stdout + malformed_result.stderr
     assert "Unresolved plugin-root reference" in output
+    # #5565: the refused entry is named once, by its cause-specific line.
+    assert " ".join(output.split()).count("(SessionStart entry not deployed)") == 1, output
     assert not (
         malformed_consumer.root / ".claude/hooks/malformed-plugin-root/hooks/missing.py"
     ).exists()
@@ -288,10 +298,13 @@ def test_project_hook_events_converge_update_and_contract(
     assert second.file(_COPILOT_GENERATED).content == first.file(_COPILOT_GENERATED).content
     assert second.file(_CLAUDE_SETTINGS).content == first.file(_CLAUDE_SETTINGS).content
 
+    # An older APM (pre-0.37, so its lock is the evidence it wrote the file,
+    # #4626) rendered the legacy "stop" alias; the update heals it.
     generated = consumer.root / _COPILOT_GENERATED
     stale = json.loads(generated.read_text(encoding="utf-8"))
     stale["hooks"]["stop"] = stale["hooks"].pop("agentStop")
     _write_json(generated, stale)
+    record_as_pre_037_lock(consumer.root / "apm.lock.yaml", consumer.root)
     sources.add_hook(source, "events", _updated_document())
 
     update_result = _run_success(
@@ -422,10 +435,11 @@ def test_global_hook_events_preserve_user_state(
     assert "may not be recognized" not in first_result.stdout + first_result.stderr
     copilot = _read_hooks(copilot_root / generated_relative)
     assert list(copilot) == ["agentStop", "sessionStart"]
-    assert _commands(copilot["agentStop"]) == ["echo global-stop"]
-    assert _commands(copilot["sessionStart"]) == ["echo global-start"]
+    assert _flat_commands(copilot["agentStop"]) == ["echo global-stop"]
+    assert _flat_commands(copilot["sessionStart"]) == ["echo global-start"]
     claude = _read_hooks(claude_root / "settings.json")
-    assert list(claude) == ["stop", "Stop", "SessionStart"]
+    # The user event keeps its slot; APM-only events sort by name (#5285).
+    assert list(claude) == ["stop", "SessionStart", "Stop"]
     assert _commands(claude["stop"]) == ["echo global-user-stop"]
     assert _commands(claude["Stop"]) == ["echo global-stop"]
     assert _commands(claude["SessionStart"]) == ["echo global-start"]

@@ -11,11 +11,18 @@ both layouts.
 
 from __future__ import annotations
 
+import functools
+import logging
+import os
 import posixpath
+import stat
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.integration import targets as _targets
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -58,6 +65,102 @@ def resolve_skill_layout(
         else profile
         for profile in profiles
     ]
+
+
+@functools.cache
+def legacy_skill_roots(*, user_scope: bool) -> tuple[tuple[str, str], ...]:
+    """Return ``(legacy root, converged root)`` for every converged skill target (#5830).
+
+    Derived from ``KNOWN_TARGETS``: a target whose skills converge onto a
+    shared ``deploy_root`` deployed them under its own root before (and still
+    does with ``--legacy-skill-paths``). A root that is any target's current
+    skills root at this scope is never a legacy root, and dynamic roots
+    (Cowork) are excluded.
+    """
+    current: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    for profile in _targets.KNOWN_TARGETS.values():
+        try:
+            scoped = profile.for_scope(user_scope=user_scope)
+        except Exception:  # A dynamic root that cannot resolve has no legacy layout.
+            _log.debug("No legacy skill root for %s", profile.name, exc_info=True)
+            continue
+        if scoped is None or "skills" not in scoped.primitives:
+            continue
+        if scoped.resolved_deploy_root is not None:
+            continue
+        current.add(scoped.skills_rel_root)
+        if scoped.primitives["skills"].deploy_root is None:
+            continue
+        legacy = _targets.apply_legacy_skill_paths([scoped])[0].skills_rel_root
+        pairs.add((legacy, scoped.skills_rel_root))
+    return tuple(sorted((old, new) for old, new in pairs if old not in current))
+
+
+def legacy_skill_split(rel_path: str, roots: Iterable[tuple[str, str]]) -> tuple[str, str] | None:
+    """Return ``(converged root, suffix)`` when *rel_path* lies under a legacy root."""
+    path = rel_path.replace("\\", "/").rstrip("/")
+    for legacy, converged in roots:
+        prefix = f"{legacy}/"
+        if path.startswith(prefix) and path[len(prefix) :]:
+            return converged, path[len(prefix) :]
+    return None
+
+
+def converged_skill_alias(claim: str, *, user_scope: bool) -> str | None:
+    """Return where the converged layout renders a legacy-root skill *claim*, else None."""
+    split = legacy_skill_split(claim, legacy_skill_roots(user_scope=user_scope))
+    return None if split is None else f"{split[0]}/{split[1]}"
+
+
+_WINDOWS_JUNCTION = 0xA0000003
+
+
+def linked_below(scope_root: Path, path: Path) -> bool:
+    """Whether a component of *path* below *scope_root* is a link or junction (#5830).
+
+    Strict at both scopes: a link the user owns counts too, because a legacy
+    retirement never deletes through a link APM did not create. One ``lstat``
+    per component; the walk stops at the first missing one. A path outside
+    *scope_root*, or an unreadable component, counts as linked (fail closed).
+    """
+    try:
+        parts = path.relative_to(scope_root).parts
+    except ValueError:
+        return True
+    current = scope_root
+    for part in parts:
+        if part in {"", ".", ".."}:
+            return True
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _WINDOWS_JUNCTION:
+            return True
+    return False
+
+
+def proves_untracked_skill_member(evidence, claim: str, physical: Path) -> bool:
+    """Whether the locked render proves a skill member no lock path names (#5830).
+
+    An APM <= 0.11 lockfile recorded each skill as its directory only. Such a
+    member is user content unless its bytes equal what the locked package
+    renders at the member's own path or at its converged-layout alias, and
+    no component below the scope root (project root or HOME) is a link.
+    """
+    from apm_cli.integration.cleanup import AUTHORIZED
+
+    if "://" in claim or Path(claim).is_absolute():
+        return False
+    # Never through a link APM did not create, at either scope (#5830).
+    if linked_below(physical.parents[len(Path(claim).parts) - 1], physical):
+        return False
+    alias = converged_skill_alias(claim, user_scope=evidence.user_scope)
+    return evidence.render_verdict(claim, physical, rendered_as=alias) == AUTHORIZED
 
 
 def with_every_skill_layout(targets: Iterable[TargetProfile]) -> list[TargetProfile]:

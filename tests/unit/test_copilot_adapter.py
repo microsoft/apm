@@ -577,18 +577,17 @@ class TestSiblingAdaptersUnchanged(unittest.TestCase):
             adapter = self._adapter(ClaudeClientAdapter, project_root=Path(tmp))
             self.assertTrue(adapter._supports_runtime_env_substitution)
 
-    def test_claude_user_scope_still_resolves_to_literal(self):
-        """Only Claude's project ``.mcp.json`` keeps placeholders (#3252);
-        user-scope ``~/.claude.json`` keeps install-time resolution."""
+    def test_claude_user_scope_keeps_references(self):
+        """Claude user-scope ``~/.claude.json`` keeps ``${VAR}`` like project scope (#5883)."""
         from apm_cli.adapters.client.claude import ClaudeClientAdapter
 
         adapter = self._adapter(ClaudeClientAdapter, user_scope=True)
-        self.assertFalse(adapter._supports_runtime_env_substitution)
+        self.assertTrue(adapter._supports_runtime_env_substitution)
         with patch.dict(os.environ, {"MY_TOKEN": "literal-value"}, clear=False):
             result = adapter._resolve_env_variable(
                 "Authorization", "Bearer ${env:MY_TOKEN}", env_overrides=None
             )
-        self.assertEqual(result, "Bearer literal-value")
+        self.assertEqual(result, "Bearer ${MY_TOKEN}")
 
     def test_windsurf_still_resolves_to_literal(self):
         from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
@@ -601,16 +600,16 @@ class TestSiblingAdaptersUnchanged(unittest.TestCase):
             )
         self.assertEqual(result, "Bearer literal-value")
 
-    def test_gemini_still_resolves_to_literal(self):
+    def test_gemini_keeps_references(self):
         from apm_cli.adapters.client.gemini import GeminiClientAdapter
 
         adapter = self._adapter(GeminiClientAdapter)
-        self.assertFalse(adapter._supports_runtime_env_substitution)
+        self.assertTrue(adapter._supports_runtime_env_substitution)
         with patch.dict(os.environ, {"MY_TOKEN": "literal-value"}, clear=False):
             result = adapter._resolve_env_variable(
                 "Authorization", "Bearer ${MY_TOKEN}", env_overrides=None
             )
-        self.assertEqual(result, "Bearer literal-value")
+        self.assertEqual(result, "Bearer ${MY_TOKEN}")
 
 
 class TestCursorRuntimeEnvSubstitution(unittest.TestCase):
@@ -740,19 +739,19 @@ class TestLegacyModeStdioEnvBlock(unittest.TestCase):
     pre-fix latent bug returns ``{}`` and every self-defined stdio MCP
     server silently loses its env block.
 
-    Claude at user scope is exercised as the representative legacy-mode
-    subclass; the method now lives on ``MCPClientAdapter`` so the contract
-    is shared with every adapter that inherits the base.
+    Windsurf is exercised as the representative legacy-mode subclass; the
+    method now lives on ``MCPClientAdapter`` so the contract is shared with
+    every adapter that inherits the base.
     """
 
     def _adapter(self):
-        from apm_cli.adapters.client.claude import ClaudeClientAdapter
+        from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
 
         with (
             patch("apm_cli.adapters.client.copilot.SimpleRegistryClient"),
             patch("apm_cli.adapters.client.copilot.RegistryIntegration"),
         ):
-            return ClaudeClientAdapter(user_scope=True)
+            return WindsurfClientAdapter(user_scope=True)
 
     def test_dict_shape_resolves_all_three_placeholder_syntaxes(self):
         adapter = self._adapter()
@@ -950,3 +949,20 @@ class TestCopilotSelectRemoteWithUrl(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_unset_required_variable_warning_prints_once_per_install(capsys, monkeypatch) -> None:
+    """Repeated renders, and two servers needing one variable, print one warning line."""
+    from apm_cli.adapters.client.base import MCPClientAdapter
+    from apm_cli.core.command_logger import CommandLogger, library_output
+
+    monkeypatch.delenv("SHARED_FIXTURE_KEY", raising=False)
+    env_vars = [{"name": "SHARED_FIXTURE_KEY", "required": True}]
+    with library_output(CommandLogger("install")):
+        for _render in range(4):
+            MCPClientAdapter._resolve_env_vars_with_prompting(
+                env_vars, {"UNRELATED_FIXTURE": "x"}, {}
+            )
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert output.count("Required environment variables have no default value") == 1

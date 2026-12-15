@@ -26,7 +26,9 @@ catalog.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,6 +57,12 @@ pytestmark = [
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_SCRIPT = ROOT / "scripts" / "lint-architecture-boundaries.sh"
+# One full lint of the real repository, per subprocess. On a busy integration shard
+# the clean fixture's two back-to-back runs took 207-359 s together (median ~259 s)
+# across 10 green Integration runs on 2026-11-23 (e.g. 45277522250: 206.97 s,
+# 45277769531: 359.11 s), so one run reaches ~180 s at p95: about 2x that (#5179).
+# The clean fixture now makes one run, not two (#6630).
+_FULL_RUN_TIMEOUT = 360
 _DIAGNOSTIC_LINE = re.compile(r"^\S+:\d+:\d+: \S+ .+$")
 _METRICS_KEYS = (
     "ast_visits",
@@ -84,42 +92,64 @@ class CleanShellRun(NamedTuple):
     metrics_path: Path
     metrics_text: str
     metrics: dict[str, object]
+    inventory_before: tuple[str, ...]
+    inventory_after: tuple[str, ...]
+    python3_execs: int
+
+
+def _python3_shim(shim_dir: Path, body: str) -> dict[str, str]:
+    """Put a `python3` running *body* first on PATH; return that environment."""
+    shim = shim_dir / "python3"
+    shim.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="ascii")
+    shim.chmod(0o755)
+    return {**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
 
 
 @pytest.fixture(scope="module")
 def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
-    """Run the stable wrapper and the direct metrics CLI against the real repo.
+    """Run the stable wrapper once against the real repo and keep its metrics.
 
     The wrapper accepts no arguments and always lints its own repository. The
-    Python entrypoint keeps `--metrics-json` as an internal benchmark surface.
+    Python entrypoint keeps `--metrics-json` as an internal benchmark surface:
+    a `python3` shim first on PATH appends it to the wrapper's own `exec`, so
+    one full lint proves both contracts (a second full lint on a saturated
+    shard ran past its cap, #6630).
     """
     metrics_path = tmp_path_factory.mktemp("clean-shell-metrics") / "metrics.json"
+    shim_dir = tmp_path_factory.mktemp("python3-shim")
+    execs = shim_dir / "execs.log"
+    env = _python3_shim(
+        shim_dir,
+        f"printf 'x\\n' >> {shlex.quote(str(execs))}\n"
+        f'exec {shlex.quote(sys.executable)} "$@" '
+        f"--metrics-json {shlex.quote(str(metrics_path))}",
+    )
+    inventory_before = build_inventory(ROOT).files
     result = subprocess.run(
         ["bash", str(SHELL_SCRIPT)],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
         check=False,
-        timeout=180,
+        timeout=_FULL_RUN_TIMEOUT,
+        env=env,
     )
-    metrics_result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "lint_architecture_boundaries.py"),
-            "--root",
-            str(ROOT),
-            "--metrics-json",
-            str(metrics_path),
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=180,
-    )
+    metrics_result = result
+    # Snapshot the tree right after the run: tests on other xdist workers keep
+    # creating files, so a re-walk minutes later can drift from the linted tree.
+    inventory_after = build_inventory(ROOT).files
     metrics_text = metrics_path.read_text(encoding="ascii")
     metrics = json.loads(metrics_text)
-    return CleanShellRun(result, metrics_result, metrics_path, metrics_text, metrics)
+    return CleanShellRun(
+        result,
+        metrics_result,
+        metrics_path,
+        metrics_text,
+        metrics,
+        inventory_before,
+        inventory_after,
+        len(execs.read_text(encoding="ascii").splitlines()) if execs.exists() else 0,
+    )
 
 
 class MutatedRun(NamedTuple):
@@ -166,10 +196,45 @@ def mutated_report(tmp_path_factory: pytest.TempPathFactory) -> MutatedRun:
 def test_clean_shell_wrapper_run_exits_zero_with_no_diagnostic_output(
     clean_shell_run: CleanShellRun,
 ) -> None:
-    """A clean repository lints to a zero exit code and prints nothing."""
+    """A clean repository lints to a zero exit code and prints nothing.
+
+    The shared run appends --metrics-json to the wrapper's exec: the wrapper
+    still execs the linter exactly once, and its exit and output contract is
+    unchanged while it writes the metrics document.
+    """
+    assert clean_shell_run.python3_execs == 1
     assert clean_shell_run.result.returncode == 0
     assert clean_shell_run.result.stdout == ""
     assert clean_shell_run.result.stderr == ""
+    assert clean_shell_run.metrics_path.is_file()
+
+
+def test_shell_wrapper_execs_the_linter_with_exactly_its_documented_argv(tmp_path: Path) -> None:
+    """The unmodified wrapper, run from anywhere, execs `python3 <linter> --root <repo>` once.
+
+    A recording `python3` captures the argv without running the full lint.
+    """
+    argv_log = tmp_path / "argv.log"
+    env = _python3_shim(tmp_path, f"printf '%s\\n' \"$@\" >> {shlex.quote(str(argv_log))}\nexit 0")
+
+    result = subprocess.run(
+        ["bash", str(SHELL_SCRIPT)],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert argv_log.read_text(encoding="ascii").splitlines() == [
+        str(ROOT / "scripts" / "lint_architecture_boundaries.py"),
+        "--root",
+        str(ROOT),
+    ]
 
 
 def test_shell_wrapper_rejects_all_arguments_without_running_linter(tmp_path: Path) -> None:
@@ -255,9 +320,13 @@ def test_metrics_json_counts_reflect_a_read_once_parse_once_clean_run(
 ) -> None:
     """Every count is sane, and no file was ever read or parsed more than once."""
     metrics = clean_shell_run.metrics
-    real_inventory = build_inventory(ROOT)
+    before = set(clean_shell_run.inventory_before)
+    after = set(clean_shell_run.inventory_after)
 
-    assert metrics["inventory_file_count"] == len(real_inventory.files)
+    assert metrics["inventory_file_count"] in {len(before), len(after)}, (
+        f"linted {metrics['inventory_file_count']} files; tree changed during the run: "
+        f"added {sorted(after - before)}, removed {sorted(before - after)}"
+    )
     assert metrics["excluded_root_count"] == len(EXCLUDED_ROOTS) == 19
     assert metrics["read_errors"] == 0
     assert metrics["parse_errors"] == 0
@@ -425,10 +494,12 @@ def test_cli_has_no_rule_selection_flag(flag: str) -> None:
 
 
 def test_cli_accepts_only_root_and_metrics_json() -> None:
-    """The full, exact CLI argument surface is `--root` and `--metrics-json`."""
+    """The documented CLI surface is `--root` and `--metrics-json`; the
+    worker flags are internal and default to off."""
     minimal = cli._parse_args(["--root", "."])
     assert minimal.root == Path(".")
     assert minimal.metrics_json is None
+    assert (minimal.workers, minimal.groups, minimal.report_json) == (None, None, None)
 
     with_metrics = cli._parse_args(["--root", ".", "--metrics-json", "out.json"])
     assert with_metrics.metrics_json == Path("out.json")

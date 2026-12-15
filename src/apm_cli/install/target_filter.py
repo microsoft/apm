@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOK_RECONCILE_INCOMPLETE
 from apm_cli.models.apm_package import canonical_package_targets
@@ -80,8 +82,16 @@ def warn_target_reconcile_failure(
     """Report incomplete hook cleanup alongside target restriction diagnostics."""
     if not reconcile_stats.get("errors", 0):
         return
+    for refusal in reconcile_stats.get("refusals", []):
+        # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
+        diagnostics.warn(refusal, package=package_name)
+    refused = set(reconcile_stats.get("refused_paths") or ())
+    failed_paths = [
+        p for p in reconcile_stats.get("failed_paths") or ["unknown"] if p not in refused
+    ]
+    if refused and not failed_paths:
+        return
     failed_targets = reconcile_stats.get("failed_targets") or ["unknown"]
-    failed_paths = reconcile_stats.get("failed_paths") or ["unknown"]
     if not isinstance(failed_targets, list):
         failed_targets = ["unknown"]
     if not isinstance(failed_paths, list):
@@ -94,6 +104,61 @@ def warn_target_reconcile_failure(
             f"configs: [{', '.join(failed_paths)}]; {HOOK_RECONCILE_INCOMPLETE.clause()}"
         ),
     )
+
+
+def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, scope: Any) -> Any:
+    """The hook integrator's package-target reconcile, naming each emptied hook file it deletes.
+
+    Returns ``None`` when the integrator has no such reconcile (#4852).
+    """
+    from apm_cli.core.scope import InstallScope
+
+    reconcile = getattr(hook_integrator, "reconcile_package_target_restriction", None)
+    if not callable(reconcile):
+        return None
+    user_scope = scope is InstallScope.USER
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        stats = reconcile(*args, **kwargs)
+        run.retired += _announce_retired(logger, package_name, stats, args, kwargs, scope)
+        deleted = stats.get("deleted_paths") if isinstance(stats, dict) else None
+        if logger is not None and deleted:
+            prefix = "~/" if user_scope else ""
+            logger.hook_config_cleanup(package_name, [prefix + path for path in deleted])
+        return stats
+
+    run.retired = 0  # entries retired by direct reconciles, for the package's change count
+    return run
+
+
+def retired_hook_lines(entries: Any, project_root: Path, scope: Any) -> list[tuple[str, str, str]]:
+    """``(config, event, matcher)`` of retired hook entries, the config shown as install names it.
+
+    Relative to the deploy root, with ``~/`` at user scope as for deleted hook configs (#5541).
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.paths import portable_relpath, relative_posix
+
+    prefix = "~/" if scope is InstallScope.USER else ""
+    lines = []
+    for path, event, matcher in entries:
+        shown = relative_posix(Path(path), Path(project_root)) or portable_relpath(
+            Path(path), Path(project_root)
+        )
+        # An outside-root fallback (a -g link elsewhere) is absolute: shown as is.
+        lines.append((shown if Path(shown).is_absolute() else prefix + shown, event, matcher))
+    return lines
+
+
+def _announce_retired(
+    logger: Any, package_name: str, stats: Any, args: tuple, kwargs: dict, scope: Any
+) -> int:
+    """Name the entries a direct target reconcile retired; their count (#5541)."""
+    retired = stats.get("retired_entries") if isinstance(stats, dict) else None
+    root = kwargs.get("project_root", args[1] if len(args) > 1 else None)
+    if logger is None or not retired or root is None:
+        return 0
+    return logger.hook_entries_retired(package_name, retired_hook_lines(retired, root, scope))
 
 
 # A package declaring this target ships portable, cross-client skills.
@@ -114,6 +179,24 @@ def package_allows_target(target: TargetProfile, package_allowed: frozenset[str]
         CROSS_CLIENT_SKILLS_TARGET in package_allowed
         and target.capability.accepts_agent_skills_packages
     )
+
+
+def recorded_package_targets(package: object) -> list[str]:
+    """Return the package's own ``targets:`` restriction as the lockfile records it (#4850).
+
+    Empty when the package admits every target (no ``targets:`` or ``all``),
+    the same restriction :func:`resolve_effective_package_targets` applies.
+    """
+    declared = canonical_package_targets(package)
+    return sorted(declared) if declared and "all" not in declared else []
+
+
+def recorded_targets_exclude(target: TargetProfile, recorded: Iterable[str]) -> bool:
+    """Return whether a recorded package restriction keeps *target* out (#4850)."""
+    allowed = frozenset(recorded)
+    if not allowed or "all" in allowed:
+        return False
+    return not package_allows_target(target, allowed)
 
 
 def _no_target_hint(declared: list[str], requested: str) -> str:

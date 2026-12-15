@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import posixpath
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.scope import is_user_scope
+from apm_cli.utils.path_security import (
+    PathTraversalError,
+    ensure_path_within,
+    has_symlink_component,
+    validate_path_segments,
+)
+from apm_cli.utils.paths import SpellingAliasIndex
 
 from .exec_gate import check_executable_approval, plugin_bin_deployable, resolve_bin_skip
+from .plan_admission import _is_transitive
 from .target_filter import log_package_target_restriction, resolve_effective_package_targets
 
 if TYPE_CHECKING:
@@ -21,6 +31,13 @@ if TYPE_CHECKING:
     from apm_cli.install.target_filter import EffectivePackageTargets
     from apm_cli.integration.targets import TargetProfile
     from apm_cli.utils.diagnostics import DiagnosticCollector
+
+
+# Primitive kinds whose loose files run nothing; a parked plan may keep them.
+_INERT_PRIMITIVES = ("skills", "instructions", "agents", "commands", "prompts")
+# Plugin binaries and their activation descriptor deploy inside a skill dir;
+# they are executable members, never kept as inert files.
+_EXECUTABLE_SEGMENTS = frozenset({"bin", ".claude-plugin"})
 
 
 @dataclass(frozen=True)
@@ -41,8 +58,153 @@ class PackageDeploymentPlan:
         if self.codex_native is not None:
             return []
         targets = list(self.target_selection.targets)
-        native_target_names = {self.claude_native.target_name} if self.claude_native else set()
+        native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
+
+    def kept_loose_values(
+        self,
+        prior_values: Iterable[str],
+        *,
+        user_scope: bool,
+        live_targets: Mapping[str, TargetProfile] | None = None,
+    ) -> tuple[str, ...]:
+        """Prior loose values a parked native Claude plan keeps in place (#5036).
+
+        The native route takes its harnesses out of the loose projection. When
+        the native plugin is parked nothing replaces the loose files there, so
+        they stay installed (and keep their lock claims) instead of being
+        cleaned as stale. Nothing new is deployed loose for those harnesses.
+        Claims are matched in the layout they were recorded in (#5092):
+        ``live_targets`` names the profiles install deployed through when the
+        plan was built for scratch-contained replay targets, and a harness
+        whose recorded skills sit under its per-client root keeps that root.
+        """
+        native = self.claude_native
+        if self.codex_native is not None or native is None or not native.parked:
+            return ()
+        from apm_cli.integration.skill_layout import resolve_skill_layout
+
+        prior = tuple(prior_values)
+        targets = [
+            (live_targets or {}).get(target.name, target)
+            for target in self.target_selection.targets
+        ]
+        kept = _inert_prefixes(
+            resolve_skill_layout(
+                (t for t in targets if t.name in native.harnesses), recorded_paths=prior
+            )
+        )
+        # A root a loose target still serves (Codex shares .agents/skills with
+        # Copilot) is rewritten by this install, so it is not kept as it was.
+        loose = _inert_prefixes(t for t in targets if t.name not in native.harnesses)
+        prefixes = tuple(
+            p for p in kept if not any(p.startswith(o) or o.startswith(p) for o in loose)
+        )
+        return tuple(
+            value
+            for value in prior
+            if prefixes
+            and value.startswith(prefixes)
+            and _EXECUTABLE_SEGMENTS.isdisjoint(value.split("/"))
+        )
+
+
+def _inert_prefixes(targets: Iterable[TargetProfile]) -> tuple[str, ...]:
+    """Root-relative directory prefixes of the inert primitives a target deploys."""
+    prefixes: list[str] = []
+    for target in targets:
+        for kind in _INERT_PRIMITIVES:
+            mapping = target.primitives.get(kind)
+            if mapping is not None:
+                base = (
+                    f"{mapping.deploy_root.rstrip('/')}/" if mapping.deploy_root else target.prefix
+                )
+                # Claims are POSIX: a Windows root is spelled with "/", and a
+                # root of "." (CLAUDE_CONFIG_DIR=$HOME) records "skills/...".
+                prefix = f"{base}{mapping.subdir}".replace("\\", "/")
+                prefixes.append(f"{posixpath.normpath(prefix)}/")
+    return tuple(prefixes)
+
+
+def parked_kept_values_after_writes(ctx: InstallContext) -> frozenset[str]:
+    """Parked kept values no package wrote in this install (#5108).
+
+    A path another package wrote takes that writer's claim and new hash, so
+    the parked package's previous claim on it is not kept. A spelling the
+    volume proves is the same entry (case or Unicode normalization, #5150)
+    counts as written; a case-sensitive volume keeps both claims.
+    """
+    kept = getattr(ctx, "parked_native_kept_values", frozenset())
+    written = {path for paths in ctx.package_deployed_files.values() for path in paths}
+    remaining = kept - written
+    if not remaining:
+        return frozenset()
+    spellings = SpellingAliasIndex(written)
+    root = Path(ctx.project_root)
+    return frozenset(value for value in remaining if spellings.alias(value, root) is None)
+
+
+def keep_loose_for_parked_native(
+    plan: PackageDeploymentPlan,
+    ctx: InstallContext | None,
+    package_name: str,
+    *,
+    diagnostics: DiagnosticCollector | None,
+    logger: InstallLogger | None,
+) -> tuple[str, ...]:
+    """Keep and name a package's loose files a parked native replacement leaves usable (#5036)."""
+    if plan.claude_native is None or not plan.claude_native.parked:
+        return ()
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    prior = lockfile.get_dependency(package_name) if lockfile is not None else None
+    if ctx is None or prior is None:
+        return ()
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    kept = plan.kept_loose_values(prior.deployed_files, user_scope=user_scope)
+    if not kept:
+        return ()
+    ctx.parked_native_kept_values = ctx.parked_native_kept_values | frozenset(kept)
+    from apm_cli.core.remediation import kept_note
+
+    roots = sorted(
+        value
+        for value in kept
+        if not any(value.startswith(f"{other}/") for other in kept if other != value)
+    )
+    shown = ", ".join(
+        f"{'~/' if user_scope and not Path(value).is_absolute() else ''}{value}" for value in roots
+    )
+    message = kept_note(
+        shown,
+        f"the native plugin that replaces it was parked, so the previous install of "
+        f"{package_name} stays as it was and is not updated",
+        "Resolve the parked plugin as its warning says; the next install then replaces it.",
+    )
+    if diagnostics is not None:
+        diagnostics.warn(message)
+    elif logger is not None:
+        logger.warning(message)
+    return kept
+
+
+def _native_skill_selection(
+    skill_subset: tuple | None, skill_pairing: Any, targets: Any
+) -> tuple | None:
+    """The skill selection a whole-plugin load must honor.
+
+    A per-target pairing (req-rs-018) can restrict one target while the flat
+    subset is ``None`` (all); a native load cannot honor that, so any target
+    restriction counts as a selection.
+    """
+    if skill_pairing is None:
+        return skill_subset
+    restricted = {
+        skill
+        for target in targets
+        if skill_pairing.selects_target(target.name)
+        for skill in skill_pairing.skills_for_target(target.name) or ()
+    }
+    return tuple(sorted(restricted)) or skill_subset
 
 
 def _warn_parked_plugin(package_name, package_info, allow_executables, diagnostics, logger, ctx):
@@ -78,6 +240,67 @@ def _warn_parked_plugin(package_name, package_info, allow_executables, diagnosti
     return verdict
 
 
+def planned_local_skills(
+    package_info: Any,
+    project_root: Path,
+    targets: Any,
+    *,
+    user_scope: bool,
+    ctx: InstallContext | None,
+) -> frozenset[str]:
+    """Skill names the project's own planned deployment writes (#5962).
+
+    Local files win on collision, so a dependency's skill of the same name is
+    shadowed: never deployed, claimed or replayed for the dependency. Install
+    and audit replay both reach this through ``prepare_package_deployment``.
+    The names are the project's planned skill roots on the route local
+    integration takes, as deployed (``promoted_skill_name``), so a local skill
+    the plan refuses shadows nothing.
+    Under ``-g`` a dependency keeps its claims (#3772), so nothing is shadowed.
+    """
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.utils.paths import portable_relpath
+
+    # Audit replay writes to scratch; its frame names the live project root.
+    frame = getattr(package_info, "deployment_frame", None)
+    root = Path(getattr(ctx, "source_root", None) or (frame[1] if frame else project_root))
+    root = root.resolve()
+    if (
+        user_scope
+        or getattr(package_info, "root_local_project_root", None) is not None
+        or Path(package_info.install_path).resolve() == root
+    ):
+        return frozenset()
+    cached = getattr(ctx, "shadowing_local_skills", None)
+    if cached is not None:
+        return cached
+    if not root.is_dir():
+        return frozenset()
+    local = build_project_local_package_info(root)
+    # The project deploys to every target of the run, whatever this dependency's
+    # projection: a native plugin planned first must not empty the set.
+    plan = DeployableSourcePlan.create(
+        local,
+        list(getattr(ctx, "targets", None) or targets),
+        skill_subset=effective_dependency_selection(None, ctx).skill_subset,
+        hooks_approved=False,
+        canvas_approved=False,
+        skip_bin=True,
+    )
+    names = frozenset(
+        promoted_skill_name(name)
+        for name, source in selected_skill_sources(local).children.items()
+        if portable_relpath(source, root) in plan.skill_source_roots
+    )
+    if ctx is not None:
+        ctx.shadowing_local_skills = names
+    return names
+
+
 def prepare_package_deployment(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -88,6 +311,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     logger: InstallLogger | None = None,
     scope: InstallScope | None = None,
     skill_subset: tuple | None,
+    skill_pairing: Any = None,
     ctx: InstallContext | None = None,
     policy: Any = None,
     is_first_party: bool = False,
@@ -99,12 +323,11 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-    import sys
-
     from apm_cli.claude_plugins.admission import plan_native_claude_plugin
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name
@@ -112,6 +335,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     log_package_target_restriction(logger, selection, package_name)
     if not selection.targets:
         return PackageDeploymentPlan(selection)
+    native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
@@ -127,16 +351,24 @@ def prepare_package_deployment(  # noqa: PLR0913
         and (verdict.reason != "unapproved-executables" or verdict.detail)
     )
     skip_bin, reason = resolve_bin_skip(
-        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()
+        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()
     )
     if skip_bin and bin_skip_reason_override is not None:
         reason = bin_skip_reason_override
+    # The org policy the install gate fetched; callers that pass none
+    # (preflight) defer to it, as effective_allow_map does for trust.
+    org_policy = (
+        policy
+        if policy is not None
+        else getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    )
+    transitive = _is_transitive(package_info, ctx)
     codex_native = plan_native_codex_plugin(
         package_info,
         package_name,
         list(selection.targets),
         scope=scope,
-        skill_subset=skill_subset,
+        skill_subset=native_subset,
         approvals={
             # A native plugin loads every hook file live: per-file pins never
             # admit it; a whole-plugin pin (or a type-level grant) does.
@@ -149,30 +381,29 @@ def prepare_package_deployment(  # noqa: PLR0913
         ctx=ctx,
         read_only=read_only,
         parked_reported=parked_reported,
+        policy=org_policy,
+        transitive=transitive,
     )
-    # The org policy the install gate fetched; callers that pass none
-    # (preflight) defer to it, as effective_allow_map does for trust.
-    org_policy = (
-        policy
-        if policy is not None
-        else getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    )
+    # The project's own content is never deployed as one of its native plugins.
     native_claude_plugin = (
         None
-        if codex_native is not None
+        if codex_native is not None or is_first_party
         else plan_native_claude_plugin(
             package_info,
             package_name=package_name,
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
-            skill_subset=skill_subset,
+            skill_subset=native_subset,
             admit=lambda: native_plugin_verdict(
                 package_name, package_info, allow_executables, ctx=ctx
             ),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
-            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not sys.stdout.isatty())[0],
+            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
+                0
+            ],
             policy=org_policy,
             bin_denied=bin_deploy_denial(package_info, org_policy),
+            transitive=transitive,
         )
     )
     projection_targets = PackageDeploymentPlan(
@@ -194,6 +425,15 @@ def prepare_package_deployment(  # noqa: PLR0913
         skip_bin=skip_bin,
         diagnostics=diagnostics,
         package_name=package_name,
+        shadowed_skills=frozenset()
+        if is_first_party
+        else planned_local_skills(
+            package_info,
+            project_root,
+            projection_targets,
+            user_scope=native_claude_user_scope or scope is InstallScope.USER,
+            ctx=ctx,
+        ),
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,
@@ -228,3 +468,94 @@ def prepare_package_deployment(  # noqa: PLR0913
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, native_claude_plugin
     )
+
+
+def carry_kept_loose_into_replay(
+    result: dict,
+    lock_dep: Any,
+    deploy_root: Path,
+    scratch_root: Path,
+    user_scope: bool,
+    live_targets: Iterable[TargetProfile] = (),
+) -> None:
+    """Carry the loose files a parked native replacement keeps into a drift replay (#5036).
+
+    Install keeps them as they were; the replay renders no loose copy for a
+    natively routed harness, so their live bytes stand in for it. Their lock
+    hashes still bind them through content-integrity. Claims are selected
+    through the live target profiles, and a claim under an external root
+    (``CLAUDE_CONFIG_DIR`` outside HOME) lands in that root's replay
+    projection (#5092).
+    """
+    import shutil
+
+    plan = result.get("deployment_plan")
+    if not isinstance(plan, PackageDeploymentPlan):
+        return
+    live = {target.name: target for target in live_targets}
+    hashed = getattr(lock_dep, "deployed_file_hashes", None) or {}
+    kept = plan.kept_loose_values(lock_dep.deployed_files, user_scope=user_scope, live_targets=live)
+    # Only the parked harnesses selected these claims, so only they frame them (#5162).
+    harnesses = plan.claude_native.harnesses if plan.claude_native is not None else frozenset()
+    framing = [target for name, target in live.items() if name in harnesses]
+    for value in kept:
+        if value not in hashed:
+            continue  # only bytes the lock binds by hash stand in for the replay
+        try:
+            live_root, replay_root, relative = _replay_frame(
+                value, framing, deploy_root, scratch_root
+            )
+            validate_path_segments(relative, context="kept lock claim", reject_empty=True)
+            live_file = ensure_path_within(live_root / relative, live_root)
+            # Contain the copy at scratch_root: a symlinked replay root never redirects it.
+            replayed = ensure_path_within(replay_root / relative, scratch_root)
+        except PathTraversalError:
+            continue  # a claim outside its root is never carried; drift reports it
+        if has_symlink_component(live_root, live_root / relative) or not live_file.is_file():
+            continue
+        if replayed.exists() or replayed.is_symlink():
+            continue  # another package rendered this path; its copy stands (#5108)
+        replayed.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(live_file, replayed)
+
+
+def _replay_frame(
+    value: str, live_targets: Iterable[TargetProfile], deploy_root: Path, scratch_root: Path
+) -> tuple[Path, Path, str]:
+    """Return ``(live root, replay root, relative path)`` for one kept lock claim."""
+    from apm_cli.install.audit_target_roots import external_replay_root
+
+    if Path(value).is_absolute():
+        # Among the harnesses that selected the claim, the deepest enclosing
+        # root frames it, whatever the target order.
+        frames = []
+        for target in live_targets:
+            root = target.managed_deploy_root
+            if root is None:
+                continue
+            try:
+                relative = Path(value).relative_to(root)
+            except ValueError:
+                continue
+            frames.append((len(root.parts), root, target, relative))
+        if not frames:
+            raise PathTraversalError(f"kept lock claim {value!r} is outside every target root")
+        _depth, root, target, relative = max(frames, key=lambda frame: frame[0])
+        return root, external_replay_root(scratch_root, target), relative.as_posix()
+    return deploy_root, scratch_root, value
+
+
+def finish_replayed_package(
+    result: dict, lock_dep: Any, frame: tuple, config: Any, live_targets: Iterable[TargetProfile]
+) -> None:
+    """Carry kept loose files into the replay, then report the package's output (#5048).
+
+    *frame* is ``(package key, deploy root, scratch root)``; ``config.on_package``
+    reads each package's own output before a later package overwrites it.
+    """
+    dep_key, deploy_root, scratch_root = frame
+    carry_kept_loose_into_replay(
+        result, lock_dep, deploy_root, scratch_root, config.user_scope, live_targets
+    )
+    if config.on_package is not None:
+        config.on_package(dep_key, list(result.get("deployed_files") or ()), scratch_root)

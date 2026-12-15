@@ -6,9 +6,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { readPolicy, commentReference, evaluateIssue, evidence, requireValue, EvidenceError } = require('./authority.cjs');
 
-const LIMITS = Object.freeze({ references: 25, pages: 10, targets: 100, requests: 500, bytes: 32 * 1024 * 1024 });
+// Hard upper bounds per operation. A landing train lists every member PR and scope issue in its
+// body, so the reference bound must cover realistic trains; requests and bytes bound the fanout.
+const LIMITS = Object.freeze({ references: 100, pages: 10, targets: 100, requests: 500, bytes: 32 * 1024 * 1024 });
 const budgetedClients = new WeakSet();
-class BudgetError extends EvidenceError {}
+class BudgetError extends EvidenceError {
+  constructor(message, limit) {
+    super(`${message} (${limit}: ${LIMITS[limit]})`);
+    this.limit = limit;
+  }
+}
 
 function boundedClient(client) {
   if (budgetedClients.has(client)) return client;
@@ -16,13 +23,13 @@ function boundedClient(client) {
   let bytes = 0;
   const cache = new Map();
   const bounded = { async get(route, { refresh = false } = {}) {
-    if (bytes > LIMITS.bytes) throw new BudgetError('Metadata byte limit exceeded');
+    if (bytes > LIMITS.bytes) throw new BudgetError('Metadata byte limit exceeded', 'bytes');
     if (!refresh && cache.has(route)) return cache.get(route);
-    if (requests >= LIMITS.requests) throw new BudgetError('Metadata request limit exceeded');
+    if (requests >= LIMITS.requests) throw new BudgetError('Metadata request limit exceeded', 'requests');
     requests += 1;
     const result = await client.get(route);
     bytes += Buffer.byteLength(JSON.stringify(result), 'utf8');
-    if (bytes > LIMITS.bytes) throw new BudgetError('Metadata byte limit exceeded');
+    if (bytes > LIMITS.bytes) throw new BudgetError('Metadata byte limit exceeded', 'bytes');
     cache.set(route, result);
     return result;
   } };
@@ -48,7 +55,7 @@ function references(body, repository) {
   const approvals = new Map();
   const addIssue = number => {
     issues.add(positiveNumber(number));
-    if (issues.size > LIMITS.references) throw new BudgetError('Issue reference limit exceeded');
+    if (issues.size > LIMITS.references) throw new BudgetError('Issue reference limit exceeded', 'references');
   };
   let text = (body || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '')
@@ -93,7 +100,9 @@ function privateReview(pr) {
 
 function errorEvidence(error) {
   if (error instanceof BudgetError) {
-    return evidence('error', `${error.message}. Request a focused PR recheck or human review; do not truncate evidence.`);
+    // Fail closed, but keep a size limit distinct from a genuine read failure.
+    return evidence('error', `Budget exceeded: ${error.message}. This is not a read failure; request a focused PR recheck or human review; do not truncate evidence.`,
+      { budget: { limit: error.limit, value: LIMITS[error.limit] } });
   }
   if (error instanceof EvidenceError) {
     return evidence('error', `${error.message}. Evidence is unknown; obtain human review.`);
@@ -102,6 +111,12 @@ function errorEvidence(error) {
   return evidence('error', Number.isInteger(status) && status >= 400 && status <= 599
     ? `GitHub metadata read failed (HTTP ${status}); evidence is unknown.`
     : 'Metadata or policy validation failed; evidence is unknown. Inspect the trusted runner diagnostic.');
+}
+
+function failureSummary(result, readFailure) {
+  return result.budget
+    ? `Eligibility budget exceeded: ${result.budget.limit} limit (${result.budget.value}) hit; evidence is incomplete, not a read failure.`
+    : readFailure;
 }
 
 async function listAll(client, path) {
@@ -119,7 +134,7 @@ async function listAll(client, path) {
     }
     if (values.length < 100) return result;
   }
-  throw new BudgetError('Metadata page limit exceeded');
+  throw new BudgetError('Metadata page limit exceeded', 'pages');
 }
 
 async function trustedPolicy(client, repository, trustedSha) {
@@ -130,8 +145,11 @@ async function trustedPolicy(client, repository, trustedSha) {
     const repo = await client.get(`/repos/${repository}`);
     requireValue(typeof repo.default_branch === 'string' && repo.default_branch.length > 0,
       'Default branch unavailable');
-    const commit = await client.get(`/repos/${repository}/commits/${encodeURIComponent(repo.default_branch)}`);
-    sha = commit.sha;
+    // Read the ref, not the tip commit: a train merge commit body exceeds 1 MiB.
+    const branch = repo.default_branch.split('/').map(encodeURIComponent).join('/');
+    const ref = await client.get(`/repos/${repository}/git/ref/heads/${branch}`);
+    requireValue(ref?.object?.type === 'commit', 'Default branch ref unavailable');
+    sha = ref.object.sha;
   }
   requireValue(/^[a-f0-9]{40}$/.test(sha || ''), 'Trusted default-branch SHA unavailable');
   const file = await client.get(`/repos/${repository}/contents/GOVERNANCE.md?ref=${sha}`);
@@ -240,7 +258,7 @@ function ghClient({ cwd = process.cwd(), env = process.env, execute = execFileSy
     async get(route) {
       try {
         return JSON.parse(execute(executable, ['api', '--hostname', 'github.com', '--method', 'GET', route],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, cwd, env }));
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: LIMITS.bytes, cwd, env }));
       } catch (cause) {
         const error = new Error('GitHub metadata request failed');
         const match = /\(HTTP (\d{3})\)/.exec(String(cause.stderr || ''));
@@ -259,7 +277,7 @@ async function main(argv) {
       + 'Reads policy from the trusted default branch; gh must resolve outside the project.\n'
       + `Limits: ${LIMITS.references} issue refs/PR, ${LIMITS.pages} pages/list, ${LIMITS.requests} metadata requests.\n`
       + `At most ${LIMITS.bytes / (1024 * 1024)} MiB of metadata per operation; no persistent cache.\n`
-      + 'JSON on stdout; read errors or exceeded limits exit 1.');
+      + 'JSON on stdout; read errors or exceeded limits exit 1. An exceeded limit is named in "budget".');
     return;
   }
   const options = {};
@@ -292,4 +310,4 @@ if (require.main === module) {
 
 module.exports = { references, privateReview, listAll, trustedPolicy, issueEvidence,
   evaluatePull, errorEvidence, repositoryName, positiveNumber, LIMITS, BudgetError,
-  boundedClient, getGhExecutable, ghClient };
+  boundedClient, getGhExecutable, ghClient, failureSummary };

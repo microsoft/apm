@@ -206,7 +206,8 @@ class TestEnsureUserDirs:
             result = ensure_user_dirs()
             assert result == tmp_path / ".apm"
             assert result.is_dir()
-            assert (result / "apm_modules").is_dir()
+            # The first dependency download creates apm_modules/ (#6328).
+            assert not (result / "apm_modules").exists()
 
     def test_idempotent(self, tmp_path):
         with patch.object(Path, "home", return_value=tmp_path):
@@ -219,7 +220,7 @@ class TestEnsureUserDirs:
         monkeypatch.setenv("APM_HOME", str(apm_home))
 
         assert ensure_user_dirs() == apm_home
-        assert (apm_home / "apm_modules").is_dir()
+        assert apm_home.is_dir()
 
 
 def test_apm_home_does_not_redirect_target_deployment(tmp_path, monkeypatch):
@@ -251,6 +252,7 @@ class TestTargetProfileUserScope:
             "gemini",
             "grok-build",
             "grok-cloud",
+            "pi",
             "antigravity",
             "windsurf",
             "kiro",

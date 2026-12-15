@@ -12,6 +12,7 @@ from apm_cli.core.remediation import (
     PROJECT_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.core.termination import note_interrupt_handled
 
 from ...compilation import AgentsCompiler, CompilationConfig
 from ...constants import AGENTS_MD_FILENAME, APM_DIR, APM_YML_FILENAME
@@ -211,6 +212,12 @@ class APMFileHandler:
             dry_run=self.dry_run,
             target=effective_target,
         )
+        from .cli import _dependency_policy_allows, _forget_compile_policy
+
+        # Policy or installed packages can change during a watch session.
+        _forget_compile_policy(self.logger)
+        if not _dependency_policy_allows(self.logger, [Path(".")]):
+            return
         report_staged_hash_drift(self.logger, Path("."))
         result = AgentsCompiler(".").compile(config, logger=self.logger)
         retained_outputs = _report_retained_watch_outputs(
@@ -356,6 +363,7 @@ def _watch_mode(
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
+            note_interrupt_handled()  # the stop request is served: exit as today (#6457)
             observer.stop()
             logger.progress("Stopped watching for changes", symbol="info")
             # Render aggregate perf counters accumulated across the

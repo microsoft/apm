@@ -334,13 +334,17 @@ def test_frozen_fails_when_a_gated_hook_retires_but_the_lock_still_claims_it(
     apm("audit", "--ci", "--no-policy", expect=1)
 
     # RA-024: frozen refuses the stale decision before any write, naming the
-    # package and 'apm install'; a second run fails the same way.
+    # package and 'apm install --no-frozen' (plain install is frozen again
+    # under CI, #5549); a second run fails the same way.
     for _attempt in range(2):
         frozen = " ".join(apm("install", "--frozen", "--no-policy", expect=1).split())
         assert "[x] --frozen: apm.lock.yaml records an executables decision" in frozen, frozen
         assert "../hooky: recorded " in frozen, frozen
-        assert "Run 'apm install'" in frozen, frozen
-        assert "commit apm.lock.yaml" in frozen, frozen
+        assert (
+            "Run 'apm install --no-frozen' to record the executables decisions the gate "
+            "makes now (keeping --root DIR or --global if specified), then commit "
+            "apm.lock.yaml." in frozen
+        ), frozen
         assert set(_hook_residue(project)) == hook_paths
         assert lock_path.read_bytes() == lock_bytes
         apm("audit", "--ci", "--no-policy", expect=1)
@@ -352,6 +356,10 @@ def test_frozen_fails_when_a_gated_hook_retires_but_the_lock_still_claims_it(
     apm("audit", "--ci", "--no-policy")
 
 
+_ENTRY_REMEDY = (
+    "Remove or restore the entry edited in .claude/settings.json yourself; keep the file. "
+    "Then run 'apm install' to restore a removed entry."
+)
 _LOCAL_EDIT_ADVICE = ("local edit", "export-patch", "Move the edited files aside")
 _RESYNC = "Run 'apm install' to re-sync deployed files with the lockfile."
 _RETIRED_CAUSE = "APM-owned hook entries retired by an executables decision"
@@ -434,6 +442,9 @@ def test_user_edit_to_an_apm_hook_entry_stays_a_local_edit(
     audit = apm("audit", "--ci", "--no-policy", expect=1)
 
     assert "Drift detected" in audit, audit
-    assert "1 local edit(s) to managed files" in audit, audit
+    # R191c (R126 rebind): a merged hook config gets the entry-level remedy, once.
+    assert audit.count(_ENTRY_REMEDY) == 1, audit
+    for advice in _LOCAL_EDIT_ADVICE:
+        assert advice not in audit, audit
     assert _RETIRED_CAUSE not in audit, audit
     assert settings.read_text(encoding="utf-8") == edited

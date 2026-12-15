@@ -5,7 +5,6 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
-import json
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -53,22 +52,6 @@ class CopilotClientAdapter(MCPClientAdapter):
     _runtime_config_label: ClassVar[str] = "the Copilot config"
     _runtime_launch_command: ClassVar[str] = "gh copilot"
     _runtime_upgrade_guidance: ClassVar[str] = ""
-
-    # When True, env-var placeholders (``${VAR}``, ``${env:VAR}``, legacy
-    # ``<VAR>``) are translated to Copilot CLI's native runtime-substitution
-    # syntax (``${VAR}``) and emitted into mcp-config.json verbatim. The
-    # secret never touches disk.
-    #
-    # When False, placeholders are resolved at install time against the host
-    # environment and the literal value is baked into the config file
-    # (legacy pre-#1152 behaviour).
-    #
-    # Subclasses (Windsurf / OpenCode / Gemini) override this to ``False``
-    # until their respective config formats are individually audited for
-    # runtime-substitution support. Cursor has audited native ``${env:VAR}``
-    # support. Claude enables it for the project-scoped ``.mcp.json`` (see
-    # ``ClaudeClientAdapter``).
-    _supports_runtime_env_substitution: bool = True
 
     # Process-wide aggregation of legacy ``<VAR>`` offenders, keyed by
     # adapter class so subclasses (Cursor, etc.) maintain their own
@@ -154,14 +137,11 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         config_path = self.get_config_path()
 
-        if not os.path.exists(config_path):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
 
-        try:
-            with open(config_path) as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def configure_mcp_server(
         self,
@@ -201,6 +181,8 @@ class CopilotClientAdapter(MCPClientAdapter):
 
             # Generate server configuration with environment and runtime variable resolution
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
@@ -275,7 +257,9 @@ class CopilotClientAdapter(MCPClientAdapter):
             current = self.get_current_config()
         except Exception:
             return set(), False
-        servers = current.get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(current, self.mcp_servers_key) or {}
         # Match the same key resolution rule used below.
         if server_name:
             key = server_name
@@ -370,13 +354,12 @@ class CopilotClientAdapter(MCPClientAdapter):
             _emit_separator_once()
             library_logger().warning(
                 f"Security improvement: {count} environment {noun} previously stored as "
-                f"plaintext in {cls._runtime_config_label} are now resolved at runtime.\n"
+                f"plaintext in {cls._summary_config_label()} are now resolved at runtime.\n"
                 f"    Affected: {affected}\n"
-                f"    Ensure these are exported in your shell before running "
-                f"'{cls._runtime_launch_command}'"
+                f"    Ensure these are {cls._summary_set_where()}"
                 + (
-                    f"\n    {cls._runtime_upgrade_guidance}"
-                    if cls._runtime_upgrade_guidance
+                    f"\n    {cls._summary_upgrade_guidance()}"
+                    if cls._summary_upgrade_guidance()
                     else ""
                 ),
                 symbol="warning",
@@ -394,8 +377,7 @@ class CopilotClientAdapter(MCPClientAdapter):
                 f"{cls._client_label} will resolve {count} environment {noun} at runtime "
                 f"that {'is' if count == 1 else 'are'} not currently set: "
                 f"{', '.join(sorted_unset)}.\n"
-                f"    Export {'it' if count == 1 else 'them'} in your shell before "
-                f"running '{cls._runtime_launch_command}', e.g.:\n"
+                f"    {cls._summary_unset_guidance(count)}, e.g.:\n"
                 f"      export {export_hint}",
                 symbol="warning",
             )
@@ -416,6 +398,27 @@ class CopilotClientAdapter(MCPClientAdapter):
                 symbol="warning",
             )
         cls._install_run_summary_emitted = True
+
+    @classmethod
+    def _summary_config_label(cls) -> str:
+        """The config file the run summary names."""
+        return cls._runtime_config_label
+
+    @classmethod
+    def _summary_set_where(cls) -> str:
+        """Where the summary tells the user to set a variable."""
+        return f"exported in your shell before running '{cls._runtime_launch_command}'"
+
+    @classmethod
+    def _summary_upgrade_guidance(cls) -> str:
+        """Extra guidance appended to the security-upgrade notice."""
+        return cls._runtime_upgrade_guidance
+
+    @classmethod
+    def _summary_unset_guidance(cls, count: int) -> str:
+        """The action line of the unset-variable warning."""
+        pronoun = "it" if count == 1 else "them"
+        return f"Export {pronoun} in your shell before running '{cls._runtime_launch_command}'"
 
     @classmethod
     def reset_install_run_state(cls):
@@ -844,22 +847,11 @@ class CopilotClientAdapter(MCPClientAdapter):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
 
-        import sys
-
         from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
-        # If env_overrides is provided, it means we're in managed environment collection mode
-        skip_prompting = bool(env_overrides)
-
-        # Check for CI/automated environment via APM_E2E_TESTS flag (more reliable than TTY detection)
-        if os.getenv("APM_E2E_TESTS") == "1":
-            skip_prompting = True
-
-        # Also skip prompting if we're in a non-interactive environment (fallback)
-        is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        if not is_interactive:
-            skip_prompting = True
+        # Managed collection (env_overrides) or a refused prompt (CI, E2E, no TTY).
+        skip_prompting = self._should_skip_env_prompts(env_overrides)
 
         # Three accepted placeholder syntaxes (see _COPILOT_ENV_RE at module
         # top), all resolved against env_overrides -> os.environ -> optional
@@ -872,12 +864,7 @@ class CopilotClientAdapter(MCPClientAdapter):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 prompt_text = f"Enter value for {env_name}"
-                env_value = Prompt.ask(
-                    prompt_text,
-                    password=True  # noqa: SIM210
-                    if "token" in env_name.lower() or "key" in env_name.lower()
-                    else False,
-                )
+                env_value = Prompt.ask(prompt_text, password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)

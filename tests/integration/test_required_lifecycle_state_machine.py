@@ -29,11 +29,11 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import (
     ArtifactSnapshot,
     ArtifactSnapshotSet,
-    assert_only_snapshot_paths_changed,
     assert_snapshot_changes_within,
     assert_snapshot_set_unchanged,
     assert_unchanged,
 )
+from tests.utils.empty_lock import is_empty_lock, is_empty_lock_text
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
@@ -217,10 +217,11 @@ def _publish_revision(scenario: _Scenario, source: _PublishedPackage, revision: 
     return scenario.repositories.commit(source.repository, message=f"publish revision {revision}")
 
 
-def _instruction(name: str) -> str:
+def _instruction(name: str, apply_to: str = "**") -> str:
+    """Fixture instruction; Claude loads ``**`` ones from AGENTS.md (#3939)."""
     return (
         "---\n"
-        "applyTo: '**'\n"
+        f"applyTo: '{apply_to}'\n"
         f"description: Required lifecycle fixture instruction {name}\n"
         "---\n"
         f"# {name}\n"
@@ -236,7 +237,9 @@ def _hook(command: str) -> dict[str, object]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Bash",
+                    # Match-all, so every hook target deploys it (#6061: Copilot
+                    # skips a group with a specific matcher).
+                    "matcher": "*",
                     "hooks": [{"type": "command", "command": command}],
                 }
             ]
@@ -249,6 +252,7 @@ def _publish(
     name: str,
     *,
     skill: str | None = None,
+    skill_files: Mapping[str, bytes] | None = None,
     instruction: str | None = None,
     instruction_content: str | None = None,
     agent: str | None = None,
@@ -273,7 +277,11 @@ def _publish(
         mcp_dependencies=mcp_dependencies,
     )
     if skill is not None:
-        scenario.sources.add_skill(package, skill, _skill(skill))
+        skill_md = scenario.sources.add_skill(package, skill, _skill(skill))
+        for relative, content in (skill_files or {}).items():
+            support = skill_md.parent / relative
+            support.parent.mkdir(parents=True, exist_ok=True)
+            support.write_bytes(content)
     if instruction is not None:
         scenario.sources.add_instruction(
             package, instruction, instruction_content or _instruction(instruction)
@@ -410,15 +418,12 @@ def _run_refused(
     scenario_id: str,
     *,
     environment: dict[str, str],
-    local: bool = False,
 ) -> None:
     """Plain install keeps an edited managed file and names it (#4360, RA-012).
 
-    For a dependency file the receipt proves the edit; with nothing new to
-    deploy the install keeps the file, warns with the true reason and exits 0
-    (parity with skills). The project's own local content (*local*, owner ".")
-    has no kept-file partial apply: the install refuses with exit 1 and the
-    move-aside remedy (#4360).
+    The receipt proves the edit; with nothing new to deploy the install keeps
+    the file, warns with the true reason and exits 0 (parity with skills),
+    for dependency files and the project's own local content alike (#4873).
     """
     before = kept.read_bytes()
     result = scenario.runner.run(
@@ -428,14 +433,6 @@ def _run_refused(
     entry = kept.relative_to(project.root).as_posix()
     from apm_cli.integration.base_integrator import kept_edit_message
 
-    if local:
-        both = " ".join((result.stdout + result.stderr).split())
-        assert result.returncode == 1, both
-        # The receipt proves the edit, so the refusal names the true reason (RA-012).
-        assert kept_edit_message(entry, user_scope=False, proven_edit=True) in both, both
-        assert "no local deployment receipt" not in both, both
-        assert kept.read_bytes() == before
-        return
     assert result.returncode == 0, text
     assert kept_edit_message(entry, user_scope=False, proven_edit=True) in text, text
     assert "[!] [" in text and "] Kept " in text, text
@@ -1477,7 +1474,7 @@ def test_required_hybrid_manifest_installs_as_apm_package_through_cli_state_mach
     after_audit = LifecycleStateSnapshot.capture(consumer.root, **capture_args)
 
     assert after_uninstall.file(deployed_instruction).kind == "missing"
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert audit["passed"] is True
     assert audit["summary"]["failed"] == 0
@@ -1710,6 +1707,8 @@ def test_required_lock_preserves_bytes_and_provenance_until_install_prunes(
         scenario,
         "lock-provenance-kit",
         instruction="guard",
+        # Path-scoped so Claude keeps a .claude/rules/ deployment to track.
+        instruction_content=_instruction("guard", "**/*.md"),
         skill="reviewer",
     )
     consumer = scenario.consumers.create(
@@ -2725,6 +2724,70 @@ def test_required_invalid_receiptless_legacy_cache_fails_with_recovery(
     assert recovered_audit["passed"] is True
 
 
+def test_required_skill_support_files_with_consecutive_dots_deploy_and_uninstall(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """A skill file named like Astro's ``[...slug].astro`` deploys, converges and is removed."""
+    support_name = "template/src/pages/[...slug].astro"
+    support_bytes = b"---\nconst { slug } = Astro.params;\n---\n<h1>{slug}</h1>\n"
+    scenario = _new_scenario(tmp_path / "dotted-skill-file", apm_binary_path)
+    source = _publish(
+        scenario,
+        "astro-kit",
+        skill="astro",
+        skill_files={support_name: support_bytes},
+    )
+    consumer = scenario.consumers.create(
+        "astro-consumer",
+        dependencies=(source.dependency,),
+        targets=("copilot",),
+    )
+    profile = KNOWN_TARGETS["copilot"]
+    mapping = profile.primitives["skills"]
+    skill_dir = PurePosixPath(mapping.deploy_root or profile.root_dir) / mapping.subdir / "astro"
+    deployed = (skill_dir / support_name).as_posix()
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-first",
+    )
+    first = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+    first_artifacts = ArtifactSnapshot.capture(consumer.root)
+
+    assert (consumer.root / deployed).read_bytes() == support_bytes
+    _, locked = _single_locked_dependency(consumer.root)
+    assert deployed in locked.deployed_files
+    assert deployed in _deployment_paths(first)
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-second",
+    )
+    _assert_same_state(first, LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",)))
+    assert_unchanged(first_artifacts, ArtifactSnapshot.capture(consumer.root))
+
+    _run_success(
+        scenario,
+        consumer,
+        ("uninstall", f"{_OWNER}/astro-kit"),
+        environment=scenario.environment,
+        scenario_id="dotted-skill-file-uninstall",
+    )
+    after_uninstall = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+
+    assert not (consumer.root / deployed).exists()
+    assert not (consumer.root / skill_dir).exists()
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
+    assert not after_uninstall.deployment_records
+
+
 def test_required_dependency_prune_then_uninstall_cascades_owned_state(
     tmp_path: Path,
     apm_binary_path: Path,
@@ -2817,7 +2880,7 @@ def test_required_dependency_prune_then_uninstall_cascades_owned_state(
     manifest = load_yaml(consumer.manifest_path)
 
     assert not manifest.get("dependencies", {}).get("apm")
-    assert after_uninstall.lockfile_bytes is None
+    assert is_empty_lock_text(after_uninstall.lockfile_bytes)
     assert not after_uninstall.deployment_records
     assert _hook_commands(settings) == []
     assert uninstall_audit["passed"] is True
@@ -2880,8 +2943,11 @@ def test_required_diamond_uninstall_preserves_shared_instructions_until_last_par
         for record in installed.deployment_records
         if record.locator.value == deployed_instruction
     )
-    assert shared_record.owners == (f"local:{shared.root.as_posix()}",)
-    assert shared_record.active_owner == f"local:{shared.root.as_posix()}"
+    # No repository; work/ is below / and HOME's ancestors: the owner is ../ (#5418).
+    shared_root, consumer_root = shared.root.resolve(), consumer.root.resolve()
+    shared_owner = f"local:{Path(os.path.relpath(shared_root, consumer_root)).as_posix()}"
+    assert shared_record.owners == (shared_owner,)
+    assert shared_record.active_owner == shared_owner
     assert deployed_instruction in dependencies["_local/shared"].deployed_files
     modules = consumer.root / "apm_modules"
     installed_sources = {
@@ -2947,7 +3013,7 @@ def test_required_diamond_uninstall_preserves_shared_instructions_until_last_par
         else:
             assert manifest_dependencies == []
             assert after.file(deployed_instruction).kind == "missing"
-            assert after.lockfile_bytes is None
+            assert is_empty_lock_text(after.lockfile_bytes)
             assert after.deployment_records == ()
             assert not list(modules.glob("**/apm.yml"))
 
@@ -3833,7 +3899,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         cwd,
         external_roots=(_apm_home_root(scenario),),
     )
-    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "missing"
+    assert removed_home.file("apm.lock.yaml", root_id="apm-home").kind == "file"
 
     _, final_audit = _audit_at(
         scenario,
@@ -3857,12 +3923,12 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         scenario_id="global-audit-closure",
     )
     assert closure["passed"] is True
-    assert not lock_path.exists()
+    assert is_empty_lock(lock_path)
     for target in targets:
         assert not (external_roots[target] / skill_paths[target]).exists()
 
 
-def test_required_failed_lock_write_bounds_partial_state_and_recovers(
+def test_required_failed_lock_write_restores_state_and_recovers(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
@@ -3913,6 +3979,10 @@ def test_required_failed_lock_write_bounds_partial_state_and_recovers(
         env=failing_environment,
     )
     assert failed.returncode != 0, _result_evidence(failed)
+    # #4282: the failed attempt restores every deployed file and its receipt.
+    assert "Deployed files restored to their previous state." in (failed.stdout + failed.stderr), (
+        _result_evidence(failed)
+    )
     after_failure = LifecycleStateSnapshot.capture(consumer.root, **capture_args)
     after_artifacts = ArtifactSnapshotSet.capture(
         {
@@ -3920,46 +3990,15 @@ def test_required_failed_lock_write_bounds_partial_state_and_recovers(
             "user": scenario.isolated.home,
         }
     )
-    assert after_failure.manifest_bytes == before_failure.manifest_bytes
-    assert after_failure.deployment_records == before_failure.deployment_records
-    assert after_failure.lockfile_bytes == before_failure.lockfile_bytes
-    assert after_failure.mcp_state_bytes == before_failure.mcp_state_bytes
-    assert after_failure.lsp_state_bytes == before_failure.lsp_state_bytes
-    assert after_failure.file(".agents/skills/lock-release/SKILL.md").kind == "missing"
+    assert after_failure == before_failure
     assert (
-        after_failure.file(".claude/skills/lock-release/SKILL.md").content
+        after_failure.file(".agents/skills/lock-release/SKILL.md").content
         == _skill("lock-release").encode()
     )
-    assert (
-        _assert_skill_receipt(
-            scenario,
-            consumer.root,
-            scope="project",
-            owner=f"{_OWNER}/{source.package.name}",
-            expected={"claude": consumer.root / ".claude/skills/lock-release/SKILL.md"},
-            bound=False,
-        )
-        == receipt
-    )
-    assert_only_snapshot_paths_changed(
-        before_artifacts,
-        after_artifacts,
-        {
-            "project": {
-                ".agents",
-                ".agents/skills",
-                ".agents/skills/lock-release",
-                ".agents/skills/lock-release/SKILL.md",
-                ".claude",
-                ".claude/skills",
-                ".claude/skills/lock-release",
-                ".claude/skills/lock-release/SKILL.md",
-            },
-            "user": {receipt.relative_to(scenario.isolated.home).as_posix()},
-        },
-    )
+    assert after_failure.file(".claude/skills/lock-release/SKILL.md").kind == "missing"
+    assert_snapshot_set_unchanged(before_artifacts, after_artifacts)
     assert list(consumer.root.glob("apm-atomic-*")) == []
-    failed_receipt_bytes = receipt.read_bytes()
+    restored_receipt_bytes = receipt.read_bytes()
 
     _run_success(
         scenario,
@@ -3974,9 +4013,9 @@ def test_required_failed_lock_write_bounds_partial_state_and_recovers(
         scope="project",
         owner=f"{_OWNER}/{source.package.name}",
         expected={"claude": consumer.root / ".claude/skills/lock-release/SKILL.md"},
-        bound=False,
+        bound=True,
     )
-    assert receipt.read_bytes() == failed_receipt_bytes
+    assert receipt.read_bytes() != restored_receipt_bytes
     before_audit = ArtifactSnapshotSet.capture(
         {"project": consumer.root, "user": scenario.isolated.home}
     )
@@ -4039,6 +4078,8 @@ def test_required_mixed_primitives_survive_reinstall_without_state_loss(
         "mixed-kit",
         skill="mixed",
         instruction="mixed",
+        # Path-scoped so Claude keeps a .claude/rules/ deployment to track.
+        instruction_content=_instruction("mixed", "**/*.md"),
         hook_command="echo mixed",
         mcp=True,
         mcp_env=mcp_env,

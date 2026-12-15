@@ -473,7 +473,7 @@ def test_bounded_apm_git_environment_contract(tmp_path: Path) -> None:
     pinned_environment = {
         "HOME": str(isolated.home),
         "USERPROFILE": str(isolated.home),
-        "XDG_CONFIG_HOME": str(isolated.root / "xdg-config"),
+        "XDG_CONFIG_HOME": str(isolated.home / ".config"),
         "XDG_DATA_HOME": str(isolated.root / "xdg-data"),
         "XDG_CACHE_HOME": str(isolated.root / "xdg-cache"),
         "LOCALAPPDATA": str(isolated.root / "local-app-data"),

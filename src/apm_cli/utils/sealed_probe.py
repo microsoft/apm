@@ -1,0 +1,52 @@
+"""Whether the seal registry is loaded, without importing it (#5838).
+
+Only install imports ``utils.sealed_files``, so a command that never loaded it
+holds no seals, and read-only commands must not pay its import. A copy another
+thread is still importing (its ``__spec__._initializing`` is set) has sealed
+nothing yet either: no seal exists before ``seal_image`` runs, and that needs
+the finished module. Both answer ``None``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from types import ModuleType
+
+_NAME = "apm_cli.utils.sealed_files"
+
+
+def loaded_sealed_files() -> ModuleType | None:
+    """The fully imported seal registry, or ``None``."""
+    module = sys.modules.get(_NAME)
+    if module is None or getattr(getattr(module, "__spec__", None), "_initializing", False):
+        return None
+    return module
+
+
+def read_package_text(path: str | os.PathLike[str]) -> str:
+    """``Path(path).read_text(encoding="utf-8")``, from a sealed member's verified bytes.
+
+    A member of an image sealed this command (#5838) is decoded from the bytes
+    its seal verified, with the universal-newline translation ``read_text``
+    applies (CRLF and a bare CR become LF), so text positions match an unsealed
+    read. A member changed after its seal raises the sealed-image refusal.
+    Any other file is read only if it is a regular file
+    (``path_security.read_regular_file``): a FIFO, socket or device raises
+    ``NotRegularFileError`` instead of blocking (#6397).
+    """
+    registry = loaded_sealed_files()
+    verified = None if registry is None else registry.read_sealed(path)
+    if verified is None:
+        from apm_cli.utils.path_security import read_regular_file
+
+        verified = read_regular_file(Path(path), follow_links=True)
+    return verified.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_package_bytes(path: str | os.PathLike[str]) -> bytes:
+    """``Path(path).read_bytes()``, from a sealed member's verified bytes (#5838)."""
+    registry = loaded_sealed_files()
+    verified = None if registry is None else registry.read_sealed(path)
+    return Path(path).read_bytes() if verified is None else verified

@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import load_yaml
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock_text
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -24,12 +26,11 @@ pytestmark = [
 ]
 
 # Inject only the OS deletion failure, not command logic or persisted state.
-_ENTRYPOINT = """
+_DELETION_FAULT = """
 import errno
 import os
 import shutil
 from pathlib import Path
-from apm_cli.cli import cli
 
 original_rmtree = shutil.rmtree
 original_rename = Path.rename
@@ -49,17 +50,21 @@ def rename(path, target):
     return original_rename(path, target)
 shutil.rmtree = remove
 Path.rename = rename
-cli()
+
+import apm_cli.utils.file_ops as file_ops
+original_sleep = file_ops._retry_sleep
+def noted_sleep(seconds):
+    marker = os.environ.get("APM_TEST_RETRY_MARKER")
+    if marker:
+        Path(marker).write_text("retried", encoding="utf-8")
+    original_sleep(seconds)
+file_ops._retry_sleep = noted_sleep
 """
 
 
 def _child_env(isolated: IsolatedApmEnvironment) -> dict[str, str]:
-    """Return a hermetic child environment that can import the source CLI."""
-    env = isolated.subprocess_env()
-    env["PYTHONPATH"] = os.pathsep.join(
-        [env["PYTHONPATH"], *(str(Path(path).resolve()) for path in sys.path if path)]
-    )
-    return env
+    """Apply only the deletion fault before the guarded engine starts."""
+    return preloaded_env(isolated.subprocess_env(), _DELETION_FAULT, isolated.root / "fault")
 
 
 def _skill_text(name: str, marker: str) -> str:
@@ -149,7 +154,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
                 (repository, f"https://github.com/{owners[package.name]}/{package.name}")
             )
         env = repositories.url_rewrite_subprocess_env_many(rewrites)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="deletion-failure-install",
@@ -195,7 +200,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert all(not path.exists() for path in materialized)
     assert not blocked.exists()
@@ -213,7 +218,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     package = factory.create("global-package", targets=("copilot",))
     factory.add_skill(package, "global-skill", _skill_text("global-skill", "Global skill"))
     factory.add_instruction(package, "global", _instruction_text("Global instruction"))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         (
             "install",
@@ -278,7 +283,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     assert not (isolated.home / ".copilot").exists()
     final = LifecycleStateSnapshot.capture(isolated.config_root)
     assert not load_yaml(isolated.config_root / "apm.yml")["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not materialized.exists()
     assert_unchanged(project_before, ArtifactSnapshot.capture(isolated.work_root))
@@ -301,7 +306,7 @@ def test_shared_local_slot_rename_failure_restores_original_until_retry(
     first_path = Path(os.path.relpath(first.root, project.root)).as_posix()
     second_path = Path(os.path.relpath(second.root, project.root)).as_posix()
     project_factory.replace_apm_dependencies(project, (first_path, second_path))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="shared-slot-install",
@@ -368,7 +373,7 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     consumer = factory.create("consumer", targets=("copilot",))
     factory.add_relative_dependency(consumer, package)
     declared_path = Path(os.path.relpath(package.root, consumer.root)).as_posix()
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="target-refusal-install",
@@ -408,6 +413,116 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not target.exists()
+
+
+_HOLD_SHARE_READ = 0x1
+
+
+class _HeldFile:
+    """Hold a file open without delete sharing, as an editor or scanner does (Windows)."""
+
+    def __init__(self, path: Path) -> None:
+        import ctypes
+
+        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel.CreateFileW.restype = ctypes.c_void_p
+        self._kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        self._handle = self._kernel.CreateFileW(
+            str(path), 0x80000000, _HOLD_SHARE_READ, None, 3, 0x80, None
+        )
+        assert self._handle not in (None, ctypes.c_void_p(-1).value), "could not hold the file"
+
+    def release(self) -> None:
+        if self._handle is not None:
+            self._kernel.CloseHandle(self._handle)
+            self._handle = None
+
+
+def _installed_skill_world(tmp_path: Path) -> tuple[ApmLifecycleRunner, dict, Path, Path]:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "held", base_env=os.environ)
+    env = _child_env(isolated)
+    factory = LocalPackageFactory(isolated.work_root)
+    package = factory.create("held-package")
+    factory.add_skill(package, "held-skill", _skill_text("held-skill", "Held skill"))
+    consumer = factory.create("consumer", targets=("copilot",))
+    factory.add_relative_dependency(consumer, package)
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    installed = runner.run(
+        ("install", "--no-policy", "--parallel-downloads", "0"),
+        scenario_id="held-file-install",
+        cwd=consumer.root,
+        env=env,
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    deployed = next((consumer.root / ".agents" / "skills").rglob("SKILL.md"))
+    return runner, env, consumer.root, deployed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")
+def test_uninstall_waits_out_a_briefly_held_deployed_file(tmp_path: Path) -> None:
+    """A file released inside the retry window no longer fails the uninstall (#5441)."""
+    import threading
+    import time
+
+    runner, env, root, deployed = _installed_skill_world(tmp_path)
+    marker = root.parent / "retry-marker"
+    held = _HeldFile(deployed)
+
+    def release_once_retrying() -> None:
+        deadline = time.monotonic() + 60
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        held.release()
+
+    releaser = threading.Thread(target=release_once_retrying)
+    releaser.start()
+    try:
+        result = runner.run(
+            ("uninstall", "_local/held-package"),
+            scenario_id="held-file-uninstall-released",
+            cwd=root,
+            env={**env, "APM_TEST_RETRY_MARKER": str(marker)},
+        )
+    finally:
+        marker.touch()
+        releaser.join()
+        held.release()
+    assert marker.read_text(encoding="utf-8") == "retried", "uninstall never hit the sharing retry"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not deployed.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")
+def test_uninstall_of_a_still_held_file_fails_closed_then_recovers(tmp_path: Path) -> None:
+    """A handle held past the window keeps today's outcome; a rerun after release removes it."""
+    runner, env, root, deployed = _installed_skill_world(tmp_path)
+    before = LifecycleStateSnapshot.capture(root, targets=("copilot",))
+    held = _HeldFile(deployed)
+    try:
+        failed = runner.run(
+            ("uninstall", "_local/held-package"),
+            scenario_id="held-file-uninstall-blocked",
+            cwd=root,
+            env={**env, "APM_TEST_RETRY_MARKER": str(root.parent / "blocked-marker")},
+        )
+    finally:
+        held.release()
+    assert (root.parent / "blocked-marker").exists(), "the held file was never retried"
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "Uninstall complete" not in failed.stdout + failed.stderr
+    assert deployed.exists()
+    after = LifecycleStateSnapshot.capture(root, targets=("copilot",))
+    assert after.manifest_bytes == before.manifest_bytes
+    assert after.lockfile_bytes == before.lockfile_bytes
+
+    recovered = runner.run(
+        ("uninstall", "_local/held-package"),
+        scenario_id="held-file-uninstall-retry",
+        cwd=root,
+        env=env,
+    )
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert not deployed.exists()

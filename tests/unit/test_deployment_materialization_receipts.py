@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -286,8 +287,14 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         identity = root / ".apm-local/installation"
         identity.parent.mkdir()
         identity.write_bytes((tmp_path / "old-consumer/.apm-local/installation").read_bytes())
-        with pytest.raises(ValueError, match="installation binding does not match"):
-            _session(root, lock)
+        from apm_cli.core import deployment_ledger
+
+        if deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
+            # #5611: every recorded file holds its bytes, so the recreated root rebinds.
+            assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
+        else:
+            with pytest.raises(ValueError, match="appears to have been recreated"):
+                _session(root, lock)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
 
@@ -441,7 +448,7 @@ def test_sync_reports_only_successful_removals_for_receipt_retirement(
         removed_paths=removed,
         evidence=_receipt_evidence(root),
     )
-    assert result == {"files_removed": 2, "errors": 2}
+    assert result == {"files_removed": 2, "errors": 2, "refused_links": 0}
     assert removed == [path, path.parent]
     monkeypatch.setattr(Path, "unlink", unlink)
     DeploymentMaterializationSession.retire_removed(root, removed, user_scope=False)
@@ -538,10 +545,13 @@ def _empty_cleanup_outcome():
     return IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0)
 
 
-@pytest.mark.parametrize("defer", [True, False])
-def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
-    tmp_path: Path, defer: bool
-) -> None:
+@pytest.mark.parametrize("keep", [True, False])
+def test_empty_uninstall_lock_is_kept_unless_told_otherwise(tmp_path: Path, keep: bool) -> None:
+    """The last package's uninstall keeps an empty lock (#3188).
+
+    Converted from the deferred-removal pin per the QL and regent rulings of
+    2026-12-13 12:30.
+    """
     from unittest.mock import MagicMock
 
     from apm_cli.commands.uninstall.cli import _persist_uninstall_lockfile
@@ -549,19 +559,23 @@ def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
     lock_path = tmp_path / "apm.lock.yaml"
     lock_path.write_text("stale\n", encoding="utf-8")
     outcome = _persist_uninstall_lockfile(
-        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), defer_empty_removal=defer
+        LockFile(), lock_path, MagicMock(), _empty_cleanup_outcome(), keep_empty=keep
     )
     assert outcome.saved is True
-    assert outcome.removal_pending is defer
-    assert lock_path.exists() is defer
-    if defer:
+    assert lock_path.exists() is keep
+    if keep:
         assert not LockFile.read(lock_path).dependencies
 
 
 @pytest.mark.parametrize("native_fails", [False, True])
-def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
+def test_empty_uninstall_lock_is_kept_through_native_resync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_fails: bool
 ) -> None:
+    """The empty lock exists during native resync and stays after it (#3188).
+
+    Converted from the removal pin per the QL and regent rulings of
+    2026-12-13 12:30: uninstall of the last package keeps an empty lock.
+    """
     import contextlib
     from unittest.mock import MagicMock
 
@@ -592,7 +606,7 @@ def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
             scope=InstallScope.USER,
             native_before=cli._NativeBefore({}, None),
         )
-    assert lock_path.exists() is native_fails
+    assert LockFile.read(lock_path).dependencies == {}
 
 
 @pytest.mark.parametrize("case", ["withheld", "write_failed", "unchanged"])
@@ -631,6 +645,42 @@ def test_native_resync_never_runs_ahead_of_the_survivor_lock(
 
 
 @pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    ("target_name", "skill", "skill_dir"),
+    [
+        ("copilot", "skills", ".agents/skills/skills"),
+        ("grok-bot", "research", "agent-data/workflows/research"),
+    ],
+    ids=["skill-named-skills", "workflows-skills-root"],
+)
+def test_adopted_user_root_skill_receipt_records_its_skill_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str, skill: str, skill_dir: str
+) -> None:
+    """A migrated pre-0.38 skill member also gets the directory entry a normal install records."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    target = KNOWN_TARGETS[target_name].for_scope(user_scope=True)
+    assert target is not None
+    path = target.skills_deploy_path(home) / skill / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("rendered\n", encoding="utf-8")
+    session = DeploymentMaterializationSession(home, InstallScope.USER, None)
+    session.record({path: compute_file_hash(path)}, [target], ".")
+    session.flush()
+    data = json.loads(session.state_path.read_text(encoding="utf-8"))
+    data["bindings"] = {key: [".", "[]"] for key in data["bindings"]}
+    session.state_path.write_text(json.dumps(data), encoding="utf-8")
+
+    migrating = DeploymentMaterializationSession(home, InstallScope.USER, None)
+    adopted = migrating.adopt_root_receipts([], [target])
+    migrating.flush()
+
+    assert adopted == [skill_dir, f"{skill_dir}/SKILL.md"]
+    persisted = json.loads(session.state_path.read_text(encoding="utf-8"))
+    assert [".", "[]"] not in persisted["bindings"].values(), persisted
+
+
 def test_scope_isolation_and_atomic_lf_serialization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -774,7 +824,6 @@ def test_control_file_appearing_during_creation_is_never_clobbered(
 def test_failed_rendering_never_promotes_a_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
-    import shutil
 
     from apm_cli.integration.skill_integrator import SkillIntegrator
     from apm_cli.utils import atomic_io, content_hash
@@ -793,7 +842,7 @@ def test_failed_rendering_never_promotes_a_receipt(
         raise OSError(f"injected {stage} failure")
 
     if stage == "copy":
-        monkeypatch.setattr(shutil, "copy2", fail)
+        monkeypatch.setattr(os, "replace", fail)
     elif stage == "rewrite":
         monkeypatch.setattr(integrator, "_resolve_markdown_links_in_skill_bundle", fail)
     elif stage == "hash":
@@ -938,7 +987,7 @@ def test_device_only_change_rebinds_receipt(
 
 
 @_PLATFORM_STYLES
-@pytest.mark.parametrize("change", ["inode", "installation", "path", "birth-time"])
+@pytest.mark.parametrize("change", ["installation", "path", "birth-time"])
 def test_device_change_with_other_identity_drift_is_rejected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -950,9 +999,8 @@ def test_device_change_with_other_identity_drift_is_rejected(
         pytest.skip("Linux-style stat reports no birth time")
     simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
     root, _path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
-    ino = 258 if change == "inode" else 257
     birth = birth_time + 1 if change == "birth-time" else birth_time
-    simulated_root_stat["stat"] = _root_stat(30, ino, birth)
+    simulated_root_stat["stat"] = _root_stat(30, 257, birth)
     if change in {"installation", "path"}:
         data = json.loads(session.state_path.read_text(encoding="utf-8"))
         if change == "installation":
@@ -961,9 +1009,255 @@ def test_device_change_with_other_identity_drift_is_rejected(
             data["root"] = (tmp_path / "elsewhere").as_posix()
         session.state_path.write_text(json.dumps(data), encoding="utf-8")
     proof = session.state_path.read_bytes()
-    with pytest.raises(ValueError, match="installation binding does not match"):
+    # A reused inode with another creation time is a recreated root (#5611).
+    expected = "appears to have been recreated" if change == "birth-time" else "binding does not"
+    with pytest.raises(ValueError, match=expected):
         _session(root, lock)
     assert session.state_path.read_bytes() == proof
+
+
+@_PLATFORM_STYLES
+@pytest.mark.parametrize(
+    ("scope", "where", "command"),
+    [
+        (InstallScope.PROJECT, "project root", "apm install"),
+        (InstallScope.USER, "home directory", "apm install -g"),
+    ],
+    ids=["project", "user"],
+)
+def test_recreated_root_names_the_receipt_and_the_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    birth_time: float | None,
+    scope: InstallScope,
+    where: str,
+    command: str,
+) -> None:
+    """#5611: same path, scope and installation, another root inode, an edited file.
+
+    The receipt is rejected; the error says the root appears recreated, names the
+    receipt and gives the remedy, and following it succeeds.
+    """
+    simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, scope)
+    receipt = session.state_path
+    proof = receipt.read_bytes()
+    simulated_root_stat["stat"] = _root_stat(56, 9001, birth_time)
+    path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as rejected:
+        DeploymentMaterializationSession(root, scope, lock)
+
+    message = str(rejected.value)
+    assert f"the {where} {root} appears to have been recreated" in message
+    assert "a container started from a rebuilt image" in message
+    assert (
+        f"Move locally edited files aside and remove {receipt}, then run '{command}' "
+        "to write new receipts for this root." in message
+    )
+    assert "remove the invalid receipt file" not in message
+    assert receipt.read_bytes() == proof
+    assert path.read_text(encoding="utf-8") == "rendered old\nlocal edit\n"
+
+    receipt.unlink()
+    retried = DeploymentMaterializationSession(root, scope, lock)
+    assert retried.baseline(path, [TARGET]) is None
+
+
+@_PLATFORM_STYLES
+@pytest.mark.parametrize("scope", [InstallScope.PROJECT, InstallScope.USER])
+def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    birth_time: float | None,
+    scope: InstallScope,
+) -> None:
+    """#5611 option B: another inode, same path, scope and installation, files intact."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, scope)
+    recorded = json.loads(session.state_path.read_text(encoding="utf-8"))
+    simulated_root_stat["stat"] = _root_stat(30, 9001, birth_time)
+
+    rebound = DeploymentMaterializationSession(root, scope, lock)
+    assert rebound.baseline(path, [TARGET]) == compute_file_hash(path)
+    rebound.flush()
+    data = json.loads(rebound.state_path.read_text(encoding="utf-8"))
+    assert data == {**recorded, "root_identity": [30, 9001]}
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows receipts are not rebound")
+@pytest.mark.parametrize("kind", ["regular", "fifo", "symlink", "hard-link", "array-servers"])
+def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file(
+    tmp_path: Path, kind: str
+) -> None:
+    """#5633: the other-profile reader refuses a FIFO, a symlink or a hard link unread."""
+    from apm_cli.core.receipt_root import profile_mcp_entries
+
+    servers = {"demo": {"command": "demo"}}
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    config = tmp_path / "mcp-config.json"
+    if kind == "regular":
+        source.rename(config)
+    elif kind == "fifo":
+        os.mkfifo(config)  # opened non-blocking: a FIFO without a writer never hangs
+    elif kind == "symlink":
+        config.symlink_to(source)
+    elif kind == "array-servers":
+        # A list the extraction would coerce back into the entry is not an object (#5653).
+        config.write_text(json.dumps({"mcpServers": [["demo", servers["demo"]]]}), "utf-8")
+    else:
+        os.link(source, config)
+    before = config.lstat()
+
+    client = SimpleNamespace(mcp_servers_key="mcpServers")  # a JSON harness
+    entries = profile_mcp_entries(client, config)
+
+    assert entries == (servers if kind == "regular" else None)
+    after = config.lstat()  # the reader leaves the file as it found it
+    assert (after.st_mode, after.st_nlink) == (before.st_mode, before.st_nlink)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows receipts are not rebound")
+def test_a_fifo_swapped_in_for_a_recorded_file_is_refused_without_blocking(
+    tmp_path: Path,
+) -> None:
+    """The proof hash opens non-blocking: a FIFO raced in after lstat is refused, not awaited."""
+    from apm_cli.core.receipt_root import recorded_bytes_hash
+
+    fifo = tmp_path / "SKILL.md"
+    os.mkfifo(fifo)
+
+    with pytest.raises(ValueError, match="not a singly linked regular file"):
+        recorded_bytes_hash(fifo)
+    assert fifo.is_fifo()
+
+
+def test_a_malformed_root_identity_never_rebinds_through_the_file_proof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+) -> None:
+    """Intact files do not launder a non-integer root identity into a new binding."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    recorded = json.loads(session.state_path.read_text(encoding="utf-8"))
+    recorded["root_identity"] = ["bad-device", "bad-inode"]
+    session.state_path.write_text(json.dumps(recorded), encoding="utf-8")
+    before = session.state_path.read_bytes()
+
+    with pytest.raises(ValueError, match="Invalid local materialization evidence"):
+        _session(root, lock)
+    assert session.state_path.read_bytes() == before
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
+
+
+def test_a_receipt_path_with_braces_renders_the_recreated_root_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+) -> None:
+    """A user path is never a format template: APM_HOME=.../apm{backup} still renders."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm{backup}"))
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    receipt = session.state_path
+    assert "{backup}" in str(receipt)
+    path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)
+
+    with pytest.raises(ValueError, match="appears to have been recreated") as rejected:
+        _session(root, lock)
+    assert f"remove {receipt}, then run 'apm install'" in str(rejected.value)
+
+
+def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
+    """Make one recorded file (or the receipt) fail the recreated-root proof."""
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    if case == "edited":
+        path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
+    elif case == "missing":
+        path.unlink()
+    elif case == "symlink":
+        target = root.parent / "elsewhere.md"
+        target.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(target)
+    elif case == "outside-root":
+        outside = root.parent / "outside.md"
+        outside.write_bytes(path.read_bytes())
+        key = next(iter(data["destinations"]))
+        data["destinations"][key] = outside.as_posix()
+    elif case == "receipt-hash":
+        data["records"][0]["content_hash"] = "sha256:" + "0" * 64
+    elif case == "no-records":
+        data["records"], data["destinations"], data["bindings"] = [], {}, {}
+    if case in {"outside-root", "receipt-hash", "no-records"}:
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case", ["edited", "missing", "symlink", "outside-root", "receipt-hash", "no-records"]
+)
+def test_recreated_root_without_full_file_proof_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    case: str,
+) -> None:
+    """#5611: one edited, missing, linked or uncontained file, or an altered receipt, refuses."""
+    if case == "symlink" and sys.platform == "win32":
+        pytest.skip("symlink creation needs privileges on Windows")
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    _break(case, root, path, session.state_path)
+    proof = session.state_path.read_bytes()
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)
+
+    with pytest.raises(ValueError, match="appears to have been recreated"):
+        _session(root, lock)
+    assert session.state_path.read_bytes() == proof
+
+
+@pytest.mark.parametrize(
+    ("change", "hashed"),
+    [("none", 0), ("device-only", 0), ("other-installation", 0), ("inode", 1)],
+)
+def test_the_recreated_root_proof_reads_files_only_on_an_inode_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    change: str,
+    hashed: int,
+) -> None:
+    """Cost: bound, device-only and other-installation receipts hash nothing."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    if change == "other-installation":
+        data = json.loads(session.state_path.read_text(encoding="utf-8"))
+        data["installation"] = "0" * 32
+        session.state_path.write_text(json.dumps(data), encoding="utf-8")
+    dev, ino = {"none": (56, 257), "device-only": (30, 257)}.get(change, (56, 9001))
+    simulated_root_stat["stat"] = _root_stat(dev, ino, None)
+    reads: list[str] = []
+    real_open = os.open
+
+    def counting_open(file, flags, *args, **kwargs):
+        if Path(file) == path.resolve():
+            reads.append(str(file))
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+
+    if change == "other-installation":
+        with pytest.raises(ValueError, match="installation binding does not match"):
+            _session(root, lock)
+    else:
+        _session(root, lock)
+    assert len(reads) == hashed
 
 
 def test_recorded_birth_time_is_required_when_the_platform_stops_reporting_it(
@@ -998,8 +1292,13 @@ def test_recreated_checkout_with_copied_identity_and_new_device_is_rejected(
         _root_stat(30, 258, None) if birth_time is None else _root_stat(30, 257, birth_time + 60)
     )
     simulated_root_stat["stat"] = recreated
-    with pytest.raises(ValueError, match="installation binding does not match"):
-        _session(root, lock)
+    if birth_time is None:
+        # #5611: another inode, and every recorded file holds its bytes: rebound.
+        assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
+    else:
+        # Same inode, another creation time: recreated, and not rebound (#5611).
+        with pytest.raises(ValueError, match="appears to have been recreated"):
+            _session(root, lock)
 
 
 def test_windows_root_identity_is_not_rebound(
@@ -1092,3 +1391,318 @@ def test_orphaned_receipt_collection_keeps_every_doubtful_receipt(tmp_path, monk
     assert not gone.exists()
     assert all(path.exists() for path in kept.values()), kept
     assert corrupt.exists()
+
+
+def _rewrite(session: DeploymentMaterializationSession, path: Path, text: str) -> str:
+    path.write_text(text, encoding="utf-8")
+    content_hash = compute_file_hash(path)
+    session.record({path: content_hash}, [TARGET], "pkg")
+    session.flush()
+    return content_hash
+
+
+def test_an_earlier_write_on_this_checkout_is_a_baseline_but_not_deletion_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4428: bytes this installation wrote earlier stay provable after a rewrite."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    old_bytes = path.read_bytes()
+    session = _session(root, lock)
+    old_hash = _rewrite(session, path, "rendered old\n")
+    _rewrite(session, path, "rendered on another branch\n")
+    path.write_bytes(old_bytes)  # git checkout restores the earlier render
+
+    persisted = json.loads(session.state_path.read_text(encoding="utf-8"))
+    assert [old_hash in hashes for hashes in persisted["history"].values()] == [True]
+    assert _session(root, lock).baseline(path, [TARGET]) == old_hash
+    assert _receipt_evidence(root).receipt_hashes.get(path.resolve().as_posix()) != old_hash
+    path.write_text("user edit\n", encoding="utf-8")
+    assert _session(root, lock).baseline(path, [TARGET]) is None
+
+
+def test_the_write_history_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from apm_cli.core.receipt_history import HISTORY_LIMIT
+
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    session = _session(root, lock)
+    first = _rewrite(session, path, "write 0\n")
+    for index in range(1, HISTORY_LIMIT + 2):
+        _rewrite(session, path, f"write {index}\n")
+    data = json.loads(session.state_path.read_text(encoding="utf-8"))
+    (history,) = data["history"].values()
+    assert len(history) == HISTORY_LIMIT
+    assert first not in history
+
+
+def test_an_invalid_write_history_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    session = _session(root, lock)
+    _rewrite(session, path, "write 0\n")
+    _rewrite(session, path, "write 1\n")
+    data = json.loads(session.state_path.read_text(encoding="utf-8"))
+    data["history"] = {key: ["not-a-hash"] for key in data["history"]}
+    session.state_path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="rendered-write history"):
+        _session(root, lock)
+
+
+@pytest.mark.parametrize("handoff", ["owner", "claims"])
+def test_earlier_writes_never_acquire_a_new_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handoff: str
+) -> None:
+    """A new owner or claim binding starts a fresh history (#4428)."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    old_bytes = path.read_bytes()
+    session = _session(root, lock)
+    _rewrite(session, path, "rendered old\n")
+    if handoff == "owner":
+        path.write_text("another owner's render\n", encoding="utf-8")
+        session.record({path: compute_file_hash(path)}, [TARGET], "other")
+        session.flush()
+    else:
+        _rewrite(session, path, "rendered new\n")
+        assert json.loads(session.state_path.read_text(encoding="utf-8"))["history"]
+        session.bind_committed_claims(LockFile())
+    path.write_bytes(old_bytes)
+
+    persisted = json.loads(session.state_path.read_text(encoding="utf-8"))
+    assert "history" not in persisted
+    assert _session(root, lock).baseline(path, [TARGET]) is None
+
+
+@pytest.mark.parametrize("target_name", ["claude", "copilot-cowork"])
+def test_owner_receipts_stand_in_with_the_claim_spelling_current_claims_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str
+) -> None:
+    """A lost lock's stand-in uses each receipt's lock value, so cleanup compares like with like."""
+    from dataclasses import replace
+
+    from apm_cli.install.deployed_paths import deployed_path_entry
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    target = KNOWN_TARGETS[target_name]
+    if target_name == "copilot-cowork":
+        target = replace(target, resolved_deploy_root=tmp_path / "external-target")
+    else:
+        target = target.for_scope(user_scope=True)
+    path = target.skills_deploy_path(home) / "demo/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("rendered\n", encoding="utf-8")
+    content_hash = compute_file_hash(path)
+    session = DeploymentMaterializationSession(home, InstallScope.USER, None)
+    session.record({path: content_hash}, [target], "pkg")
+    session.flush()
+
+    evidence = _receipt_evidence_for(home)
+
+    assert evidence.receipted_claims("pkg", [target]) == {
+        deployed_path_entry(path, home, [target]): content_hash
+    }
+    assert evidence.receipted_claims("other", [target]) == {}
+    assert session.state_path.is_file(), "the receipt must persist across a lost lock"
+    assert path.read_text(encoding="utf-8") == "rendered\n", "reading claims must not touch files"
+
+
+def _receipt_evidence_for(root: Path):
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    return DeploymentEvidence.collect(
+        root,
+        user_scope=True,
+        lockfile=None,
+        lockfile_root=root,
+        diagnostics=DiagnosticCollector(),
+        kept=(),
+    )
+
+
+@pytest.mark.parametrize("lost", ["receipt-store", "installation-marker"])
+def test_trust_lockfile_consent_needs_a_receipt_store_it_could_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """An absent store holds no receipt; a store no installation marker binds went unread (#4295)."""
+    from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    content_hash = compute_file_hash(path)
+    session = _session(root, lock)
+    session.record({path: content_hash}, [TARGET], "pkg")
+    session.flush()
+    (session.state_path if lost == "receipt-store" else session.identity_path).unlink()
+
+    def source_gone(*_args, **_kwargs):
+        raise OSError("source unreachable")
+
+    # The locked render is a collaborator: its source is gone, so it cannot run.
+    monkeypatch.setattr("apm_cli.install.drift.run_replay", source_gone)
+    claim = next(iter(lock.deployment_ledger.records.values())).locator.value
+    diagnostics = DiagnosticCollector()
+    evidence = DeploymentEvidence.collect(
+        root, user_scope=False, lockfile=lock, lockfile_root=root, diagnostics=diagnostics, kept=()
+    )
+    evidence.consent_to_lockfile_hashes()
+    result = remove_stale_deployed_files(
+        [claim],
+        root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=evidence,
+        recorded_hashes={claim: content_hash},
+        receipt_retirements=[],
+    )
+
+    if lost == "receipt-store":
+        assert not path.exists() and result.deleted == [claim]
+        assert evidence.consented_deletions() == [claim]
+    else:
+        assert path.read_text(encoding="utf-8") == "rendered old\n" and result.deleted == []
+        assert evidence.kept_under_consent() == frozenset({claim})
+
+
+def test_consent_never_waives_a_skill_directory_cleanup_failed_to_read(tmp_path: Path) -> None:
+    """Only evidence-based retention is waived; an I/O failure still stops the uninstall."""
+    from apm_cli.commands.uninstall.cli import _abort_if_retained_target_cleanup_paths
+    from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.install.selected_cleanup import SelectedCleanupOutcome
+
+    skill = ".agents/skills/alpha"
+    outcome = SelectedCleanupOutcome(retained_paths={skill}, failed_paths={skill})
+    lock_path = tmp_path / "apm.lock.yaml"
+
+    with pytest.raises(SystemExit) as stopped:
+        _abort_if_retained_target_cleanup_paths(
+            outcome,
+            LockFile(),
+            lock_path,
+            CommandLogger("uninstall"),
+            frozenset({f"{skill}/SKILL.md"}),
+        )
+
+    assert stopped.value.code == 1
+    assert outcome.retained_paths == {skill}
+
+    evidence_only = SelectedCleanupOutcome(retained_paths={skill})
+    _abort_if_retained_target_cleanup_paths(
+        evidence_only,
+        LockFile(),
+        lock_path,
+        CommandLogger("uninstall"),
+        frozenset({f"{skill}/SKILL.md"}),
+    )
+    assert evidence_only.retained_paths == set()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+def test_locator_refuses_a_link_planted_after_a_first_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link planted under the skills root after a first check still cannot pass."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    session = _session(root, lock)
+    skills_root = TARGET.skills_deploy_path(root)
+    assert session._locator(path, [TARGET]) is not None
+    outside = tmp_path / "outside"
+    (outside / "SKILL.md").parent.mkdir(parents=True)
+    (outside / "SKILL.md").write_text("planted\n", encoding="utf-8")
+    (skills_root / "planted").symlink_to(outside, target_is_directory=True)
+
+    planted = skills_root / "planted" / "SKILL.md"
+    assert session._locator(planted, [TARGET]) is None
+    with pytest.raises(RuntimeError, match="outside"):
+        DeploymentLedgerCodec.locator_for_path(
+            planted, project_root=root, target=TARGET, scope=InstallScope.PROJECT
+        )
+    assert planted.read_text(encoding="utf-8") == "planted\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+def test_locator_resolves_a_retargeted_skills_root_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retargeting the skills root and linking back into its old target is refused."""
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    root = tmp_path / "consumer"
+    old, new = root / "old", root / "new"
+    (old / "demo").mkdir(parents=True)
+    (old / "demo" / "SKILL.md").write_text("old\n", encoding="utf-8")
+    new.mkdir()
+    skills_root = TARGET.skills_deploy_path(root)
+    skills_root.parent.mkdir(parents=True)
+    skills_root.symlink_to(old, target_is_directory=True)
+    session = _session(root, LockFile())
+    path = skills_root / "demo" / "SKILL.md"
+    assert session._locator(path, [TARGET]) is not None
+
+    skills_root.unlink()
+    skills_root.symlink_to(new, target_is_directory=True)
+    (new / "demo").symlink_to(old / "demo", target_is_directory=True)
+
+    assert session._locator(path, [TARGET]) is None
+    assert path.read_text(encoding="utf-8") == "old\n"
+
+
+def test_recording_many_writes_resolves_each_root_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One record() call observes each root once; every written file is still resolved."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    paths = [path]
+    for name in ("a", "b", "c"):
+        extra = path.parent.parent / name / "SKILL.md"
+        extra.parent.mkdir(parents=True)
+        extra.write_text(f"rendered {name}\n", encoding="utf-8")
+        paths.append(extra)
+    session = _session(root, lock)
+    # Every resolution reaches one of these: pathlib's realpath, the Linux
+    # /proc form's open(O_PATH), the openat2 form's fsencode, or the Windows
+    # fast form's final-path call.
+    resolved: list[str] = []
+    realpath, open_, fsencode = os.path.realpath, os.open, os.fsencode
+
+    def counted(value, *args, **kwargs):
+        resolved.append(os.fspath(value))
+        return realpath(value, *args, **kwargs)
+
+    def counted_open(value, *args, **kwargs):
+        resolved.append(os.fspath(value))
+        return open_(value, *args, **kwargs)
+
+    def counted_fsencode(value):
+        resolved.append(os.fspath(value))
+        return fsencode(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "realpath", counted)
+        patch.setattr(os, "open", counted_open)
+        patch.setattr(os, "fsencode", counted_fsencode)
+        if sys.platform == "win32":
+            import nt  # type: ignore[import-not-found]
+
+            final_path = nt._getfinalpathname
+
+            def counted_final(value, *args, **kwargs):
+                resolved.append(os.fspath(value))
+                return final_path(value, *args, **kwargs)
+
+            patch.setattr(nt, "_getfinalpathname", counted_final)
+        session.record({p: compute_file_hash(p) for p in paths}, [TARGET], "pkg")
+    session.flush()
+    assert resolved.count(os.fspath(TARGET.skills_deploy_path(root))) == 1
+    assert {os.fspath(p) for p in paths} <= set(resolved)
+    assert lock.deployment_ledger.records
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

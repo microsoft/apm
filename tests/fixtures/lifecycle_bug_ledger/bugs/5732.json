@@ -1,0 +1,16 @@
+{
+  "issue": 5732,
+  "fixed_in": "Unreleased",
+  "summary": "The native Claude route parked plugins whose plugin.json declared documented inert fields such as a mod's types (max-sixty/worktrunk), so they reached no Claude or Copilot target; admission now parks only effect-bearing keys and unknown keys, and leaves icon and types path checks to Claude Code.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_native_manifest_fields_lifecycle.py::test_worktrunk_mod_with_types_deploys_the_plugin_whole",
+    "tests/integration/test_claude_native_manifest_fields_lifecycle.py::test_unvetted_manifest_fields_still_park_with_the_field_named",
+    "tests/unit/install/test_claude_native_admission.py::test_manifest_field_registry_decides_admission"
+  ]
+}

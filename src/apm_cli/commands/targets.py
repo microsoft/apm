@@ -42,6 +42,57 @@ def _manifest_targets(project_root: Path) -> list[str] | None:
         raise click.UsageError(f"Failed to read {APM_YML_FILENAME}: {exc}") from exc
 
 
+def _deploy_destination(profile) -> str:
+    """Where APM writes for *profile*, as the row shows it (#5819).
+
+    A target whose deploy root is resolved at runtime (native storage such as
+    the Copilot app's ``~/.copilot/data.db`` or the Cowork OneDrive folder)
+    has only a placeholder ``root_dir``; its own resolver names the real
+    destination, or ``n/a`` when that store is not on this machine.
+    """
+    resolver = profile.user_root_resolver
+    if resolver is None:
+        return f"{profile.root_dir}/"
+    try:
+        root = resolver()
+    except Exception:
+        return "n/a (cannot resolve)"
+    if root is None:
+        return "n/a (not found on this machine)"
+    home = Path.home()
+    if root == home or home in root.parents:
+        return f"~/{root.relative_to(home).as_posix()}/".replace("~/./", "~/")
+    return f"{root.as_posix()}/"
+
+
+def _extra_active_rows(active, rows: list[dict], source_of, *, with_meta: bool) -> list[dict]:
+    """Rows for active experimental targets the canonical table does not list (#5819)."""
+    from apm_cli.core.target_catalog import TARGET_CAPABILITIES
+    from apm_cli.core.target_detection import CANONICAL_DEPLOY_DIRS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    listed = {row["target"] for row in rows}  # architecture-authority-exempt: display-row
+    extra = []
+    for name in active:
+        capability = TARGET_CAPABILITIES.get(name)
+        if name in listed or capability is None or capability.experimental_flag is None:
+            continue
+        profile = KNOWN_TARGETS.get(name)
+        row = {
+            "target": name,
+            "status": "active",
+            "source": source_of(name),
+            "deploy_dir": _deploy_destination(profile)
+            if profile
+            else CANONICAL_DEPLOY_DIRS.get(name, "?"),
+            "needs": None,
+        }
+        if with_meta:
+            row["meta_target"] = capability.meta_target
+        extra.append(row)
+    return extra
+
+
 @click.group(
     invoke_without_command=True,
     help=(
@@ -76,6 +127,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         CANONICAL_DEPLOY_DIRS,
         CANONICAL_SIGNAL,
         CANONICAL_TARGETS_ORDERED,
+        RECORDED_TARGETS_SOURCE,
         detect_signals,
         resolve_targets,
     )
@@ -95,12 +147,19 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         # Same precedence as install: apm.yml targets win over detected signals (#3792).
         resolved = resolve_targets(project_root, yaml_targets=yaml_targets)
         active = resolved.targets
-        if resolved.source == APM_YML_FILENAME:
+        if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
             manifest_source = resolved.source
     except AmbiguousHarnessError:
         signals = detect_signals(project_root)
         active = sorted({s.target for s in signals})
     except (NoHarnessError, click.UsageError):
+        active = []
+    except click.ClickException as exc:
+        # A lockfile the recorded-target fallback must refuse: report it,
+        # keep this read-only listing's exit code.
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(exc.message, symbol="warning", err=True)
         active = []
 
     # Hoist signal scan out of the per-row loop -- detect_signals walks the
@@ -127,6 +186,9 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         }
 
     rows = [_row(name) for name in CANONICAL_TARGETS_ORDERED]
+    # An enabled experimental target the project resolves as active is listed in
+    # every view, as install deploys it (#5819).
+    rows += _extra_active_rows(active, rows, _active_source, with_meta=as_json and show_all)
 
     if as_json:
         if show_all:

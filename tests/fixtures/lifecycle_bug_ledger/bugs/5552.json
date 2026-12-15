@@ -1,0 +1,48 @@
+{
+  "issue": 5552,
+  "fixed_in": "Unreleased",
+  "summary": "When the anonymous GitHub commits API was throttled, ref resolution swallowed the error and an unpinned dependency was locked without resolved_commit while the command exited 0; a throttle now falls back to git ls-remote, and if that fails the command exits non-zero naming the dependency and APM_GITHUB_AUTH_FIRST, without sending a credential.",
+  "failure_modes": [
+    "reference",
+    "outcome",
+    "auth"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "source.ref_cache_coherent",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttled_unpinned_file_locks_the_served_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttle_and_failed_ls_remote_fail_without_a_null_row",
+    "tests/unit/deps/test_commit_resolution_throttle_fallback.py::test_body_only_throttle_never_unlocks_a_credential",
+    "tests/unit/install/test_lockfile_commit_guard.py::test_refuses_a_null_row_for_a_throttled_repository",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_commits_api_id_locks_the_served_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_degraded_api_locks_the_commit_through_one_listing",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_throttle_and_failed_listing_fail_naming_the_dependency",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_host_without_a_commits_api_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_ssh_remote_on_an_api_host_locks_through_one_listing",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_unpinned_ref_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_failed_listing_fails_naming_the_dependency",
+    "tests/unit/deps/test_host_backends.py::test_commits_api_sha_reads_each_backends_answer",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttled_listing_and_clone_never_send_the_credential",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttled_mirror_never_receives_the_credential",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_rewrite_to_another_host_is_refused_before_any_contact",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_an_enterprise_listing_throttle_keeps_the_credential_on_its_host",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy",
+    "tests/unit/core/test_listing_route.py::test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential",
+    "tests/unit/core/test_listing_route.py::test_a_rewrite_off_https_sends_no_probe_and_no_credential",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_mirror_on_another_host_is_refused_before_any_contact",
+    "tests/unit/deps/test_github_listing_probe.py::test_a_body_only_throttle_never_masks_another_repositorys_challenge",
+    "tests/unit/deps/test_github_listing_probe.py::test_the_reachability_probe_asks_the_url_git_contacts",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttle_resolves_no_credential_from_any_source",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_denial_resolves_exactly_one_credential_for_the_origin",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_challenging_mirror_on_another_port_gets_no_credential",
+    "tests/unit/core/test_auth_outcome.py::test_a_repository_named_for_a_throttle_is_not_a_throttle",
+    "tests/unit/core/test_auth_outcome.py::test_a_later_challenge_is_not_read_as_the_throttle_it_followed",
+    "tests/unit/core/test_auth_outcome.py::test_a_failure_without_its_own_challenge_keeps_the_throttle_it_followed",
+    "tests/integration/test_git_askpass_non_answering.py::test_a_401_is_never_answered_and_core_askpass_never_runs",
+    "tests/unit/core/test_auth_outcome.py::test_a_rest_refusal_raised_while_handling_a_throttle_is_its_own_answer"
+  ]
+}

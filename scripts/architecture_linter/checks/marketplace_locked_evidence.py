@@ -5,12 +5,35 @@ from scripts.architecture_linter.groups.common import checked_facts, violation
 from scripts.architecture_linter.models import Rule, Violation
 
 RULE_ID = "marketplace-integrations-locked-evidence"
+SHARED_SOURCE_RULE_ID = "marketplace-integrations-shared-source"
+# One Git source per root marketplace declaration (#6406): the refusal and the
+# update guidance render through marketplace/shared_source.py.
+_SHARED_SOURCE_ROUTES = (
+    (
+        "src/apm_cli/deps/apm_resolver.py",
+        "_resolve_marketplace_or_record_error",
+        "tree.claim_marketplace_source",
+    ),
+    ("src/apm_cli/deps/dependency_graph.py", "claim_marketplace_source", "shared_source_message"),
+    (
+        "src/apm_cli/marketplace/catalog_origin.py",
+        "_declared_row_keeps_provenance",
+        "shared_source_message",
+    ),
+)
 ORIGIN_RULE_ID = "marketplace-integrations-catalog-origin"
 _ROUTES = (
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "lock.get_dependency"),
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "marketplace_ref_mismatch"),
     ("src/apm_cli/policy/ci_checks.py", "_check_ref_consistency", "dep_ref.get_display_name"),
     ("src/apm_cli/install/orphans.py", "_intent_keys", "lockfile.get_dependency"),
+    # Declaration labels associate through one rule (#6321).
+    ("src/apm_cli/deps/lockfile.py", "marketplace_index", "index_marketplace_labels"),
+    (
+        "src/apm_cli/install/pipeline_entry.py",
+        "verified_marketplace_sources",
+        "index_marketplace_labels",
+    ),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "lockfile.get_dependency"),
     ("src/apm_cli/install/plan.py", "lockfile_satisfies_manifest", "dep.get_display_name"),
     ("src/apm_cli/drift.py", "detect_ref_change", "marketplace_ref_mismatch"),
@@ -66,6 +89,10 @@ _ORDERED = (
 
 _ORIGIN_ROUTES = (
     ("src/apm_cli/marketplace/resolver.py", "resolve_marketplace_plugin", "marketplace_origin"),
+    # A catalog ref names only the origin's own branches and tags.
+    ("src/apm_cli/marketplace/registration.py", "parse_registration_source", "check_catalog_ref"),
+    ("src/apm_cli/marketplace/catalog_ref_pins.py", "require_origin_pin", "check_catalog_ref"),
+    ("src/apm_cli/marketplace/catalog_ref_pins.py", "require_origin_pin", "origin_ref_tips"),
     ("src/apm_cli/marketplace/client.py", "_parse_catalog", "catalog_digest"),
     (
         "src/apm_cli/deps/apm_resolver.py",
@@ -104,6 +131,8 @@ _ORIGIN_ROUTES = (
 # check, first catalog call). The origin check must run before the catalog is
 # reached, so a rebound alias fails closed on every path, not only update.
 _ORIGIN_ENTRY_POINTS = (
+    # The ref pin is verified before any catalog contents request.
+    ("src/apm_cli/marketplace/client.py", "_fetch_file", "require_origin_pin", "fetcher"),
     (
         "src/apm_cli/marketplace/catalog_origin.py",
         "reverify_locked_provenance",
@@ -119,6 +148,19 @@ _ORIGIN_ENTRY_POINTS = (
     (
         "src/apm_cli/deps/apm_resolver.py",
         "_resolve_marketplace_dep",
+        "require_locked_catalog_origin",
+        "resolve_marketplace_plugin",
+    ),
+    # #5669: update's root-to-subdir planner re-reads the catalog for a locked row.
+    (
+        "src/apm_cli/marketplace/subdir_migration.py",
+        "_catalog_reference",
+        "require_locked_catalog_origin",
+        "resolve_marketplace_plugin",
+    ),
+    (
+        "src/apm_cli/install/local_content_verdict.py",
+        "local_catalog_selection_reasons",
         "require_locked_catalog_origin",
         "resolve_marketplace_plugin",
     ),
@@ -222,11 +264,11 @@ def _check_origin(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
-def _check(provider: FactsProvider) -> tuple[Violation, ...]:
-    """Require actual scoped AST calls, not imports, comments, or dead strings."""
+def _route_findings(provider: FactsProvider, rule_id: str, routes) -> list[Violation]:
+    """Each ``(path, function, callee)`` route must make that scoped AST call."""
     findings: list[Violation] = []
-    for path, function, callee in _ROUTES:
-        facts, failures = checked_facts(provider, path, RULE_ID, require_python=True)
+    for path, function, callee in routes:
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
         if failures:
             findings.extend(failures)
             continue
@@ -238,8 +280,19 @@ def _check(provider: FactsProvider) -> tuple[Violation, ...]:
             for call in facts.calls
         ):
             findings.append(
-                violation(RULE_ID, path, f"{function} must call canonical owner {callee}")
+                violation(rule_id, path, f"{function} must call canonical owner {callee}")
             )
+    return findings
+
+
+def _check_shared_source(provider: FactsProvider) -> tuple[Violation, ...]:
+    """The shared-source refusal routes through its one owner (#6406)."""
+    return tuple(_route_findings(provider, SHARED_SOURCE_RULE_ID, _SHARED_SOURCE_ROUTES))
+
+
+def _check(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Require actual scoped AST calls, not imports, comments, or dead strings."""
+    findings: list[Violation] = _route_findings(provider, RULE_ID, _ROUTES)
     for path, function, first, then in _ORDERED:
         facts, failures = checked_facts(provider, path, RULE_ID, require_python=True)
         if failures:
@@ -299,6 +352,13 @@ def _catalog_metadata_consumers(provider: FactsProvider) -> list[Violation]:
 
 RULES = (
     Rule(
+        id=SHARED_SOURCE_RULE_ID,
+        group="marketplace_integrations",
+        guard_ids=(SHARED_SOURCE_RULE_ID,),
+        description="Two root marketplace declarations of one Git source refuse through one owner.",
+        check=_check_shared_source,
+    ),
+    Rule(
         id=RULE_ID,
         group="marketplace_integrations",
         guard_ids=(RULE_ID, "marketplace-integrations-locked-association"),
@@ -308,7 +368,12 @@ RULES = (
     Rule(
         id=ORIGIN_RULE_ID,
         group="marketplace_integrations",
-        guard_ids=(ORIGIN_RULE_ID,),
+        guard_ids=(
+            ORIGIN_RULE_ID,
+            "marketplace-catalog-origin-fetch-pin",
+            "marketplace-catalog-origin-pin-tips",
+            "marketplace-catalog-origin-registration-pin",
+        ),
         description=(
             "Marketplace lock evidence records the catalog origin, and alias resolution "
             "and registration compare that origin, never the alias (#3912)."

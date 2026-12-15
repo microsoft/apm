@@ -11,15 +11,19 @@ control and, when a receipts directory is present, the merged receipts.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from tests.lifecycle import oracles, receipts
 from tests.lifecycle.obligations import (
@@ -53,11 +57,13 @@ _OPS = [
     "approve-deny",
     "audit",
     "marketplace",
+    "list",
 ]
 # The steward-approved APPLY table (#4093). Changing it is an approved rule change.
 _APPROVED_APPLY = {
     "I1": ["install", "update", "uninstall", "prune", "lock", "bundle-install", "mcp-install"],
     "I2": [op for op in _OPS if op != "audit"],
+    # list (read-only): I2, I5-I9; I1, I3 and I4 are n/a (promise_obligations.json).
     "I3": ["install", "update", "bundle-install", "mcp-install", "audit"],
     "I4": [
         "install",
@@ -106,7 +112,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 91
+    assert len(pairs) == 97
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)
@@ -330,6 +336,55 @@ def test_an_explicit_receipts_directory_keeps_every_session(
     assert len(receipts.load(tmp_path)) == 2
 
 
+def test_required_receipts_fail_when_one_witness_did_not_report() -> None:
+    """A full-set run that deselected one witness fails once receipts are required (#4586)."""
+    catalog = load_catalog()
+    scope = "tests/lifecycle/,!tests/lifecycle/journeys/"
+    every = set(catalog.required.values()) | set(catalog.generated_required.values())
+    witnesses = sorted(node for node in every if in_scope(node, scope))
+    assert any("/security/" in node for node in witnesses), "generated witnesses are in scope"
+    assert not any("/journeys/" in node for node in witnesses)
+    for dropped in (sorted(set(catalog.required.values()))[0], witnesses[-1]):
+        earned = [_receipt(node) for node in witnesses if node != dropped]
+        with pytest.raises(AssertionError, match=re.escape(dropped)):
+            _hold_the_ratchet(catalog, earned, required=True, scope=scope)
+
+
+def test_receipt_scope_includes_and_excludes_by_prefix() -> None:
+    journey = "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]"
+    table = "tests/lifecycle/security/test_egress.py::test_x[E1|a]"
+    assert in_scope(journey, "") and in_scope(table, "")
+    assert not in_scope(journey, "tests/lifecycle/,!tests/lifecycle/journeys/")
+    assert in_scope(table, "tests/lifecycle/,!tests/lifecycle/journeys/")
+    assert in_scope(journey, "tests/lifecycle/journeys/")
+    assert not in_scope(table, "tests/lifecycle/journeys/")
+
+
+def test_the_full_lifecycle_run_requires_its_receipts() -> None:
+    """lifecycle-full writes receipts to one directory and then requires a receipt per witness."""
+    workflow = yaml.safe_load(
+        (_ROOT / ".github/workflows/lifecycle-journeys.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["lifecycle-full"]["steps"]
+    run = next(step for step in steps if "--ignore=tests/lifecycle/journeys" in step.get("run", ""))
+    check = next(
+        step for step in steps if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
+    )
+    assert steps.index(check) > steps.index(run)
+    assert check["env"]["APM_LIFECYCLE_RECEIPTS_REQUIRED"] == "1"
+    assert check["env"][RECEIPTS_SCOPE_ENV] == "tests/lifecycle/,!tests/lifecycle/journeys/"
+    directory = run["env"][receipts.DIRECTORY_ENV]
+    assert directory and check["env"][receipts.DIRECTORY_ENV] == directory
+    journeys = workflow["jobs"]["journeys"]["steps"]
+    run = next(step for step in journeys if "test_journeys.py" in step.get("run", ""))
+    check = next(
+        step for step in journeys if "test_merged_receipts_hold_the_ratchet" in step.get("run", "")
+    )
+    assert check["env"][RECEIPTS_SCOPE_ENV] == "tests/lifecycle/journeys/"
+    assert check["env"]["APM_LIFECYCLE_RECEIPTS_REQUIRED"] == "1"
+    assert check["env"][receipts.DIRECTORY_ENV] == run["env"][receipts.DIRECTORY_ENV]
+
+
 def test_required_receipts_never_pass_vacuously() -> None:
     catalog = load_catalog()
     with pytest.raises(AssertionError, match="no lifecycle receipts"):
@@ -352,21 +407,46 @@ def _receipts_dir() -> Path:
 def test_merged_receipts_hold_the_ratchet() -> None:
     """Each witness that reported covers its rows; a covered baseline row must be promoted.
 
-    With ``APM_LIFECYCLE_RECEIPTS_REQUIRED=1`` every witness must have reported.
+    With ``APM_LIFECYCLE_RECEIPTS_REQUIRED=1`` every required witness in the job's
+    scope (``APM_LIFECYCLE_RECEIPTS_SCOPE``) must have reported, the promise
+    witnesses and the generated (security, journey, replay, machine) witnesses alike.
     """
     required = os.environ.get("APM_LIFECYCLE_RECEIPTS_REQUIRED") == "1"
-    _hold_the_ratchet(load_catalog(), receipts.load(_receipts_dir()), required=required)
+    scope = os.environ.get(RECEIPTS_SCOPE_ENV, "")
+    _hold_the_ratchet(
+        load_catalog(), receipts.load(_receipts_dir()), required=required, scope=scope
+    )
 
 
-def _hold_the_ratchet(catalog: Catalog, earned: list[receipts.Receipt], *, required: bool) -> None:
+RECEIPTS_SCOPE_ENV = "APM_LIFECYCLE_RECEIPTS_SCOPE"
+
+
+def in_scope(node: str, scope: str) -> bool:
+    """*scope*: comma-separated node path prefixes; a ``!`` prefix excludes. Empty: every node."""
+    rules = [rule.strip() for rule in scope.split(",") if rule.strip()]
+    include = [rule for rule in rules if not rule.startswith("!")]
+    exclude = [rule[1:] for rule in rules if rule.startswith("!")]
+    return (not include or any(node.startswith(p) for p in include)) and not any(
+        node.startswith(p) for p in exclude
+    )
+
+
+def _hold_the_ratchet(
+    catalog: Catalog, earned: list[receipts.Receipt], *, required: bool, scope: str = ""
+) -> None:
     by_node: dict[str, list[receipts.Receipt]] = {}
     for receipt in earned:
         by_node.setdefault(receipt.node, []).append(receipt)
     witnesses = set(catalog.required.values())
     if required:
+        expected = {
+            node
+            for node in witnesses | set(catalog.generated_required.values())
+            if in_scope(node, scope)
+        }
         assert earned, f"no lifecycle receipts under {_receipts_dir()}; run tests/lifecycle first"
-        assert witnesses & set(by_node), "no required witness reported a receipt"
-        assert witnesses <= set(by_node), sorted(witnesses - set(by_node))
+        assert expected & set(by_node), "no required witness reported a receipt"
+        assert expected <= set(by_node), sorted(expected - set(by_node))
     problems = [
         failure
         for witness in sorted(witnesses & set(by_node))
@@ -435,3 +515,253 @@ def test_generated_witnesses_match_the_collected_tables_and_journeys() -> None:
     )
     assert result.returncode == 0, f"{fix}\n{result.stdout}{result.stderr}"
     assert "[+] up to date:" in result.stdout, f"{fix}\n{result.stdout}"
+
+
+def test_every_scenario_credit_names_a_collected_node() -> None:
+    """A CREDITS key that matches no collected node id credits nothing real (#4586).
+
+    Parametrize ids join the values bottom decorator first, so a hand-built key
+    in the wrong order still imports and still feeds the generator a witness.
+    """
+    from tests.lifecycle.generator.witnesses import scenario_credits
+
+    root = Path(__file__).parents[2]
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/lifecycle/scenarios", "--collect-only", "-q"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    collected = {line.strip() for line in result.stdout.splitlines() if "::" in line}
+    assert collected, f"collection found no scenario nodes\n{result.stdout}{result.stderr}"
+    stray = sorted({credit.node for credit in scenario_credits()} - collected)
+    assert not stray, f"CREDITS name nodes pytest never collects: {stray[:5]}"
+
+
+# -- #5549 P-COMPAT promise bindings ---------------------------------------
+# Every #5549 lockfile-compatibility promise is bound to a proving test.
+#
+# The ``P-COMPAT`` family of ``tests/quality/promise-catalog.json`` encodes the
+# user promises of #5549 (section 3 promises 1-9, the CEO rulings D1/D2 and the
+# section 10 bot contract). An id is bound when a test module names it in a
+# ``pytest.mark.promise(...)`` call (module ``pytestmark``, a decorator or a
+# ``pytest.param`` mark) or a journey step lists it under ``promises:`` in
+# ``tests/lifecycle/journeys/{consumer,producer,enterprise}/*.yaml``. Bindings
+# are derived from the sources on every run, never from a hand list.
+
+_COMPAT_ROOT = Path(__file__).resolve().parents[2]
+_COMPAT_CATALOG = _COMPAT_ROOT / "tests" / "quality" / "promise-catalog.json"
+_COMPAT_FAMILY = "P-COMPAT-"
+_JOURNEY_PERSONAS = ("consumer", "producer", "enterprise")
+
+
+def _is_promise_mark(func: ast.expr) -> bool:
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "promise"
+        and isinstance(func.value, ast.Attribute)
+        and func.value.attr == "mark"
+    )
+
+
+def module_bindings(source: str) -> set[str]:
+    """String ids named by any ``pytest.mark.promise(...)`` call in *source*."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and _is_promise_mark(node.func):
+            found.update(
+                arg.value
+                for arg in node.args
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            )
+    return found
+
+
+def journey_bindings(document: object) -> set[str]:
+    """String ids listed under step-level ``promises:`` of a journey document."""
+    steps = document.get("steps") if isinstance(document, dict) else None
+    found: set[str] = set()
+    for step in steps or ():
+        promises = step.get("promises") if isinstance(step, dict) else None
+        if isinstance(promises, list):
+            found.update(item for item in promises if isinstance(item, str))
+    return found
+
+
+def _test_modules(root: Path) -> Iterable[Path]:
+    own = Path(__file__).resolve()
+    for path in sorted((root / "tests").rglob("*.py")):
+        if path.resolve() != own and "__pycache__" not in path.parts:
+            yield path
+
+
+def bindings(root: Path) -> dict[str, set[str]]:
+    """Promise id -> the test modules and journey files that bind it."""
+    bound: dict[str, set[str]] = {}
+    for path in _test_modules(root):
+        source = path.read_text(encoding="utf-8")
+        if ".promise(" not in source:
+            continue
+        for promise in module_bindings(source):
+            bound.setdefault(promise, set()).add(path.relative_to(root).as_posix())
+    journeys = root / "tests" / "lifecycle" / "journeys"
+    for persona in _JOURNEY_PERSONAS:
+        for path in sorted((journeys / persona).glob("*.yaml")):
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for promise in journey_bindings(document):
+                bound.setdefault(promise, set()).add(path.relative_to(root).as_posix())
+    return bound
+
+
+def compat_ids(catalog: dict) -> list[str]:
+    return sorted(pid for pid in catalog["promises"] if pid.startswith(_COMPAT_FAMILY))
+
+
+def unbound(catalog: dict, bound: dict[str, set[str]]) -> list[str]:
+    return [pid for pid in compat_ids(catalog) if not bound.get(pid)]
+
+
+def _catalog() -> dict:
+    return json.loads(_COMPAT_CATALOG.read_text(encoding="utf-8"))
+
+
+def test_every_compat_promise_is_bound_to_a_proving_test() -> None:
+    catalog = _catalog()
+    assert "P-COMPAT" in catalog["families"]
+    assert compat_ids(catalog), "the catalog declares no P-COMPAT promise"
+    missing = unbound(catalog, bindings(_COMPAT_ROOT))
+    assert not missing, "\n".join(
+        f"[x] {pid} is bound by no test. Fix: name it in the pytest.mark.promise(...) of "
+        "the module whose tests prove it, or under promises: of the journey step that does."
+        for pid in missing
+    )
+
+
+def test_an_unbound_seeded_compat_promise_fails_the_gate() -> None:
+    """Negative control: the gate reports an id no test names."""
+    catalog = _catalog()
+    bound = bindings(_COMPAT_ROOT)
+    seeded = {**catalog, "promises": {**catalog["promises"], "P-COMPAT-seeded-unbound": "x"}}
+    assert set(unbound(seeded, bound)) == {*unbound(catalog, bound), "P-COMPAT-seeded-unbound"}
+
+
+def test_bindings_are_read_from_marks_and_journey_steps() -> None:
+    source = (
+        "import pytest\n"
+        'pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-a", "req-lk-014")]\n'
+        '@pytest.mark.promise("P-COMPAT-b")\n'
+        "def test_x(): ...\n"
+        '@pytest.mark.parametrize("v", [pytest.param(1, marks=pytest.mark.promise("P-COMPAT-c"))])\n'
+        "def test_y(v): ...\n"
+        'NOT_A_MARK = "P-COMPAT-d"\n'
+    )
+    assert module_bindings(source) == {"P-COMPAT-a", "P-COMPAT-b", "P-COMPAT-c", "req-lk-014"}
+    document = {
+        "steps": [
+            {"n": 1, "promises": ["P-COMPAT-e"]},
+            {"n": 2, "diagnose": {"advice": "apm list", "promises": ["P-COMPAT-f"]}},
+        ]
+    }
+    assert journey_bindings(document) == {"P-COMPAT-e"}
+
+
+# -- receipt dimensions (#5511) ---------------------------------------------
+
+
+def _dimension_receipt(cell: str, **dimensions: str) -> receipts.Receipt:
+    params = {"obligation": cell, "strength": "e2e", **dimensions}
+    return receipts.Receipt("node", params, "", (), "project", "", "OBLIGATION", "success")
+
+
+@pytest.mark.parametrize(
+    ("cell", "dimension", "claimed", "other"),
+    [
+        ("G1|install|skill|none|user", "scope", "user", "project"),
+        ("pair|OP=install|SCOPE=user|LOCK=consistent", "scope", "user", "project"),
+        ("pair|OP=install|SERVED=fast|LOCK=consistent", "served", "fast", "full"),  # #5451
+        ("pair|OP=install|WORLD=locked", "world", "locked", "empty"),
+    ],
+)
+def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
+    cell: str, dimension: str, claimed: str, other: str
+) -> None:
+    """A receipt credits a cell only when the step observed every dimension the cell claims."""
+    obligation = Obligation(cell, strength="e2e")
+    base = {"world": "locked", "scope": "project", "served": "unobserved"}
+
+    assert obligation.covered_by(_dimension_receipt(cell, **{**base, dimension: claimed}))
+    assert not obligation.covered_by(_dimension_receipt(cell, **{**base, dimension: other}))
+    assert not obligation.covered_by(
+        _dimension_receipt(cell)
+    )  # an unrecorded dimension is not credit
+
+
+@pytest.mark.parametrize(
+    ("argv", "scope"),
+    [
+        (("apm", "install", "-gv"), "user"),  # grouped short switches, as Click reads them
+        (("apm", "install", "-vg"), "user"),
+        (("apm", "install", "--mcp", "x", "--", "-g"), "project"),  # forwarded after --
+        (("apm", "lock", "-g"), "user"),  # the bare group runs at its own scope
+        # A group's -g is not forwarded: export has its own --global (lock.py).
+        (("apm", "lock", "-g", "export"), "project"),
+        (("apm", "lock", "export", "-g"), "user"),
+        (("apm", "approve", "--user", "p"), "user"),
+        (("python", "-m", "apm_cli.cli", "deps", "list", "--global"), "user"),
+        (("apm", "deps", "list"), "project"),
+        (("apm", "audit", "--ci"), "declared"),  # no scope option: the caller's scope
+        # A refused scope (usage error) is the scope the user asked for (refusal cells).
+        (("apm", "audit", "-g"), "user"),
+        (("apm", "marketplace", "list", "-g"), "user"),
+        (("apm", "prune", "--global"), "user"),
+        (("apm", "audit", "-gx"), "user"),
+        (("apm", "audit", "--bogus"), "declared"),
+        (("apm", "audit", "--ci", "--", "-g"), "declared"),
+        (("apm", "pack", "--output", "-g"), "declared"),  # -g consumed as a value
+        (("apm", "audit", "-vg"), "user"),
+    ],
+)
+def test_observed_scope_follows_the_clis_own_option_parsing(argv, scope: str) -> None:
+    result = CommandResult(argv, 0, "", "", Path("."))
+    observed = oracles.observed_dimensions("declared", None, result)["scope"]
+    assert observed == scope
+
+
+def test_receipts_record_the_dimensions_the_step_observed(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: p\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text("dependencies: []\n", encoding="utf-8")
+    before = ArtifactSnapshotSet.capture({"project": project})
+    full = CommandResult(
+        ("apm", "install", "--global"),
+        0,
+        "",
+        "[i] install fast path: full run (options)\n",
+        project,
+    )
+    fast = replace(full, command=("apm", "install"), stderr="[i] install fast path: no-op (x)\n")
+
+    assert oracles.observed_dimensions("project", before, full) == {
+        "world": "locked",
+        "scope": "user",
+        "served": "full",
+    }
+    assert oracles.observed_dimensions("user", None, fast) == {
+        "world": "unobserved",
+        "scope": "project",
+        "served": "fast",
+    }
+    forwarded = replace(fast, command=("apm", "install", "--mcp", "x", "--", "srv", "--user"))
+    assert oracles.observed_dimensions("project", before, forwarded)["scope"] == "project"
+    with pytest.raises(AssertionError, match="claims scope=user but the step observed"):
+        oracles.check_obligation(
+            "G1|install|skill|none|user",
+            strength="e2e",
+            before=before,
+            after=before,
+            result=fast,
+            evidence=oracles.Evidence(exit=0),
+        )

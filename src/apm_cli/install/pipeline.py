@@ -51,6 +51,7 @@ from apm_cli.install.helpers.plan_inputs import confirm_update_plan
 from ..agent_plugins.errors import AgentPluginError
 from ..codex_plugins.client import CodexNativeError
 from ..copilot_plugins.settings import CopilotSettingsCollisionError
+from ..core.termination import raise_if_terminated
 from ..deps.egress_route import EgressSurface, is_proxy_only, is_refused
 from ..deps.lockfile_write_authority import after_lockfile_commit, commit_point_seam_for_tests
 from ..models.dependency.materialization import MaterializationPathCollisionError
@@ -58,7 +59,7 @@ from ..models.results import InstallDisposition, InstallResult
 from ..utils.console import _rich_error
 from ..utils.diagnostics import DiagnosticCollector
 from ..utils.path_security import PathTraversalError
-from .commit_gate import check_before_lockfile
+from .commit_gate import check_before_lockfile, check_before_release
 from .errors import (
     AuthenticationError,
     DirectDependencyError,
@@ -75,6 +76,7 @@ from .outcome import (
     result_from_install_context,
     stop_before_integration,
 )
+from .pipeline_entry import preview_install as _preview_install
 from .source_helpers import (
     lockfile_refresh_command,
     proxy_only_lock_entries,
@@ -101,13 +103,12 @@ dict = builtins.dict
 def _run_phase(name: str, phase, ctx):
     """Invoke ``phase.run(ctx)`` with verbose-only timing (F6, #1116).
 
-    Return the phase result. Timing output is best-effort and must not
-    mask the phase's own exception.
-
-    Verbose mode shows ``[i] Phase: <name> -> 1.234s`` so users (and
-    CI logs) can locate the phase responsible for a slow install
-    without instrumenting individual sources.
+    Return the phase result; best-effort timing never masks the phase's own
+    exception. Verbose mode shows ``[i] Phase: <name> -> 1.234s`` so users and
+    CI logs can find the phase behind a slow install. A SIGTERM interrupt a
+    finalizer dropped is raised again here, before the phase (#6457).
     """
+    raise_if_terminated()
     logger = getattr(ctx, "logger", None)
     verbose = bool(getattr(ctx, "verbose", False))
     if not verbose or logger is None:
@@ -119,6 +120,28 @@ def _run_phase(name: str, phase, ctx):
         elapsed = time.perf_counter() - started
         with contextlib.suppress(Exception):
             logger.verbose_detail(f"Phase: {name} -> {elapsed:.3f}s")
+
+
+def _pin_recorded_user_links(project_root, lockfile) -> None:
+    """Pin the user-owned links on the paths the lockfile recorded, before the first write.
+
+    R-5720: install/update -g stale cleanup removes through the links install -g wrote
+    through, and only those: they are judged and pinned here, before any change, so a
+    delete never follows a link that appeared later. A foreign link is not pinned; its
+    deletes are refused by name where they happen.
+    """
+    if lockfile is None:
+        return
+    from pathlib import Path
+
+    from apm_cli.utils.path_security import pin_user_links_before_changes
+
+    pin_user_links_before_changes(
+        project_root / path
+        for dep in lockfile.dependencies.values()
+        for path in dep.deployed_files
+        if "://" not in path and not Path(path).is_absolute()
+    )
 
 
 def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSession | None:
@@ -141,6 +164,8 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     if session is not None:
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
+        session.admit_proven_renames()
+        ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
         retire_receipts_of_missing_projects()
     try:
         with (
@@ -156,44 +181,6 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
         if locked is not None:
             locked.close()
     return session
-
-
-def _preview_install(ctx: InstallContext, *, run_gates: bool) -> InstallResult:
-    """Stop ``--dry-run`` after the decisions an install makes before writing.
-
-    The preview reuses this pipeline's resolution, policy gate and commit
-    gate, so it reaches the install's own verdicts; the transaction rolls
-    back the resolution staging.
-    """
-    from .commit_gate import check_before_deploy
-    from .phases import policy_gate as _policy_gate_phase
-    from .pipeline_entry import PipelinePreview
-
-    ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
-    if run_gates:
-        ctx.direct_mcp_deps = ctx.apm_package.get_all_mcp_dependencies()
-        _run_phase("policy_gate", _policy_gate_phase, ctx)
-        check_before_deploy(ctx)
-    graph = ctx.dependency_graph
-    return InstallResult(
-        disposition=InstallDisposition.DRY_RUN,
-        target_decision=ctx.target_decision,
-        preview=PipelinePreview(
-            dependencies=tuple(ctx.deps_to_install),
-            resolved_dependencies=(
-                tuple(graph.flattened_dependencies.get_installation_list())
-                if graph is not None
-                else tuple(ctx.deps_to_install)
-            ),
-            mcp_dependencies=ctx.preview_mcp_dependencies,
-            errors=tuple(ctx.preview_errors),
-            declaration_errors=tuple(ctx.preview_declaration_errors),
-            resolved_marketplace_plugins=frozenset(
-                (row.get("discovered_via"), row.get("marketplace_plugin_name"))
-                for row in (ctx.marketplace_provenance or {}).values()
-            ),
-        ),
-    )
 
 
 def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
@@ -417,6 +404,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     allow_insecure: bool = False,
     allow_insecure_hosts=(),
     marketplace_provenance: dict = None,
+    retired_dep_keys: frozenset = frozenset(),
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
     no_policy: bool = False,
@@ -435,6 +423,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     install_mcp: bool = True,
     mcp_runtime: str | None = None,
     dry_run: bool = False,
+    reconcile_services=None,
+    named_install: bool = False,
 ):
     """Install APM package dependencies.
 
@@ -464,6 +454,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure: Whether direct HTTP dependencies are approved
         allow_insecure_hosts: Extra approved hosts for transitive HTTP dependencies
         marketplace_provenance: Marketplace provenance data for packages
+        retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
     # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
     # already prevents callers from reaching here when deps are missing, but
@@ -473,23 +464,22 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     except ImportError:
         raise RuntimeError("APM dependency system not available")  # noqa: B904
 
-    # Reset process-scoped perf counters and discovery memo so that
-    # numbers / cache hits from earlier pipeline runs (tests, REPL,
-    # long-lived processes) do not bleed into this install. See #1533.
-    from ..primitives.discovery import clear_discovery_cache
+    # Reset process-scoped perf counters and run memos so that numbers and
+    # cache hits from earlier pipeline runs (tests, REPL, long-lived
+    # processes) do not bleed into this install. See #1533 and #5838.
     from ..utils import perf_stats as _perf_stats
+    from .run_memos import reset_run_memos
 
-    _perf_stats.reset()
-    clear_discovery_cache()
+    reset_run_memos()
 
     from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_source_root
 
     if scope is None:
         scope = InstallScope.PROJECT
 
-    from .phases.targets import reject_undeployable_manifest_targets
+    from .errors import reject_manifest_before_write
 
-    reject_undeployable_manifest_targets(apm_package, logger)  # before any write
+    reject_manifest_before_write(apm_package, logger)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -502,15 +492,33 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # Check whether the source root has local .apm/ primitives (#714).
     # Sources resolve from $PWD even when --root redirects writes, so the
     # check uses source_root rather than project_root.
-    from apm_cli.install.phases.local_content import _project_has_root_primitives
+    from apm_cli.install.phases.local_content import scope_root_has_primitives
 
-    _root_has_local_primitives = _project_has_root_primitives(source_root)
+    _root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
 
     # Read old local deployed files from the existing lockfile so the
     # post-deps-local phase can run stale cleanup even when no current
     # local content exists (e.g. .apm/ was deleted but old files remain).
     _old_local_deployed: builtins.list = []
     _early_lockfile = LockFile.read(get_lockfile_path(apm_dir)) if apm_dir else None
+    if _early_lockfile is not None:  # a corrupt bundle hash refuses first (R140)
+        from ..core.deployment_ledger import DeploymentLedgerCodec as _Ledger
+
+        _Ledger.local_bundle_paths(_early_lockfile)
+    _receipts = None
+    if _early_lockfile and not frozen and not dry_run:
+        from ..core.scope import get_modules_dir
+        from .phases.lockfile_rekey import LegacyReceiptCarry, rekey_legacy_local_identities
+
+        # A writable install re-keys pre-#5418 absolute local identities once.
+        _receipts = LegacyReceiptCarry(project_root, scope, _early_lockfile)
+        rekey_legacy_local_identities(
+            _early_lockfile,
+            source_root,
+            get_modules_dir(scope),
+            journal=None if lockfile_only else transaction.journal_materialization_moves,
+            before_rename=_receipts.prove,
+        )
     if _early_lockfile:
         _old_local_deployed = builtins.list(_early_lockfile.local_deployed_files)
 
@@ -550,6 +558,12 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         apm_package=apm_package,
         logger=logger,
     ):
+        from ..native_plugins.claude_marketplaces import release_undeclared_marketplaces
+
+        # Nothing is declared: a registry entry a failed uninstall left converges (#5258);
+        # `apm lock` writes only the lockfile.
+        if not lockfile_only:
+            release_undeclared_marketplaces(project_root, scope, logger)
         return InstallResult()
 
     if target_decision is None:
@@ -598,6 +612,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure=allow_insecure,
         allow_insecure_hosts=allow_insecure_hosts,
         marketplace_provenance=marketplace_provenance,
+        retired_dep_keys=frozenset(retired_dep_keys),
         protocol_pref=protocol_pref,
         allow_protocol_fallback=allow_protocol_fallback,
         all_apm_deps=all_apm_deps,
@@ -616,6 +631,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         trust_bin=trust_bin,
         transaction=transaction,
         lsp_preflight=lsp_preflight,
+        reconcile_services=reconcile_services,
+        named_install=named_install,
     )
     transaction.track_created_target_roots(ctx.created_target_roots)
 
@@ -704,15 +721,15 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # PolicyViolationError halts the pipeline cleanly.
         # --------------------------------------------------------------
 
-        # Populate direct MCP deps from the manifest so the policy gate
-        # can enforce MCP allow/deny rules on them (S2 fix).
-        ctx.direct_mcp_deps = apm_package.get_all_mcp_dependencies()
+        from .phases import policy_gate as _policy_gate_phase
+        from .phases.policy_gate import PolicyViolationError, direct_mcp_policy_inputs
+
+        # The root MCP servers the policy gate enforces allow/deny rules on
+        # (S2 fix); a named install judges only its own set (#5555).
+        ctx.direct_mcp_deps = direct_mcp_policy_inputs(ctx)
 
         # Populate direct LSP deps from the manifest for LSP integration.
         ctx.direct_lsp_deps = apm_package.get_lsp_dependencies()
-
-        from .phases import policy_gate as _policy_gate_phase
-        from .phases.policy_gate import PolicyViolationError
 
         try:
             _run_phase("policy_gate", _policy_gate_phase, ctx)
@@ -728,10 +745,13 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # deployment boundary admits a verified plugin (#2703); lockfile_only skips it.
         # --------------------------------------------------------------
         if not lockfile_only:
-            from .phases import claude_plugins, codex_plugins, copilot_plugins
+            from .phases import claude_plugins, codex_plugins, copilot_plugins, services
             from .phases import targets as _targets_phase
 
             _run_phase("targets", _targets_phase, ctx)
+            from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+
+            refuse_install_on_unreadable_lockfile(ctx)  # before any deployed-file write
             _run_phase("copilot_activate", copilot_plugins.ActivatePhase, ctx)
 
         # --------------------------------------------------------------
@@ -878,7 +898,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             return stop_before_integration(ctx, diagnostics)
 
         ctx.tui.start_phase("integrate", total=len(ctx.deps_to_install) or 1)
-        transaction.snapshot_deploy_targets(ctx)
+        if scope == InstallScope.USER and not lockfile_only:
+            _pin_recorded_user_links(ctx.project_root, existing_lockfile)
+        transaction.journal_deploy_writes(ctx)
         materialization_session = _run_integration_phase(ctx)
 
         # A direct dependency failing integration fails the install; transitive ones continue.
@@ -919,6 +941,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # checks it before that scope commits it (install/commit_gate.py).
         LockfileBuilder(ctx).build_and_save()
         check_before_lockfile(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
+        if _receipts is not None:
+            _receipts.carry_after_commit(ctx.apm_dir)
 
         # ------------------------------------------------------------------
         # Phase: Post-deps local .apm/ content.
@@ -928,6 +952,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .phases import post_deps_local as _post_deps_local_phase
 
             _run_phase("post_deps_local", _post_deps_local_phase, ctx)
+            check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
             if materialization_session is not None:
                 after_lockfile_commit(
                     lambda: materialization_session.bind_committed_claims(
@@ -947,18 +972,17 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         transaction.release_deploy_targets()
 
         # ------------------------------------------------------------------
-        # Phase: Native GitHub Copilot Agent Plugin registration (#2703).
-        # Runs LAST -- after the lockfile is canonical, after the require-hashes
-        # integrity gate, and after the content-audit gate -- so the APM-owned
-        # marketplace catalog, ownership ledger, and enabled-plugin settings
-        # entries are written only for an install those gates actually allowed
-        # to complete. Writing earlier would leave Copilot loading a plugin a
-        # later gate refused.
+        # Phase: native plugin registration (#2703, #3921), LAST: after the lockfile
+        # is canonical and the integrity and content-audit gates allowed the install.
+        # MCP/LSP reconciliation runs before every native registration, which a
+        # rolled-back reconciliation skips (#4594); its lockfile flush is the commit (#4329).
         # ------------------------------------------------------------------
         if not lockfile_only:
-            _run_phase("copilot_plugins", copilot_plugins, ctx)
-            _run_phase("codex_plugins", codex_plugins, ctx)
-            _run_phase("claude_plugins", claude_plugins, ctx)
+            _run_phase("services", services, ctx)
+            if services.native_registration_allowed(ctx):
+                _run_phase("codex_plugins", codex_plugins, ctx)
+                _run_phase("claude_plugins", claude_plugins, ctx)
+            _cleanup_phase.remove_unclaimed_receipted_files(ctx)  # last, full success only (#3188)
 
         # Emit verbose integration stats + bare-success fallback + return result
         from .phases import finalize as _finalize_phase

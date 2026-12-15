@@ -43,8 +43,27 @@ _MCP_CLIENT_REGISTRY: dict[str, type] = {
 }
 
 
+def _mcp_registry() -> dict[str, type]:
+    """Static adapters plus the ones target-registry profiles declare (``mcp_json``)."""
+    import importlib
+
+    from .integration.targets import KNOWN_TARGETS
+
+    declared = {}
+    for name, profile in KNOWN_TARGETS.items():
+        if profile.mcp_json is not None:
+            module, _, attr = profile.mcp_json.adapter.partition(":")
+            declared[name] = getattr(importlib.import_module(module), attr).for_target(name)
+    return {**_MCP_CLIENT_REGISTRY, **declared}
+
+
 class ClientFactory:
     """Factory for creating MCP client adapters."""
+
+    @staticmethod
+    def adapter_class(client_type: str) -> type | None:
+        """Return the adapter class registered for *client_type*, or None if unsupported."""
+        return _mcp_registry().get(client_type.lower())
 
     @staticmethod
     def create_client(
@@ -67,13 +86,14 @@ class ClientFactory:
             ValueError: If the client type is not supported.
         """
         key = client_type.lower()
-        if key not in _MCP_CLIENT_REGISTRY:
+        registry = _mcp_registry()
+        if key not in registry:
             raise ValueError(f"Unsupported client type: {client_type}")
         if key == "copilot" and not user_scope:
             # Project MCP destination owner: workspace-root .mcp.json (#3866).
             return CopilotProjectClientAdapter(project_root=project_root)
 
-        return _MCP_CLIENT_REGISTRY[key](
+        return registry[key](
             project_root=project_root,
             user_scope=user_scope,
         )
@@ -88,7 +108,7 @@ class ClientFactory:
         file; every other runtime keeps its own native config.
         """
         key = client_type.lower()
-        if key not in _MCP_CLIENT_REGISTRY:
+        if key not in _mcp_registry():
             return None
         return key in _ROOT_MCP_JSON_CLIENTS
 
@@ -99,8 +119,43 @@ class ClientFactory:
         Read-only: no adapter is built. ``None`` when the runtime keeps a
         workspace config or APM does not know it.
         """
-        adapter = _MCP_CLIENT_REGISTRY.get(client_type.lower())
+        adapter = _mcp_registry().get(client_type.lower())
         return getattr(adapter, "user_wide_config_display", None)
+
+    @staticmethod
+    def project_config_paths(
+        project_root: Path | str, *, legacy: bool = True
+    ) -> dict[str, tuple[str, ...] | None]:
+        """Each MCP runtime's project-scope config files; None when unnamed.
+
+        The one place that asks every registered adapter which files it merges
+        into (``peek_config_path`` plus any legacy path), for the verdict record
+        and the generated marking alike. Paths are joined to *project_root*,
+        which callers pass already resolved, and never collapsed: a link followed
+        by ``..`` must be resolved before ``..`` applies, so a consumer resolves
+        (verdict record) or normalizes lexically (generated marking) itself.
+        *legacy* adds each adapter's obsolete user-scope path (the verdict
+        record needs it).
+        """
+        import os
+
+        named: dict[str, tuple[str, ...] | None] = {}
+        for runtime in sorted(ClientFactory.supported_clients()):
+            try:
+                adapter = ClientFactory.create_client(
+                    runtime, project_root=project_root, user_scope=False
+                )
+                paths = [adapter.peek_config_path()]  # never creates a directory
+                obsolete = getattr(adapter, "get_legacy_config_path", None) if legacy else None
+                if callable(obsolete):
+                    paths.append(obsolete())
+            except Exception:  # an adapter that cannot name its file cannot write it either
+                named[runtime] = None
+                continue
+            named[runtime] = tuple(
+                os.path.join(project_root, os.path.expanduser(str(path))) for path in paths if path
+            )
+        return named
 
     @staticmethod
     def supported_clients() -> frozenset[str]:
@@ -111,7 +166,7 @@ class ClientFactory:
         targets (e.g. cleanup loops, availability probes) instead of
         hand-maintaining a parallel list.
         """
-        return frozenset(_MCP_CLIENT_REGISTRY.keys())
+        return frozenset(_mcp_registry())
 
 
 class PackageManagerFactory:

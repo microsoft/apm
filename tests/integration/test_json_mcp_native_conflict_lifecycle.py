@@ -18,7 +18,7 @@ from apm_cli.deps.lockfile import LockFile
 from tests.integration._target_compile_kit import Scenario, output, write, write_project
 from tests.utils.local_mcp_registry import LocalMcpRegistryFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
+pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary, pytest.mark.e2e]
 
 INSTALL = ("install", "--no-policy")
 
@@ -150,14 +150,20 @@ def test_managed_connection_repeats_updates_and_retires(
 def test_resolved_env_value_change_keeps_managed_gemini_connection(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """An unchanged declaration keeps APM's written entry; a user edit still conflicts."""
+    """An unchanged declaration keeps APM's written entry; a user edit still conflicts.
+
+    Gemini CLI expands ``${VAR}`` in settings.json, so the entry holds the
+    reference and a changed environment value rewrites nothing (#5773).
+    """
     scenario = Scenario.create(tmp_path, apm_binary_path)
     _package(tmp_path / "pkg", env="      env:\n        TOKEN: ${MCP_TOKEN}\n")
     project = _project(tmp_path, "gemini")
     config = project / TARGETS["gemini"][0]
 
     scenario.run(*INSTALL, cwd=project, env={**scenario.env, "MCP_TOKEN": "first-value"})
-    assert "first-value" in json.dumps(_servers(project, "gemini")["shared"])
+    shared = json.dumps(_servers(project, "gemini")["shared"])
+    assert "${MCP_TOKEN}" in shared
+    assert "first-value" not in shared
     written = config.read_bytes()
     repeat = scenario.run(*INSTALL, cwd=project, env={**scenario.env, "MCP_TOKEN": "second-value"})
     assert config.read_bytes() == written, output(repeat)

@@ -1,7 +1,6 @@
 """MCP dependency model."""
 
 import json
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -11,6 +10,7 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.github_host import has_parser_dependent_url_chars
 from apm_cli.utils.path_security import PathTraversalError, validate_path_segments
 
+from .server_names import validate_server_name
 from .subsets import parse_target_subset
 
 # Passthrough warnings already shown in this process (#4242): one command
@@ -52,6 +52,8 @@ _KNOWN_DICT_KEYS = frozenset(
         # Keeps the "never leaks into mcp_configs" invariant airtight (#2081).
         "resolved_by",
         "approval_keys",
+        "declared_depth",
+        "root_authored",
         # Selects which install targets receive the server; never rendered (#2606).
         "targets",
     }
@@ -94,6 +96,24 @@ _HARNESS_EXTRA_ALIASES = frozenset(
 _EXTRA_DENYLIST = _RESERVED_EXTRA_KEYS | _HARNESS_EXTRA_ALIASES
 
 
+def merge_passthrough_extra(config: dict, extra: Any) -> dict:
+    """Merge passthrough ``extra`` keys into a rendered server *config* in place.
+
+    The one guarded merge every MCP render uses (``apm install`` adapters and
+    ``apm pack``). A key in ``_EXTRA_DENYLIST`` is dropped even when *config*
+    lacks it, so passthrough never sets or redirects a modeled field (for
+    example ``command`` on a remote server). Any other key fills only an
+    absent field and never overwrites a value the renderer set.
+    """
+    if extra and isinstance(extra, dict):
+        for k, v in extra.items():
+            if k in _EXTRA_DENYLIST:
+                continue
+            if k not in config:
+                config[k] = v
+    return config
+
+
 class _UnsetEnabled(Enum):
     """Sentinel stable across copies so omitted values remain omitted."""
 
@@ -129,7 +149,6 @@ def opencode_enabled_matches(current: dict, stored: dict) -> bool:
     )
 
 
-_NAME_REGEX = re.compile(r"^[a-zA-Z0-9@_][a-zA-Z0-9._@/:=-]{0,127}$")
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 
 
@@ -190,6 +209,17 @@ class MCPDependency:
     # Runtimes that load this server natively from its declaring plugin, so
     # APM never writes it there. Never serialized and not part of equality.
     native_runtimes: frozenset[str] = field(default=frozenset(), compare=False)
+    # Lock depth of the declaring package, set by the lock-backed MCP view with
+    # the trust owner's own rule (``depth or 1``), so org mcp.trust_transitive
+    # judges depth > 1 only. 0 means no current declarer: the root manifest, or
+    # a config-only kept entry (bundle-owned or consent-retained), which the
+    # trust owner already decided when it was written. Never serialized.
+    declared_depth: int = field(default=0, compare=False)
+    # True only for a server the root manifest declares, set by the MCP view where
+    # it collects the root's servers. Grants host-environment reads where a
+    # harness expands no reference; absence never does. Never parsed from a
+    # manifest, serialized or compared.
+    root_authored: bool = field(default=False, compare=False)
 
     @classmethod
     def from_string(cls, s: str) -> "MCPDependency":
@@ -381,6 +411,14 @@ class MCPDependency:
             parts.append(f"extra=<{len(self.extra)} key(s)>")
         return f"MCPDependency({', '.join(parts)})"
 
+    def _registry_config_key(self) -> str | None:
+        """The config key a registry reference writes under (canonical owner), else None."""
+        if self.registry is False or not isinstance(self.name, str):
+            return None
+        from apm_cli.adapters.client.base import MCPClientAdapter
+
+        return MCPClientAdapter.determine_config_key(self.name, None)
+
     def validate(self, strict: bool = True) -> None:
         """Validate the dependency. Raises ValueError on invalid state.
 
@@ -392,13 +430,12 @@ class MCPDependency:
         # ---- Universal hardening (always) ----
         if not self.name:
             raise ValueError("MCP dependency 'name' must not be empty")
-        if not _NAME_REGEX.match(self.name):
-            raise ValueError(
-                f"Invalid MCP dependency name '{self.name}': "
-                f"must start with a letter, digit, '@', or '_' and contain "
-                f"only [a-zA-Z0-9._@/:=-] (max 128 chars). "
-                f"Example: 'io.github.acme/cool-server' or 'my-server'."
-            )
+        validate_server_name(
+            self.name,
+            "MCP",
+            example="'io.github.acme/cool-server' or 'my-server'",
+            config_key=self._registry_config_key(),
+        )
         # C2 (defense-in-depth): reject embedded ``..`` segments. The regex
         # above allows ``a/../../../evil`` because '/', '.', '-' are all in
         # the character class. Today no code path uses this name as a
@@ -413,14 +450,25 @@ class MCPDependency:
         if self.url is not None:
             if has_parser_dependent_url_chars(self.url):
                 raise ValueError(
-                    f"Invalid MCP url {self.url!r}: backslashes, whitespace and "
+                    f"Invalid MCP url for '{self.name}': backslashes, whitespace and "
                     f"control characters are not allowed. Use a plain "
                     f"http:// or https:// URL."
                 )
-            scheme = urlparse(self.url).scheme.lower()
+            parsed = urlparse(self.url)
+            scheme = parsed.scheme.lower()
             if scheme not in _ALLOWED_URL_SCHEMES:
+                from apm_cli.utils.credential_rendering import redact_url_userinfo
+
+                # A URL without an authority (javascript:, data:) is all payload:
+                # name the dependency, never the URL (#6135).
+                shown = (
+                    f"'{redact_url_userinfo(self.url, drop_query=True)}'"
+                    if parsed.netloc
+                    else f"for '{self.name}'"
+                )
                 raise ValueError(
-                    f"Invalid MCP url '{self.url}': scheme '{scheme}' "
+                    f"Invalid MCP url {shown}: "
+                    f"scheme '{scheme}' "
                     f"is not supported; use http:// or https://. "
                     f"WebSocket URLs (ws/wss) are not supported for MCP transports."
                 )
@@ -429,8 +477,9 @@ class MCPDependency:
                 k_str = str(k) if k is not None else ""
                 v_str = str(v) if v is not None else ""
                 if "\r" in k_str or "\n" in k_str or "\r" in v_str or "\n" in v_str:
+                    shown = k_str.encode("unicode_escape").decode("ascii")
                     raise ValueError(
-                        f"Invalid header '{k_str}={v_str}': control characters "
+                        f"Invalid header '{shown}': control characters "
                         f"(CR/LF) not allowed in keys or values"
                     )
         if self.command is not None:
@@ -448,7 +497,7 @@ class MCPDependency:
                 )
             except PathTraversalError:
                 raise ValueError(
-                    f"Invalid MCP command '{self.command}': must not contain "
+                    f"Invalid MCP command for '{self.name}': must not contain "
                     f"'..' path segments. Use an absolute path or a command "
                     f"name on PATH instead."
                 ) from None
@@ -510,17 +559,15 @@ class MCPDependency:
                         f"'command' is empty or whitespace-only. "
                         f"Set 'command' to a binary path, e.g. command: npx"
                     )
-                first = command_parts[0]
                 rest_tokens = command_parts[1].split() if len(command_parts) > 1 else []
-                suggested_args = "[" + ", ".join(f'"{tok}"' for tok in rest_tokens) + "]"
+                # The command's words are not echoed: an argument can carry a value (#5990).
                 raise ValueError(
                     "\n".join(
                         [
                             f"'command' contains whitespace in MCP dependency '{self.name}'.",
                             f"  Rule: 'command' must be a single binary path -- APM does not split on whitespace. Use 'args' for additional arguments.",  # noqa: F541
-                            f"  Got:  command={first!r} ({len(rest_tokens)} additional args)",
-                            f"  Fix:  command: {first}",
-                            f"        args: {suggested_args}",
+                            f"  Got:  'command' with {len(rest_tokens)} additional word(s)",
+                            "  Fix:  keep the binary in 'command' and move each additional word, in order, into 'args'",
                             f"  See:  https://microsoft.github.io/apm/consumer/install-mcp-servers/",  # noqa: F541
                         ]
                     )

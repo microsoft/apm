@@ -17,8 +17,10 @@ from apm_cli.deps.tiered_ref_resolver import RefFreshnessPolicy, build_tiered_re
 from apm_cli.models.apm_package import (
     DependencyReference,
     GitReferenceType,
+    RemoteRef,
     ResolvedReference,
 )
+from tests.utils.checkout_trust import trust_checkout_contents
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-source.ref_cache_coherent")]
 
@@ -28,7 +30,7 @@ def _mock_git_object_links():
     """Mocked clones carry no Git objects; real-git tests cover link materialization."""
     with (
         patch("apm_cli.deps.github_downloader.materialize_tracked_symlinks"),
-        patch("apm_cli.deps.github_downloader.validate_materialized_symlinks"),
+        patch("apm_cli.deps.github_downloader.validate_cached_links"),
     ):
         yield
 
@@ -182,16 +184,16 @@ class TestDownloadVirtualFilePackageErrors:
     def test_raises_if_not_valid_file_extension(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="skills/foo")  # not a file
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="skills/foo")  # not a file
         with pytest.raises(ValueError, match="not a valid individual file"):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
 
     def test_runtime_error_on_download_failure(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(side_effect=RuntimeError("404"))
         with (
             patch.object(downloader, "_parse_artifactory_base_url", return_value=None),
@@ -202,9 +204,9 @@ class TestDownloadVirtualFilePackageErrors:
     def test_progress_updates_when_provided(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Test\n")
         progress_obj = MagicMock()
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
@@ -216,9 +218,9 @@ class TestDownloadVirtualFilePackageErrors:
     def test_frontmatter_description_parsed(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         content = b'---\ndescription: "My great prompt"\n---\n\n# Content\n'
         downloader._strategies.download_github_file = MagicMock(return_value=content)
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
@@ -228,9 +230,9 @@ class TestDownloadVirtualFilePackageErrors:
     def test_fallback_description_when_no_frontmatter(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="prompts/test.prompt.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# No FM\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -242,7 +244,7 @@ class TestDownloadVirtualFilePackageErrors:
         sha = "a" * 40
         dep = _make_dep(is_virtual=True, virtual_path="prompts/test.prompt.md", reference=sha)
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Test\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -251,9 +253,11 @@ class TestDownloadVirtualFilePackageErrors:
     def test_instructions_subdir_mapping(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="instructions/code.instructions.md")
+        dep = _make_dep(
+            is_virtual=True, reference=None, virtual_path="instructions/code.instructions.md"
+        )
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Instructions\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -262,9 +266,9 @@ class TestDownloadVirtualFilePackageErrors:
     def test_chatmode_subdir_mapping(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="agents/mymode.agent.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="agents/mymode.agent.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Chat\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -273,9 +277,9 @@ class TestDownloadVirtualFilePackageErrors:
     def test_agent_subdir_mapping(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="agents/myagent.agent.md")
+        dep = _make_dep(is_virtual=True, reference=None, virtual_path="agents/myagent.agent.md")
         downloader._refs = MagicMock()
-        downloader._refs.resolve_commit_sha_for_ref.return_value = None
+        downloader._refs.resolve_commit_sha_for_ref.return_value = "a" * 40
         downloader._strategies.download_github_file = MagicMock(return_value=b"# Agent\n")
         with patch.object(downloader, "_parse_artifactory_base_url", return_value=None):
             downloader.download_virtual_file_package(dep, tmp_path / "out")
@@ -287,6 +291,7 @@ class TestDownloadVirtualFilePackageErrors:
 # ---------------------------------------------------------------------------
 
 
+@trust_checkout_contents()
 class TestDownloadSubdirectoryPackageErrors:
     def test_raises_if_not_virtual(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
@@ -313,7 +318,7 @@ class TestDownloadSubdirectoryPackageErrors:
     def test_subdir_not_found_raises_runtime_error(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         sparse_ok = False
 
         def fake_sparse(*args: Any, **kwargs: Any) -> bool:
@@ -344,7 +349,7 @@ class TestDownloadSubdirectoryPackageErrors:
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
         """Progress updates are sent when progress_obj and task_id are provided."""
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         progress_obj = MagicMock()
 
         import contextlib
@@ -366,7 +371,7 @@ class TestDownloadSubdirectoryPackageErrors:
     def test_permission_error_converted_to_runtime(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         exc = PermissionError(13, "Access denied")
         exc.filename = str(tmp_path / "some-file")
 
@@ -381,7 +386,7 @@ class TestDownloadSubdirectoryPackageErrors:
     def test_oserror_13_in_temp_converted_to_runtime(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         exc = OSError(13, "Permission denied")
         exc.errno = 13
         exc.filename = str(tmp_path / "some-file")
@@ -397,7 +402,7 @@ class TestDownloadSubdirectoryPackageErrors:
     def test_oserror_non_13_re_raised(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         exc = OSError(5, "Some other OS error")
         exc.errno = 5
         exc.filename = "/other/path"
@@ -414,7 +419,7 @@ class TestDownloadSubdirectoryPackageErrors:
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
         """When shared cache hits, _ws2_resolved_commit should skip Repo() open."""
-        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill")
+        dep = _make_dep(is_virtual=True, virtual_path="skills/my-skill", reference=None)
         sha = "a" * 40
 
         # Build a source subdir that looks like a real APM package
@@ -447,11 +452,12 @@ class TestDownloadSubdirectoryPackageErrors:
             patch("tempfile.mkdtemp", return_value=str(tmp_path)),
             patch("apm_cli.deps.github_downloader._rmtree"),
             patch("apm_cli.utils.path_security.ensure_path_within"),
-            patch("apm_cli.deps.github_downloader.validate_materialized_symlinks"),
+            patch("apm_cli.deps.github_downloader.validate_cached_links"),
             patch("apm_cli.deps.github_downloader.validate_apm_package", return_value=validation),
             patch("apm_cli.deps.package_validator.stamp_plugin_version"),
             patch("apm_cli.utils.file_ops.robust_copytree"),
             patch("apm_cli.utils.file_ops.robust_copy2"),
+            patch("apm_cli.deps.github_downloader.require_verified_copy"),  # nothing is copied
         ):
             pkg_info = downloader.download_subdirectory_package(dep, tmp_path / "out")
         # ws2 path — resolved_commit comes from _materialize_from_bare, not Repo()
@@ -625,6 +631,7 @@ class TestTrySparseCheckout:
 # ---------------------------------------------------------------------------
 
 
+@trust_checkout_contents()
 class TestDownloadPackage:
     def test_invalid_string_ref_raises_value_error(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
@@ -720,7 +727,7 @@ class TestDownloadPackage:
     def test_regular_package_clones_and_validates(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep()
+        dep = _make_dep(reference=None)  # the default-branch clone path
         resolved = _make_resolved(ref_type=GitReferenceType.BRANCH)
         repo_mock = MagicMock()
         validation = MagicMock()
@@ -774,7 +781,7 @@ class TestDownloadPackage:
     ) -> None:
         from git.exc import GitCommandError
 
-        dep = _make_dep()
+        dep = _make_dep(reference=None)  # the default-branch clone path
         resolved = _make_resolved(ref_type=GitReferenceType.BRANCH)
 
         with (
@@ -900,7 +907,7 @@ class TestDownloadPackage:
         from apm_cli.agent_plugins import PLUGIN_SCHEMA_ID
         from apm_cli.models.validation import PackageType
 
-        dep = _make_dep()
+        dep = _make_dep(reference=None)  # the default-branch clone path
         resolved = _make_resolved(ref_type=GitReferenceType.BRANCH)
         target = tmp_path / "pkg"
 
@@ -938,7 +945,7 @@ class TestDownloadPackage:
     ) -> None:
         from apm_cli.models.validation import PackageType
 
-        dep = _make_dep()
+        dep = _make_dep(reference=None)  # the default-branch clone path
         resolved = _make_resolved(ref_type=GitReferenceType.BRANCH)
         target = tmp_path / "pkg"
 
@@ -1012,6 +1019,7 @@ class TestArtifactoryStubs:
 # ---------------------------------------------------------------------------
 
 
+@trust_checkout_contents()
 class TestPersistentGitCacheInDownloadPackage:
     def test_cache_hit_returns_package_without_clone(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
@@ -1044,6 +1052,7 @@ class TestPersistentGitCacheInDownloadPackage:
             patch("apm_cli.deps.github_downloader._rmtree"),
             patch("apm_cli.utils.file_ops.robust_copytree"),
             patch("apm_cli.utils.file_ops.robust_copy2"),
+            patch("apm_cli.deps.github_downloader.require_verified_copy"),  # nothing is copied
             patch.object(downloader, "_git_env_dict", return_value={}),
         ):
             result = downloader.download_package(dep, tmp_path / "out")
@@ -1054,7 +1063,7 @@ class TestPersistentGitCacheInDownloadPackage:
     def test_cache_exception_falls_through_to_clone(
         self, downloader: GitHubPackageDownloader, tmp_path: Path
     ) -> None:
-        dep = _make_dep()
+        dep = _make_dep(reference=None)  # the default-branch clone path
         resolved = _make_resolved(ref_type=GitReferenceType.BRANCH)
 
         cache = MagicMock()
@@ -1157,8 +1166,10 @@ def test_scoped_lock_seeds_and_current_remote_receipts_remain_distinct(
     )
     downloader._cache_git_env = MagicMock(return_value={})
     downloader._refs = MagicMock()
-    downloader._refs.resolve_commit_sha_for_ref.return_value = (
-        None if case in {"current-legacy", "failed-resolution"} else current_sha
+    downloader._refs.list_remote_refs.return_value = (
+        []
+        if case in {"current-legacy", "failed-resolution"}
+        else [RemoteRef("main", GitReferenceType.BRANCH, current_sha)]
     )
     downloader._refs.resolve.return_value = _make_resolved(commit=current_sha)
     if case == "failed-resolution":
@@ -1204,14 +1215,14 @@ def test_scoped_lock_seeds_and_current_remote_receipts_remain_distinct(
     expected_sha = old_sha if case in {"locked-match", "sha-passthrough"} else current_sha
     assert resolved.resolved_commit == expected_sha
     if case == "locked-match":
-        downloader._refs.resolve_commit_sha_for_ref.assert_not_called()
+        downloader._refs.list_remote_refs.assert_not_called()
         downloader._refs.resolve.assert_not_called()
     if case == "locked-sibling":
-        downloader._refs.resolve_commit_sha_for_ref.assert_called_once_with(dependency, "main")
+        downloader._refs.list_remote_refs.assert_called_once_with(dependency)
         assert resolver.resolve(seeded).resolved_commit == old_sha
         assert resolver.remotely_resolved(seeded, old_sha) is False
     if stale_provider:
-        downloader._refs.resolve_commit_sha_for_ref.assert_called_once_with(dependency, "main")
+        downloader._refs.list_remote_refs.assert_called_once_with(dependency)
         downloader._refs.resolve.assert_not_called()
     if case == "mismatched-repository":
         dependency = _make_dep(repo_url="other/repository")

@@ -42,6 +42,51 @@ pytestmark = [pytest.mark.component, pytest.mark.windows_compat]
 _REAL_SUBPROCESS_RUN = subprocess.run
 
 
+class _FakeGitConfigChild:
+    """Stand in for the ``git config`` child process started through ``subprocess.Popen``.
+
+    Every start is recorded; the first *time_out* bounded waits expire.
+    """
+
+    def __init__(
+        self,
+        returncode: int = 0,
+        *,
+        stdout: bytes = b"",
+        stderr: bytes = b"",
+        time_out: int = 0,
+    ) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        self.time_out = time_out
+        self.commands: list[list[str]] = []
+        self.timeouts: list[float] = []
+
+    def __call__(self, command, **_kwargs) -> "_FakeGitConfigChild":
+        self.commands.append(list(command))
+        return self
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+        if timeout is not None:
+            self.timeouts.append(timeout)
+            if len(self.timeouts) <= self.time_out:
+                raise subprocess.TimeoutExpired(self.commands[-1], timeout)
+        return self.stdout, self.stderr
+
+    def kill(self) -> None:
+        return None
+
+
+def _tool(directory: Path, name: str) -> Path:
+    """Place a stand-in executable named *name* in *directory*; it is never run."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (f"{name}.exe" if os.name == "nt" else name)
+    path.write_bytes(b"")
+    path.chmod(0o755)
+    return path
+
+
 def _run_real_git_config_and_fake_clone(args, **kwargs):
     """Use real local config parsing while preventing any clone network I/O."""
     if len(args) > 1 and args[1] == "config":
@@ -70,6 +115,7 @@ def test_modern_windows_missing_lookup_scales_linearly(
             "os",
             SimpleNamespace(
                 name="nt",
+                path=os.path,
                 pathsep=";",
                 environ={"PATHEXT": ";".join(extensions)},
                 get_exec_path=lambda: [str(trusted_bin)],
@@ -93,45 +139,37 @@ class TestGetGitExecutable:
     def teardown_method(self) -> None:
         reset_git_cache()
 
-    @patch(
-        "apm_cli.utils.git_env._resolve_trusted_executable",
-        return_value="/usr/bin/git",
-    )
-    def test_returns_git_path(self, mock_resolve) -> None:
-        result = get_git_executable()
-        assert result == "/usr/bin/git"
-        mock_resolve.assert_called_once_with("git")
+    def test_returns_git_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        git = _tool(tmp_path / "bin", "git")
+        monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+        assert get_git_executable() == str(git.resolve())
 
-    @patch(
-        "apm_cli.utils.git_env._resolve_trusted_executable",
-        return_value="/usr/bin/git",
-    )
-    def test_cached_after_first_call(self, mock_resolve) -> None:
-        """Resolution runs only once across multiple invocations."""
-        get_git_executable()
-        get_git_executable()
-        get_git_executable()
-        mock_resolve.assert_called_once()
+    def test_cached_after_first_call(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Resolution runs only once: a later PATH change does not move it."""
+        first = _tool(tmp_path / "first", "git")
+        monkeypatch.setenv("PATH", str(tmp_path / "first"))
+        assert get_git_executable() == str(first.resolve())
+        _tool(tmp_path / "second", "git")
+        monkeypatch.setenv("PATH", str(tmp_path / "second"))
+        assert get_git_executable() == str(first.resolve())
 
-    @patch(
-        "apm_cli.utils.git_env._resolve_trusted_executable",
-        side_effect=FileNotFoundError,
-    )
-    def test_raises_if_git_not_found(self, mock_resolve) -> None:
+    def test_raises_if_git_not_found(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "empty").mkdir()
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
         with pytest.raises(FileNotFoundError, match=r"git executable not found"):
             get_git_executable()
 
-    @patch(
-        "apm_cli.utils.git_env._resolve_trusted_executable",
-        side_effect=[FileNotFoundError, "/usr/bin/git"],
-    )
-    def test_transient_failure_does_not_poison_later_resolution(self, mock_resolve) -> None:
+    def test_transient_failure_does_not_poison_later_resolution(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A transient PATH miss raises but remains retryable."""
+        (tmp_path / "bin").mkdir()
+        monkeypatch.setenv("PATH", str(tmp_path / "bin"))
         with pytest.raises(FileNotFoundError):
             get_git_executable()
 
-        assert get_git_executable() == "/usr/bin/git"
-        assert mock_resolve.call_count == 2
+        git = _tool(tmp_path / "bin", "git")
+        assert get_git_executable() == str(git.resolve())
 
 
 @pytest.mark.trusted_executable
@@ -144,11 +182,11 @@ class TestGetGhExecutable:
     def teardown_method(self) -> None:
         reset_git_cache()
 
-    @patch(
-        "apm_cli.utils.git_env._resolve_trusted_executable",
-        side_effect=FileNotFoundError,
-    )
-    def test_missing_gh_has_actionable_error(self, mock_resolve) -> None:
+    def test_missing_gh_has_actionable_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "empty").mkdir()
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
         with pytest.raises(FileNotFoundError, match=r"Please install it"):
             get_gh_executable()
 
@@ -221,7 +259,7 @@ class TestResolveTrustedExecutable:
         monkeypatch.setenv("PATH", str(project))
         monkeypatch.setenv("PATHEXT", ".EXE")
 
-        with pytest.raises(FileNotFoundError, match="trusted PATH"):
+        with pytest.raises(FileNotFoundError, match="is inside the project"):
             _resolve_trusted_executable(name)
 
     @pytest.mark.parametrize("name", ["git", "gh"])
@@ -262,7 +300,7 @@ class TestResolveTrustedExecutable:
         monkeypatch.setenv("PATH", str(trusted_bin))
         monkeypatch.setenv("PATHEXT", ".EXE")
 
-        with pytest.raises(FileNotFoundError, match="trusted PATH"):
+        with pytest.raises(FileNotFoundError, match="is inside the project"):
             _resolve_trusted_executable(name)
 
     def test_rejects_candidate_resolving_inside_worktree(
@@ -280,6 +318,203 @@ class TestResolveTrustedExecutable:
             pytest.raises(FileNotFoundError),
         ):
             _resolve_trusted_executable("git")
+
+
+def _assert_resolves_to(result: str, tool: Path) -> None:
+    """The lookup returned the stand-in *tool*, which exists on disk."""
+    assert result == str(tool.resolve())
+    assert Path(result).is_file()
+
+
+_USER_TOOL_DIRS = [
+    pytest.param(Path(".local") / "bin", id="posix"),
+    pytest.param(Path("AppData") / "Local" / "Programs" / "Git" / "cmd", id="windows"),
+]
+
+
+@pytest.mark.trusted_executable
+class TestTrustedExecutableUnderHome:
+    """Helper tools under HOME resolve unless a project below HOME encloses them (#5006)."""
+
+    @staticmethod
+    def _layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        home = (tmp_path / "Users" / "dev user").resolve()
+        home.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        return home
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_cwd_is_home_without_marker_resolves(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        git = _tool(home / tool_dir, "git")
+        monkeypatch.chdir(home)
+
+        with patch("os.get_exec_path", return_value=[str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_unmarked_cwd_below_home_still_resolves_home_tool(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        git = _tool(home / tool_dir, "git")
+        downloads = home / "Downloads"
+        downloads.mkdir()
+        monkeypatch.chdir(downloads)
+
+        with patch("os.get_exec_path", return_value=[str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_dotfiles_git_at_home_is_not_the_project(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        (home / ".git").mkdir()
+        git = _tool(home / tool_dir, "git")
+        cwd = home / "work" / "x"
+        cwd.mkdir(parents=True)
+        monkeypatch.chdir(cwd)
+
+        with patch("os.get_exec_path", return_value=[str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_dotfiles_git_keeps_cwd_guard_for_unmarked_dir_below_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        (home / ".git").mkdir()
+        git = _tool(home / tool_dir, "git")
+        cwd = home / "Downloads" / "x"
+        _tool(cwd / "bin", "git")
+        monkeypatch.chdir(cwd)
+
+        with patch("os.get_exec_path", return_value=[str(cwd / "bin"), str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_monorepo_git_root_still_excludes_its_bin_from_nested_manifest_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        repo = home / "code" / "repo"
+        (repo / ".git").mkdir(parents=True)
+        cwd = repo / "packages" / "p"
+        cwd.mkdir(parents=True)
+        (cwd / "apm.yml").write_text("name: p\n", encoding="utf-8")
+        _tool(repo / "bin", "git")
+        outside = _tool(home / tool_dir, "git")
+        monkeypatch.chdir(cwd)
+
+        with patch("os.get_exec_path", return_value=[str(repo / "bin"), str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), outside)
+
+    @pytest.mark.parametrize("tool_dir", _USER_TOOL_DIRS)
+    def test_nearest_marker_wins_over_dotfiles_git(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_dir: Path
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        (home / ".git").mkdir()
+        project = home / "code" / "p"
+        project.mkdir(parents=True)
+        (project / "apm.yml").write_text("name: p\n", encoding="utf-8")
+        git = _tool(home / tool_dir, "git")
+        monkeypatch.chdir(project)
+
+        with patch("os.get_exec_path", return_value=[str(home / tool_dir)]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    def test_marker_above_home_excludes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        (home.parent / ".git").mkdir()
+        git = _tool(home / ".local" / "bin", "git")
+        cwd = home / "work"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+
+        with patch("os.get_exec_path", return_value=[str(home / ".local" / "bin")]):
+            _assert_resolves_to(_resolve_trusted_executable("git"), git)
+
+    @pytest.mark.parametrize("name", ["git", "gh"])
+    def test_tool_only_inside_project_names_path_and_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        project = home / "code" / "p"
+        (project / ".git").mkdir(parents=True)
+        shadow = _tool(project / "bin", name)
+        monkeypatch.chdir(project)
+
+        with (
+            patch("os.get_exec_path", return_value=[str(project / "bin")]),
+            pytest.raises(FileNotFoundError) as excinfo,
+        ):
+            _resolve_trusted_executable(name)
+
+        message = str(excinfo.value)
+        expected = f"{name} at {shadow.resolve()} is inside the project {project.resolve()}"
+        assert expected in message
+        assert "Install" in message
+        assert message.isascii()
+
+    def test_get_git_executable_surfaces_project_message(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        project = home / "code" / "p"
+        (project / ".git").mkdir(parents=True)
+        _tool(project / "bin", "git")
+        monkeypatch.chdir(project)
+        reset_git_cache()
+
+        with (
+            patch("os.get_exec_path", return_value=[str(project / "bin")]),
+            pytest.raises(FileNotFoundError) as excinfo,
+        ):
+            get_git_executable()
+
+        assert "is inside the project" in str(excinfo.value)
+        assert "Please install git" not in str(excinfo.value)
+
+    def test_tool_inside_and_outside_project_resolves_outside(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._layout(tmp_path, monkeypatch)
+        project = home / "code" / "p"
+        project.mkdir(parents=True)
+        (project / "apm.yml").write_text("name: p\n", encoding="utf-8")
+        _tool(project / "bin", "git")
+        outside = _tool(home / ".local" / "bin", "git")
+        monkeypatch.chdir(project)
+
+        with patch(
+            "os.get_exec_path",
+            return_value=[str(project / "bin"), str(home / ".local" / "bin")],
+        ):
+            _assert_resolves_to(_resolve_trusted_executable("git"), outside)
+
+    def test_trusted_path_environment_keeps_home_entries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.utils.git_env import trusted_path_environment
+
+        home = self._layout(tmp_path, monkeypatch)
+        (home / ".git").mkdir()
+        bin_dir = home / ".local" / "bin"
+        bin_dir.mkdir(parents=True)
+        cwd = home / "work"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+
+        env = trusted_path_environment({"PATH": str(bin_dir)})
+
+        assert env["PATH"] == str(bin_dir.resolve())
+        assert (bin_dir / "x").parent.is_dir()
 
 
 class TestGitSubprocessEnv:
@@ -328,10 +563,13 @@ class TestGitSubprocessEnv:
             env = git_subprocess_env()
             assert env["GIT_CONFIG_GLOBAL"] == "/etc/gitconfig"
 
-    def test_preserves_ssh_askpass(self) -> None:
+    def test_replaces_an_inherited_ssh_askpass(self) -> None:
+        """An inherited askpass could answer a prompt: the non-answering one replaces it."""
+        from apm_cli.utils.git_env import non_answering_askpass
+
         with patch.dict(os.environ, {"SSH_ASKPASS": "/usr/lib/ssh/ssh-askpass"}):
             env = git_subprocess_env()
-            assert env["SSH_ASKPASS"] == "/usr/lib/ssh/ssh-askpass"
+            assert env["SSH_ASKPASS"] == non_answering_askpass()
 
     def test_preserves_git_terminal_prompt(self) -> None:
         with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):
@@ -450,17 +688,15 @@ class TestGitSubprocessEnv:
 
     def test_rewrite_probe_failure_shows_first_redacted_stderr_line(self) -> None:
         token = "ghp_" + "Q7xR2mK9pL4vN8wT3yZ6bC1dF5gH0jS2aE4u"
-        result = subprocess.CompletedProcess(
-            ["git", "config"],
+        child = _FakeGitConfigChild(
             128,
-            stdout=b"",
             stderr=(
                 f"error: invalid key: https://x-access-token:{token}@github.com/\n"
                 "fatal: unable to parse command-line config\n"
             ).encode(),
         )
         with (
-            patch("apm_cli.utils.git_env._git_config_run", return_value=result),
+            patch("subprocess.Popen", child),
             pytest.raises(GitUrlRewriteProbeError) as raised,
         ):
             git_network_env("https://git.example.com/acme/repo")
@@ -476,29 +712,18 @@ class TestGitSubprocessEnv:
         assert "unable to parse" not in message
 
     def test_rewrite_probe_retries_once_after_timeout(self) -> None:
-        calls: list[int] = []
-
-        def fake_probe(args, **kwargs):
-            calls.append(kwargs["timeout"])
-            if len(calls) == 1:
-                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-            return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
-
-        with patch("apm_cli.utils.git_env._git_config_run", side_effect=fake_probe):
+        child = _FakeGitConfigChild(time_out=1)
+        with patch("subprocess.Popen", child):
             env = git_network_env("https://git.example.com/acme/repo")
 
         assert env["GIT_TRACE_REDACT"] == "1"
-        assert calls == [10, 30]
+        assert child.timeouts == [10, 30]
+        assert len(child.commands) == 2
 
     def test_rewrite_probe_still_fails_closed_after_retry_timeouts(self) -> None:
-        calls: list[int] = []
-
-        def fake_probe(args, **kwargs):
-            calls.append(kwargs["timeout"])
-            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-
+        child = _FakeGitConfigChild(time_out=2)
         with (
-            patch("apm_cli.utils.git_env._git_config_run", side_effect=fake_probe),
+            patch("subprocess.Popen", child),
             pytest.raises(GitUrlRewriteProbeError) as raised,
         ):
             git_network_env("https://git.example.com/acme/repo")
@@ -507,7 +732,7 @@ class TestGitSubprocessEnv:
         assert "Git config probe timed out" in message
         assert "check Git configuration and retry" in message
         assert "'git config --show-origin --list'" in message
-        assert calls == [10, 30]
+        assert child.timeouts == [10, 30]
 
     def test_clone_retains_url_rewrite_without_restoring_parent_auth(self, tmp_path) -> None:
         config = tmp_path / "gitconfig"
@@ -1081,25 +1306,20 @@ class TestGitSubprocessEnv:
 
     def test_scp_ssh_url_reports_no_http_authorization_without_probing_git(self) -> None:
         headers = (GitConfigEntry("command", "http.extraheader", "Authorization: Basic sentinel"),)
-        with patch(
-            "apm_cli.utils.git_env._git_config_run",
-            side_effect=AssertionError("the URL-match probe must not run for a non-HTTP URL"),
-        ) as probe:
+        child = _FakeGitConfigChild()
+        with patch("subprocess.Popen", child):
             authorized = git_url_has_authorization("git@git.example.com:acme/repo", headers)
 
         assert authorized is False
-        probe.assert_not_called()
+        assert child.commands == []
 
     def test_http_urlmatch_failure_reports_status_without_raw_config(self) -> None:
-        headers = (GitConfigEntry("command", "http.extraheader", "Authorization: Basic sentinel"),)
-        result = subprocess.CompletedProcess(
-            ["git", "config"],
-            128,
-            stdout=b"",
-            stderr=b"private config detail",
-        )
+        # A wildcard key defers to Git (utils/git_config_once answers only plain keys).
+        key = "http.https://*.example.com.extraheader"
+        headers = (GitConfigEntry("command", key, "Authorization: Basic sentinel"),)
+        child = _FakeGitConfigChild(128, stderr=b"private config detail")
         with (
-            patch("apm_cli.utils.git_env._git_config_run", return_value=result),
+            patch("subprocess.Popen", child),
             pytest.raises(GitUrlRewriteProbeError) as raised,
         ):
             git_url_has_authorization("https://git.example.com/acme/repo", headers)
@@ -1358,12 +1578,6 @@ class TestGitSubprocessEnv:
         ]
 
     def test_remote_refs_replaces_ambient_repository_environment(self) -> None:
-        config_result = subprocess.CompletedProcess(
-            ["git", "config"],
-            0,
-            stdout=b"",
-            stderr=b"",
-        )
         network_result = subprocess.CompletedProcess(
             ["git", "ls-remote"],
             0,
@@ -1380,7 +1594,7 @@ class TestGitSubprocessEnv:
                 },
                 clear=True,
             ),
-            patch("apm_cli.utils.git_env._git_config_run", return_value=config_result),
+            patch("subprocess.Popen", _FakeGitConfigChild()),
             patch("subprocess.run", return_value=network_result) as run,
         ):
             git_remote_refs("https://git.example.com/acme/repo")
@@ -1392,14 +1606,8 @@ class TestGitSubprocessEnv:
 
     def test_remote_refs_timeout_does_not_expose_authenticated_url(self) -> None:
         token = "remote-ref-timeout-token"
-        config_result = subprocess.CompletedProcess(
-            ["git", "config"],
-            0,
-            stdout=b"",
-            stderr=b"",
-        )
         with (
-            patch("apm_cli.utils.git_env._git_config_run", return_value=config_result),
+            patch("subprocess.Popen", _FakeGitConfigChild()),
             patch(
                 "subprocess.run",
                 side_effect=subprocess.TimeoutExpired(
@@ -1415,12 +1623,6 @@ class TestGitSubprocessEnv:
 
     def test_remote_refs_redacts_authorization_trace_output(self) -> None:
         secret = "trace-secret"
-        config_result = subprocess.CompletedProcess(
-            ["git", "config"],
-            0,
-            stdout=b"",
-            stderr=b"",
-        )
         network_result = subprocess.CompletedProcess(
             ["git", "ls-remote"],
             1,
@@ -1428,7 +1630,7 @@ class TestGitSubprocessEnv:
             stderr=f"trace: Authorization: Basic {secret}\nfatal: denied",
         )
         with (
-            patch("apm_cli.utils.git_env._git_config_run", return_value=config_result),
+            patch("subprocess.Popen", _FakeGitConfigChild()),
             patch("subprocess.run", return_value=network_result),
         ):
             result = git_remote_refs("https://git.example.com/acme/repo")
@@ -1509,48 +1711,48 @@ class TestGitSubprocessEnv:
 
     def test_network_env_reuses_single_validated_rewrite_snapshot(self) -> None:
         remote_url = "https://git.example.com/acme/repo"
-        rewrites = (("file:///fixture/", "https://git.example.com/"),)
+        real_popen = subprocess.Popen
+        snapshots: list[list[str]] = []
+
+        def count_config_snapshots(command, **kwargs):
+            if "--show-scope" in command:
+                snapshots.append(list(command))
+            return real_popen(command, **kwargs)
+
         with (
             patch.dict(
                 os.environ,
                 {
                     "PATH": os.environ["PATH"],
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_COUNT": "2",
+                    "GIT_CONFIG_KEY_0": "url.file:///fixture/.insteadOf",
+                    "GIT_CONFIG_VALUE_0": "https://git.example.com/",
+                    "GIT_CONFIG_KEY_1": "http.extraheader",
+                    "GIT_CONFIG_VALUE_1": "Authorization: Basic sentinel",
                     "GIT_HTTP_EXTRAHEADER": "Authorization: Basic sentinel",
                 },
                 clear=True,
             ),
-            patch(
-                "apm_cli.utils.git_env._read_effective_git_config",
-                return_value=_GitConfigSnapshot(
-                    (
-                        GitConfigEntry(
-                            "command",
-                            "url.file:///fixture/.insteadOf",
-                            "https://git.example.com/",
-                        ),
-                        GitConfigEntry(
-                            "command",
-                            "http.extraheader",
-                            "Authorization: Basic sentinel",
-                        ),
-                    ),
-                    rewrites,
-                    (
-                        GitConfigEntry(
-                            "command",
-                            "http.extraheader",
-                            "Authorization: Basic sentinel",
-                        ),
-                    ),
-                ),
-            ) as read_rewrites,
+            patch("subprocess.Popen", side_effect=count_config_snapshots),
         ):
             child = git_network_env(remote_url)
 
-        read_rewrites.assert_called_once()
+        assert len(snapshots) == 1
         assert "GIT_HTTP_EXTRAHEADER" not in child
-        assert child["GIT_CONFIG_KEY_0"] == "url.file:///fixture/.insteadOf"
-        assert child["GIT_CONFIG_VALUE_0"] == "https://git.example.com/"
+        entries = {
+            (
+                child.get(f"GIT_CONFIG_KEY_{index}", ""),
+                child.get(f"GIT_CONFIG_VALUE_{index}", ""),
+            )
+            for index in range(int(child["GIT_CONFIG_COUNT"]))
+        }
+        assert ("url.file:///fixture/.insteadof", "https://git.example.com/") in {
+            (key.lower(), value) for key, value in entries
+        }
+        assert all("sentinel" not in value for _, value in entries)
+        assert all("sentinel" not in value for value in child.values())
 
     def test_clone_streams_git_progress_to_reporter(self, tmp_path) -> None:
         reporter = MagicMock()
@@ -1560,6 +1762,11 @@ class TestGitSubprocessEnv:
 
         def stream(_process, _stdout_handler, stderr_handler, **_kwargs) -> None:
             stderr_handler("Receiving objects: 50% (1/2)\n")
+
+        # Import GitPython before Popen is patched: its import-time refresh()
+        # runs ``git version`` and fails against the mock when this test runs
+        # first in a worker (#5673).
+        import git.cmd  # noqa: F401
 
         with (
             patch("apm_cli.utils.git_env.get_git_executable", return_value="git"),
@@ -1728,3 +1935,25 @@ class TestUncachedFallbackLineEndings:
         ).stdout.strip()
         assert head == old_sha
         assert (target / "f.txt").read_bytes() == b"a\nb\n"
+
+
+def test_project_path_keys_agree_across_unicode_case_and_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case variant whose folding undoes composition is still treated as the project."""
+    from apm_cli.utils.git_env import trusted_path_environment
+
+    project = tmp_path / "project-\u0390"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    variant = tmp_path / "PROJECT-\u03aa\u0301"
+    variant.mkdir(exist_ok=True)
+
+    def _unverifiable(*_args: object) -> bool:
+        raise PermissionError("cannot stat")
+
+    monkeypatch.setattr(os.path, "samefile", _unverifiable)
+    monkeypatch.chdir(project)
+
+    with pytest.raises(FileNotFoundError, match="No PATH directory outside the project"):
+        trusted_path_environment({"PATH": str(variant)})

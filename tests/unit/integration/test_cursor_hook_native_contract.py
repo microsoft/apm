@@ -131,7 +131,11 @@ def test_cursor_install_emits_native_events_and_flat_handlers(tmp_path: Path) ->
     assert json.loads((project / ".cursor/hooks.json").read_text()) == expected
     assert result.files_integrated == 1
     assert (project / ".cursor/hooks/cursor-gate/.apm/hooks/scripts/gate.py").is_file()
-    assert json.loads(result.display_payloads[0]["rendered_json"])["hooks"] == expected["hooks"]
+    # The display copy is the deployed document as APM prints it (#5990 outline).
+    from apm_cli.hook_contract import display_hook_document
+
+    shown = json.loads(display_hook_document(expected))["hooks"]
+    assert json.loads(result.display_payloads[0]["rendered_json"])["hooks"] == shown
 
 
 def test_cursor_refusal_precedes_all_hook_bundle_writes(tmp_path: Path) -> None:
@@ -578,7 +582,7 @@ def test_explicit_target_contraction_can_choose_one_import_route(
 
     first_path = project / f".{first}" / ("settings.json" if first == "claude" else "hooks.json")
     second_path = project / f".{second}" / ("settings.json" if second == "claude" else "hooks.json")
-    assert not json.loads(first_path.read_text()).get("hooks")
+    assert not first_path.exists(), "the emptied hook file APM created must go (#4852)"
     assert json.loads(second_path.read_text())["hooks"]
     assert not first_path.with_name("apm-hooks.json").exists()
 

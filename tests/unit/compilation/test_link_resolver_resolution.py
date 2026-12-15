@@ -6,6 +6,7 @@ Covers:
 - _is_rewritable_relative_link (empty, fragment, //, /, scheme, relative)
 - _split_link_target (no delimiter, fragment, query, both)
 - _remove_frontmatter
+- validate_link_targets with #fragment / ?query suffixes (#3255)
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import pytest
 from apm_cli.compilation.link_resolver import (
     UnifiedLinkResolver,
     _remove_frontmatter,
+    validate_link_targets,
 )
 
 pytestmark = pytest.mark.unit
@@ -170,3 +172,58 @@ class TestRemoveFrontmatter:
     def test_content_without_leading_dashes_unchanged(self) -> None:
         content = "# No frontmatter\n\nBody text"
         assert _remove_frontmatter(content) == content
+
+
+# ---------------------------------------------------------------------------
+# validate_link_targets with suffixes (#3255)
+# ---------------------------------------------------------------------------
+
+
+class TestValidateLinkTargetsSuffixes:
+    @pytest.mark.parametrize("suffix", ["#template", "?view=full", "?view=full#template"])
+    def test_existing_file_with_suffix_no_errors(self, tmp_path: Path, suffix: str) -> None:
+        (tmp_path / "standards.md").write_text("content")
+        errors = validate_link_targets(f"[Standards](standards.md{suffix})", tmp_path)
+        assert errors == []
+
+    @pytest.mark.parametrize("suffix", ["#template", "?view=full", "?view=full#template"])
+    def test_missing_file_with_suffix_reports_path_without_suffix(
+        self, tmp_path: Path, suffix: str
+    ) -> None:
+        errors = validate_link_targets(f"[Standards](missing.md{suffix})", tmp_path)
+        assert errors == ["Referenced file not found: missing.md (in link 'Standards')"]
+
+
+class TestDeployedLinkTargets:
+    """A sibling the same install deploys is linked at its deployed copy (#5523, #5782)."""
+
+    def _render(self, tmp_path: Path, link: str, *, frame: bool = False) -> str:
+        live = tmp_path / "project"
+        root = tmp_path / "scratch" if frame else live
+        pkg_root = live / "apm_modules" / "_local" / "producer"
+        for rel in ("skills/a/SKILL.md", "skills/b/SKILL.md", "standards/style.md"):
+            (pkg_root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (pkg_root / rel).write_text("# x\n", encoding="utf-8")
+        resolver = UnifiedLinkResolver(root)
+        resolver.package_root = pkg_root
+        resolver.deployment_frame = (root, live) if frame else None
+        resolver.deployed_link_targets = {
+            (pkg_root / "skills/b/SKILL.md").resolve(): root / ".claude/skills/b/SKILL.md"
+        }
+        source_file = pkg_root / "skills/a/SKILL.md"
+        target_file = root / ".claude/skills/a/SKILL.md"
+        return resolver.resolve_links_for_installation(
+            f"See [it]({link}).", source_file, target_file
+        )
+
+    def test_the_deployed_copy_wins_and_keeps_the_fragment(self, tmp_path: Path) -> None:
+        assert self._render(tmp_path, "../b/SKILL.md#usage") == "See [it](../b/SKILL.md#usage)."
+
+    def test_replay_links_the_deployed_copy_in_live_coordinates(self, tmp_path: Path) -> None:
+        installed = self._render(tmp_path, "../b/SKILL.md")
+        assert self._render(tmp_path, "../b/SKILL.md", frame=True) == installed
+
+    def test_a_sibling_the_install_does_not_deploy_falls_back(self, tmp_path: Path) -> None:
+        rendered = self._render(tmp_path, "../../standards/style.md#top")
+        expected = "../../../apm_modules/_local/producer/standards/style.md#top"
+        assert rendered == f"See [it]({expected})."

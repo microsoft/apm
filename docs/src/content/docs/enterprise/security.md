@@ -87,7 +87,7 @@ risk that remains.
 | Skip the policy on a laptop | `--no-policy` and `APM_POLICY_DISABLE=1` are local; the required CI check runs anyway | You: branch protection makes the check required |
 | Weaken or spoof the org policy | Inheritance never loosens; cross-host `extends:` rejected; an incomplete chain fails closed; `policy.hash` pin | Owners of the policy repository |
 | Edit deployed agent files outside APM | Drift replay and `content-integrity` in `apm audit --ci`; `--frozen` | You, for files APM did not deploy (see `unmanaged_files` in the [policy schema](../../reference/policy-schema/#unmanaged_files)) |
-| Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file | You: delete kept files by hand once reviewed |
+| Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file; a claim the locked render disproves also leaves the lockfile | You: delete kept files by hand once reviewed |
 
 :::caution[What APM does not do]
 - **No signatures.** APM verifies no package, commit or release signatures.
@@ -137,6 +137,24 @@ therefore does not enforce HTTPS. Reject committed `allow_insecure: true` entrie
 and keep `--allow-insecure` and `--allow-insecure-host` out of standard CI.
 `registry_source.allow_non_registry` is a separate source-routing control, not an
 insecure-transport setting.
+
+## Git and gh executable discovery
+
+APM never runs a `git` or `gh` executable from inside the project it is working
+on, so a repository cannot plant one on `PATH`. Before searching `PATH`, APM
+chooses a directory to exclude, called the **exclusion root**. It searches the
+resolved current working directory and its parents in this order:
+
+1. The nearest directory containing `.git`.
+2. If no `.git` is found anywhere in that search, the nearest directory
+   containing an `apm.yml` file.
+3. If neither is found, the current working directory itself.
+
+APM skips `PATH` directories and resolved executables located at this root or
+in any of its subdirectories, including symlinks resolving back into it.
+`--global` changes the installation scope, not these rules. If this hides your
+only Git installation, see
+[Git discovery troubleshooting](../../troubleshooting/install-failures/#git-works-in-the-terminal-but-apm-cannot-find-it).
 
 ## Content scanning
 

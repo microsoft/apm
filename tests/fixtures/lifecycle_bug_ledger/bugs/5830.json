@@ -1,0 +1,19 @@
+{
+  "issue": 5830,
+  "fixed_in": "Unreleased",
+  "summary": "apm install retires skill copies an earlier per-client layout left under a legacy root (directory-only lock rows from APM 0.11, or no rows after a 0.15 upgrade) at project and user scope, only when every file is byte-equal to the package's render; edited files, renamed folders and anything reached through a link (at either scope, including links the user owns) are kept and reported.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_legacy_skill_layout_lifecycle.py::test_upgrade_retires_proven_legacy_skill_copies",
+    "tests/integration/test_legacy_skill_layout_lifecycle.py::test_upgrade_keeps_unproven_legacy_skill_entries",
+    "tests/integration/test_legacy_skill_layout_lifecycle.py::test_legacy_copy_behind_a_linked_folder_is_kept",
+    "tests/integration/test_legacy_skill_layout_lifecycle.py::test_kept_legacy_copy_does_not_block_the_no_op_fast_path",
+    "tests/unit/install/test_skill_path_migration.py::TestUnrecordedLegacySweep::test_stat_budget",
+    "tests/unit/install/test_skill_path_migration.py::TestLinkedBelow::test_a_link_the_user_owns_counts"
+  ]
+}

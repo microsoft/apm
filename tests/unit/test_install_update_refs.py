@@ -458,9 +458,9 @@ class TestForceRefRecheck:
     def test_git_semver_forces_resolve_on_update(self) -> None:
         """Git-source semver dep with a lock row still re-resolves on update.
 
-        A virtual Git subpath is used so the mutable-ref fallback (which skips
-        virtual packages) cannot be what forces the recheck: the same dep with
-        a literal ref is not rechecked.
+        The same virtual dep with a full commit pin is not rechecked while its
+        lock row holds that commit, and is rechecked once the pin moves past it
+        (#5895); the same moved pin on a whole repository is not.
         """
         dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="semver")
         dep.is_virtual = True
@@ -472,7 +472,11 @@ class TestForceRefRecheck:
         assert dep.source != "registry"
         assert dep.ref_kind == "semver"
         assert should_force_ref_recheck(dep, locked, update_refs=True) is True
-        dep.reference = "stable"
+        dep.reference = "B" * 40
+        assert should_force_ref_recheck(dep, locked, update_refs=True) is False
+        dep.reference = "a" * 40
+        assert should_force_ref_recheck(dep, locked, update_refs=True) is True
+        dep.is_virtual = False
         assert should_force_ref_recheck(dep, locked, update_refs=True) is False
 
     def test_registry_literal_ref_no_force(self) -> None:
@@ -504,21 +508,63 @@ class TestForceRefRecheck:
             is True
         )
 
+    @staticmethod
+    def _update_case(case: str):
+        """(dependency, lock row) for one update-resolution case (#5895)."""
+        moved, locked = "c" * 40, "d" * 40
+        if case == "virtual-file":
+            dep = DependencyReference.parse("org/pkg/prompts/review.prompt.md")
+        elif case == "moved-full-sha":
+            dep = DependencyReference(
+                repo_url="org/pkg", reference=moved, is_virtual=True, virtual_path="skills/review"
+            )
+        elif case == "moved-full-sha-whole-repo":
+            dep = DependencyReference(repo_url="org/pkg", reference=moved)
+        else:
+            dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
+        if case == "marketplace":
+            dep.is_marketplace = True
+        elif case == "marketplace-name":
+            dep.marketplace_name = "corp"
+        elif case == "virtual-subdirectory":
+            dep.is_virtual = True
+        if case.startswith("moved-full-sha"):
+            return dep, LockedDependency(
+                repo_url="org/pkg", resolved_ref=locked, resolved_commit=locked
+            )
+        return dep, LockedDependency(repo_url="org/pkg", resolved_ref="stable")
+
     @pytest.mark.parametrize(
-        "field",
-        [{"is_marketplace": True}, {"marketplace_name": "corp"}, {"is_virtual": True}],
-        ids=["marketplace", "marketplace-resolved", "virtual"],
+        ("case", "fetched"),
+        [
+            # Re-resolved later in the update pipeline: fetching here pins the old pick.
+            ("marketplace", False),
+            ("marketplace-name", False),
+            # A subdirectory's apm.yml at the new commit may add or drop children.
+            ("virtual-subdirectory", True),
+            # A single file carries no apm.yml to read.
+            ("virtual-file", False),
+            # A same-repo child inheriting its parent's new commit outgrew its lock row.
+            ("moved-full-sha", True),
+            # A whole repository's moved full-SHA pin keeps its existing update path.
+            ("moved-full-sha-whole-repo", False),
+        ],
     )
-    def test_marketplace_and_virtual_refs_keep_their_update_path(self, field) -> None:
-        """Marketplace ranges and virtual packages are re-resolved later in update;
-        fetching them during resolution would pin the stale selection."""
+    def test_update_fetches_during_resolution_only_what_can_change_children(
+        self, case: str, fetched: bool
+    ) -> None:
+        dep, locked = self._update_case(case)
+        assert should_force_ref_recheck(dep, locked, update_refs=True) is fetched
+
+    def test_virtual_git_full_sha_pin_no_force_on_update(self) -> None:
+        """#5895: a commit-pinned virtual package cannot move, so it is not refetched."""
         dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
-        for name, value in field.items():
-            setattr(dep, name, value)
+        dep.is_virtual = True
+        dep.reference = "a" * 40
         assert (
             should_force_ref_recheck(
                 dep,
-                LockedDependency(repo_url="org/pkg", resolved_ref="stable"),
+                LockedDependency(repo_url="org/pkg", resolved_ref="a" * 40),
                 update_refs=True,
             )
             is False

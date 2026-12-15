@@ -57,8 +57,17 @@ def test_project_map_routes_through_owner() -> None:
         ),
         (
             "commands/update.py",
-            "            bind_project_marketplaces(marketplaces),\n",
-            "            nullcontext(marketplaces),\n",
+            "            bind_project_marketplaces(marketplaces),\n"
+            "            catalog_cache_writes_on_success(commit=not dry_run),\n",
+            "            nullcontext(marketplaces),\n"
+            "            catalog_cache_writes_on_success(commit=not dry_run),\n",
+        ),
+        (
+            "commands/update.py",
+            "            bind_project_marketplaces(marketplaces),\n"
+            "            catalog_cache_writes_on_success(commit=False),\n",
+            "            nullcontext(marketplaces),\n"
+            "            catalog_cache_writes_on_success(commit=False),\n",
         ),
         (
             "policy/policy_checks.py",

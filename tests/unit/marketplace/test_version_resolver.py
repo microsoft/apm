@@ -102,6 +102,22 @@ class TestResolveVersionConstraint(unittest.TestCase):
         tag, _sha = resolve_version_constraint("secrets-vault", "acme/plugins", "^2.0.0")
         assert tag == "secrets-vault--v2.1.0"
 
+    def test_exact_prerelease_pin_resolves(self, MockResolver):
+        refs = _make_refs("2.1.0", "2.2.0-beta.1", "2.2.0")
+        MockResolver.return_value.list_remote_refs.return_value = refs
+
+        tag, _sha = resolve_version_constraint("secrets-vault", "acme/plugins", "2.2.0-beta.1")
+        assert tag == "secrets-vault--v2.2.0-beta.1"
+
+    def test_range_naming_a_prerelease_admits_its_tuple_only(self, MockResolver):
+        refs = _make_refs("2.1.0", "2.2.0-beta.1", "2.3.0-rc.1")
+        MockResolver.return_value.list_remote_refs.return_value = refs
+
+        tag, _sha = resolve_version_constraint(
+            "secrets-vault", "acme/plugins", ">=2.2.0-alpha <3.0.0"
+        )
+        assert tag == "secrets-vault--v2.2.0-beta.1"
+
     def test_ignores_other_plugin_tags(self, MockResolver):
         refs = [
             *_make_refs("2.0.0", "2.1.0", plugin_name="secrets-vault"),

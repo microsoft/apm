@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "description": "Promise obligations of the lifecycle test family (#4093). The universe is the invariant x operation APPLY table below plus the GATE cells of gate_cell_obligations.json. Each obligation is either required (its witness test must earn an oracle receipt that covers it) or in the baseline of still-uncovered obligations (it names the lane that will cover it). The 0.37 release needs an empty baseline.",
+ "description": "Promise obligations of the lifecycle test family (#4093). The universe is the invariant x operation APPLY table below plus the GATE cells of gate_cell_obligations.json. Each obligation is either required (its witness test must earn an oracle receipt that covers it) or in the baseline of still-uncovered obligations (it names the lane that will cover it). The 0.37 release needs an empty baseline. The read-only op list carries I2, I5-I9; I1, I3 and I4 are n/a for it: it writes no lockfile or deployed file (I1), has no install --frozen counterpart (I3; audit_is_the_gate covers the audit split) and opens no gate (I4).",
  "ops": [
   "install",
   "update",
@@ -13,7 +13,8 @@
   "mcp-install",
   "approve-deny",
   "audit",
-  "marketplace"
+  "marketplace",
+  "list"
  ],
  "invariant_ops": {
   "I1": [
@@ -36,7 +37,8 @@
    "bundle-install",
    "mcp-install",
    "approve-deny",
-   "marketplace"
+   "marketplace",
+   "list"
   ],
   "I3": [
    "install",
@@ -67,7 +69,8 @@
    "mcp-install",
    "approve-deny",
    "audit",
-   "marketplace"
+   "marketplace",
+   "list"
   ],
   "I6": [
    "install",
@@ -81,7 +84,8 @@
    "mcp-install",
    "approve-deny",
    "audit",
-   "marketplace"
+   "marketplace",
+   "list"
   ],
   "I7": [
    "install",
@@ -95,7 +99,8 @@
    "mcp-install",
    "approve-deny",
    "audit",
-   "marketplace"
+   "marketplace",
+   "list"
   ],
   "I8": [
    "install",
@@ -109,7 +114,8 @@
    "mcp-install",
    "approve-deny",
    "audit",
-   "marketplace"
+   "marketplace",
+   "list"
   ],
   "I9": [
    "install",
@@ -123,7 +129,8 @@
    "mcp-install",
    "approve-deny",
    "audit",
-   "marketplace"
+   "marketplace",
+   "list"
   ]
  },
  "lanes": {
@@ -153,6 +160,7 @@
   "P-INV-I1|op:uninstall": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I1|op:update": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I2|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I2|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_list_keeps_the_read_only_invariants",
   "P-INV-I2|op:update": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I3|op:audit": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I3|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
@@ -163,6 +171,7 @@
   "P-INV-I5|op:audit": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I5|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I5|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I5|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_list_keeps_the_read_only_invariants",
   "P-INV-I5|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I5|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I5|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
@@ -172,6 +181,7 @@
   "P-INV-I6|op:audit": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I6|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I6|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I6|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_list_keeps_the_read_only_invariants",
   "P-INV-I6|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I6|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I6|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
@@ -181,6 +191,7 @@
   "P-INV-I7|op:audit": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
   "P-INV-I7|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-13-refusals]",
   "P-INV-I7|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I7|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_a_list_that_cannot_answer_refuses_and_writes_nothing",
   "P-INV-I7|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
   "P-INV-I7|op:marketplace": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
   "P-INV-I7|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
@@ -191,6 +202,7 @@
   "P-INV-I8|op:audit": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I8|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I8|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I8|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_list_keeps_the_read_only_invariants",
   "P-INV-I8|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I8|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I8|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
@@ -200,6 +212,7 @@
   "P-INV-I9|op:audit": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I9|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I9|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I9|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_list_keeps_the_read_only_invariants",
   "P-INV-I9|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I9|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I9|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",

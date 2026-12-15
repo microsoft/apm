@@ -128,6 +128,7 @@ def _make_ctx(
     from apm_cli.core.scope import InstallScope
 
     ctx = MagicMock()
+    ctx.resolved_local_plugins = {}
     ctx.scope = InstallScope.USER if scope_is_user else InstallScope.PROJECT
     ctx.project_root = project_root or Path("/tmp/project")
     ctx.targets = ["AGENTS.md"] if targets else []

@@ -1,0 +1,17 @@
+{
+  "issue": 5688,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --frozen silently rewrote an APM-managed hook entry the user had edited in a merged hook config (exit 0, edit lost) while apm audit --ci reported it. Frozen install now refuses before any change, naming the config with the same remediation audit gives, at project and user scope.",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_frozen_install_refuses_an_edited_managed_hook_entry",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_frozen_install_refuses_a_reordered_managed_entry_as_audit_does"
+  ]
+}

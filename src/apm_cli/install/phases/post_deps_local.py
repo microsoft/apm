@@ -20,9 +20,9 @@ Two responsibilities:
    dep lockfile phase has already written dependency data; this phase
    simply augments the on-disk lockfile with the local fields.
 
-Scope guard: this phase only runs for ``InstallScope.PROJECT``.  User-
-scope installs do not track local deployed files (matching pre-refactor
-behavior).
+Both scopes persist: at user scope the root is ``~/.apm`` and the claims go
+to the user lockfile, so a later ``install -g`` can update APM's own files
+when a user-root primitive changes (#3772).
 """
 
 from __future__ import annotations
@@ -44,12 +44,8 @@ def run(ctx: InstallContext) -> None:
 
     Mutates ``ctx.local_deployed_files`` (appends failed cleanup paths).
     """
-    from apm_cli.core.scope import InstallScope
-
-    # Scope guard: only PROJECT scope tracks local deployed files.
-    if ctx.scope is not InstallScope.PROJECT:
-        return
-
+    # ~/.apm/ is a HOME project's .apm/: retire -g's own earlier copy (#5646).
+    _retire_user_scope_root_local(ctx)
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
@@ -88,12 +84,30 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.phases.cleanup import kept_prior_values
     from apm_cli.install.phases.targets import declared_target_profiles
 
+    # A path a dependency of this install now claims leaves the self entry
+    # without being treated as stale, so its surviving file is not deleted.
+    _dependency_claimed = _dependency_claimed_paths(ctx)
+    _prior_files = [
+        path for path in _persist_lock.local_deployed_files if path not in _dependency_claimed
+    ]
+    _prior_hashes = {
+        path: content_hash
+        for path, content_hash in _persist_lock.local_deployed_file_hashes.items()
+        if path not in _dependency_claimed
+    }
     # Members this run skipped keep their prior rows and hashes (#4230).
-    _kept = kept_prior_values(ctx, list(_persist_lock.local_deployed_files))
-    _current_files = sorted(ctx.local_deployed_files)
+    _kept = kept_prior_values(ctx, _prior_files)
+    # A kept edited local output never hashes the edit (#4873), as for dependencies,
+    # and a kept path the project did not already claim gains no local claim.
+    _retained = getattr(ctx, "package_cleanup_retained", {}).get(".", {})
+    _claimed = set(_prior_files)
+    _current_files = sorted(
+        path
+        for path in ctx.local_deployed_files
+        if path not in _dependency_claimed and (path not in _retained or path in _claimed)
+    )
     _current_hashes = _hash_deployed(
-        ctx.local_deployed_files,
-        ctx.project_root,
+        (path for path in _current_files if path not in _retained), ctx.project_root
     )
     _ghost_count = 0
 
@@ -111,8 +125,6 @@ def run(ctx: InstallContext) -> None:
     def _surface_local_cleanup(cleanup: CleanupResult) -> None:
         if logger is None:
             return
-        for skipped in cleanup.skipped_user_edit:
-            logger.cleanup_skipped_user_edit(skipped, "<local .apm/>")
         logger.stale_cleanup("<local .apm/>", cleanup)
 
     _files, _hashes, _ledger = reconcile_deployed_block(
@@ -120,8 +132,8 @@ def run(ctx: InstallContext) -> None:
         dep_key="<local .apm/>",
         current_files=_current_files,
         current_hashes=_current_hashes,
-        prior_files=list(_persist_lock.local_deployed_files),
-        prior_hashes=dict(_persist_lock.local_deployed_file_hashes),
+        prior_files=_prior_files,
+        prior_hashes=_prior_hashes,
         active_targets=ctx.targets,
         declared_targets=declared_target_profiles(ctx),
         diagnostics=ctx.diagnostics,
@@ -129,6 +141,7 @@ def run(ctx: InstallContext) -> None:
         on_ghost_drop=_log_local_ghost_drop,
         on_cleanup=_surface_local_cleanup,
         prior_ledger=_prior_ledger,
+        cleanup_retained_hashes=_retained,
         current_run_trusted=not _local_had_errors,
         retained_values=frozenset(_kept),
         include_ledger=True,
@@ -151,3 +164,66 @@ def run(ctx: InstallContext) -> None:
     _existing_for_cmp = _LF.read(_lock_path)
     if not _existing_for_cmp or not _persist_lock.is_semantically_equivalent(_existing_for_cmp):
         _persist_lock.save(_lock_path)
+
+
+def _dependency_claimed_paths(ctx: InstallContext) -> frozenset[str]:
+    """Return the paths a dependency of this user-scope install claims (#3772).
+
+    At user scope the root package is ``$HOME``, which also holds dependency
+    sources; a file a dependency claims stays that dependency's, so
+    uninstalling it removes the file. Project scope keeps its root claims.
+    """
+    if not is_user_scope(getattr(ctx, "scope", None)):
+        return frozenset()
+    from apm_cli.core.deployment_state import DeploymentReconciler
+
+    return DeploymentReconciler.current_claimed_paths(ctx.package_deployed_files)
+
+
+def _retire_user_scope_root_local(ctx: InstallContext) -> None:
+    """Remove the user-form root-local hook entries an earlier ``-g`` merged (#5646).
+
+    Before #5646 ``install -g`` deployed a HOME project's ``~/.apm/`` hooks as
+    user content. They are the project's now: the shared-scope owner keeps
+    the project's rendering and retires only ``-g``'s own form.
+    """
+    from apm_cli.core.scope import home_project_owns_root_local
+    from apm_cli.integration.hook_shared_scope import retire_user_scope_root_local
+
+    if getattr(ctx, "dry_run", False) or not home_project_owns_root_local(ctx.scope):
+        return
+    claimed = _dependency_claimed_paths(ctx)
+    stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or (), claimed)
+    if stats["failed_targets"]:
+        _keep_earlier_rows(ctx, claimed)
+    configs = [path for path in stats["failed_paths"] if not path.endswith("apm-hooks.json")]
+    if configs and ctx.logger:
+        from apm_cli.core.remediation import kept_note
+
+        ctx.logger.warning(
+            kept_note(
+                f"an earlier -g copy of ~/.apm/ hooks in {', '.join(configs)}",
+                "the file could not be rewritten safely",
+                "Repair the file or its linked parent; the next user-scope install retries.",
+            )
+        )
+
+
+def _keep_earlier_rows(ctx: InstallContext, claimed: frozenset[str]) -> None:
+    """Keep the earlier -g root-local rows while their retirement failed (#5648 thread).
+
+    They are the retirement's only evidence: dropped, the promised retry on the
+    next user-scope install could never prove an entry -g's own (I2).
+    """
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        prior = LockFile.read(get_lockfile_path(ctx.apm_dir))
+    except Exception:
+        return
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    rows = prior.local_deployed_files if prior is not None else []
+    current = list(ctx.local_deployed_files)
+    kept = [row for row in rows if row not in claimed and row not in current]
+    DeploymentLedgerCodec.replace_context_local_files(ctx, [*current, *kept])

@@ -26,6 +26,7 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import (
     World,
     apm_home_outside_home,
@@ -120,22 +121,27 @@ _SURFACES: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
         (".agents/skills/p-parent2/SKILL.md", "p-parent2"),
         (".agents/skills/p-child/SKILL.md", "p-child"),
     ),
-    ("p-native-claude", "project"): ((".claude/skills/p-native-claude/SKILL.md", "p-native"),),
+    # A Claude plugin installs whole at project scope too (#3921).
+    ("p-native-claude", "project"): (
+        (".agents/plugins/p-native-claude/skills/p-native-claude/SKILL.md", "p-native"),
+        (".claude/settings.json", "p-native-claude"),
+    ),
     ("p-native-claude", "user"): ((".claude/settings.json", "p-native-claude"),),
     ("p-native-codex", "user"): ((".codex/config.toml", "p-native-codex"),),
+    # Whole at project scope (#3921) once its bin/ is trusted (the printed step).
     ("p-native-claude-bin", "project"): (
-        (".claude/skills/p-native-claude-bin/SKILL.md", "p-native-claude-bin"),
+        (".agents/plugins/p-native-claude-bin/.claude-plugin/plugin.json", "p-native-claude-bin"),
+        (".claude/settings.json", "p-native-claude-bin"),
     ),
     ("p-canvas", "project"): ((".github/extensions/p-canvas/extension.mjs", "p-canvas"),),
-    # Copilot has no user-scope canvas surface (integration/targets.py "copilot").
-    ("p-canvas", "user"): (),
+    ("p-canvas", "user"): ((".copilot/extensions/p-canvas/extension.mjs", "p-canvas"),),
 }
 _TARGETS = {
     "p-native-claude": "claude",
     "p-native-codex": "codex",
     "p-native-claude-bin": "claude",
 }
-_KNOWN = {}
+_KNOWN: dict[tuple[str, str], KnownFailure] = {}
 
 
 def _deploy_root(world: World, scope: str) -> Path:
@@ -276,13 +282,10 @@ def _use_qualified_codex(world: World) -> None:
 def _cell_marks(package: str, scope: str) -> list[pytest.MarkDecorator]:
     if (package, scope) not in _KNOWN:
         return []
-    return [
-        pytest.mark.xfail(
-            strict=True, reason=f"tracking {_KNOWN[(package, scope)]}", raises=AssertionError
-        )
-    ]
+    return [_KNOWN[(package, scope)].mark()]
 
 
+_TRUST_BIN_CELL = ("p-native-claude-bin", "project")
 _CELLS = [
     pytest.param(
         package,
@@ -306,6 +309,10 @@ def test_each_package_installs_through_the_real_cli(
     if package in _TARGETS:
         _set_targets(world, scope, _TARGETS[package])
     _install_and_approve(world, package, scope)
+    if (package, scope) == _TRUST_BIN_CELL:
+        # An approved native plugin's bin/ waits for trust in a non-interactive
+        # run; run the step the parked warning prints.
+        _ok(world, ["install", "--trust-bin"], scope)
     assert package in _locked(world, scope)
     _assert_surfaces(world, package, scope)
     assert world.services.egress_log() == [], "a local-path install reached the network"
@@ -369,7 +376,8 @@ def test_git_source_installs_through_the_local_https_server(
     assert package in _locked(world, scope)
     _assert_surfaces(world, package, scope)
     requests = world.services.egress_log()
-    assert {(GITHUB_HOST, f"/lifecycle/{package}/info/refs")} <= {
+    # git's clone and the in-process pinned fetch both POST the upload-pack service.
+    assert {(GITHUB_HOST, f"/lifecycle/{package}/git-upload-pack")} <= {
         (entry["host"], entry["path"]) for entry in requests
     }, requests
     assert all(entry["status"] == 200 for entry in requests), requests
@@ -635,7 +643,7 @@ def test_ado_policy_is_read_through_the_items_api(lifecycle_world: World) -> Non
     assert items and items[0]["status"] == 200, world.services.egress_log()
 
 
-# -- GHE Cloud /api/v3 ------------------------------------------------------------
+# -- GHE Cloud API subdomain ---------------------------------------------------
 
 
 def _get(world: World, url: str, accept: str = "application/vnd.github+json"):
@@ -648,9 +656,17 @@ def _get(world: World, url: str, accept: str = "application/vnd.github+json"):
     )
 
 
-def test_ghe_cloud_serves_contents_and_commits_under_api_v3(lifecycle_world: World) -> None:
+def test_ghe_cloud_serves_contents_and_commits_on_the_api_subdomain(
+    lifecycle_world: World,
+) -> None:
     world = lifecycle_world
-    base = f"https://{HOST_ALIASES['ghe'][0]}/api/v3/repos/{ORG}/p-skill"
+    assert (
+        _get(
+            world, f"https://{HOST_ALIASES['ghe'][0]}/api/v3/repos/{ORG}/p-skill/commits/v1.0.0"
+        ).status_code
+        != 200
+    ), "GHE Cloud has no <host>/api/v3 API (#5575)"
+    base = f"https://api.{HOST_ALIASES['ghe'][0]}/repos/{ORG}/p-skill"
     contents = _get(world, f"{base}/contents/apm.yml?ref=v1.0.0")
     assert contents.status_code == 200, contents.text
     assert b"p-skill" in base64.b64decode(contents.json()["content"])
@@ -672,6 +688,9 @@ def _repo_api_urls(shape: str) -> tuple[str, str]:
         base = f"https://{host}/{ORG}/{ORG}/_apis/git/repositories/p-skill"
         items = f"{base}/items?path=apm.yml&versionDescriptor.version=v1.0.0&api-version=7.0"
         return items, f"{base}/commits?searchCriteria.itemVersion.version=v1.0.0"
+    if shape == "ghe":
+        base = f"https://api.{host}/repos/{ORG}/p-skill"
+        return f"{base}/contents/apm.yml?ref=v1.0.0", f"{base}/commits/v1.0.0"
     prefix = "/api/v1" if shape == "generic" else "/api/v3"
     base = f"https://{host}{prefix}/repos/{ORG}/p-skill"
     return f"{base}/contents/apm.yml?ref=v1.0.0", f"{base}/commits/v1.0.0"
@@ -703,20 +722,27 @@ def test_every_git_host_serves_repository_contents_and_commits(
     assert missing.status_code == 404
 
 
-def test_ghe_cloud_policy_is_read_through_api_v3(lifecycle_world: World) -> None:
+def test_ghe_cloud_policy_is_read_through_the_api_subdomain(lifecycle_world: World) -> None:
+    """GHE.com policy is read from ``api.<subdomain>.ghe.com``, never ``<host>/api/v3`` (#5575)."""
     world = lifecycle_world
     use_policy(world, "deny-pkg", host="ghe")
     result = driver.run(world, ["install", world.packages["p-exec"].spec])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
     assert "denied by pattern" in output, output
-    served = f"/api/v3/repos/{policy_org('deny-pkg')}/.github/contents/apm-policy.yml"
+    served = f"/repos/{policy_org('deny-pkg')}/.github/contents/apm-policy.yml"
+    api_host = f"api.{HOST_ALIASES['ghe'][0]}"
     statuses = [
         e["status"]
         for e in world.services.egress_log()
-        if e["host"] == HOST_ALIASES["ghe"][0] and e["path"] == served
+        if e["host"] == api_host and e["path"] == served
     ]
     assert 200 in statuses, world.services.egress_log()
+    assert not [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == HOST_ALIASES["ghe"][0] and e["path"].startswith("/api/v3/")
+    ], world.services.egress_log()
 
 
 # -- unserve / restore ---------------------------------------------------------
@@ -892,6 +918,7 @@ _POLICY_EXIT = {
     "deny-pkg": 1,
     "exec-deny-all": 0,
     "mcp-deny": 0,
+    "mcp-deny-all": 0,
     "unreachable": 0,
     "hash-mismatch": 1,
     "chain-cycle": 1,
@@ -902,6 +929,18 @@ _POLICY_EXIT = {
     "garbage_response": 0,
     "cached_stale": 1,
     "deny-all-deps": 1,
+    "allow-list": 1,
+    "scripts-deny": 0,
+    "unmanaged-deny": 0,
+    "unmanaged-deny-dirs": 0,
+    "unmanaged-deny-kiro": 0,
+    "unmanaged-deny-lsp": 0,
+    "unmanaged-warn-lsp": 0,
+    "unmanaged-deny-lsp-excluded": 0,
+    "unmanaged-deny-mcp-excluded": 0,
+    "fields-warn": 0,
+    "max-depth-1": 0,
+    "max-depth-2": 0,
 }
 _POLICY_ANNOUNCE = {
     "deny-pkg": "denied by pattern",
@@ -912,6 +951,7 @@ _POLICY_ANNOUNCE = {
     "garbage_response": "is not a YAML mapping",
     "cached_stale": "Using stale cached policy",
     "deny-all-deps": "denied by pattern",
+    "allow-list": "not in allowed sources",
 }
 
 

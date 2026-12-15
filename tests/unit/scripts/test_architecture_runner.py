@@ -600,7 +600,10 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journal-kill-points
+contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
 contracts-tooling-apply-to-placement
@@ -613,14 +616,18 @@ contracts-tooling-dependency-identity
 contracts-tooling-frontmatter-yaml
 contracts-tooling-generation-footer
 contracts-tooling-governance-evidence
+contracts-tooling-kept-note-owner
 contracts-tooling-lifecycle-script-gate
 contracts-tooling-lifecycle-policy-errors
 contracts-tooling-linter-cache-content-key
 contracts-tooling-linter-cache-parse-once
+contracts-tooling-local-identity
 contracts-tooling-local-path-anchor
+contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
+contracts-tooling-lockfile-regular-read
 contracts-tooling-lockfile-symlink-write-guard
 contracts-tooling-lockfile-timestamp
 contracts-tooling-lockfile-timestamp-constructor
@@ -633,9 +640,11 @@ contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
+contracts-tooling-required-graph-routing
 contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
+contracts-tooling-vcs-metadata-membership
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -647,11 +656,15 @@ install-deployment-bundle-user-scope-root
 install-deployment-bundle-native-layout
 install-deployment-base-integrator
 install-deployment-cleanup-ownership-release
+install-deployment-cleanup-spelling-aliases
 install-deployment-cleanup-target-roots
+install-deployment-skill-bytecode-cache
 install-deployment-cleanup-retains-kept-members
 install-deployment-cached-claude-skill-metadata
+install-deployment-carry-equivalence
 install-deployment-gate-retirement
 install-deployment-codex-agent-link-resolution
+install-deployment-claude-agents-md-routing
 install-deployment-agent-render-then-adopt
 install-deployment-command-render-then-adopt
 install-deployment-overwrite-evidence
@@ -659,9 +672,11 @@ install-deployment-consumer-manifest-rewrite
 install-deployment-dependency-winner-selection
 install-deployment-deployment-frame-projection
 install-deployment-drift-claim-classification
+install-deployment-retired-render-stale
 install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
+install-deployment-explicit-policy-source-owner
 install-deployment-frozen-flag-reader
 install-deployment-frozen-mutation-eligibility
 install-deployment-git-object-field-authority
@@ -673,31 +688,41 @@ install-deployment-install-lockfile-preflight
 install-deployment-install-scope-selection
 install-deployment-local-bundle-policy-preflight
 install-deployment-local-identity-anchor
+install-deployment-local-reparent-rule
 install-deployment-lock-parent-placement
 install-deployment-locked-content-verdict
 install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-project-manifest-discovery
+install-deployment-reanchor-receipt-history
+install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
 install-deployment-skill-preflight
 install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
+install-deployment-server-name-rule
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
 install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
+install-deployment-manifest-text-read
+install-deployment-package-hash-writer
+install-deployment-sealed-registry-probe
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
+install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
+install-deployment-mcp-removal-ownership
 install-deployment-orphan-selection
 install-deployment-outcome
 install-deployment-package-target-authorization
@@ -708,15 +733,26 @@ install-deployment-policy-field-types
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
+install-deployment-replay-allowlists
+install-deployment-shell-bookkeeping-env
+install-deployment-verdict-core-owner
+install-deployment-verdict-output-judge
+install-deployment-user-scope-source-root
+install-deployment-user-link-roots-from-catalog
+install-deployment-link-creation-sites
 install-deployment-install-commit-order
+install-deployment-install-transactional-pipeline
+install-deployment-deploy-write-seam
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
 install-deployment-registry-dependency-intent
+install-deployment-remote-read-reuse
 install-deployment-registry-url-scheme
 install-deployment-request-defaults
 install-deployment-require-hashes-enforcement
@@ -726,10 +762,13 @@ install-deployment-skill-subset-tokens
 install-deployment-single-file-materialization
 install-deployment-skills-root-derivation
 install-deployment-source-plan
+install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-unfinished-gate-liveness
+install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
 install-deployment-local-bundle-hook-retirement
 install-deployment-uninstall-reachability
@@ -759,16 +798,19 @@ marketplace-integrations-metadata-enrichment
 marketplace-integrations-native-registration
 marketplace-integrations-output-path
 marketplace-integrations-pack-credential-files
+marketplace-integrations-pack-lock-check
 marketplace-integrations-pack-plugin-manifests
 marketplace-integrations-package-construction
 marketplace-integrations-package-format-precedence
 marketplace-integrations-package-projection
+marketplace-integrations-prerelease-eligibility
 marketplace-integrations-producer-admission
 marketplace-integrations-project-map
 marketplace-integrations-projection-boundary
 marketplace-integrations-raw-diagnostics
 marketplace-integrations-ref-pin-commit
 marketplace-integrations-removed-plugin-lifecycle
+marketplace-integrations-shared-source
 marketplace-integrations-source-admission
 marketplace-integrations-source-parsing
 marketplace-integrations-tag-pattern
@@ -778,9 +820,14 @@ mutation_writes.copilot_cli_mcp_paths
 mutation_writes.drift_hook_membership
 mutation_writes.hook_cleanup_scope
 mutation_writes.hook_command_vocabulary
+mutation_writes.hook_containment_root
+mutation_writes.hook_root_rule_owner
 mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
+mutation_writes.mcp_config_link_policy
 mutation_writes.mcp_declaration_scope
+mutation_writes.mcp_env_prompt_owner
+mutation_writes.mcp_env_reference_owner
 mutation_writes.mcp_json_config_write
 mutation_writes.mcp_json_config_writer
 mutation_writes.mcp_omission_evidence
@@ -788,10 +835,12 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract
 mutation_writes.opencode_enabled_intent
 mutation_writes.plugin_root_render
+mutation_writes.sidecar_rebuild_owner
 mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
@@ -812,23 +861,31 @@ registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
 registry_delegation.experimental_target_hints
+registry_delegation.harness_name_literals
 registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.json_error_source_free
+registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.mcp_effective_registries
+registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
+registry_delegation.native_settings_writer
 registry_delegation.output_diagnostics
+registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.scope_manifest_path
+registry_delegation.sigterm_termination_request
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -836,32 +893,48 @@ transport-platform-archive-extraction-limits
 transport-platform-artifactory-full-commit-sha
 transport-platform-artifactory-netrc-isolation
 transport-platform-auth-outcome-owner
+transport-platform-auth-phrase-owner
 transport-platform-authenticated-egress
 transport-platform-cache-cleanup-outcome
+transport-platform-cached-repo-git
+transport-platform-checkout-verified
 transport-platform-clone-connect-retry
 transport-platform-credential-origin-scope
 transport-platform-credential-report-owner
 transport-platform-credential-value-rendering
+transport-platform-deploy-store-verified-reads
 transport-platform-egress-route-policy
+transport-platform-external-executable-owner
 transport-platform-git-cache-identity
 transport-platform-git-child-environment
+transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
+transport-platform-github-api-base-owner
 transport-platform-github-credential-class
+transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
+transport-platform-held-directory-release
+transport-platform-held-root-registration
+transport-platform-hidden-forbidden-routing
+transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
 transport-platform-network-host-parsing
 transport-platform-origin-bounded-redirect
+transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
+transport-platform-resolved-ref-display
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
+transport-platform-rmtree-callback-no-follow-chmod
 transport-platform-runtime-deadline-safety
 transport-platform-self-update-resolution
 transport-platform-sparse-symlink-validation
@@ -869,6 +942,7 @@ transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
+transport-platform-userinfo-redaction-owner
 transport-platform-windows-stable-path
 """
 _EXPECTED_RULE_IDS = frozenset(_EXPECTED_RULE_ID_TEXT.split()) | {"audit-primitive-discovery"}
@@ -1944,3 +2018,65 @@ def test_public_run_has_no_partial_selection_surface() -> None:
     executed = [result.rule_id for group in partial.group_results for result in group.rules]
     assert executed == [picked]
     assert partial.exit_code == 2
+
+
+def test_the_definition_index_matches_the_direct_scan_and_fails_closed(tmp_path: Path) -> None:
+    """Indexed definers and fail-closed violations equal the per-call scan (#5196)."""
+    from scripts.architecture_linter.checks.registry_definition_index import (
+        _defining_files,
+        _scan_defining_files,
+    )
+    from scripts.architecture_linter.facts import FactsProvider
+
+    sources = {
+        "src/apm_cli/a.py": "def target():\n    pass\n\n\nclass Target:\n    pass\n",
+        "src/apm_cli/b.py": "class Holder:\n    def target(self):\n        pass\n",
+        "src/apm_cli/broken.py": "def (:\n",
+    }
+    provider = FactsProvider(tmp_path, tuple(sources), registry=None, source_overrides=sources)
+    for name, kinds in (
+        ("target", ("function",)),
+        ("Target", ("class",)),
+        ("absent", ("function",)),
+    ):
+        indexed = _defining_files(provider, "rule-x", name, kinds=kinds)
+        assert indexed == _scan_defining_files(provider, "rule-x", name, kinds=kinds)
+        assert [failure.path for failure in indexed[1]] == ["src/apm_cli/broken.py"]
+    definers, _ = _defining_files(provider, "rule-x", "target", kinds=("function",))
+    assert "src/apm_cli/a.py" in definers
+
+
+def test_every_binary_selection_detector_is_gated_or_always_runs() -> None:
+    """A detector added without a pre-filter gate can never be skipped silently (#5196)."""
+    from dataclasses import fields
+
+    from scripts.architecture_linter.checks.contracts_structural_authorities import (
+        _BINARY_DETECTORS,
+        _BinaryNeeds,
+    )
+
+    gates = [detector.gate for detector in _BINARY_DETECTORS if detector.gate is not None]
+    assert len(gates) == len(set(gates)), gates
+    assert set(gates) == {field.name for field in fields(_BinaryNeeds)}
+
+
+def test_a_token_free_file_skips_every_binary_selection_detector(tmp_path: Path) -> None:
+    """A synthetic token-free file needs no detector; a file with the tokens needs its own."""
+    from dataclasses import asdict
+
+    from scripts.architecture_linter.checks.contracts_structural_authorities import (
+        _binary_needs,
+    )
+    from scripts.architecture_linter.facts import FactsProvider
+
+    plain = "def helper(value):\n    if value:\n        return value\n    return None\n"
+    tokened = 'import subprocess\n\n\ndef helper():\n    subprocess.run(["apm"], check=False)\n'
+    provider = FactsProvider(
+        tmp_path,
+        ("plain.py", "tokened.py"),
+        registry=None,
+        source_overrides={"plain.py": plain, "tokened.py": tokened},
+    )
+    assert not any(asdict(_binary_needs(provider.tree_index("plain.py"))).values())
+    needs = asdict(_binary_needs(provider.tree_index("tokened.py")))
+    assert {flag for flag, on in needs.items() if on} == {"subprocess"}

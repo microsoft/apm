@@ -15,12 +15,12 @@ targeted. It governs what gets installed, not what
 an agent does at runtime. Every field is in the [policy schema](../../reference/policy-schema/).
 
 :::caution[Project installs only]
-Org policy does not govern user-scope (`-g`) installs in 0.37; local approvals and denies
+Org policy does not govern user-scope (`-g`) installs; local approvals and denies
 still apply. User scope has no git remote, so `apm install -g` (including `--mcp` and local
 bundles), `update -g` and `uninstall -g` discover no org policy, from your home directory or
 the project you run them in. `apm policy status -g` shows source `none`. Settings such as
 `policy.fetch_failure_default` come from the user manifest (`$APM_HOME/apm.yml`).
-[#3703](https://github.com/microsoft/apm/issues/3703) tracks user-scope org policy for 0.38.
+[#3703](https://github.com/microsoft/apm/issues/3703) tracks user-scope org policy.
 
 When the executables gate is on at user scope, it still parks hooks, MCP servers, LSP servers
 and `bin/` from dependencies, and `apm approve --user` and `apm deny --user` (including
@@ -51,7 +51,12 @@ Priya, on the Contoso platform team, starts in `warn` so nothing breaks on day o
    `*` matches one path segment, `**` any depth. A host-qualified pattern such as
    `github.com/contoso/**` matches that host and no other, which closes the gap where a
    same-named repository on another host would also match. `deny` always wins over
-   `allow`, and both apply to transitive dependencies too.
+   `allow`, and both apply to transitive dependencies too. For a local bundle
+   (`apm install <bundle>`), both judge the packages its embedded `apm.lock.yaml`
+   records. `deny` also matches the bundle's own name (`_local/<name>`); `allow` never
+   does, because the bundle author picks that name. Under an allow list, a bundle that
+   records no packages is a violation: `warn` reports it, `block` refuses the install
+   before any file is written.
 
 2. **Test the draft** from a member repository before you commit it:
 
@@ -136,8 +141,79 @@ and looks for `apm-policy.yml` in these repositories, in this order. The earlies
 Prefer `.github-private`: policy rules are internal. APM recognizes self-managed
 GitLab when `GITLAB_HOST` or `APM_GITLAB_HOSTS` names it. GitLab answers 404 for a private
 project the token cannot read, so give the CI token read access to every `apm-policy`
-project in the group path. For other hosts, pass the source explicitly:
-`apm audit --ci --policy <path-or-url>`.
+project in the group path. For other hosts, pass the source explicitly; see
+[Enforce a policy discovery cannot reach](#enforce-a-policy-discovery-cannot-reach).
+
+## Select a policy source instead of discovery
+
+When the git remote cannot lead APM to the policy (for example you clone over SSH
+from a host that serves no HTTPS, and the policy lives on another host), set
+`APM_POLICY_SOURCE` to a local file or an `https://` URL. Project `apm install`,
+`apm update`, `apm audit --ci` and `apm policy status` then use that source instead of
+discovery, and make no policy request derived from the git remote.
+
+```bash frame="terminal"
+export APM_POLICY_SOURCE=https://gitlab.example.com/group/apm-policy/-/raw/main/apm-policy.yml
+apm install
+```
+
+- **Replaces discovery.** Unset, discovery works as before. Same-host `extends:` parents
+  of the selected policy still apply; `extends: org` is refused, because it needs discovery.
+- **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
+  mismatch, stops install, update and audit before anything is written, whatever
+  `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
+  cached copy. A fresh cached copy is used without a request.
+- **Pinned.** `policy.hash` in `apm.yml` pins the selected source's bytes.
+- **Named.** Every command names the active source. Owner/repo sources are not
+  accepted here; use `--policy` for those.
+- **No borrowed credentials.** APM sends only credentials written in the URL itself,
+  never ones from `.netrc` or other hosts.
+
+With a source selected, `install --policy` and `update --policy` still add a tighter
+policy on top of it, `audit --ci --policy-add` layers on it, and
+`audit --ci --policy <source>` still replaces it for that audit and names both sources. `apm policy status --policy-source` overrides it for that one
+inspection only. `APM_POLICY_DISABLE=1` still disables enforcement and says so, while
+`--no-policy` is refused: unset `APM_POLICY_SOURCE` or use `APM_POLICY_DISABLE=1`.
+User-scope (`-g`) commands ignore `APM_POLICY_SOURCE`.
+
+## Enforce a policy discovery cannot reach
+
+`apm install --policy <source>` and `apm update --policy <source>` enforce a policy
+that discovery cannot reach: a plain git remote, another host, or an air-gapped
+install. The source is a local path, `owner/repo`, or an `https://` URL.
+
+```bash frame="terminal"
+apm install --policy ./vendor/apm-policy.yml        # air-gapped: no network
+apm install --policy https://policies.corp.example/apm-policy.yml
+```
+
+- **Adds, never removes.** The source combines with any discovered org policy under
+  the tighten-only merge below. It cannot re-allow what the org policy denies or lower
+  its enforcement.
+- **Fails closed.** A source that cannot be loaded (unreachable, missing, malformed, or
+  publishing no policy) stops the command before anything is written, whatever
+  `policy.fetch_failure_default` says. A cached copy within the stale-cache window counts
+  as loaded. A failed *discovered* policy still follows `fetch_failure_default`.
+- **Reported.** The effective sources print at any verbosity, for example
+  `[i] Policy: org:contoso/.github + file:/repo/vendor/apm-policy.yml -- enforcement=warn`.
+- `policy.hash` pins the discovered org policy, not the explicit source. `--policy` is
+  not valid with `--global` or `--no-policy`.
+
+`apm audit --ci --policy <source>` keeps its own meaning: it audits against that one
+source instead of the discovered policy, and fails closed when the source cannot load.
+
+To keep your organization policy and add rules for a particular CI job, use
+`--policy-add` instead. For example, apply the code policy first, then the release policy:
+
+```bash frame="terminal"
+apm audit --ci --policy-add ./code.yml --policy-add ./release.yml
+```
+
+Each file can tighten the rules already in effect, never loosen them. If you also
+pass `--policy`, that source replaces discovery **before** the additions apply.
+Every named source must load. A missing or invalid file fails the audit even if
+the next file is valid. The [audit reference](../../reference/cli/audit/) lists
+the supported sources and switches.
 
 ## Inherit policies without loosening them
 
@@ -169,12 +245,17 @@ bypass is not set. See [Gate pull requests](../enforce-in-ci/).
 
 ## Debug a policy failure
 
+`apm compile` applies the same dependency rules to installed packages before it writes
+agent context, so a package the policy no longer allows is never compiled in.
+
 A blocked `apm install` prints one `[x] Policy violation: <dependency> -- <reason>`
 line per finding, then `Blocked by org policy at <source> (<check>)`. `apm audit --ci`
 shows the same check as an `[x]` row followed by its details. Then:
 
 1. **Which policy ruled?** Run `apm policy status`. `Outcome`, `Source`, `Enforcement`
-   and `Extends chain` answer it. Add `--no-cache` if an admin changed the policy in the
+   and `Extends chain` answer it. In `apm audit --ci --format json`, each violating check's
+   `policy_attribution` names the rule and its authors' positions in `policy.chain`
+   (see [`apm audit`](../../reference/cli/audit/)). Add `--no-cache` if an admin changed the policy in the
    last hour (the default cache TTL is 3600 seconds).
 2. **Wrong policy or none?** Check `git remote -v`: discovery follows the owner of
    `origin` (or of the only remote). Test another source with `--policy-source <owner>/.github`.

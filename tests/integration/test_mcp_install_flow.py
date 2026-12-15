@@ -29,6 +29,7 @@ from apm_cli.integration.mcp_integrator import MCPIntegrator
 from apm_cli.integration.mcp_integrator_install import run_mcp_install
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -58,6 +59,11 @@ def test_uninstall_cleanup_preserves_same_named_server_in_other_runtime(
     lockfile = LockFile(
         mcp_servers=["shared-name"],
         mcp_target_servers={"hermes": ["shared-name"]},
+    )
+    baseline = owned_baseline("hermes", {"shared-name"}, user_scope=True, scope=InstallScope.USER)
+    lockfile.mcp_configs = baseline["stored_configs"]
+    DeploymentLedgerCodec.replace_mcp_target_servers(
+        lockfile, {"hermes": ["shared-name"]}, native_hashes=baseline["native_hashes"]
     )
     # The real view owner derives an empty current set (no package declares MCP).
     _cleanup_stale_mcp(
@@ -907,6 +913,7 @@ def test_legacy_lockfile_adopts_exact_mcp_baseline_before_target_contraction(
 
     manifest["targets"] = ["copilot"]
     (tmp_path / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    clear_apm_yml_cache()  # a real second command reads apm.yml in a fresh process
     contracted = CliRunner().invoke(
         cli,
         ["install", "--target", "copilot", "--no-policy"],
@@ -926,17 +933,12 @@ def test_legacy_lockfile_adopts_exact_mcp_baseline_before_target_contraction(
 
 
 class TestRunMcpInstallEarlyReturns:
-    def test_empty_deps_returns_zero(self, tmp_path, monkeypatch):
-        """Line 70: no MCP deps -> early return 0."""
-        monkeypatch.chdir(tmp_path)
-        result = run_mcp_install([], logger=NullCommandLogger())
-        assert result == 0
-
-    def test_none_deps_treated_as_empty(self, tmp_path, monkeypatch):
-        """Empty list -> returns 0 immediately."""
+    @pytest.mark.parametrize("deps", [[], None], ids=["empty", "none"])
+    def test_no_deps_returns_zero(self, tmp_path, monkeypatch, deps):
+        """No MCP deps -> early return 0."""
         monkeypatch.chdir(tmp_path)
         with patch("apm_cli.integration.mcp_integrator._get_console", return_value=None):
-            result = run_mcp_install([], logger=NullCommandLogger())
+            result = run_mcp_install(deps, logger=NullCommandLogger())
         assert result == 0
 
 

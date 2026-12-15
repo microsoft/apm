@@ -37,6 +37,8 @@ import logging
 import os
 import platform
 import threading
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
@@ -528,14 +530,49 @@ class LifecycleScriptRunner:
         project_root: str | None = None,
         skipped_project_scripts: int = 0,
         skipped_project_file: str | None = None,
+        policy_unenforced: bool = False,
+        project_trust: tuple[Path, str | None] | None = None,
     ) -> None:
         self._scripts = scripts or []
+        # (project apm.yml, trusted lifecycle fingerprint) when build_runner_from_context
+        # kept project scripts: trust is re-read before each of them runs (#6425).
+        self._project_trust = project_trust
         self._logger = logger
         self._verbose = verbose
         self._project_root = project_root
         self._skipped_project_scripts = skipped_project_scripts
         self._skipped_project_file = skipped_project_file
         self._skip_notice_emitted = False
+        # Org policy was unavailable under fetch_failure_default=warn (#4913).
+        self._policy_unenforced = policy_unenforced
+        self._policy_notice_emitted = False
+        # How build_runner_from_context built this runner, to re-authorize later.
+        self._rebuild_options: dict | None = None
+
+    def _emit_policy_notice(self) -> None:
+        """Warn once, before scripts run, that org policy was not applied (#4913).
+
+        Once per command logger (several runners may share one command), or
+        once per runner when there is no logger.
+        """
+        if not self._policy_unenforced or self._policy_notice_emitted:
+            return
+        self._policy_notice_emitted = True
+        msg = "org policy not applied to lifecycle scripts (policy unavailable; fetch_failure_default=warn)"
+        if self._logger is None:
+            from apm_cli.utils.console import _rich_warning
+
+            _rich_warning(msg, symbol="warning")
+            return
+        if getattr(self._logger, _UNRESOLVED_POLICY_NOTED, None) is True:
+            return
+        emit = getattr(self._logger, "warning", None) or getattr(
+            self._logger, "verbose_detail", None
+        )
+        if emit is not None:
+            emit(msg)
+        with contextlib.suppress(AttributeError):
+            setattr(self._logger, _UNRESOLVED_POLICY_NOTED, True)
 
     def _emit_skip_notice(self) -> None:
         """Warn once that untrusted project scripts were skipped."""
@@ -547,13 +584,50 @@ class LifecycleScriptRunner:
             f"Skipped {count} untrusted project script(s). {LIFECYCLE_SCRIPTS_UNTRUSTED.sentence()}"
         )
         if self._logger is not None:
+            # One command may build several runners (update, its install
+            # pipeline, post-update): warn once per command logger.
+            if getattr(self._logger, _SKIP_NOTED, None) == msg:
+                return
             emit = getattr(self._logger, "warning", None) or getattr(
                 self._logger, "verbose_detail", None
             )
             if emit is not None:
                 emit(msg)
+            with contextlib.suppress(AttributeError):
+                setattr(self._logger, _SKIP_NOTED, msg)
         else:
             _logger.warning("%s", msg)
+
+    def fire_pre_install(self, event: LifecycleEvent, *, deferrable: bool) -> None:
+        """Fire ``pre-install`` now, or arm the bound ``apm update`` gate (#6425).
+
+        *deferrable* is true for an update request (one with a plan callback).
+        When ``apm update`` has bound a :class:`DeferredPreInstall`, the script
+        waits for consent and fires after ``pre-update``; otherwise it fires
+        immediately, as ``apm install`` always does.
+        """
+        gate = deferred_pre_install() if deferrable else None
+        if gate is None:
+            self.fire("pre-install", event)
+        else:
+            gate.arm(lambda: self._refresh_then_fire("pre-install", event))
+
+    def _refresh_then_fire(self, event_name: str, event: LifecycleEvent) -> None:
+        """Re-run discovery and the trust gate, then fire (#6425).
+
+        A held ``pre-install`` fires after ``pre-update``, which may have
+        revoked trust or changed the scripts; this runner (and so the later
+        ``post-install``) must use the state at firing time, as it did when
+        the runner was built after ``pre-update``.
+        """
+        if self._rebuild_options is not None:
+            fresh = build_runner_from_context(**self._rebuild_options)
+            self._scripts = fresh._scripts
+            self._skipped_project_scripts = fresh._skipped_project_scripts
+            self._skipped_project_file = fresh._skipped_project_file
+            self._policy_unenforced = fresh._policy_unenforced
+            self._project_trust = fresh._project_trust
+        self.fire(event_name, event)
 
     def fire(self, event_name: str, event: LifecycleEvent) -> list[threading.Thread]:
         """Execute all scripts registered for event_name.
@@ -564,13 +638,16 @@ class LifecycleScriptRunner:
         Returns a list of daemon threads started by HTTP scripts so
         callers can optionally join them (e.g. for test/dry-run).
         """
+        from apm_cli.core.invocation_memo import forget_invocation_memos
         from apm_cli.core.script_executors import dispatch_http_batch, execute_script
+        from apm_cli.core.termination import termination_deferred
 
         self._emit_skip_notice()
 
         matching = [s for s in self._scripts if s.event == event_name]
         if not matching:
             return []
+        self._emit_policy_notice()
         # Scripts run outside APM, so they must observe the committed lockfile.
         from apm_cli.deps.lockfile_write_authority import flush_lockfile_writes
 
@@ -581,9 +658,16 @@ class LifecycleScriptRunner:
         # many http entries cannot spawn an unbounded number of threads.
         http_scripts: list[ScriptEntry] = []
         for script in matching:
+            if termination_deferred():  # SIGTERM after the lock commit: no more user code (#6457)
+                return []
             if script.script_type == "http":
                 http_scripts.append(script)
                 continue
+            if not self._still_trusted(script):
+                continue
+            from apm_cli.utils.realpath_win import release_held
+
+            release_held()  # user code may rename or delete what APM holds
             try:
                 execute_script(
                     script,
@@ -603,13 +687,53 @@ class LifecycleScriptRunner:
                     self._logger.verbose_detail(
                         f"[i] Lifecycle script failed: {script.script_type} for {event_name}"
                     )
+            finally:
+                # The script may have changed credentials or the git remote,
+                # whether it succeeded, failed or raised.
+                forget_invocation_memos()
 
+        if termination_deferred():
+            return []
+        # HTTP scripts dispatch after the command scripts, which may have
+        # revoked trust: re-read trust once, right before the batch is sent.
+        holds = self._project_trust_holds() if http_scripts else True
+        http_scripts = [script for script in http_scripts if self._still_trusted(script, holds)]
         return dispatch_http_batch(
             http_scripts,
             event,
             logger=self._logger,
             verbose=self._verbose,
         )
+
+    def _project_trust_holds(self) -> bool:
+        """Read the trust store now: does it still trust the parsed project lifecycle?"""
+        if self._project_trust is None:
+            return True
+        from apm_cli.core.script_trust import is_fingerprint_trusted
+
+        script_file, fingerprint = self._project_trust
+        return is_fingerprint_trusted(script_file, fingerprint)
+
+    def _still_trusted(self, script: ScriptEntry, holds: bool | None = None) -> bool:
+        """Re-read project-script trust at the moment *script* runs (#6425).
+
+        An authorization captured when the runner was built is never reused:
+        a project script runs only while the trust store still records the
+        exact lifecycle fingerprint this runner parsed. One trust read per
+        command script; *holds* passes one fresh read for a whole HTTP batch.
+        """
+        if script.source != "project" or self._project_trust is None:
+            return True
+        if holds is None:
+            holds = self._project_trust_holds()
+        if not holds:
+            self._logger_detail(f"Skipped project {script.event} script: trust was revoked.")
+        return holds
+
+    def _logger_detail(self, message: str) -> None:
+        emit = getattr(self._logger, "verbose_detail", None) if self._logger else None
+        if emit is not None:
+            emit(message)
 
     def scripts_for_event(self, event_name: str) -> list[ScriptEntry]:
         """Return scripts registered for event_name (public API)."""
@@ -621,6 +745,12 @@ class LifecycleScriptRunner:
 
 # Attribute a command logger carries once it printed the suppression notice.
 _SUPPRESSION_NOTED = "_apm_lifecycle_suppression_noted"
+# Marks a command logger that already printed the untrusted-scripts notice.
+_SKIP_NOTED = "_apm_lifecycle_skip_noted"
+
+# Attribute a command logger carries once it printed the unresolved-policy
+# (fetch_failure_default=warn) notice, so it fires once per command (#4913).
+_UNRESOLVED_POLICY_NOTED = "_apm_lifecycle_unresolved_policy_noted"
 
 
 def build_runner_from_context(
@@ -645,17 +775,33 @@ def build_runner_from_context(
       untrusted clones.
     - Org executables.deny_all (org policy kill-switch): when set,
       suppresses all lifecycle scripts as a one-directional safety
-      ceiling. Best-effort: any discovery error is silently ignored so
-      the install flow is never blocked.
+      ceiling. A discovery error or a blocking outcome (for example
+      fetch_failure_default=block, a hash mismatch, or an inheritance
+      chain error) also fails CLOSED and suppresses scripts -- it never
+      raises into the command; with a command *logger*, that logger
+      prints an "org policy could not be enforced" notice. Under
+      fetch_failure_default=warn an unavailable policy does NOT suppress
+      scripts (the warn posture is unchanged), but the runner prints a
+      one-time notice before the first script it runs, so the operator
+      knows the org ceiling was not applied (#4913).
     - Project-source scripts (apm.yml lifecycle:) are dropped unless
       their exact lifecycle: subtree has been explicitly trusted via
       apm lifecycle trust (see apm_cli.core.script_trust). Policy and
       user scripts come from developer-controlled locations and are
       never gated.
     """
+    # Remembered so a held pre-install can re-run discovery and trust (#6425).
+    options = {"logger": logger, "verbose": verbose, "project_root": project_root, "events": events}
+
+    def _remember(runner: LifecycleScriptRunner) -> LifecycleScriptRunner:
+        runner._rebuild_options = options
+        return runner
+
     if os.environ.get("APM_NO_SCRIPTS"):
-        return LifecycleScriptRunner(
-            scripts=[], logger=logger, verbose=verbose, project_root=project_root
+        return _remember(
+            LifecycleScriptRunner(
+                scripts=[], logger=logger, verbose=verbose, project_root=project_root
+            )
         )
 
     from apm_cli.core.script_trust import is_fingerprint_trusted
@@ -685,8 +831,10 @@ def build_runner_from_context(
         scripts = [script for script in scripts if script.event in events]
 
     if not scripts:
-        return LifecycleScriptRunner(
-            scripts=[], logger=logger, verbose=verbose, project_root=project_root
+        return _remember(
+            LifecycleScriptRunner(
+                scripts=[], logger=logger, verbose=verbose, project_root=project_root
+            )
         )
 
     # Org deny_all ceiling, resolved through the install gate's outcome
@@ -695,11 +843,21 @@ def build_runner_from_context(
     # suppresses scripts, as does a policy that cannot be resolved at all
     # (for example an inheritance chain error). Errors never raise into the
     # command.
+    #
+    # Under fetch_failure_default=warn an unavailable policy does NOT
+    # suppress scripts (the warn posture is unchanged), but the operator
+    # must still be told org policy could not be enforced before lifecycle
+    # scripts run -- otherwise the scripts fire with no notice at all
+    # (#4913). The runner emits it before the first script it fires.
     suppressed_reason = None
+    unresolved_warn = False
     try:
         from apm_cli.install.errors import PolicyViolationError
         from apm_cli.policy.discovery import discover_policy_with_chain
-        from apm_cli.policy.outcome_routing import route_discovery_outcome
+        from apm_cli.policy.outcome_routing import (
+            classify_discovery_outcome,
+            route_discovery_outcome,
+        )
         from apm_cli.policy.project_config import read_project_fetch_failure_default
 
         # Discovery joins paths onto the root, so a str root would raise
@@ -710,14 +868,26 @@ def build_runner_from_context(
         if resolved is not None and resolved.executables.deny_all:
             suppressed_reason = "org policy (executables.deny_all)"
         elif fetch_result is not None:
+            fetch_failure_default = read_project_fetch_failure_default(root)
             try:
                 route_discovery_outcome(
                     fetch_result,
                     logger=None,
-                    fetch_failure_default=read_project_fetch_failure_default(root),
+                    fetch_failure_default=fetch_failure_default,
                 )
             except PolicyViolationError:
                 suppressed_reason = "org policy could not be enforced"
+            else:
+                # No block: under warn an unresolved policy leaves scripts
+                # running, so surface a one-time notice (#4913). A resolved
+                # policy or a clean "no policy" outcome (absent /
+                # no_git_remote with no assertion) is not unresolved.
+                route = classify_discovery_outcome(
+                    fetch_result, fetch_failure_default=fetch_failure_default
+                )
+                unresolved_warn = (
+                    fetch_failure_default != "block" and route.unresolved and route.policy is None
+                )
     except Exception:
         _logger.debug("Lifecycle org-policy check failed", exc_info=True)
         suppressed_reason = "org policy could not be enforced"
@@ -731,8 +901,10 @@ def build_runner_from_context(
                 emit(f"Lifecycle scripts suppressed by {suppressed_reason}.")
             with contextlib.suppress(AttributeError):
                 setattr(logger, _SUPPRESSION_NOTED, suppressed_reason)
-        return LifecycleScriptRunner(
-            scripts=[], logger=logger, verbose=verbose, project_root=project_root
+        return _remember(
+            LifecycleScriptRunner(
+                scripts=[], logger=logger, verbose=verbose, project_root=project_root
+            )
         )
 
     project_trusted = is_fingerprint_trusted(project_yml, project_fp)
@@ -745,11 +917,61 @@ def build_runner_from_context(
             continue
         kept.append(script)
 
-    return LifecycleScriptRunner(
-        scripts=kept,
-        logger=logger,
-        verbose=verbose,
-        project_root=project_root,
-        skipped_project_scripts=skipped,
-        skipped_project_file=str(project_yml) if skipped else None,
+    return _remember(
+        LifecycleScriptRunner(
+            project_trust=(project_yml, project_fp) if project_trusted else None,
+            scripts=kept,
+            logger=logger,
+            verbose=verbose,
+            project_root=project_root,
+            skipped_project_scripts=skipped,
+            skipped_project_file=str(project_yml) if skipped else None,
+            # The runner warns only before scripts it actually fires, so an
+            # unrelated event or a trust-filtered script never prints it (#4913).
+            policy_unenforced=unresolved_warn,
+        )
     )
+
+
+class DeferredPreInstall:
+    """Holds ``pre-install`` back until ``apm update`` reaches consent (#6425).
+
+    ``apm update`` binds one with :func:`deferring_pre_install`. The install
+    service then arms it instead of firing ``pre-install`` before resolution,
+    and the update's consent point fires it right after ``pre-update``, so an
+    approved update runs ``pre-update`` then ``pre-install`` and a refused one
+    runs neither. ``apm install`` binds none and fires as before.
+    """
+
+    def __init__(self) -> None:
+        self._fire: Callable[[], None] | None = None
+        self._fired = False
+
+    def arm(self, fire: Callable[[], None]) -> None:
+        self._fire = fire
+
+    def fire(self) -> None:
+        if self._fire is None or self._fired:
+            return
+        self._fired = True
+        self._fire()
+
+
+_DEFERRED_PRE_INSTALL: ContextVar[DeferredPreInstall | None] = ContextVar(
+    "apm_deferred_pre_install", default=None
+)
+
+
+def deferred_pre_install() -> DeferredPreInstall | None:
+    """The gate bound by the running ``apm update``, or None (fire as usual)."""
+    return _DEFERRED_PRE_INSTALL.get()
+
+
+@contextlib.contextmanager
+def deferring_pre_install(gate: DeferredPreInstall) -> Iterator[DeferredPreInstall]:
+    """Bind *gate* for one update run."""
+    token = _DEFERRED_PRE_INSTALL.set(gate)
+    try:
+        yield gate
+    finally:
+        _DEFERRED_PRE_INSTALL.reset(token)

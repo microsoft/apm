@@ -1,9 +1,18 @@
 """Keep ``apm_modules/`` out of git for project-scope installs (#3879)."""
 
+import os
 from pathlib import Path
 
 from ...constants import APM_MODULES_GITIGNORE_PATTERN, GITIGNORE_FILENAME
 from ...utils.console import _rich_info, _rich_warning
+
+
+def _newline(text: str) -> str:
+    """The file's own line ending (its first one), else the platform's (#5458)."""
+    end = text.find("\n")
+    if end < 0:
+        return os.linesep
+    return "\r\n" if end > 0 and text[end - 1] == "\r" else "\n"
 
 
 def update_gitignore_for_apm_modules(logger=None):
@@ -13,10 +22,12 @@ def update_gitignore_for_apm_modules(logger=None):
 
     # Read current .gitignore content
     current_content = []
+    current_text = ""
     if gitignore_path.exists():
         try:
-            with open(gitignore_path, encoding="utf-8") as f:
-                current_content = [line.rstrip("\n\r") for line in f.readlines()]
+            with open(gitignore_path, encoding="utf-8", newline="") as f:
+                current_text = f.read()
+            current_content = [line.rstrip("\n\r") for line in current_text.splitlines()]
         except Exception as e:
             if logger:
                 logger.warning(f"Could not read .gitignore: {e}")
@@ -30,11 +41,13 @@ def update_gitignore_for_apm_modules(logger=None):
 
     # Add apm_modules/ to .gitignore
     try:
-        with open(gitignore_path, "a", encoding="utf-8") as f:
-            # Add a blank line before our entry if file isn't empty
-            if current_content and current_content[-1].strip():
-                f.write("\n")
-            f.write(f"\n# APM dependencies\n{apm_modules_pattern}\n")
+        from ...integration import write_seam
+
+        # The full text, so the deploy journal knows the bytes it writes (#4863).
+        nl = _newline(current_text)
+        separator = nl if current_content and current_content[-1].strip() else ""
+        addition = f"{separator}{nl}# APM dependencies{nl}{apm_modules_pattern}{nl}"
+        write_seam.write_text(gitignore_path, current_text + addition, newline="")
 
         if logger:
             logger.progress(f"Added {apm_modules_pattern} to .gitignore")

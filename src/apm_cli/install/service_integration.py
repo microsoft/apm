@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.service import FrozenDisposition
+    from apm_cli.models.results import InstallResult
 
 
 class ServiceCommandContext(Protocol):
@@ -60,8 +62,13 @@ def run_service_integrations(  # noqa: PLR0913
     active_package_keys: frozenset[str] | None = None,
     claude_native_keys: frozenset[str] = frozenset(),
     frozen_disposition: FrozenDisposition,
+    judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
-    """Resolve once, then reconcile package-declared MCP and LSP services."""
+    """Resolve once, then reconcile package-declared MCP and LSP services.
+
+    *judge_unmanaged_files* judges ``unmanaged_files`` on the config files
+    about to be written, for an install no earlier gate judged (#4956).
+    """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.install.lsp import run_lsp_integration
@@ -112,6 +119,16 @@ def run_service_integrations(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
     )
     prepared_lsp.require_capable_target()
+    if judge_unmanaged_files:
+        from apm_cli.install.config_writes import refuse_unmanaged_service_writes
+
+        refuse_unmanaged_service_writes(
+            ctx,
+            mcp_deps=mcp_deps,
+            existing_lock=existing_lock,
+            prepared_lsp=prepared_lsp,
+            target_context=(apm_config, target_decision, ctx.scope),
+        )
     prepared_mcp = None
     resolved_mcp_targets = None
     frozen_unrecorded: frozenset[tuple[str, str]] = frozenset()
@@ -176,6 +193,12 @@ def run_service_integrations(  # noqa: PLR0913
             mcp_targets=mcp_targets or [],
             lsp_target_servers={
                 target: LSPIntegrator.expressible_server_names(prepared_lsp.dependencies, target)
+                - LSPIntegrator.matching_entry_names(
+                    prepared_lsp.dependencies,
+                    target,
+                    project_root=ctx.project_root,
+                    user_scope=ctx.scope is InstallScope.USER,
+                )
                 for target in prepared_lsp.target_runtimes or []
             },
             current_mcp=prepared_mcp.current_view,
@@ -197,8 +220,15 @@ def run_service_integrations(  # noqa: PLR0913
             },
         )
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
+    from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
-    with frozen_unrecorded_mcp_pairs(frozen_unrecorded):
+    lock_before_mcp = _staged_lockfile_state(lock_path)
+    with (
+        frozen_unrecorded_mcp_pairs(frozen_unrecorded),
+        journal_mcp_writes(
+            ctx.project_root, user_scope=ctx.scope is InstallScope.USER, logger=ctx.logger
+        ),
+    ):
         mcp_count, mcp_apm_config = run_mcp_integration(
             apm_package=apm_package,
             mcp_deps=mcp_deps,
@@ -232,6 +262,8 @@ def run_service_integrations(  # noqa: PLR0913
             # The one server apm install --mcp adds (install/mcp/entry_integration.py).
             mcp_entry=getattr(ctx, "mcp_entry", None),
             resolved_targets=resolved_mcp_targets,
+            # apm install <pkg> integrates only what the named packages add (#5555).
+            targeted=named_install(ctx),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,
@@ -257,5 +289,102 @@ def run_service_integrations(  # noqa: PLR0913
         force=ctx.force,
         no_policy=ctx.no_policy,
         prepared=prepared_lsp,
+        # MCP writes are recorded only by this command's lockfile (#4697).
+        refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
+
+
+def named_install(ctx: Any) -> bool:
+    """Whether an install integrates only the named packages' MCP servers (#5555).
+
+    The one decision this stage and the pipeline's preflight and preview read.
+    """
+    return bool(getattr(ctx, "only_packages", None))
+
+
+def _staged_lockfile_state(lock_path: Path) -> object:
+    """What this command has staged for *lock_path*, without emitting a staged document."""
+    from apm_cli.deps.lockfile_write_authority import (
+        staged_lockfile_document,
+        staged_lockfile_text,
+    )
+
+    return staged_lockfile_document(lock_path) or staged_lockfile_text(lock_path)
+
+
+def _staged_lockfile_unchanged(lock_path: Path, before: object) -> bool:
+    """Whether the lockfile staged for *lock_path* still holds the text it held *before*."""
+    from apm_cli.deps.lockfile_write_authority import StagedDocument
+
+    after = _staged_lockfile_state(lock_path)
+    if after is before:
+        return True
+    # Compare the state already read: never read the lockfile a second time.
+    texts = [
+        state.text() if isinstance(state, StagedDocument) else state for state in (before, after)
+    ]
+    return texts[0] == texts[1]
+
+
+class ServiceReconciliation:
+    """One install's MCP/LSP reconciliation, rendered as the install reports it.
+
+    ``apm install`` hands it to the package pipeline, which calls it with the
+    pre-commit result before native Claude registration commits the lockfile,
+    so the install writes the lockfile once (#4329). When no pipeline ran it,
+    the command calls it with the pipeline's result, or ``None``.
+    """
+
+    def __init__(
+        self,
+        ctx: Any,
+        call_options: Callable[[InstallResult | None], dict[str, Any]],
+        **options: Any,
+    ) -> None:
+        self._ctx = ctx
+        # Options read from the pipeline's result at call time.
+        self._call_options = call_options
+        self._options = options
+        self.result: ServiceIntegrationResult | None = None
+        self.failure: Exception | None = None
+
+    def settle(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        """Return the reconciliation result, raising the failure the pipeline deferred."""
+        if self.failure is not None:
+            raise self.failure
+        return self.result or self(install_result)
+
+    def __call__(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        try:
+            self.result = self._reconcile(install_result)
+        except Exception as error:
+            self.failure = error
+            raise
+        return self.result
+
+    def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        from apm_cli.install.commit_gate import refuse_blocked_mcp
+        from apm_cli.install.errors import InstallFailureAlreadyRendered, RequiredIntegrationError
+        from apm_cli.policy.install_preflight import PolicyBlockError
+
+        ctx = self._ctx
+        call_options = self._call_options(install_result)
+        if ctx.update:
+            from apm_cli.models.apm_package import clear_apm_yml_cache
+
+            clear_apm_yml_cache()
+        try:
+            # No pipeline ran, so no release gate judged these writes (#4956).
+            return run_service_integrations(
+                ctx,
+                **call_options,
+                **self._options,
+                judge_unmanaged_files=install_result is None,
+            )
+        except PolicyBlockError as exc:
+            refuse_blocked_mcp(ctx.logger, exc)
+        except RequiredIntegrationError as exc:
+            ctx.logger.error(str(exc))
+            ctx.logger.render_summary()
+            raise InstallFailureAlreadyRendered(str(exc)) from exc

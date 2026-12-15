@@ -40,6 +40,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver, oracles
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.obligation_space import security_obligations
 from tests.lifecycle.rows import Row, RowReplay
 from tests.lifecycle.security.test_integrity import _MARKETPLACE_HOME, TamperReplay
@@ -161,7 +162,7 @@ class CredentialRow:
     present: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     presented_path: str = ""
     references: tuple[str, ...] = ()
-    xfail: str | None = None
+    xfail: KnownFailure | None = None
     smoke: bool = False
 
 
@@ -238,7 +239,7 @@ def _credential_rows():
         if row.smoke:
             marks.append(pytest.mark.lifecycle_smoke)
         if row.xfail:
-            marks.append(pytest.mark.xfail(strict=True, reason=row.xfail))
+            marks.append(row.xfail.mark())
         yield pytest.param(cell_id, id=cell_id, marks=marks)
 
 
@@ -465,11 +466,29 @@ def _origin_row(world: World) -> dict:
 
 
 def _origin_rebind(world: World) -> None:
-    """The local name now points at another catalog that offers p-skill from p-exec."""
+    """The local name now points at another catalog that offers p-skill from p-exec.
+
+    Since #4970 a non-interactive rebind of a registered name to another
+    catalog is refused unless ``--yes`` confirms it; the row's user does.
+    """
     _origin_publish(
         world, _ORIGIN_OTHER_SLUG, [_origin_plugin("p-skill", "lifecycle/p-exec")], _ORIGIN_MARKET
     )
-    _origin_register(world, _ORIGIN_OTHER_SLUG, "--name", _ORIGIN_MARKET)
+    # The refusal changes neither the registration nor the catalog version pins.
+    kept = (
+        world.apm_home / "marketplaces.json",
+        world.apm_home / "cache" / "marketplace" / "version-pins.json",
+    )
+    before = {path: path.read_bytes() if path.exists() else None for path in kept}
+    assert before[kept[0]] is not None, "the alias was never registered"
+    refused = driver.run(
+        world, ["marketplace", "add", _ORIGIN_OTHER_SLUG, "--name", _ORIGIN_MARKET]
+    )
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "Re-run with --yes" in refused.stdout + refused.stderr
+    after = {path: path.read_bytes() if path.exists() else None for path in kept}
+    assert after == before, "a refused rebind changed the registration or the pins"
+    _origin_register(world, _ORIGIN_OTHER_SLUG, "--name", _ORIGIN_MARKET, "--yes")
 
 
 def _origin_unreachable(world: World) -> None:
@@ -517,7 +536,7 @@ class _OriginExpect:
     present: tuple[str, ...] = ()
     # The lock row still records the declared origin after the op.
     keeps_origin: bool = True
-    xfail: str | None = None
+    xfail: KnownFailure | None = None
 
 
 _ORIGIN_BOTH = (
@@ -585,7 +604,7 @@ ORIGIN_ROWS: dict[str, _OriginExpect] = {
 
 def _origin_rows():
     for cell_id, expect in ORIGIN_ROWS.items():
-        marks = [pytest.mark.xfail(strict=True, reason=expect.xfail)] if expect.xfail else []
+        marks = [expect.xfail.mark()] if expect.xfail else []
         yield pytest.param(cell_id, id=cell_id, marks=marks)
 
 

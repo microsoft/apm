@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = pytest.mark.component
 
@@ -25,7 +27,6 @@ audit_project = audit_contract.project
 @pytest.mark.parametrize("tracked", [False, True])
 def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tracked):
     import subprocess
-    import sys
     from pathlib import Path
 
     from apm_cli.deps.lockfile import LockFile
@@ -47,8 +48,9 @@ def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tr
     paths = [prompt, workspace / "apm.yml", workspace / "apm.lock.yaml"]
     before = {path: path.read_bytes() for path in paths}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "audit", "--strip"],
+        [*apm_command(instrumented=True), "audit", "--strip"],
         cwd=workspace,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=60,
@@ -419,6 +421,44 @@ def test_policy_host_qualified_patterns_match_effective_host(monkeypatch):
 
 
 @pytest.mark.req("req-pl-018")
+def test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path(tmp_path):
+    """Clause (a): a marketplace declaration's match subject is the package path
+    its resolution verified, never its catalog label (#6321)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.pipeline_entry import (
+        declared_policy_subjects,
+        verified_marketplace_sources,
+    )
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.policy.policy_checks import _check_dependency_allowlist
+    from apm_cli.policy.schema import DependencyPolicy
+
+    source = "git.example.invalid/acme/skills/packages/review"
+    resolution = SimpleNamespace(
+        dependency_graph=None,
+        deps_to_install=[DependencyReference.parse(f"{source}#review-v1.0.0")],
+        existing_lockfile=None,
+        marketplace_provenance={
+            source: {"discovered_via": "acme", "marketplace_plugin_name": "review"}
+        },
+    )
+    declared = [DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"})]
+
+    def allowed(pattern: str, sources) -> bool:
+        subjects = declared_policy_subjects(tmp_path, declared, sources)
+        return _check_dependency_allowlist(
+            list(subjects.sources or subjects.deps), DependencyPolicy(allow=(pattern,))
+        ).passed
+
+    verified = verified_marketplace_sources(resolution)
+    assert allowed("git.example.invalid/acme/**", verified)
+    assert not allowed("git.example.invalid/other/**", verified)
+    # Without a verified source the declaration keeps failing closed.
+    assert not allowed("git.example.invalid/acme/**", {})
+
+
+@pytest.mark.req("req-pl-018")
 def test_policy_host_recognition_grammar_and_scope(monkeypatch, tmp_path):
     """Clause (g): leading-dot paths stay hostless, numeric ports and one
     trailing dot are removed on both sides, an exact require entry names its
@@ -647,7 +687,7 @@ def test_policy_identity_casing_matches_dependency_source_semantics():
     lower_deny = DependencyPolicy(deny=("devexpgbb/**",))
     assert _check_dependency_allowlist([gitlab_dep], matching_gitlab).passed
     assert not _check_dependency_allowlist([gitlab_dep], lower_pattern).passed
-    assert _check_dependency_denylist([gitlab_dep], lower_deny).passed
+    assert not _check_dependency_denylist([gitlab_dep], lower_deny).passed
 
     registry_dep = DependencyReference(
         repo_url="DevExpGbb/Team/Secure-Baseline",
@@ -741,12 +781,12 @@ def test_project_self_replay_preserves_governed_drift(
 ) -> None:
     """The mixed source layout must not masquerade as governed deployment drift."""
     from dataclasses import replace
-    from types import SimpleNamespace
 
     from click.testing import CliRunner
 
     from apm_cli.cli import cli
     from apm_cli.policy import discovery
+    from apm_cli.policy.discovery import PolicyFetchResult
     from apm_cli.policy.parser import load_policy
     from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 
@@ -784,7 +824,7 @@ def test_project_self_replay_preserves_governed_drift(
     monkeypatch.setattr(
         discovery,
         "discover_policy_with_chain",
-        lambda project_root: SimpleNamespace(policy=policy),
+        lambda project_root: PolicyFetchResult(policy=policy, outcome="found"),
     )
     before_clean = ArtifactSnapshot.capture(audit_project)
     clean = runner.invoke(cli, ["audit"])
@@ -809,12 +849,12 @@ def test_hook_sidecar_comparison_preserves_governed_drift_exit(
 ) -> None:
     """Sidecar normalization must preserve req-pl-014's governed drift exit."""
     import json
-    from types import SimpleNamespace
 
     from click.testing import CliRunner
 
     from apm_cli.cli import cli
     from apm_cli.policy import discovery
+    from apm_cli.policy.discovery import PolicyFetchResult
     from apm_cli.policy.parser import load_policy
     from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 
@@ -860,7 +900,9 @@ def test_hook_sidecar_comparison_preserves_governed_drift_exit(
     policy, _ = load_policy(policy_path)
     monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
     monkeypatch.setattr(
-        discovery, "discover_policy_with_chain", lambda project_root: SimpleNamespace(policy=policy)
+        discovery,
+        "discover_policy_with_chain",
+        lambda project_root: PolicyFetchResult(policy=policy, outcome="found"),
     )
     before = ArtifactSnapshot.capture(audit_project)
     clean = runner.invoke(cli, ["audit"])
@@ -1124,3 +1166,176 @@ def test_explicit_policy_ref_under_operator_disable_is_disclosed(tmp_path, monke
 
     assert "--policy policy.yml ignored" in result.stderr
     assert json.loads(result.stdout)["policy"]["enforced"] is False
+
+
+_REQ_PL_022_ORG = (
+    "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: [contoso/pkg-b]\n"
+)
+_REQ_PL_022_LOOSE = (
+    "name: loose\nversion: '1.0'\nenforcement: 'off'\ndependencies:\n  allow: ['contoso/*']\n"
+)
+
+
+def _req_pl_022_discover(root, explicit_ref, explicit_result=None):
+    """Compose *explicit_ref* with a discovered org policy that denies contoso/pkg-b."""
+    from apm_cli.policy import discovery
+    from apm_cli.policy.explicit_source import compose_explicit_policy, explicit_policy_scope
+    from apm_cli.policy.parser import load_policy
+
+    org_policy, _ = load_policy(_REQ_PL_022_ORG)
+    org = discovery.PolicyFetchResult(
+        policy=org_policy, source="org:contoso/.github", outcome="found"
+    )
+
+    def resolve(source):
+        if explicit_result is not None:
+            return explicit_result
+        return discovery.discover_policy(root, policy_override=source)
+
+    with explicit_policy_scope(explicit_ref):
+        return compose_explicit_policy(org, resolve)
+
+
+@pytest.mark.req("req-pl-022")
+def test_explicit_install_source_composes_tighten_only(tmp_path, monkeypatch):
+    from apm_cli.policy.matcher import check_dependency_allowed
+    from apm_cli.policy.outcome_routing import route_discovery_outcome
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    (tmp_path / "loose.yml").write_text(_REQ_PL_022_LOOSE, encoding="utf-8")
+
+    result = _req_pl_022_discover(tmp_path, "./loose.yml")
+
+    # (a) the explicit child cannot relax the discovered parent.
+    assert result.policy.enforcement == "block"
+    allowed, _ = check_dependency_allowed("contoso/pkg-b", result.policy.dependencies)
+    assert not allowed
+    # (d) every source in effect is reported.
+    assert result.source.startswith("org:contoso/.github + file:")
+
+    class _Logger:
+        resolved = None
+
+        def policy_resolved(self, **kwargs):
+            self.resolved = kwargs
+
+    logger = _Logger()
+    route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
+    assert logger.resolved["source"] == result.source
+    assert logger.resolved["explicit"] is True
+
+
+@pytest.mark.req("req-pl-022")
+def test_explicit_install_source_alone_when_nothing_discovered(tmp_path, monkeypatch):
+    from apm_cli.policy.discovery import discover_policy_with_chain
+    from apm_cli.policy.explicit_source import explicit_policy_scope
+    from apm_cli.policy.matcher import check_dependency_allowed
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    (tmp_path / "org-policy.yml").write_text(_REQ_PL_022_ORG, encoding="utf-8")
+
+    # (b) no git remote: nothing is discovered, the explicit policy applies alone.
+    with explicit_policy_scope("./org-policy.yml"):
+        result = discover_policy_with_chain(tmp_path)
+
+    assert result.outcome == "found"
+    allowed, _ = check_dependency_allowed("contoso/pkg-b", result.policy.dependencies)
+    assert not allowed
+
+
+@pytest.mark.req("req-pl-022")
+@pytest.mark.parametrize("default", ["warn", "block"])
+def test_unloadable_explicit_install_source_fails_closed(tmp_path, monkeypatch, default):
+    from apm_cli.install.errors import PolicyViolationError
+    from apm_cli.policy.discovery import PolicyFetchResult
+    from apm_cli.policy.outcome_routing import route_discovery_outcome
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    unreachable = PolicyFetchResult(
+        source="url:https://policy.invalid/apm-policy.yml",
+        outcome="cache_miss_fetch_fail",
+        error="connection refused",
+    )
+    result = _req_pl_022_discover(tmp_path, "https://policy.invalid/apm-policy.yml", unreachable)
+
+    class _Logger:
+        unavailable = None
+
+        def policy_source_unavailable(self, **kwargs):
+            self.unavailable = kwargs
+
+        def policy_resolved(self, **kwargs):
+            pass
+
+    logger = _Logger()
+    # (c) the named source fails closed whatever fetch_failure_default says,
+    # naming the source and the cause.
+    with pytest.raises(PolicyViolationError, match=r"explicit policy source .*policy\.invalid"):
+        route_discovery_outcome(result, logger=logger, fetch_failure_default=default)
+    assert logger.unavailable["source"] == unreachable.source
+    assert logger.unavailable["error"] == "connection refused"
+    assert logger.unavailable["blocking"] is True
+
+
+@pytest.mark.req("req-pl-022")
+def test_audit_additions_without_discovery_tighten_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.commands.audit import audit
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    _req_pl_021_project(tmp_path)
+    first, last = tmp_path / "first.yml", tmp_path / "last.yml"
+    first.write_text(_REQ_PL_022_ORG, encoding="utf-8")
+    last.write_text(_REQ_PL_022_LOOSE, encoding="utf-8")
+    result = CliRunner().invoke(
+        audit,
+        ["--ci", "--no-drift", "--policy-add", str(first), "--policy-add", str(last), "-f", "json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    policy = json.loads(result.stdout)["policy"]
+    assert policy["chain"] == [f"file:{first}", f"file:{last}"]
+    assert policy["enforced"] and policy["enforcement"] == "block"
+
+
+@pytest.mark.req("req-pl-022")
+def test_audit_missing_addition_blocks_even_without_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.audit import audit
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    _req_pl_021_project(tmp_path)
+    (tmp_path / "later.yml").write_text(_REQ_PL_022_LOOSE, encoding="utf-8")
+    result = CliRunner().invoke(
+        audit,
+        ["--ci", "--no-drift", "--policy-add", "./missing.yml", "--policy-add", "./later.yml"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--policy-add" in result.stderr and "missing.yml" in result.stderr
+    assert "not found" in result.stderr
+
+
+@pytest.mark.req("req-pl-022")
+def test_spec_scopes_replacement_rules_and_names_composition():
+    assert_spec_contains(
+        "composes it with the discovered policy under\n[req-pl-022](#req-pl-022)",
+        "as parent, and the explicit\npolicy, as child",
+        "whatever the consumer `policy.fetch_failure_default`",
+    )

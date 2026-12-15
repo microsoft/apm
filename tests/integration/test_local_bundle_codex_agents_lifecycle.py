@@ -22,7 +22,12 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.promise("P-OWN-bundle-native-layout-lowering", "P-INV-I1", "P-INV-I3"),
+    pytest.mark.promise(
+        "P-OWN-bundle-native-layout-lowering",
+        "P-INV-I1",
+        "P-INV-I3",
+        "P-LAW-links.scope_policy",
+    ),
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -167,6 +172,63 @@ def test_codex_bundle_agent_render_failure_writes_nothing(
     claims = [*(lock.get("local_deployed_files") or []), *(lock.get("deployments") or [])]
     assert not any(".codex/" in str(claim) for claim in claims), claims
     world.apm(project, "audit", "--ci", _NO_POLICY, "--no-fail-fast")
+
+
+def _symlinked_user_agents(tmp_path: Path, apm_binary_path: Path, kind: str):
+    """A packed bundle and a ~/.codex/agents that is a *kind* link."""
+    world = _World(tmp_path, apm_binary_path)
+    bundle = world.pack()
+    outside = world.root / "outside-agents"
+    outside.mkdir()
+    agents = world.isolated.home / ".codex" / "agents"
+    agents.parent.mkdir(exist_ok=True)
+    agents.symlink_to("agents" if kind == "loop" else outside, target_is_directory=True)
+    install = ("install", "-g", str(bundle), "--target", "codex", _NO_POLICY)
+    return world, install, outside
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_codex_bundle_agent_through_a_user_agents_link_loop_is_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A looping ~/.codex/agents fails the install with the standard refusal (#5287),
+    worded as a loop (#5648)."""
+    world, install, outside = _symlinked_user_agents(tmp_path, apm_binary_path, "loop")
+
+    text = _output(world.apm(world.root, *install, expect=1))
+
+    refusal = (
+        "Refusing deployment through a symlinked path component: .codex/agents. "
+        "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+    )
+    assert text.count(refusal) == 1, text  # R126: the one owner's loop wording (#5648)
+    assert "Symlink loop" not in text, text
+    assert not any(outside.iterdir())
+    assert not (world.isolated.config_root / "apm.lock.yaml").exists()
+
+
+# R76 (regent 17:47): a link the user owns inside a -g harness root is written
+# through (R45, P-LAW-links.scope_policy, #5578); a loop still refuses above.
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_codex_bundle_agent_through_a_user_agents_link_is_written_through(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The agent lands in the link's target; the link stays; the lock keeps the logical path."""
+    world, install, outside = _symlinked_user_agents(tmp_path, apm_binary_path, "outside")
+    agents = world.isolated.home / ".codex" / "agents"
+    pointer = os.readlink(agents)
+
+    text = _output(world.apm(world.root, *install))
+
+    assert agents.is_symlink() and os.readlink(agents) == pointer, text
+    assert tomllib.loads((outside / "rev.toml").read_text(encoding="utf-8")) == _EXPECTED_TOML
+    lock_path = world.isolated.config_root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert ".codex/agents/rev.toml" in lock["local_deployed_file_hashes"], lock
+    # R45 lock integrity: rows name the logical path, never the dotfiles target.
+    rows = [*lock.get("local_deployed_files", []), *lock["local_deployed_file_hashes"]]
+    assert all(not row.startswith("/") for row in rows), rows
+    assert outside.name not in lock_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("codex_home", [False, True], ids=["default-home", "codex-home"])

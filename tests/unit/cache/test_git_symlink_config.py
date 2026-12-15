@@ -128,6 +128,9 @@ def test_network_env_symlink_pin_preserves_auth_isolation(
     config_env["GIT_CONFIG_VALUE_3"] = "false"
     config_env["GIT_CONFIG_KEY_4"] = "credential.helper"
     config_env["GIT_CONFIG_VALUE_4"] = "!stale-helper"
+    # APM scrubbed this env (provenance marker, #5740): a later helper entry
+    # cannot reopen it, unlike a user's own "helper =" then "helper = <cmd>".
+    config_env[git_env._HELPER_FENCE_INTENT_ENV] = "1"
 
     child = git_env.git_network_env("https://example.test/org/repo.git", config_env, worktree=repo)
 
@@ -145,6 +148,46 @@ def test_network_env_symlink_pin_preserves_auth_isolation(
     assert [entry for entry in entries if entry[0] == "core.symlinks"] == [
         ("core.symlinks", "false")
     ]
+
+
+@pytest.mark.parametrize(
+    ("helpers", "kept"),
+    [(("", "!stale-helper"), ["", "!stale-helper"]), (("!stale-helper", ""), [""])],
+    ids=("reset-then-helper-keeps-it", "helper-then-reset-stays-fenced"),
+)
+def test_unmarked_helper_order_survives_the_pin_and_chained_passes(
+    tmp_path: Path,
+    config_env: dict[str, str],
+    helpers: tuple[str, str],
+    kept: list[str],
+) -> None:
+    """Without APM's marker, Git's own reset order decides, on every pass (#5740)."""
+    repo = tmp_path / "repo"
+    _git(config_env, "init", "--quiet", "--template=", str(repo))
+    config_env["GIT_CONFIG_COUNT"] = "3"
+    config_env["GIT_CONFIG_KEY_0"] = "core.symlinks"
+    config_env["GIT_CONFIG_VALUE_0"] = "true"
+    for index, value in enumerate(helpers, start=1):
+        config_env[f"GIT_CONFIG_KEY_{index}"] = "credential.helper"
+        config_env[f"GIT_CONFIG_VALUE_{index}"] = value
+
+    child = config_env
+    for _pass in range(3):
+        child = git_env.git_network_env("https://example.test/org/repo.git", child, worktree=repo)
+        entries = [
+            (child[f"GIT_CONFIG_KEY_{index}"], child[f"GIT_CONFIG_VALUE_{index}"])
+            for index in range(int(child.get("GIT_CONFIG_COUNT", "0")))
+        ]
+        assert [value for key, value in entries if key == "credential.helper"] == kept
+        query = subprocess.run(
+            [git_env.get_git_executable(), "-C", str(repo), *_QUERY],
+            env=child,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        assert query.stdout.strip() == "false"
 
 
 @pytest.mark.parametrize(("parent", "child"), [("true", None), ("true", "true")])

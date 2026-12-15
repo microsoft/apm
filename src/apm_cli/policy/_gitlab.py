@@ -13,8 +13,6 @@ import subprocess
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
 
-import requests
-
 from ._policy_http import policy_get
 from ._remote import _remote_url_parts
 from .parser import PolicyValidationError, load_policy
@@ -22,6 +20,8 @@ from .schema import ApmPolicy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import requests
 
     from ..core.auth import AuthResolver
     from .discovery import PolicyFetchResult, _CacheEntry
@@ -251,6 +251,7 @@ def _gitlab_ancestry_cached_result(
     chain = list(cache_entry.chain_refs) or [ancestry_ref]
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=f"org:{chain[-1]}",
         cache_ref=ancestry_ref,
         cached=True,
@@ -318,6 +319,8 @@ def _fetch_gitlab_ancestry(
         )
 
     ancestry_ref = _gitlab_ancestry_cache_ref(host, port, namespaces[0], candidate_repo)
+    # A pinned project resolves every namespace from the source, never the cache.
+    no_cache = no_cache or expected_hash is not None
     composed = (
         None
         if no_cache
@@ -485,6 +488,7 @@ def _gitlab_cached_policy_result(
 
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=cache_entry.source,
         expected_hash=expected_hash,
         warnings=cache_entry.warnings,
@@ -557,7 +561,7 @@ def _gitlab_content_result(
 
     actual_hash = _compute_hash_normalized(content, expected_hash)
     if policy.extends is None:
-        _cache_gitlab_leaf_policy(repo_ref, policy, project_root, actual_hash, warnings)
+        _cache_gitlab_leaf_policy(repo_ref, policy, project_root, actual_hash, warnings, content)
     return _gitlab_fresh_policy_result(
         policy,
         source_label=source_label,
@@ -573,8 +577,9 @@ def _cache_gitlab_leaf_policy(
     project_root: Path,
     actual_hash: str,
     warnings: list[str],
+    content: str | bytes | None = None,
 ) -> None:
-    """Persist an unextended GitLab leaf through the canonical cache writer."""
+    """Persist an unextended GitLab leaf (and its fetched bytes) through the cache writer."""
     from .discovery import _write_cache
 
     _write_cache(
@@ -585,6 +590,7 @@ def _cache_gitlab_leaf_policy(
             "chain_refs": [repo_ref],
             "raw_bytes_hash": actual_hash,
             "warnings": warnings,
+            "raw_content": content,
         },
     )
 
@@ -623,6 +629,8 @@ def _fetch_gitlab_contents(
 
     Returns ``(content_string, error_string)``. One will be ``None``.
     """
+    import requests
+
     from ..core.auth import AuthResolver
     from ..core.host_providers import HOST_PROVIDERS
 
@@ -693,6 +701,9 @@ def _authenticated_gitlab_request(
     project_path: str,
 ) -> requests.Response:
     """Run the GitLab REST request through the selected AuthResolver credential."""
+    from ..core.policy_fetch_ledger import note_fetch_attempt
+
+    note_fetch_attempt("gitlab")  # before the credential lookup
     from ..core.auth import AuthResolver
     from ..core.auth_outcome import AuthAttemptFailed
 

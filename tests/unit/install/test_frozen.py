@@ -608,7 +608,7 @@ class TestEnforceFrozenNoRewrite:
         assert exc.value.reasons == [
             "  - .claude/skills/a/SKILL.md is recorded in apm.lock.yaml but missing"
         ]
-        assert "without --frozen" in exc.value.tip
+        assert "--no-frozen" in exc.value.tip
         assert "commit apm.lock.yaml" in exc.value.tip
 
     def test_unrecorded_deployed_file_fails_and_is_named(self, tmp_path: Path):
@@ -633,7 +633,7 @@ class TestEnforceFrozenNoRewrite:
         assert exc.value.reasons == [
             "  - .claude/skills/b is deployed by this install but not recorded in apm.lock.yaml"
         ]
-        assert "without --frozen" in exc.value.tip
+        assert "--no-frozen" in exc.value.tip
 
     def test_dropped_claims_alone_do_not_fail(self, tmp_path: Path):
         """A narrower install (target filter, --only, removed dep) is tolerated.
@@ -684,7 +684,8 @@ class TestEnforceFrozenDeployedHashes:
         _write_lockfile(tmp_path, [dep])
         return _make_request(project_dir=tmp_path, manifest_deps=[])
 
-    def test_drifted_deployed_file_fails_naming_both_envelopes(self, tmp_path: Path):
+    def test_drifted_deployed_file_names_the_rerender_remedy(self, tmp_path: Path):
+        """After deploy, drift is a rendering change: an edit is refused before deploy (#6377)."""
         from apm_cli.utils.content_hash import compute_file_hash
 
         req = self._project(tmp_path, b"edited\n", recorded=None)
@@ -696,8 +697,31 @@ class TestEnforceFrozenDeployedHashes:
         assert exc.value.reasons == [
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
-        assert "without --frozen" in exc.value.tip
-        assert "apm export-patch" in exc.value.tip
+        assert exc.value.tip == (
+            "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
+            "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root "
+            "DIR or --global if specified), then commit the result"
+        )
+        assert "apm export-patch" not in exc.value.tip
+
+    def test_unresolved_deployed_path_keeps_the_repair_tip(self):
+        from apm_cli.install.local_edits import frozen_deployed_tip
+
+        tip = frozen_deployed_tip([object()], ["../outside"], repair="Tip: repair.")
+
+        assert tip.startswith("Tip: repair. To keep local edits, first run 'apm export-patch'")
+        assert tip.endswith(", or move them aside.")
+        assert "adopt the new rendering" not in tip
+
+    def test_edited_file_before_deploy_gets_the_edit_advice(self, tmp_path: Path):
+        req = self._project(tmp_path, b"edited\n", recorded=None)
+
+        with pytest.raises(FrozenInstallError, match="do not match the hashes") as exc:
+            InstallService._enforce_frozen_deployed_hashes(req, deployed=False)
+
+        assert exc.value.tip.startswith("Tip: nothing was deployed. ")
+        assert "Move the edited files aside" in exc.value.tip
+        assert "adopt the new rendering" not in exc.value.tip
 
     def test_matching_deployed_file_passes(self, tmp_path: Path):
         from apm_cli.utils.content_hash import compute_file_hash
@@ -796,6 +820,35 @@ class TestFrozenRunEndToEnd:
             InstallService().run(request)
 
         assert (tmp_path / "apm.lock.yaml").read_bytes() != committed
+
+
+class TestFrozenAcquireFailures:
+    """A failed download is named before any derived frozen check (#4909)."""
+
+    def test_refusal_names_each_failed_package_with_its_recorded_cause(self):
+        from apm_cli.install.phases.integrate import failed_acquisitions
+        from apm_cli.utils.diagnostics import DiagnosticCollector
+
+        diagnostics = DiagnosticCollector()
+        diagnostics.error("Failed to install o/a: clone failed", package="o/a")
+        diagnostics.warn("unrelated", package="o/a")
+        failures = failed_acquisitions(diagnostics, ["o/a", "o/b", "o/a"])
+
+        assert failures == [
+            ("o/a", "Failed to install o/a: clone failed"),
+            ("o/b", "o/b: package could not be acquired"),
+        ]
+        with pytest.raises(FrozenInstallError) as excinfo:
+            InstallService.enforce_frozen_restored(failures)
+        assert str(excinfo.value).splitlines()[0] == (
+            "--frozen: locked dependencies could not be restored: o/a, o/b."
+        )
+
+    def test_no_failed_package_refuses_nothing(self):
+        from apm_cli.install.phases.integrate import failed_acquisitions
+
+        assert failed_acquisitions(None, []) == []
+        InstallService.enforce_frozen_restored([])
 
 
 class TestOutermost:

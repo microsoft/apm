@@ -26,7 +26,6 @@ from ..models.dependency.replacement import build_replacement_index
 from ..models.dependency.subsets import EdgeSelection, merge_edge_selections
 from ..models.validation import PackageType, detect_package_type, validate_apm_package
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
-from ..utils.paths import portable_relpath
 from ._shared import MarketplaceManifestMaterializationError, materialize_marketplace_manifest
 from .dependency_graph import (
     CircularRef,
@@ -40,6 +39,13 @@ from .immutable_requirements import (
     ImmutableRequirements,
     ReferenceResolver,
 )
+from .local_identity import (
+    portable_anchor_identity,
+    transitive_local_identity,
+    with_declaring_edge,
+)
+from .local_identity import root_local_dirs as collect_root_local_dirs
+from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
     from .lockfile import LockFile
@@ -153,7 +159,7 @@ class DownloadedPackageError(RuntimeError):
 class APMDependencyResolver:
     """Handles recursive APM dependency resolution similar to NPM."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         max_depth: int = 50,
         apm_modules_dir: Path | None = None,
@@ -161,6 +167,7 @@ class APMDependencyResolver:
         max_parallel: int | None = None,
         auth_resolver: object | None = None,
         update_refs: bool = False,
+        update_intent: bool | None = None,
         existing_lockfile: "LockFile | None" = None,
         activation_callback: ActivationCallback | None = None,
         cache_validation_callback: Callable[[Path, str], Path | None] | None = None,
@@ -193,6 +200,8 @@ class APMDependencyResolver:
                 even when its install path already exists, at any depth -- see that
                 method's docstring for why this can't be scoped to direct
                 deps only.
+            update_intent: Whether the user asked to update refs; only this accepts a
+                changed marketplace ref. Defaults to *update_refs*.
             update_keys: Shared selected-package keys for targeted installs and
                 scoped updates. Selected descendants are added before download
                 callbacks run.
@@ -227,14 +236,20 @@ class APMDependencyResolver:
         self._create_config = not (read_only or preview) if create_config is None else create_config
         self._preview = preview
         self.max_depth = max_depth
+        # Chains cut at ``max_depth``: an org-policy depth limit reports them
+        # as a policy refusal (#4826).
+        self.depth_limit_chains: list[str] = []
         self._apm_modules_dir: Path | None = apm_modules_dir
         self._project_root: Path | None = None
         self._download_callback = download_callback
         self._activation_callback = activation_callback
         self._cache_validation_callback = cache_validation_callback
         self._update_refs = update_refs
+        self._update_intent = update_refs if update_intent is None else update_intent
         self._update_keys = update_keys
         self._scoped_rechecked: set[str] = set()
+        # Marketplace resolution warnings, shown through the install logger (#5635).
+        self._marketplace_warnings: list[str] = []
         self._existing_lockfile = existing_lockfile
         self._reference_resolver = reference_resolver
         self._frozen = frozen
@@ -275,6 +290,7 @@ class APMDependencyResolver:
         # before any dedup so the selection merge sees all of them (#3735).
         self._edge_selections: dict[str, list[EdgeSelection]] = {}
         self._edge_parents: dict[str, list[DependencyNode]] = {}
+        self._edge_refs: dict[tuple[str, int], DependencyReference] = {}
 
     @property
     def marketplace_provenance(self) -> dict[str, dict[str, str]]:
@@ -449,47 +465,22 @@ class APMDependencyResolver:
             child_dep.reference if child_dep.reference is not None else parent_dep.reference
         )
 
-        return self._inherit_remote_parent_fields(
+        return inherit_remote_parent_fields(
             parent_dep,
             child_dep,
             virtual_path=child_dep.virtual_path,
             reference=merged_ref,
             is_virtual=True,
+            pinned_by_parent=child_dep.reference is None and parent_dep.pinned_by_parent,
         )
 
-    @staticmethod
-    def _inherit_remote_parent_fields(
-        parent_dep: DependencyReference,
-        child_dep: DependencyReference,
-        *,
-        virtual_path: str | None,
-        reference: str | None,
-        is_virtual: bool,
-    ) -> DependencyReference:
-        """Return *child_dep* with remote identity inherited from *parent_dep*."""
-        return replace(
-            child_dep,
-            repo_url=parent_dep.repo_url,
-            host=parent_dep.host,
-            host_type=parent_dep.host_type,
-            port=parent_dep.port,
-            explicit_scheme=parent_dep.explicit_scheme,
-            ssh_user=parent_dep.ssh_user,
-            ado_organization=parent_dep.ado_organization,
-            ado_project=parent_dep.ado_project,
-            ado_repo=parent_dep.ado_repo,
-            artifactory_prefix=parent_dep.artifactory_prefix,
-            is_insecure=parent_dep.is_insecure,
-            allow_insecure=parent_dep.allow_insecure,
-            source=parent_dep.source,
-            registry_name=None,
-            reference=reference,
-            virtual_path=virtual_path,
-            is_virtual=is_virtual,
-            is_parent_repo_inheritance=False,
-            is_local=False,
-            local_path=None,
-        )
+    def _same_repo_child_reference(self, parent_dep: DependencyReference) -> str | None:
+        """Return the ref a same-repository ``path:`` child of *parent_dep* is fetched at."""
+        refresh = None
+        if self._update_refs and self._reference_resolver is not None:
+            if self._update_keys is None or parent_dep.get_unique_key() in self._update_keys:
+                refresh = self._reference_resolver.resolve_git_reference
+        return same_repo_child_reference(parent_dep, self._existing_lockfile, refresh=refresh)
 
     @staticmethod
     def _is_absolute_local_path(local_path: str) -> bool:
@@ -499,28 +490,8 @@ class APMDependencyResolver:
 
     @staticmethod
     def _portable_anchor_identity(anchored: Path, base: Path | None) -> str:
-        """Return a machine-independent identity string for a resolved local dep.
-
-        ``anchored`` is the absolute, resolved on-disk location of a local
-        package. The returned value is the package's stable identity only --
-        it feeds the ``local:`` cycle key, the lockfile
-        ``dependencies[].anchored_local_path`` field, and (via that same owner
-        identity) the deployment-ledger owner rows. It is never re-opened as a
-        filesystem path.
-
-        A lockfile is a committed, cross-machine artifact, so this identity
-        MUST NOT carry a developer's home directory or any absolute prefix.
-        Packages inside ``base`` (the project root) are recorded relative to
-        it in forward-slash POSIX form -- matching how directly-declared local
-        owners already serialize -- which keeps a regenerated lockfile
-        deterministic across machines and CI. Packages outside ``base`` (or
-        when ``base`` is unknown) fall back to the resolved absolute POSIX
-        path: such out-of-project local deps are inherently non-committable,
-        and the fallback preserves a unique identity without inventing one.
-        """
-        if base is None:
-            return anchored.resolve().as_posix()
-        return portable_relpath(anchored, base)
+        """Delegate to :func:`apm_cli.deps.local_identity.portable_anchor_identity`."""
+        return portable_anchor_identity(anchored, base)
 
     def _remote_source_paths_for_parent(
         self,
@@ -556,9 +527,8 @@ class APMDependencyResolver:
         """Expand a remote package's relative ``path:`` dep to a same-repo virtual dep.
 
         The security boundary is the authenticated parent repository root: a
-        relative path must resolve inside that root. The returned dependency keeps
-        the parent's host/repo/ref fields so downstream download code reuses the
-        same origin and shared clone cache instead of treating the path as a
+        relative path must resolve inside that root. The child keeps the parent's
+        host and repo and is fetched at the parent's commit (#5525), never as a
         consumer-filesystem local dependency.
         """
         if not child_dep.local_path:
@@ -577,20 +547,17 @@ class APMDependencyResolver:
         resolved = ensure_path_within(parent_source / local_path, repo_root)
         virtual_path = resolved.relative_to(repo_root).as_posix()
         if virtual_path in ("", "."):
-            return self._inherit_remote_parent_fields(
-                parent_dep,
-                child_dep,
-                virtual_path=None,
-                reference=parent_dep.reference,
-                is_virtual=False,
-            )
-        validate_path_segments(virtual_path, context="same-repo path")
-        return self._inherit_remote_parent_fields(
+            virtual_path = None
+        else:
+            validate_path_segments(virtual_path, context="same-repo path")
+        reference = self._same_repo_child_reference(parent_dep)
+        return inherit_remote_parent_fields(
             parent_dep,
             child_dep,
             virtual_path=virtual_path,
-            reference=parent_dep.reference,
-            is_virtual=True,
+            reference=reference,
+            is_virtual=virtual_path is not None,
+            pinned_by_parent=parent_dep.pinned_by_parent or reference != parent_dep.reference,
         )
 
     def _reject_remote_parent_local_path(
@@ -664,7 +631,7 @@ class APMDependencyResolver:
         lock before any catalog, alias or registration I/O
         (:func:`~apm_cli.drift.locked_marketplace_replay`); ``--frozen``
         refuses a declaration with no matching lock row instead of asking the
-        marketplace. Otherwise uses
+        marketplace, and a local catalog that no longer selects its lock row. Otherwise uses
         :func:`resolve_marketplace_plugin` to look up the plugin in the
         registered marketplace and returns a resolved git-backed reference.
         Prefers the structured ``dependency_reference`` from the resolution
@@ -689,8 +656,11 @@ class APMDependencyResolver:
         """
         from apm_cli.drift import (
             MARKETPLACE_CATALOG_METADATA,
+            MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
+            in_update_scope,
+            local_catalog_refusal,
             locked_marketplace_replay,
         )
 
@@ -705,7 +675,8 @@ class APMDependencyResolver:
         decision = locked_marketplace_replay(
             dep_ref,
             self._existing_lockfile,
-            update_refs=self._update_refs,
+            # A targeted update replays an unselected sibling's lock row (#6271).
+            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
@@ -729,14 +700,14 @@ class APMDependencyResolver:
             dep_ref.marketplace_name,
             version_spec=dep_ref.marketplace_version_spec,
             auth_resolver=self._auth_resolver,
-            warning_handler=_logger.warning,
+            warning_handler=self._marketplace_warnings.append,
             # An update accepts a changed ref for the plugins it selects; an
             # unselected plugin keeps its locked ref, and a catalog read for
             # locked server metadata does not choose the download, so neither
             # touches the pin.
-            enforce_ref_pins=not (self._update_refs and not update_selected)
+            enforce_ref_pins=not (self._update_intent and not update_selected)
             and decision.reason != MARKETPLACE_CATALOG_METADATA,
-            accept_ref_change=bool(self._update_refs) and update_selected,
+            accept_ref_change=bool(self._update_intent) and update_selected,
         )
         admit_marketplace_resolution(resolution)
         resolved = (
@@ -745,11 +716,14 @@ class APMDependencyResolver:
             else DependencyReference.parse(resolution.canonical)
         )
         # A cold server-owning row reads the catalog for server metadata only;
-        # the lock row still pins the download (#3989).
+        # the lock row still pins the download (#3989). A frozen local catalog
+        # must still select its lock row (#4639).
         if decision.reason == MARKETPLACE_CATALOG_METADATA:
             refusal = catalog_metadata_refusal(dep_ref, resolved, self._existing_lockfile)
-            if refusal is not None:
-                raise refusal
+        elif decision.reason == MARKETPLACE_LOCAL_CATALOG and self._frozen:
+            refusal = local_catalog_refusal(dep_ref, resolved, self._existing_lockfile)
+        if refusal is not None:
+            raise refusal
         manifest = getattr(resolution.plugin, "manifest", None)
         if isinstance(manifest, dict) and manifest:
             resolved.marketplace_manifest = dict(manifest)
@@ -803,7 +777,7 @@ class APMDependencyResolver:
         )
 
         try:
-            return self._resolve_marketplace_dep(dep_ref, required_by=required_by)
+            resolved = self._resolve_marketplace_dep(dep_ref, required_by=required_by)
         except (
             DependencyConfusionError,
             MarketplaceNotFoundError,
@@ -827,19 +801,23 @@ class APMDependencyResolver:
                 f"{f' ({context})' if context else ''}: {exc}"
             )
             return None
+        return resolved if required_by else tree.claim_marketplace_source(dep_ref, resolved)
 
-    def _depth_limit_error(
-        self, dep_ref: DependencyReference, parent_node: DependencyNode | None
-    ) -> str:
-        """Name the chain that reached ``max_depth`` (req-rs-006)."""
+    @staticmethod
+    def _resolved_no_deeper(tree, dep_ref: DependencyReference, depth: int) -> bool:
+        """Whether *dep_ref*'s package, under any ref, already has a node no deeper (#4968)."""
+        same_origin = tree.get_node(dep_ref.get_unique_key())
+        return same_origin is not None and same_origin.depth <= depth
+
+    @staticmethod
+    def _depth_limit_chain(dep_ref: DependencyReference, parent_node: DependencyNode | None) -> str:
+        """Name the chain that reached ``max_depth`` (req-rs-006), root first."""
         chain = [dep_ref.to_display_reference()]
         ancestor = parent_node
         while ancestor is not None:
             chain.append(ancestor.dependency_ref.to_display_reference())
             ancestor = ancestor.parent
-        return f"Dependency depth limit ({self.max_depth}) exceeded: " + " -> ".join(
-            reversed(chain)
-        )
+        return " -> ".join(reversed(chain))
 
     def build_dependency_tree(
         self,
@@ -847,8 +825,7 @@ class APMDependencyResolver:
         *,
         root_package: APMPackage | None = None,
     ) -> DependencyTree:
-        """
-        Build complete tree of all dependencies and sub-dependencies.
+        """Build complete tree of all dependencies and sub-dependencies.
 
         Uses breadth-first traversal to build the dependency tree level by level.
         This allows for early conflict detection and clearer error reporting.
@@ -882,6 +859,7 @@ class APMDependencyResolver:
         tree = DependencyTree(root_package=root_package)
         self._edge_selections = {}
         self._edge_parents = {}
+        self._edge_refs = {}
         self.replacement_index = build_replacement_index(root_package.replace_rules or [])
         consumer_root = root_package.source_path or root_apm_yml.parent
         modules_dir = self._apm_modules_dir or root_apm_yml.parent / "apm_modules"
@@ -903,6 +881,7 @@ class APMDependencyResolver:
         # the conflict.
         queued_keys: set[str] = set()
         winner_candidates: list[DependencyNode] = []
+        winner_ids: dict[str, str] = {}
 
         # Add root dependencies to queue
         root_deps = root_package.get_apm_dependencies()
@@ -960,6 +939,9 @@ class APMDependencyResolver:
                 queued_keys.add(key)
             # If already queued as prod, prod wins — skip
 
+        root_local_dirs = collect_root_local_dirs(
+            [item[0] for item in processing_queue], consumer_root
+        )
         if self._reject_nested_root_declarations(
             tree, [item[0] for item in processing_queue], modules_dir
         ):
@@ -1008,20 +990,13 @@ class APMDependencyResolver:
                 # Remove from queued set since we're now processing this dependency
                 queued_keys.discard(dep_ref.get_resolution_key())
 
-                # Check maximum depth to prevent infinite recursion. Exceeding
-                # the cap fails resolution naming the chain (req-rs-006, #4277).
-                if depth > self.max_depth:
-                    tree.resolution_errors.append(self._depth_limit_error(dep_ref, parent_node))
-                    continue
-
                 # Check if we already processed this dependency at this level or higher
                 existing_node = tree.nodes.get(dep_ref.get_resolution_key())
                 if existing_node and existing_node.depth <= depth:
                     # Prod wins over dev: if existing was dev and this is prod, promote it
                     if existing_node.is_dev and not is_dev:
                         existing_node.is_dev = False
-                    # We've already processed this dependency at a shallower or equal depth
-                    # Create parent-child relationship if parent exists
+                    # Already processed no deeper: link it under this parent, if any
                     if parent_node and all(
                         child is not existing_node for child in parent_node.children
                     ):
@@ -1032,13 +1007,30 @@ class APMDependencyResolver:
                         and dep_ref.get_unique_key() not in self._scoped_rechecked
                         and existing_node.get_id() not in scheduled_nodes
                     ):
-                        work_items.append((existing_node, dep_ref, parent_node, is_dev))
+                        # Recheck the node at its own anchor, not this edge's (#4731).
+                        work_items.append(
+                            (
+                                existing_node,
+                                existing_node.dependency_ref,
+                                existing_node.parent,
+                                is_dev,
+                            )
+                        )
                         scheduled_nodes.add(existing_node.get_id())
                     continue
 
-                # Create a new node for this dependency
-                # Note: In a real implementation, we would load the actual package here
-                # For now, create a placeholder package
+                # Past max_depth fails naming the chain (req-rs-006, #4277) unless a node
+                # sits no deeper: the same key (reused above) or the same package under
+                # another ref (#4968; still walked, so its ref reaches conflict selection).
+                if depth > self.max_depth and not self._resolved_no_deeper(tree, dep_ref, depth):
+                    chain = self._depth_limit_chain(dep_ref, parent_node)
+                    self.depth_limit_chains.append(chain)
+                    tree.resolution_errors.append(
+                        f"Dependency depth limit ({self.max_depth}) exceeded: {chain}"
+                    )
+                    continue
+
+                # Create a node for this dependency around a placeholder package
                 placeholder_package = APMPackage(
                     name=dep_ref.get_display_name(), version="unknown", source=dep_ref.repo_url
                 )
@@ -1174,12 +1166,12 @@ class APMDependencyResolver:
                                 if local_path.is_absolute()
                                 else (node.package.source_path / local_path).resolve()
                             )
-                            sub_dep = replace(
+                            sub_dep = transitive_local_identity(
                                 sub_dep,
                                 declaring_parent=node.get_id(),
-                                anchored_local_path=self._portable_anchor_identity(
-                                    anchored, root_package.source_path
-                                ),
+                                anchored=anchored,
+                                root=root_package.source_path,
+                                root_local_dirs=root_local_dirs,
                             )
                             ancestor: DependencyNode | None = node
                             while ancestor is not None:
@@ -1226,8 +1218,52 @@ class APMDependencyResolver:
                             processing_queue.append((sub_dep, node.depth + 1, node, is_dev))
                             queued_keys.add(queue_key)
 
+        if not self._ranges_hold(tree, requirements, winner_ids):
+            return tree
+        self._propagate_production(tree)
         self._apply_edge_selections(tree)
+        tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
+
+    @staticmethod
+    def _ranges_hold(
+        tree: DependencyTree,
+        requirements: ImmutableRequirements,
+        winner_ids: dict[str, str],
+    ) -> bool:
+        """Record a version-range conflict among the selected nodes (req-rs-001)."""
+        try:
+            requirements.require_ranges(winner_ids)
+        except ImmutableRequirementError as exc:
+            tree.resolution_errors.append(str(exc))
+            return False
+        return True
+
+    def _propagate_production(self, tree: DependencyTree) -> None:
+        """Mark every node a production node declares production (prod wins over dev).
+
+        Follows materialized children and every recorded declaring edge, so a
+        node first loaded as dev (a root devDependency a production sibling also
+        declares) promotes its whole subtree, including children whose edges the
+        queue dedup dropped, independent of declaration order (#4731).
+        """
+        declared: dict[int, list[str]] = {}
+        for key, parents in self._edge_parents.items():
+            for parent in parents:
+                declared.setdefault(id(parent), []).append(key)
+        by_key: dict[str, list[DependencyNode]] = {}
+        for node in tree.nodes.values():
+            by_key.setdefault(node.dependency_ref.get_unique_key(), []).append(node)
+        pending = [node for node in tree.nodes.values() if not node.is_dev]
+        while pending:
+            node = pending.pop()
+            declared_children = (
+                c for key in declared.get(id(node), ()) for c in by_key.get(key, ())
+            )
+            for child in [*node.children, *declared_children]:
+                if child.is_dev:
+                    child.is_dev = False
+                    pending.append(child)
 
     @staticmethod
     def _reject_nested_root_declarations(
@@ -1235,7 +1271,7 @@ class APMDependencyResolver:
         root_refs: list[DependencyReference],
         modules_dir: Path,
     ) -> bool:
-        """Record root declarations whose package directories nest (#3699)."""
+        """Record nesting root declarations (#3699); also stop on a shared source (#6406)."""
         nested = nested_materialization_pairs(root_refs, modules_dir)
         for outer, inner in nested:
             tree.add_declaration_error(
@@ -1243,7 +1279,7 @@ class APMDependencyResolver:
                 "cannot both be declared in apm.yml: the subdirectory package would be "
                 "installed inside the repository package. Keep only one of them."
             )
-        return bool(nested)
+        return bool(nested) or tree.shared_marketplace_source
 
     @staticmethod
     def _reject_shared_slots(
@@ -1275,15 +1311,16 @@ class APMDependencyResolver:
         )
         if parent_node is not None:
             self._edge_parents.setdefault(key, []).append(parent_node)
+            self._edge_refs.setdefault((key, id(parent_node)), dep_ref)
 
-    @staticmethod
     def _select_nearest_parent(
-        node: DependencyNode, declaring_parents: Iterable[DependencyNode]
+        self, node: DependencyNode, declaring_parents: Iterable[DependencyNode]
     ) -> None:
         """Make the recorded parent the nearest declaring parent, ties by lowest key.
 
         Equal-depth parents otherwise win by manifest order, which would make
         ``resolved_by`` (and so the lockfile bytes) depend on declaration order.
+        A local node takes that parent's own declaration too (#5386).
         """
         if node.parent is None:
             return
@@ -1294,6 +1331,11 @@ class APMDependencyResolver:
             nearest,
             key=lambda parent: (parent.dependency_ref.get_unique_key(), parent.get_id()),
         )
+        edge = self._edge_refs.get((node.dependency_ref.get_unique_key(), id(chosen)))
+        if edge is not None:
+            node.dependency_ref = with_declaring_edge(
+                node.dependency_ref, edge, node.parent, chosen
+            )
         if chosen is node.parent:
             return
         node.parent = chosen
@@ -1700,8 +1742,8 @@ class APMDependencyResolver:
                 had_existing_install,
             )
 
-        package_type, _ = detect_package_type(install_path)
-        if package_type in (
+        detected = detect_package_type(install_path)
+        if detected[0] in (
             PackageType.MARKETPLACE_PLUGIN,
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
@@ -1711,6 +1753,7 @@ class APMDependencyResolver:
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
+                detected=detected,  # nothing is written to install_path in between (#5838)
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(
@@ -1822,7 +1865,12 @@ class APMDependencyResolver:
             from apm_cli.marketplace.user_manifest import dependency_marketplaces_error
 
             raise DownloadedPackageError(dependency_marketplaces_error(package.name))
+        from apm_cli.utils.realpath_win import register_held_root
+
         if downloaded_candidate is None or self._activation_callback is None:
+            # Already at its final placement (existing install or direct download).
+            if package.package_path is not None:
+                register_held_root(package.package_path, self._apm_modules_dir)
             return package
         try:
             live_path = self._activation_callback(downloaded_candidate)
@@ -1835,6 +1883,8 @@ class APMDependencyResolver:
             ) from exc
         if not live_path.exists():
             raise FileNotFoundError(f"Validated package was not published: {live_path}")
+        # Placed for good: path resolution may now hold it (Windows) for this command.
+        register_held_root(live_path, self._apm_modules_dir)
         package.package_path = self._remap_candidate_path(
             package.package_path,
             downloaded_candidate,
@@ -1974,14 +2024,16 @@ class APMDependencyResolver:
         the materialized package location; repository-relative expansion derives
         separate source-coordinate anchors.
         """
+        from apm_cli.utils.realpath import resolve_path
+
         if dep_ref.replacement is not None and dep_ref.is_local:
             return dep_ref.replacement.local_source_path()
         if dep_ref.is_local and dep_ref.local_path:
             local = Path(dep_ref.local_path).expanduser()
             if not local.is_absolute() and parent_pkg is not None and parent_pkg.source_path:
-                return (parent_pkg.source_path / local).resolve()
-            return local.resolve()
-        return install_path.resolve()
+                return resolve_path(parent_pkg.source_path / local)
+            return resolve_path(local)
+        return resolve_path(install_path)
 
     @staticmethod
     def _download_dedup_key(dep_ref: DependencyReference, parent_pkg: APMPackage | None) -> str:

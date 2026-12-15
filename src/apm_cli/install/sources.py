@@ -51,6 +51,7 @@ from apm_cli.install.source_helpers import (
     materialized_manifest_snapshot,
     record_carried_package_hash,
     record_package_digests,
+    record_package_targets,
     update_accepts_new_content,
 )
 from apm_cli.install.source_helpers import (
@@ -138,6 +139,7 @@ class LocalDependencySource(DependencySource):
             extensions_from_resolved_package,
         )
         from apm_cli.deps.path_anchoring import USER_SCOPE_RELATIVE_PATH_ERROR, local_dep_base_dir
+        from apm_cli.install.local_plugin_image import reuse_resolved_local_plugin
         from apm_cli.install.phases.local_content import _copy_local_package
         from apm_cli.install.source_helpers import package_digests
         from apm_cli.models.apm_package import (
@@ -195,46 +197,57 @@ class LocalDependencySource(DependencySource):
                 details = "; ".join(native_gate.errors) or "validator returned no package"
                 raise DirectDependencyError(f"Local Agent Plugin is invalid: {details}")
 
-        result_path = _copy_local_package(
-            dep_ref,
-            install_path,
-            base_dir,
-            project_root=ctx.project_root,
-            logger=logger,
+        reused = (
+            reuse_resolved_local_plugin(ctx, dep_key, install_path, original_src)
+            if native_detection is None
+            else None
         )
-        if not result_path:
-            diagnostics.error(
-                f"Failed to copy local package: {dep_ref.local_path}",
-                package=dep_ref.local_path,
+        if reused is not None:
+            # Resolve copied, hashed and normalized this image this run (#5838).
+            local_digests, local_pkg, pkg_type = reused
+            if logger:
+                logger.download_complete(dep_ref.local_path, ref_suffix="local")
+        else:
+            result_path = _copy_local_package(
+                dep_ref,
+                install_path,
+                base_dir,
+                project_root=ctx.project_root,
+                logger=logger,
             )
-            return None
+            if not result_path:
+                diagnostics.error(
+                    f"Failed to copy local package: {dep_ref.local_path}",
+                    package=dep_ref.local_path,
+                )
+                return None
 
-        if logger:
-            logger.download_complete(dep_ref.local_path, ref_suffix="local")
+            if logger:
+                logger.download_complete(dep_ref.local_path, ref_suffix="local")
 
-        # Hash the validated copy before synthesis or integration, as frozen preflight does.
-        local_digests = package_digests(ctx, install_path)
-        materialize_marketplace_manifest(dep_ref, install_path)
-        validation = validate_apm_package(
-            install_path,
-            source_path=original_src,
-        )
-        if validation.is_valid and validation.package is not None:
-            local_pkg = validation.package
-            pkg_type = validation.package_type
-        elif native_detection is not None:
-            details = "; ".join(validation.errors) or "validator returned no package"
-            raise DirectDependencyError(f"Local Agent Plugin is invalid: {details}")
-        elif validation.legacy_metadata_only:
-            local_apm_yml = manifest_file(install_path)
-            local_pkg = APMPackage.from_apm_yml(
-                local_apm_yml,
+            # Hash the validated copy before synthesis or integration, as frozen preflight does.
+            local_digests = package_digests(ctx, install_path)
+            materialize_marketplace_manifest(dep_ref, install_path)
+            validation = validate_apm_package(
+                install_path,
                 source_path=original_src,
             )
-            pkg_type = PackageType.APM_PACKAGE
-        else:
-            details = "; ".join(validation.errors) or "validator returned no package"
-            raise DirectDependencyError(f"Local package is invalid: {details}")
+            if validation.is_valid and validation.package is not None:
+                local_pkg = validation.package
+                pkg_type = validation.package_type
+            elif native_detection is not None:
+                details = "; ".join(validation.errors) or "validator returned no package"
+                raise DirectDependencyError(f"Local Agent Plugin is invalid: {details}")
+            elif validation.legacy_metadata_only:
+                local_apm_yml = manifest_file(install_path)
+                local_pkg = APMPackage.from_apm_yml(
+                    local_apm_yml,
+                    source_path=original_src,
+                )
+                pkg_type = PackageType.APM_PACKAGE
+            else:
+                details = "; ".join(validation.errors) or "validator returned no package"
+                raise DirectDependencyError(f"Local package is invalid: {details}")
         local_pkg = materialized_manifest_snapshot(local_pkg, install_path, pkg_type)
         warn_unrecognized_plugin_schema(diagnostics, dep_key, install_path)
         if not local_pkg.source:
@@ -280,6 +293,7 @@ class LocalDependencySource(DependencySource):
         if local_info.package_type:
             ctx.package_types[dep_key] = local_info.package_type.value
         _record_declared_license(ctx, dep_key, install_path)
+        record_package_targets(ctx, dep_key, install_path)
 
         return Materialization(
             package_info=local_info,
@@ -599,6 +613,7 @@ class CachedDependencySource(DependencySource):
         if cached_package_info.package_type:
             ctx.package_types[dep_key] = cached_package_info.package_type.value
         _record_declared_license(ctx, dep_key, install_path)
+        record_package_targets(ctx, dep_key, install_path)
         warn_unrecognized_plugin_schema(ctx.diagnostics, dep_key, install_path)
 
         # Return without deploying integration files when the target set is empty.
@@ -890,6 +905,7 @@ class FreshDependencySource(DependencySource):
             if hasattr(package_info, "package_type") and package_info.package_type:
                 ctx.package_types[dep_key] = package_info.package_type.value
             _record_declared_license(ctx, dep_key, install_path)
+            record_package_targets(ctx, dep_key, install_path)
             warn_unrecognized_plugin_schema(diagnostics, dep_key, install_path)
 
             if hasattr(package_info, "package_type"):

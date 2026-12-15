@@ -14,7 +14,7 @@ validating it, and preparing artifacts for consumer repositories).
 
 ```bash
 # Consume
-apm marketplace add SOURCE [--name N] [--ref R | --branch B] [--host FQDN] [--path P] [--offline]
+apm marketplace add SOURCE [--name N] [--ref R | --branch B] [--host FQDN] [--path P] [--yes] [--offline]
 apm marketplace list
 apm marketplace browse NAME [--offline]
 apm marketplace update [NAME]
@@ -75,7 +75,13 @@ Accepted forms:
   `#ref` to pin the marketplace, for example
   `https://gitlab.com/acme/marketplace.git#v1.0.0`.
 - Hosted `marketplace.json` URL --
-  `https://catalog.example.com/marketplace.json`.
+  `https://catalog.example.com/marketplace.json`. An explicit HTTPS URL
+  whose file name ends in `marketplace.json`, such as
+  `.../claude-marketplace.json`, is fetched as a hosted catalog; any other
+  HTTPS URL, including other `.json` files and `OWNER/REPO` shorthand, is a
+  git repository (APM prints a hint for a `.json` URL). A git repository
+  whose name ends in `marketplace.json` therefore needs its `.git` URL. APM
+  prints a catalog URL without its query.
 - SSH URL -- SCP-like `git@host:org/repo.git` or fully qualified
   `ssh://git@host[:PORT]/org/repo.git`. Use the fully qualified form when the
   server listens on a non-default SSH port; the port is optional otherwise.
@@ -169,11 +175,12 @@ apm marketplace add acme/agent-skills --path catalogs/backend/marketplace.json -
 | Flag | Description |
 |---|---|
 | `--name`, `-n` | Display name. Defaults to the repo name. |
-| `--ref`, `-r` | Git ref (branch, tag, or SHA). Default: `main`. Applies only to git-backed sources. For HTTPS git URLs, a `#ref` fragment is equivalent and is stored as the ref. |
+| `--ref`, `-r` | Git ref (branch, tag, or SHA). Default: `main`. Applies only to git-backed sources. For HTTPS git URLs, a `#ref` fragment is equivalent and is stored as the ref. The ref must be a branch or tag of the catalog's own repository; a SHA must be the commit one of them points to. Other refs, such as `refs/pull/N/head`, are rejected. |
 | `--branch`, `-b` | Deprecated alias for `--ref`. |
 | `--host` | Git host FQDN for `OWNER/REPO` shorthand. Default: `github.com`. Ignored when `SOURCE` already carries a host (URL, hosted `marketplace.json`, or local path); a warning is shown for hosted JSON, local paths, or a conflicting embedded host. |
 | `--path` | Repository-relative path to the catalog JSON file, such as `catalogs/frontend/marketplace.json`. Skips auto-discovery. Applies to git-backed sources and local repository directories, not to hosted `marketplace.json` URLs or a direct local file. |
 | `--offline` | Read a local `apm.yml` source without network; JSON, Git and HTTPS catalog sources reject it. See [Live local authoring catalogs](#live-local-authoring-catalogs). |
+| `--yes`, `-y` | Replace a name already registered to a different catalog without prompting. Without it, a non-interactive run refuses. |
 | `--verbose`, `-v` | Show detailed output. |
 
 Without `--path`, APM checks `marketplace.json`,
@@ -187,7 +194,7 @@ repository (no absolute paths, `..`, backslashes, `?`, or `#`) and name a
 The path is saved in the registration, so `browse`, `search`, `update`, and
 `apm install` read the same catalog. Register several catalogs from one
 repository under different `--name` values; reusing a name for a different
-catalog replaces it with a warning. Relative plugin sources (`./plugins/x`) in
+catalog asks for confirmation (`--yes` skips the prompt). Relative plugin sources (`./plugins/x`) in
 any catalog resolve from the repository root, not from the catalog's folder.
 Separate catalogs help discovery but are not access control: anyone who can
 read the repository can read every catalog in it.
@@ -239,6 +246,11 @@ A hosted `marketplace.json` that requires a login authenticates with:
 to `_` (`corp-main` -> `CORP_MAIN`), like the registry variables. Bearer wins
 when both are set.
 
+The catalog URL, including its query, is recorded in `apm.lock.yaml`. Put
+credentials in `APM_MARKETPLACE_TOKEN_<NAME>`, never in the URL; APM warns
+when a query key such as `token` or `sig` names one. Rotate any credential
+you put in a catalog URL.
+
 - **Binding.** Only `apm marketplace add <url> --name NAME` binds NAME to the
   URL. A name taken from the catalog's own `name` field never selects a
   credential. Re-adding a bound name with another URL fails; run
@@ -286,7 +298,12 @@ Refresh the local cache for one marketplace, or all when `NAME` is
 omitted. Each catalog is revalidated (a conditional request where the host
 supports it). If a catalog cannot be fetched or is invalid, its last valid
 cached copy is kept and the command exits non-zero, naming every catalog that
-failed; catalogs that did refresh stay refreshed.
+failed; catalogs that did refresh stay refreshed. A malformed plugin entry
+makes its catalog invalid. An entry whose source type APM cannot install (for
+example Claude Code's `command` source) does not: the refresh succeeds and
+prints one `[!]` line naming the skipped plugin and its source type. Other
+explicit refreshes (`apm install --refresh`, `apm update`, `apm lock --update`)
+report it the same way, once per command.
 
 ```bash
 apm marketplace update                 # refresh every registered marketplace
@@ -322,7 +339,7 @@ scaffolding `apm.yml` if it does not exist.
 | Flag | Description |
 |---|---|
 | `--force` | Overwrite an existing `marketplace:` block. |
-| `--name` | Marketplace/package name. Default: `my-marketplace`. |
+| `--name` | Marketplace name. A scaffolded `apm.yml` uses it as the package name (default: `my-marketplace`); with an existing `apm.yml`, a different name is written as `marketplace.name`. |
 | `--owner` | Owner name for the marketplace. |
 | `--no-gitignore-check` | Skip the `.gitignore` staleness check. |
 

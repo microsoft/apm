@@ -91,9 +91,12 @@ each self-defined MCP server gets a SHA-256 fingerprint of what runs. `bin`,
   and extra keys. A registry-resolved server from a transitive package that
   sets its own `registry:` or an overlay also binds the resolved registry
   entry, so pinning it needs registry access.
-- **Hook file**: the hook JSON document plus the bytes of every script it
-  references that APM copies. Code a hook downloads at run time (`npx`,
-  `curl`) or loads indirectly is not covered.
+- **Hook file**: the hook JSON document, every script it references, every
+  other file APM copies with those scripts (imported helpers, nested
+  `package.json` and other assets in the script's hooks directory), and the
+  Node module type the scripts run under. Code a hook downloads at run time
+  (`npx`, `curl`) is not covered. Hook pins recorded before APM 0.38 cover
+  less, so they show as changed once: run `apm approve <pkg>` again.
 
 Each item is then admitted in this order (first match wins):
 
@@ -121,12 +124,13 @@ deployed.
 A type-level `hooks: true` or `mcp: true` grant still deploys any content, and
 every install warns once that it is `not pinned to content`. Run
 `apm approve <package>` to pin it. `mcp: true` never admits a transitive MCP
-server. A Copilot or Codex native plugin is loaded intact by the harness, so
-`apm approve` records ONE item for it, `plugin: sha256:<64 hex>`, over the path
-and bytes of every file in the plugin root (as installed in `apm_modules/`).
-Executable bits are left out so an approval committed on macOS or Linux also
-holds on Windows; the installed copy is still integrity-checked including file
-modes. Any byte change parks the whole plugin: it is not registered, and
+server. A Claude, Copilot or Codex native plugin is loaded intact by the
+harness, so `apm approve` records ONE item for it, `plugin: sha256:<64 hex>`,
+over the path and bytes of every file in the plugin root (as installed in
+`apm_modules/`). Executable bits are left out so an approval committed on macOS
+or Linux also holds on Windows; APM still checks file modes on each machine
+when it deploys the copy. Any byte change parks the whole plugin: it is not
+deployed or declared, and
 install warns `Parked native plugin <pkg>: content changed since approval`
 with the re-approve command. Per-file hook pins never admit a native plugin.
 An Agent Plugin's root `mcp.json` counts: `mcp`, plus `bin` when a server
@@ -166,8 +170,8 @@ Naming a package lifts its deny in the store you write (`apm.yml`, or
 matching allow: approve prints `Cleared deny for <pkg>`. `--all` and
 `--recommended` skip a package that any layer denies (project, `--user` or org
 policy), say why, write no approval for it, and approve the rest. When a named
-package is still blocked by a deny in another layer, approve exits 1 and names
-that layer and how to lift it.
+package is still blocked by a deny in another layer, approve exits 1, names
+that layer and how to lift it, and writes nothing.
 
 ## Options
 
@@ -217,8 +221,21 @@ first-approval prompt (`Nothing written.`), so a script never commits an
 approval that was not recorded. It also exits 1, writing nothing, when the
 org policy outcome blocks, exactly as `apm install` would (for example an
 unreachable policy under `policy.fetch_failure_default: block`); run
-`apm policy status --no-cache` to diagnose. The first pinned approval in a project also
-prints `Teammates need APM 0.37 or later to read pinned approvals.`
+`apm policy status --no-cache` to diagnose. When a blocking org policy denies
+the package itself (its dependency deny list or allow list), approve names the
+package and the check, says approving cannot lift it, and exits 1 writing
+nothing. If a scanned package has no lockfile reference, approve uses a
+matching root `apm.yml` dependency reference when available; under a blocking
+dependency allow or deny policy, it otherwise refuses the named approval and
+bulk approval skips and names the package because its source cannot be checked.
+For a content-bound local bundle key, approve checks the bundle and the
+package identities recorded in its embedded lockfile before writing a grant.
+Pending bundle records made by older APM versions without those identities are
+refused under a restrictive dependency policy; reinstall the bundle to refresh
+the record. A no-lockfile `replace:` declaration is checked against its
+effective source, including when the dependency has an alias.
+The first pinned approval in a project also prints
+`Teammates need APM 0.37 or later to read pinned approvals.`
 
 `--pending` marks each item `[approved]`, `[approved, any content]`,
 `[changed since approval]`, `[denied]`, or `[not approved]`. Before any layer
@@ -315,9 +332,23 @@ apm install ./hookpkg-1.0.0                  # rerun the install to deploy
 This writes the same grant as adding the key under `executables.allow` in
 `apm.yml` (or `$APM_HOME/config.json` with `--user`; use `-g` for a bundle
 installed with `apm install -g`). Either path works. `apm approve --pending`
-lists parked bundles with their keys. A key with a wrong digest, or a key
-printed before the bundle's bytes changed, is refused: `apm approve` exits 1
-with an `[x]` line and writes nothing.
+lists parked bundles with their keys.
+
+When a bundle's hooks are retired, APM removes a per-file hook config (for
+example `.github/hooks/<bundle>.json`) only while its bytes match the hash
+recorded at install. An edited config moves to
+`.apm/disabled-hooks/<timestamp>/<path>.disabled` (under `$APM_HOME` with
+`-g`), where it no longer runs, when the approval is revoked or denied; a
+reinstall that ships no hooks keeps it in place instead. A config with no
+recorded hash always moves there. On a revocation or denial, a merged hook
+entry you edited (for example in `.claude/settings.json`) that runs the
+bundle's scripts leaves the active config: it is written as JSON to
+`.apm/disabled-hooks/<timestamp>/<config>.entries.disabled`. Each case prints one `[!]` line naming the file and
+how to restore it. The folder is in your project tree, so review it and
+delete it once you no longer need it. A key with a wrong digest, a key
+printed before the bundle's bytes changed, or a key another layer (org policy
+or the other store) still denies is refused: `apm approve` exits 1 with an
+`[x]` line and writes nothing.
 
 ## Examples
 

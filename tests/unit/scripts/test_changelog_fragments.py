@@ -7,6 +7,7 @@ as a Windows editor would save them.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -30,20 +31,32 @@ def _load() -> ModuleType:
 
 fragments = _load()
 
+
+@pytest.fixture(autouse=True)
+def _previous_release_without_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the removal check's git calls: release v0.1.0 has no catalog."""
+    answers = {"describe": "v0.1.0\n", "rev-parse": "0" * 40 + "\n", "ls-tree": ""}
+
+    def git(_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, answers[args[0]], "")
+
+    monkeypatch.setattr(fragments, "_git", git)
+
+
 PREAMBLE = "# Changelog\n\nIntro.\n\n"
 PREVIOUS = "## [0.1.0] - 2026-01-01\n\n### Fixed\n\n- Old fix. (#1)\n"
 FIXTURE = {
     "4120.fixed.md": "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\n",
     "4107.added.md": "- `apm install --frozen` replays registry packages. (closes #4100, #4107)\n",
     "4133.fixed.md": "- Repository names ending in `g` install again. -- by @someone (#4133)\n",
-    "4111.breaking-changes-and-upgrade-notes.md": (
+    "4111.breaking-changes.md": (
         "- **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)\n"
     ),
     "4150.security.md": "- Release CI refuses tags outside `main`. (#4150)\n",
 }
 # The block cut-release writes today: section order, one blank line around
 # every heading, bullets by PR number within a section.
-EXPECTED_BLOCK = """### Breaking changes and upgrade notes
+EXPECTED_BLOCK = """### Breaking changes
 
 - **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)
 
@@ -85,9 +98,12 @@ def _check(root: Path, name: str, data: bytes) -> int:
     ("name", "line"),
     [
         ("12.fixed.md", "- Effect. (#12)"),
-        ("12.breaking-changes-and-upgrade-notes.md", "- Effect. (closes #3, #12)"),
+        ("12.upgrade-notes.md", "- Effect. (closes #3, #12)"),
+        ("12.breaking-changes.md", "- **BREAKING:** Effect; migrate. (#12)"),
+        ("12.breaking-changes-and-upgrade-notes.md", "- Effect. (#12)"),
         ("12.security.md", "- Effect. (#10, #11, #12)"),
         ("12.added.md", "- Effect. -- by @user (#12)"),
+        ("12.fixed.md", "- Effect. (#12)\n<!-- ledger: n/a test-infra: a flaky shard -->"),
     ],
 )
 @pytest.mark.parametrize("ending", ["", "\n", "\r\n"], ids=["no-eol", "lf", "crlf"])
@@ -107,6 +123,13 @@ def test_valid_fragments_pass_check_with_any_line_ending(
         ("12.fixes.md", "- Effect. (#12)\n", "unknown section 'fixes'"),
         ("12.fixed.md", "- One. (#12)\n- Two. (#12)\n", "exactly one bullet line"),
         ("12.fixed.md", "- One. (#12)\r\n- Two. (#12)\r\n", "exactly one bullet line"),
+        ("12.fixed.md", "- One. (#12)\n<!-- ledger: n/a -->\n", "exactly one bullet line"),
+        ("12.fixed.md", "- One. (#12)\nledger: n/a test-infra: x\n", "exactly one bullet line"),
+        (
+            "12.fixed.md",
+            "- One. (#12)\n<!-- ledger: n/a test-infra: x -->\nx\n",
+            "exactly one bullet line",
+        ),
         ("12.fixed.md", "- One. (#12)\r", "printable ASCII"),
         ("12.fixed.md", "", "exactly one bullet line"),
         ("12.fixed.md", "- Effect \u2014 done. (#12)\n", "printable ASCII"),
@@ -115,6 +138,14 @@ def test_valid_fragments_pass_check_with_any_line_ending(
         ("12.fixed.md", "- Effect. (#13)\n", "(#12)"),
         ("12.fixed.md", "- Effect. (#12, #13)\n", "(#12)"),
         ("12.fixed.md", "- Effect.\n", "(#12)"),
+        ("12.breaking-changes.md", "- Fix to promised behaviour. (#12)\n", "must start with"),
+        ("12.fixed.md", "- **BREAKING:** Effect. (#12)\n", "goes only in Breaking"),
+        ("12.upgrade-notes.md", "- **BREAKING:** Effect. (#12)\n", "goes only in Breaking"),
+        (
+            "12.breaking-changes-and-upgrade-notes.md",
+            "- Effect, **BREAKING:** later. (#12)\n",
+            "goes only in Breaking",
+        ),
     ],
 )
 def test_invalid_fragments_name_the_broken_rule(
@@ -156,6 +187,97 @@ def test_render_puts_legacy_unreleased_bullets_before_fragments(
     )
 
 
+def test_legacy_combined_section_is_split_by_the_breaking_marker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    legacy = "### Breaking changes and upgrade notes\n\n- Set `transport:`. (#4001)\n\n"
+    files = {
+        "4111.breaking-changes-and-upgrade-notes.md": FIXTURE["4111.breaking-changes.md"],
+        "4112.breaking-changes-and-upgrade-notes.md": "- Rename `x` to `y`. (#4112)\n",
+    }
+    root = _project(tmp_path, legacy, files)
+
+    assert _render(root, capsys) == (
+        "### Breaking changes\n\n"
+        "- **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)\n\n"
+        "### Upgrade notes\n\n- Set `transport:`. (#4001)\n- Rename `x` to `y`. (#4112)\n"
+    )
+
+
+FIXES_ONLY = {
+    "4120.fixed.md": FIXTURE["4120.fixed.md"],
+    "4121.changed.md": "- `apm list` prints paths relative to the project. (#4121)\n",
+    "4122.deprecated.md": "- `apm foo` is deprecated; use `apm bar`. (#4122)\n",
+    "4150.security.md": FIXTURE["4150.security.md"],
+}
+
+
+def test_patch_release_with_fixes_only_renders(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, files=FIXES_ONLY)
+
+    out = _render(root, capsys, "--version", "0.41.1", "--date", "2026-02-02")
+
+    assert out.startswith("## [0.41.1] - 2026-02-02\n\n### Changed\n")
+    assert "### Security" in out
+
+
+@pytest.mark.parametrize(
+    ("name", "line", "section"),
+    [
+        ("12.added.md", "- `apm new` scaffolds a package. (#12)", "Added"),
+        ("12.removed.md", "- `apm old` is gone. (#12)", "Removed"),
+        ("12.upgrade-notes.md", "- Set `transport:` in `apm.yml`. (#12)", "Upgrade notes"),
+        ("12.breaking-changes.md", "- **BREAKING:** Drop `--x`; use `--y`. (#12)", "Breaking"),
+    ],
+)
+def test_patch_release_refuses_anything_but_fixes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, line: str, section: str
+) -> None:
+    root = _project(tmp_path, files={**FIXES_ONLY, name: f"{line}\n"})
+    before = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    code = fragments.main(
+        ["--root", str(root), "assemble", "--version", "0.41.1", "--date", "2026-02-02"]
+    )
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert f"[x] 0.41.1 is a patch release but has {section}" in out
+    assert "a patch carries fixes only" in out
+    assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == before
+    assert (root / "changelog.d" / name).exists()
+    assert _render(root, capsys, "--version", "0.42.0", "--date", "2026-02-02").startswith(
+        "## [0.42.0]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "name", "line"),
+    [
+        ("0.40.3", "6158.upgrade-notes.md", "- Run `apm install` once to refresh pins. (#6158)"),
+        ("0.40.2", "6100.removed.md", "- `apm old` is gone. (#6100)"),
+        (
+            "0.40.4",
+            "6303.added.md",
+            "- The compatibility page states the release policy: patch releases carry fixes "
+            "only, and a breaking change needs two minor releases of deprecation warning "
+            "first. (#6303)",
+        ),
+    ],
+)
+def test_patches_before_the_policy_starts_still_render(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str, name: str, line: str
+) -> None:
+    root = _project(tmp_path, files={**FIXES_ONLY, name: f"{line}\n"})
+
+    out = _render(root, capsys, "--version", version, "--date", "2026-02-02")
+
+    assert out.startswith(f"## [{version}] - 2026-02-02\n")
+    assert line in out
+
+
 def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path) -> None:
     root = _project(tmp_path, "### Changed\n\n- Legacy change. (#4001)\n\n")
 
@@ -178,6 +300,9 @@ def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path)
         ("0.1.0", "2026-02-02", {}, "already has"),
         ("v0.2.0", "2026-02-02", {}, "X.Y.Z"),
         ("0.2.0", "02/02/2026", {}, "YYYY-MM-DD"),
+        ("0.1.1", "2026-02-02", {}, "patch release but has Breaking changes"),
+        ("0.41.1", "2026-02-02", {}, "patch release but has Breaking changes"),
+        ("1.0.1-rc1", "2026-02-02", {}, "patch release but has Breaking changes"),
         ("0.2.0", "2026-02-02", {"9.fixed.md": "- Two\n- lines (#9)\n"}, "9.fixed.md"),
     ],
 )
@@ -206,3 +331,16 @@ def test_check_command_reports_every_bad_fragment(
         "[x] changelog.d/5.fixed.md",
         "[x] changelog.d/x.md",
     ]
+
+
+def test_a_ledger_not_applicable_comment_never_reaches_the_changelog(tmp_path: Path) -> None:
+    # Text mode, like every fixture here: CRLF on Windows, so both endings are covered.
+    marked = "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\n"
+    files = {**FIXTURE, "4120.fixed.md": marked + "<!-- ledger: n/a test-infra: a flake -->\n"}
+    root = _project(tmp_path, files=files)
+
+    fragments.assemble(root, "0.2.0", "2026-02-02")
+
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "ledger: n/a" not in changelog
+    assert f"## [0.2.0] - 2026-02-02\n\n{EXPECTED_BLOCK}\n" in changelog

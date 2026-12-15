@@ -206,6 +206,15 @@ def test_sanitize_token_url_in_message():
     assert f"***@{host}" in sanitized
 
 
+def test_sanitize_token_url_in_message_masks_a_whole_user_info_part():
+    """A user-info part holding '@' or a space is masked whole, on any host."""
+    msg = "fetch https://u:Pa0q@Ss0q Tl0q@reg.example/x failed; mirror u:Pb0q@m.example:org/x"
+    sanitized = github_host.sanitize_token_url_in_message(msg, host="reg.example")
+    assert "reg.example/x" in sanitized and "m.example:org/x" in sanitized
+    for part in ("Pa0q", "Ss0q", "Tl0q", "Pb0q"):
+        assert part not in sanitized, sanitized
+
+
 _CREDENTIAL_PARAM_MARKERS = ("token", "credential", "password", "secret")
 
 
@@ -330,6 +339,22 @@ def test_build_ado_ssh_url_server():
     # Cloud host should use cloud format
     url = github_host.build_ado_ssh_url("myorg", "myproject", "myrepo", host="ssh.dev.azure.com")
     assert url == "git@ssh.dev.azure.com:v3/myorg/myproject/myrepo"
+
+
+def test_build_ado_api_url_types_a_full_commit_as_a_commit_version():
+    """A full commit is requested as a commit, never as a branch of that name (#5583)."""
+    from urllib.parse import parse_qs, urlsplit
+
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    commit_query = parse_qs(
+        urlsplit(github_host.build_ado_api_url("o", "p", "r", "a.md", ref=sha)).query
+    )
+    assert commit_query["versionDescriptor.version"] == [sha]
+    assert commit_query["versionDescriptor.versionType"] == ["commit"]
+    branch_query = parse_qs(
+        urlsplit(github_host.build_ado_api_url("o", "p", "r", "a.md", ref="main")).query
+    )
+    assert "versionDescriptor.versionType" not in branch_query
 
 
 def test_build_ado_api_url():

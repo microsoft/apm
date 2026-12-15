@@ -191,7 +191,7 @@ class TestLockedOrigin:
             require_locked_catalog_origin("acme", "p", lock)
             require_locked_catalog_origin("ACME", "p", lock)
         assert isinstance(refusal, MarketplaceOriginConflictError)
-        assert "Drop --frozen" in str(refusal)
+        assert "Run 'apm install --no-frozen' to re-resolve it" in str(refusal)
         assert "github.com/old/catalog" in str(refusal)
         assert len(notices) == 1
         assert "Re-resolving through apm.yml" in notices[0]

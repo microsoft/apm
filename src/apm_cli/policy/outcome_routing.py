@@ -6,7 +6,7 @@ Every command that reads org policy -- the install gate
 ``apm update`` and the executables-trust readers -- translates a
 :class:`~apm_cli.policy.discovery.PolicyFetchResult` through this module:
 
-* :data:`POLICY_DISCOVERY_OUTCOMES` is the closed set of 11 outcomes and
+* :data:`POLICY_DISCOVERY_OUTCOMES` is the closed set of outcomes and
   ``_OUTCOME_ROUTES`` gives each exactly one route; an outcome outside the
   set fails closed.
 * :func:`classify_discovery_outcome` is the pure decision (policy to
@@ -25,12 +25,24 @@ preview in ``install_preflight`` or the ``[x]`` / ``[!]`` lines of
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import POLICY_FETCH_FAILURE_BLOCKED
 from apm_cli.install.errors import PolicyViolationError
+from apm_cli.policy.inheritance import PolicyInheritanceError
+
+# A command discovers policy several times (preflight, gate, exec trust, MCP) and
+# reuses each answer, except outcomes a retry in the same command may change.
+RETRY_OUTCOMES = frozenset({"cached_stale", "cache_miss_fetch_fail", "incomplete_chain"})
+
+
+def keep_policy_answer(result: PolicyFetchResult) -> bool:
+    """Reuse a policy answer within one command unless a retry there may change it."""
+    return result.outcome not in RETRY_OUTCOMES
+
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from apm_cli.policy.discovery import PolicyFetchResult
@@ -54,6 +66,7 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
         "hash_mismatch",
         "incomplete_chain",
         "ambiguous_git_remote",
+        "remote_unreadable",
     }
 )
 
@@ -62,15 +75,23 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
 POLICY_HASH_MISMATCH_OUTCOME = "hash_mismatch"
 # Several git remotes and no ``origin``: discovery fails closed (req-pl-012).
 AMBIGUOUS_GIT_REMOTE_OUTCOME = "ambiguous_git_remote"
+# Git could not read the project's remote (timeout, refused repository, no git):
+# org policy may exist, so this is a resolution failure, not "no remote".
+REMOTE_UNREADABLE_OUTCOME = "remote_unreadable"
 POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
     {
         "cache_miss_fetch_fail",
+        REMOTE_UNREADABLE_OUTCOME,
         "garbage_response",
         POLICY_HASH_MISMATCH_OUTCOME,
         "incomplete_chain",
         "malformed",
     }
 )
+
+# The source answered but publishes no policy. Normal for auto-discovery; a
+# failure for an explicit ``--policy`` source the caller named (#1925).
+POLICY_NOT_PUBLISHED_OUTCOMES = frozenset({"absent", "no_git_remote"})
 
 
 # How each outcome routes.
@@ -95,6 +116,7 @@ _OUTCOME_ROUTES: dict[str, str] = {
     "malformed": _FETCH_FAILURE_DEFAULT,
     "cache_miss_fetch_fail": _FETCH_FAILURE_DEFAULT,
     "garbage_response": _FETCH_FAILURE_DEFAULT,
+    "remote_unreadable": _FETCH_FAILURE_DEFAULT,
     "hash_mismatch": _ALWAYS_BLOCK,
     "incomplete_chain": _ALWAYS_BLOCK,
     "ambiguous_git_remote": _ALWAYS_BLOCK,
@@ -114,6 +136,9 @@ class DiscoveryRoute:
     so a trust decision made without it is not final.
     ``from_fetch_failure_default`` is ``True`` when the block comes from the
     project's ``policy.fetch_failure_default: block``.
+    ``unavailable_source`` is the outcome of a composed ``--policy`` source
+    that produced no policy (#1925): ``policy`` then holds only the sources
+    that loaded, so the route is unresolved.
     """
 
     outcome: str
@@ -122,6 +147,7 @@ class DiscoveryRoute:
     block_reason: str | None = None
     unresolved: bool = False
     from_fetch_failure_default: bool = False
+    unavailable_source: str | None = None
 
     @property
     def disabled(self) -> bool:
@@ -143,8 +169,36 @@ def classify_discovery_outcome(
     """Decide how *fetch_result* routes; the one decision every policy reader uses.
 
     Pure: no logging, no raising. An outcome outside
-    :data:`POLICY_DISCOVERY_OUTCOMES` blocks.
+    :data:`POLICY_DISCOVERY_OUTCOMES` blocks. A composed source that produced
+    no policy (#1925) leaves the route unresolved. A failed explicit
+    ``--policy`` source always blocks; a failed discovered policy blocks when
+    it alone would under the same ``fetch_failure_default``.
     """
+    route = _classify_one(fetch_result, fetch_failure_default=fetch_failure_default)
+    unavailable = list(getattr(fetch_result, "unavailable_sources", None) or ())
+    if not unavailable or route.blocks:
+        return route
+    first = next((u for u in unavailable if _is_explicit(u)), unavailable[0])
+    explicit = _is_explicit(first)
+    missing = _classify_one(
+        first, fetch_failure_default="block" if explicit else fetch_failure_default
+    )
+    return replace(
+        route,
+        unresolved=True,
+        unavailable_source=first.outcome or "cache_miss_fetch_fail",
+        block_reason=missing.block_reason,
+        from_fetch_failure_default=missing.from_fetch_failure_default and not explicit,
+    )
+
+
+def _is_explicit(fetch_result: PolicyFetchResult) -> bool:
+    """True for the named ``--policy`` component of a composed result (#1925)."""
+    return bool(getattr(fetch_result, "explicit", False))
+
+
+def _classify_one(fetch_result: PolicyFetchResult, *, fetch_failure_default: str) -> DiscoveryRoute:
+    """Classify one source's outcome, ignoring composed sources."""
     outcome = getattr(fetch_result, "outcome", "")
     source = getattr(fetch_result, "source", "") or "unknown"
     policy = getattr(fetch_result, "policy", None)
@@ -226,6 +280,8 @@ def outcome_cause(outcome: str, source: str | None, err_text: str | None) -> str
         return f"No org policy found at {src}"
     if outcome == "empty":
         return f"Org policy at {src} is present but empty"
+    if outcome == REMOTE_UNREADABLE_OUTCOME:
+        return f"Could not read the project's git remote: {err_text or outcome}"
     # malformed / cache_miss_fetch_fail / garbage_response (and any
     # `error` set on the result): preserve the legacy wording so existing
     # consumers parsing the line keep working.
@@ -273,6 +329,15 @@ def route_discovery_outcome(
     """
     route = classify_discovery_outcome(fetch_result, fetch_failure_default=fetch_failure_default)
     source = fetch_result.source
+    # Composed sources that produced no policy (#1925) are routed first:
+    # each follows the same fail-closed rules, then the effective policy
+    # (built from the sources that did load) is routed below.
+    route_unavailable_sources(
+        fetch_result,
+        logger=logger,
+        fetch_failure_default=fetch_failure_default,
+        raise_blocking_errors=raise_blocking_errors,
+    )
     policy = route.policy
     if logger is not None:
         # cached_stale logs policy_resolved first, then the miss that
@@ -286,6 +351,7 @@ def route_discovery_outcome(
                 age_seconds=fetch_result.cache_age_seconds,
                 subgroup_scoped=fetch_result.subgroup_scoped,
                 chain=fetch_result.chain_sources,
+                explicit=getattr(fetch_result, "explicit", False),
             )
         # A fetch_failure_default block raises, and the exception (which
         # carries any hint) is its only report: the miss wording ("proceeding
@@ -331,6 +397,21 @@ class _TrustReaderLog:
     def policy_discovery_miss(self, **kwargs) -> None:
         self._pending.append(kwargs)
 
+    def policy_source_unavailable(
+        self, source: str, error: str, blocking: bool = False, explicit: bool = False
+    ) -> None:
+        """Report a composed policy source that did not load (#1925)."""
+        render = getattr(self._logger, "policy_source_unavailable", None)
+        if render is not None:
+            render(source=source, error=error, blocking=blocking, explicit=explicit)
+            return
+        from apm_cli.utils.console import _rich_warning
+
+        kind = "Explicit" if explicit else "Discovered"
+        _rich_warning(
+            f"{kind} policy source {source} could not be loaded: {error}", symbol="warning"
+        )
+
     def flush(self) -> None:
         render = getattr(self._logger, "policy_discovery_miss", None)
         for kwargs in self._pending:
@@ -366,16 +447,41 @@ def discover_trust_policy(project_root: Path) -> PolicyFetchResult:
     A command that has several trust readers discovers once and hands the
     result to each of them (a local bundle install, for example).
     """
-    from .discovery import PolicyFetchResult, discover_policy_with_chain
+    from .discovery import discover_policy_with_chain
 
     try:
         return discover_policy_with_chain(Path(project_root))
-    except (OSError, ValueError, RuntimeError) as exc:
-        # The exception text can carry transport detail; report its type only.
+    except POLICY_DISCOVERY_ERRORS as exc:
+        return discovery_failure_result(exc)
+
+
+# The errors a policy discovery raises for an unusable policy source; a
+# command that converts them with :func:`discovery_failure_result` lets any
+# other exception propagate instead of skipping enforcement.
+POLICY_DISCOVERY_ERRORS = (OSError, ValueError, RuntimeError, PolicyInheritanceError)
+
+
+def discovery_failure_result(exc: BaseException) -> PolicyFetchResult:
+    """Return the routable result for a policy discovery that raised *exc*.
+
+    A rejected inheritance chain (cycle, cross-host ``extends``, excess depth)
+    is a trust assertion failure and routes as ``incomplete_chain``, which
+    always blocks. Any other error is a fetch failure, so
+    ``policy.fetch_failure_default`` decides whether it blocks.
+    """
+    from .discovery import PolicyFetchResult
+
+    if isinstance(exc, PolicyInheritanceError):
+        # Discovery redacts the refs in these messages.
         return PolicyFetchResult(
-            outcome="cache_miss_fetch_fail",
-            fetch_error=f"policy discovery failed ({type(exc).__name__})",
+            outcome="incomplete_chain",
+            error=f"policy inheritance chain rejected: {exc}",
         )
+    # The exception text can carry transport detail; report its type only.
+    return PolicyFetchResult(
+        outcome="cache_miss_fetch_fail",
+        fetch_error=f"policy discovery failed ({type(exc).__name__})",
+    )
 
 
 def classify_project_policy(
@@ -434,3 +540,122 @@ def resolve_trust_policy(
     if log is not None:
         log.flush()
     return policy
+
+
+def route_unavailable_sources(
+    fetch_result: PolicyFetchResult,
+    *,
+    logger,
+    fetch_failure_default: str,
+    raise_blocking_errors: bool = True,
+) -> None:
+    """Route each composed source that produced no policy (#1925)."""
+    for unavailable in getattr(fetch_result, "unavailable_sources", None) or ():
+        _route_unavailable_source(
+            unavailable,
+            logger=logger,
+            fetch_failure_default=fetch_failure_default,
+            raise_blocking_errors=raise_blocking_errors,
+        )
+
+
+def _route_unavailable_source(
+    unavailable: PolicyFetchResult,
+    *,
+    logger,
+    fetch_failure_default: str,
+    raise_blocking_errors: bool,
+) -> None:
+    """Route one composed policy source that produced no policy (#1925).
+
+    The named ``--policy`` source fails closed whatever
+    ``policy.fetch_failure_default`` says. For a failed discovered policy,
+    hash-pin mismatches and incomplete chains keep their unconditional
+    fail-closed handling; any other failure follows the project's
+    ``policy.fetch_failure_default``: ``block`` stops the install, ``warn``
+    reports the source and continues with the sources that did load.
+    """
+    if _is_explicit(unavailable):
+        _block_on_explicit_source(
+            unavailable, logger=logger, raise_blocking_errors=raise_blocking_errors
+        )
+        return
+    if unavailable.outcome in (POLICY_HASH_MISMATCH_OUTCOME, "incomplete_chain"):
+        route_discovery_outcome(
+            unavailable,
+            logger=logger,
+            fetch_failure_default=fetch_failure_default,
+            raise_blocking_errors=raise_blocking_errors,
+        )
+        return
+    source = unavailable.source or "unknown"
+    error = unavailable.error or unavailable.fetch_error or unavailable.outcome
+    if logger is not None:
+        logger.policy_source_unavailable(
+            source=source, error=error, blocking=fetch_failure_default == "block"
+        )
+    if raise_blocking_errors and fetch_failure_default == "block":
+        raise PolicyViolationError(
+            f"Install blocked: discovered policy source {source} could not be loaded "
+            f"({error}) and project apm.yml has policy.fetch_failure_default=block",
+            policy_source=source,
+        )
+
+
+def _block_on_explicit_source(
+    unavailable: PolicyFetchResult, *, logger, raise_blocking_errors: bool
+) -> None:
+    """Fail closed on a named ``--policy`` source that did not load (#1925)."""
+    source = unavailable.source or "unknown"
+    error = unavailable.error or unavailable.fetch_error or unavailable.outcome
+    if logger is not None:
+        logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
+    if raise_blocking_errors:
+        raise PolicyViolationError(
+            f"Install blocked: explicit policy source {source} could not be loaded "
+            f"({error}); a named --policy source must load whatever "
+            "policy.fetch_failure_default says",
+            policy_source=source,
+        )
+
+
+# -- Effective-policy fingerprint (#4940) ------------------------------------
+# Install writes it into each package render record; the audit drift replay
+# compares it with the fingerprint of its own discovery. Equal fingerprints mean
+# the same discovery outcome and the same merged effective policy; an outcome
+# whose effective policy is not known for certain has none.
+
+# Outcomes whose effective policy is fully known; each fingerprints distinctly.
+_KNOWN_OUTCOMES = frozenset({"found", "empty", "absent", "no_git_remote", "disabled"})
+_DOMAIN = "apm-effective-policy/v1\0"
+
+
+def effective_policy_fingerprint(fetch: Any | None, *, disabled: bool = False) -> str | None:
+    """The fingerprint of *fetch* (a ``PolicyFetchResult``), or ``None`` when uncertain.
+
+    *disabled* marks a run whose policy gate was turned off: it has its own
+    fingerprint, distinct from every discovery outcome.
+    """
+    if disabled:
+        return _digest("gate:disabled")
+    if fetch is None:
+        return None
+    outcome = getattr(fetch, "outcome", None)
+    if outcome not in _KNOWN_OUTCOMES or getattr(fetch, "cache_stale", False):
+        return None
+    if getattr(fetch, "fetch_error", None) or getattr(fetch, "unavailable_sources", None):
+        # A source that failed to resolve leaves the effective policy uncertain.
+        return None
+    policy = getattr(fetch, "policy", None)
+    if outcome in ("found", "empty"):
+        # A policy served alongside an error is not the effective policy for certain.
+        if policy is None or getattr(fetch, "error", None):
+            return None
+        from .discovery import _serialize_policy
+
+        return _digest("policy:" + _serialize_policy(policy))
+    return _digest("outcome:" + outcome)
+
+
+def _digest(body: str) -> str:
+    return hashlib.sha256((_DOMAIN + body).encode("utf-8")).hexdigest()

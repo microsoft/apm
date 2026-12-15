@@ -154,8 +154,9 @@ experimental flag, so a previously-installed canvas can always be removed.
   `~/.copilot/extensions/` supports dependency-provided canvases (always
   requiring executable-trust approval) and the default `~/.copilot` location
   only; first-party root canvases deploy at project scope only.
-- **No compile/list surfacing yet.** Canvases are not yet shown by
-  `apm list`/`apm compile`; they are deployed at install only.
+- **No compile surfacing yet.** `apm list` shows the canvases APM installed
+  (from its install records); `apm compile` does not include them, as they are
+  deployed at install only.
 - **No canvas-specific org policy field yet.** The org `executables:` block in
   `apm-policy.yml` governs canvas trust alongside the other executable types
   (`deny_all`, `deny`, `require`, `recommend`); a canvas-only policy knob is not

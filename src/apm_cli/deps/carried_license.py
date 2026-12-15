@@ -180,6 +180,18 @@ def read_repository_license(
     )
 
 
+def checked_license(
+    repository_root: Path, package_subpath: str, commit: str | None
+) -> RepositoryLicense | None:
+    """:func:`read_repository_license`, refused unless its bytes are the verified commit's."""
+    from ..cache.checkout_verify import require_verified_bytes
+
+    found = read_repository_license(repository_root, package_subpath)
+    if found is not None:
+        require_verified_bytes(repository_root, commit, found.source, found.data, package_subpath)
+    return found
+
+
 def carry_licenses(
     package_root: Path,
     *,
@@ -262,15 +274,21 @@ def verify_locked_package(
     records: Iterable[CarriedLicense],
     *,
     framed: bool,
+    whole_tree: bool = False,
 ) -> bool:
     """Verify a cached package against its locked hash and carried licence copies.
 
     *framed* is the lock row's ``content_hash_framed``: the stream its
-    lockfile version records.
+    lockfile version records. *whole_tree* also fails a tree the hash does not
+    fully cover (links, special files), in the same walk.
     """
     records = tuple(records)
     return carried_copies_intact(package_root, records) and _content_hash.verify_package_hash(
-        package_root, expected_hash, exclude=carried_license_paths(records), framed=framed
+        package_root,
+        expected_hash,
+        exclude=carried_license_paths(records),
+        framed=framed,
+        whole_tree=whole_tree,
     )
 
 

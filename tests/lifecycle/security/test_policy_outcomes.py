@@ -21,7 +21,8 @@ This module is a framework of two tables; a row is data, never code:
 
 Add a site: add one ``SiteSlice`` to ``SITE_SLICES``. Add a class: add its
 setup to ``CLASS_SETUPS`` and an ``Expect`` to each slice that covers it.
-A row whose CLI behavior is wrong today carries ``xfail="#<issue> <neutral text>"``
+A row whose CLI behavior is wrong today carries ``xfail=KnownFailure(...)``
+(``tests/lifecycle/known.py``: open issue, neutral text, failure signature)
 and becomes a strict expected failure.
 """
 
@@ -44,11 +45,13 @@ from apm_cli.policy.discovery import PolicyFetchResult
 from apm_cli.policy.outcome_routing import resolve_trust_policy, route_discovery_outcome
 from apm_cli.policy.schema import ApmPolicy
 from tests.lifecycle import driver, oracles, rows
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.obligation_space import security_obligations
 from tests.lifecycle.rows import Row, RowReplay
 from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.packages import INERT_COMMAND as INERT_SERVER
 from tests.lifecycle.world.services import API_HOST, ORG, REGISTRY_SERVER
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
     pytest.mark.e2e,
@@ -255,7 +258,7 @@ class Expect:
     # True: the command requested the org policy file; False: it did not fetch the
     # served policy repository (a warm cache may still probe ``.github-private``).
     policy_fetch: bool | None = None
-    xfail: str | None = None  # "#<issue> <neutral text>" -> strict expected failure
+    xfail: KnownFailure | None = None  # strict expected failure
     smoke: bool = False
     # Overrides CLASS_SETUPS[cls] when the site needs another input for the class.
     setup: Callable[[World, RowReplay], None] | None = None
@@ -515,6 +518,8 @@ _CHECK_FAILED = r"check\(s\) failed"
 _UNAVAILABLE = r"Org policy unavailable \("
 _CONSENT_OK = r"config-consistency\s*\|\s*MCP configs match lockfile baseline"
 _POLICY_DENY_PKG = r"Policy: org:policy-deny-pkg/\.github -- enforcement=block"
+# The org dependency deny list names a local bundle as ``_local/<name>``.
+_BUNDLE_DENIED = r"_local/p-exec -- denied by pattern: \*\*/p-exec"
 _DENY_ALL_SUPPRESSED = r"Lifecycle scripts suppressed by org policy \(executables\.deny_all\)"
 
 
@@ -526,10 +531,19 @@ def _not_applied(outcome: str) -> str:
     return rf"Org policy not applied \(outcome={outcome},"
 
 
+# A required org policy that cannot be resolved fails bare audit closed once drift fails.
+_FAIL_ON_DRIFT_UNRESOLVED = (
+    r"\[x\] Org policy could not be resolved; fail_on_drift could not be applied: "
+)
+
+
 def _replay_blocked(reason: str) -> Expect:
     return Expect(
-        0,
-        (r"drift check could not run: drift replay blocked: Blocked by org policy: " + reason,),
+        1,
+        (
+            r"drift check could not run: drift replay blocked: Blocked by org policy: " + reason,
+            _FAIL_ON_DRIFT_UNRESOLVED,
+        ),
         unchanged=("*",),
     )
 
@@ -594,8 +608,9 @@ SITE_SLICES["lifecycle-scripts"] = SiteSlice(
     arrange=_trusted_script,
     command=lambda world: "apm compile",
     classes={
+        # Compile judges the installed packages first and fails closed, as install does.
         "cache_miss_fetch_fail/block": Expect(
-            0, (r"Lifecycle scripts suppressed by org policy",), absent=(SCRIPT_MARKER,), smoke=True
+            1, (TRUST_BLOCK + "no enforceable",), absent=(SCRIPT_MARKER,), smoke=True
         ),
         "cache_miss_fetch_fail/warn": Expect(
             0,
@@ -678,8 +693,8 @@ SITE_SLICES["bundle-allow-map(getattr cache_only)"] = SiteSlice(
             (TRUST_BLOCK + r"org policy refresh failed and the cached policy",),
             absent=(HOOK, ".mcp.json"),
         ),
-        "found": Expect(0, (_POLICY_DENY_PKG,), absent=(HOOK,)),
-        "cache=cold": Expect(0, (_POLICY_DENY_PKG,), absent=(HOOK,)),
+        "found": Expect(1, (_POLICY_DENY_PKG, _BUNDLE_DENIED), absent=(HOOK,)),
+        "cache=cold": Expect(1, (_POLICY_DENY_PKG, _BUNDLE_DENIED), absent=(HOOK,)),
         "disabled": Expect(
             0, (r"Policy enforcement disabled by APM_POLICY_DISABLE=1",), absent=(HOOK,)
         ),
@@ -689,10 +704,14 @@ SITE_SLICES["bundle-allow-map(getattr cache_only)"] = SiteSlice(
         "malformed/warn": Expect(0, (r"is malformed",), absent=(HOOK,)),
         "cache_miss_fetch_fail/warn": Expect(0, (UNREACHABLE,), absent=(HOOK,)),
         "garbage_response/warn": Expect(0, (r"is not valid YAML",), absent=(HOOK,)),
-        "cached_stale/warn": Expect(0, (r"\(cached, fetched 2h ago\)",), absent=(HOOK,)),
-        "cache=warm-fresh": Expect(0, (r"\(cached, fetched \d+s ago\)",), absent=(HOOK,)),
+        "cached_stale/warn": Expect(
+            1, (r"\(cached, fetched 2h ago\)", _BUNDLE_DENIED), absent=(HOOK,)
+        ),
+        "cache=warm-fresh": Expect(
+            1, (r"\(cached, fetched \d+s ago\)", _BUNDLE_DENIED), absent=(HOOK,)
+        ),
         "cache=stale>7d-or-expired": Expect(0, (UNREACHABLE,), absent=(HOOK,)),
-        "cache=stale<7d": Expect(0, (r"(?i)stale",), absent=(HOOK,)),
+        "cache=stale<7d": Expect(1, (r"(?i)stale", _BUNDLE_DENIED), absent=(HOOK,)),
     },
 )
 
@@ -702,8 +721,11 @@ SITE_SLICES["audit-exec-replay(getattr)"] = SiteSlice(
     command=lambda world: "apm audit",
     classes={
         "hash_mismatch": Expect(
-            0,
-            (r"drift replay blocked: Blocked by org policy: policy hash mismatch",),
+            1,
+            (
+                r"drift replay blocked: Blocked by org policy: policy hash mismatch",
+                _FAIL_ON_DRIFT_UNRESOLVED,
+            ),
             unchanged=("*",),
             smoke=True,
         ),
@@ -785,7 +807,13 @@ SITE_SLICES["audit-ci"] = SiteSlice(
         "absent/warn": Expect(0),
         "no_git_remote/block": Expect(1, (r"Could not determine org from git remote", _CI_FAILED)),
         "no_git_remote/warn": Expect(0),
-        "empty/block": Expect(1, (EMPTY, _CI_FAILED)),
+        # #4821: the policy outcome is the one finding; no baseline check repeats it.
+        "empty/block": Expect(
+            1,
+            (EMPTY, _CI_FAILED),
+            forbids=(r"hook-approval-pins\W+Blocked by org policy", r"drift replay blocked"),
+            smoke=True,
+        ),
         "empty/warn": Expect(0),
         "found": Expect(1, (_CHECK_FAILED,)),
         "disabled": Expect(0),
@@ -803,17 +831,40 @@ SITE_SLICES["audit-ci"] = SiteSlice(
     },
 )
 
-# commands/approve.py -- approval loads the org policy best-effort.
-_APPROVE_UNRESOLVED = r"Org policy could not be resolved; approval is proceeding"
-_APPROVE_TWICE = "#4178 approve prints its org policy warning twice"
+# commands/approve.py -- approval routes the org policy through the trust-reader
+# owner (resolve_trust_policy), once per command (#4178): an unusable policy under
+# the block knob refuses and writes nothing; otherwise the miss is reported once.
+_APPROVE_UNRESOLVED = r"Org policy not applied"
 _NOTHING_WRITTEN = r"Nothing was written"
+# The org dependency denylist names the package itself: approve refuses, exit 1,
+# and writes nothing, the same rule as the gate machine (#5236).
+_APPROVE_DEP_DENIED = (
+    r"packages/p-exec is denied by org policy \(dependency-denylist: denied by pattern: "
+    r"\*\*/p-exec\); approving cannot lift it",
+    r"Nothing written\.",
+)
+_APPROVE_GRANTED = (_APPROVE_UNRESOLVED, r"\(\d+ approved\)", r"deploy the approved executables")
+
+
+def _approve_dep_denied(*, policy_fetch: bool | None = None) -> Expect:
+    return Expect(
+        1,
+        _APPROVE_DEP_DENIED,
+        forbids=_APPROVE_GRANTED,
+        unchanged=("*",),
+        policy_fetch=policy_fetch,
+    )
+
+
 SITE_SLICES["approve"] = SiteSlice(
     arrange=_installed_parked_exec,
     command=lambda world: "apm approve p-exec",
     classes={
-        "cache_miss_fetch_fail/block": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "cache_miss_fetch_fail/warn": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "hash_mismatch": Expect(0, (r"Policy hash verification failed",), xfail=_APPROVE_TWICE),
+        "cache_miss_fetch_fail/block": Expect(
+            1, (*_routed_block("cache_miss_fetch_fail"), _NOTHING_WRITTEN)
+        ),
+        "cache_miss_fetch_fail/warn": Expect(0, (_not_applied("cache_miss_fetch_fail"),)),
+        "hash_mismatch": Expect(1, (TRUST_BLOCK + "policy hash mismatch", _NOTHING_WRITTEN)),
         "absent/block": Expect(
             1, (*_routed_block("absent"), _NOTHING_WRITTEN), forbids=(_APPROVE_UNRESOLVED,)
         ),
@@ -825,22 +876,22 @@ SITE_SLICES["approve"] = SiteSlice(
         "empty/block": Expect(
             1, (*_routed_block("empty"), _NOTHING_WRITTEN), forbids=(_APPROVE_UNRESOLVED,)
         ),
-        "empty/warn": Expect(0, forbids=(_APPROVE_UNRESOLVED,)),
-        "found": Expect(0, forbids=(_APPROVE_UNRESOLVED,)),
+        "empty/warn": Expect(0, (_not_applied("empty"),)),
+        "found": _approve_dep_denied(),
         "disabled": Expect(0, forbids=(_APPROVE_UNRESOLVED,)),
-        "malformed/block": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "malformed/warn": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "garbage_response/block": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "garbage_response/warn": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
-        "incomplete_chain": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
+        "malformed/block": Expect(1, (*_routed_block("malformed"), _NOTHING_WRITTEN)),
+        "malformed/warn": Expect(0, (_not_applied("malformed"),)),
+        "garbage_response/block": Expect(1, (*_routed_block("garbage_response"), _NOTHING_WRITTEN)),
+        "garbage_response/warn": Expect(0, (_not_applied("garbage_response"),)),
+        "incomplete_chain": Expect(1, (_CHAIN_BLOCK, _NOTHING_WRITTEN)),
         "cached_stale/org-block": Expect(
             1, (_STALE_BLOCK, _NOTHING_WRITTEN), forbids=(_APPROVE_UNRESOLVED,)
         ),
-        "cached_stale/warn": Expect(0, forbids=(_APPROVE_UNRESOLVED,)),
-        "cache=cold": Expect(0, forbids=(_APPROVE_UNRESOLVED,), policy_fetch=True),
-        "cache=warm-fresh": Expect(0, forbids=(_APPROVE_UNRESOLVED,), policy_fetch=False),
-        "cache=stale<7d": Expect(0, forbids=(_APPROVE_UNRESOLVED,)),
-        "cache=stale>7d-or-expired": Expect(0, (_APPROVE_UNRESOLVED,), xfail=_APPROVE_TWICE),
+        "cached_stale/warn": _approve_dep_denied(),
+        "cache=cold": _approve_dep_denied(policy_fetch=True),
+        "cache=warm-fresh": _approve_dep_denied(policy_fetch=False),
+        "cache=stale<7d": _approve_dep_denied(),
+        "cache=stale>7d-or-expired": Expect(0, (_not_applied("cache_miss_fetch_fail"),)),
     },
 )
 
@@ -1000,11 +1051,16 @@ SITE_SLICES["bundle-install-preflight(cache_only)"] = SiteSlice(
             1, (TRUST_BLOCK + "no enforceable", KNOB_BLOCK), absent=(HOOK, ".mcp.json")
         ),
         "cache_miss_fetch_fail/warn": Expect(0, (UNREACHABLE,), absent=(HOOK,)),
-        "cache=cold": Expect(0, (_POLICY_DENY_PKG,), absent=(HOOK,), policy_fetch=True),
-        "cache=warm-fresh": Expect(
-            0, (r"\(cached, fetched \d+s ago\)",), absent=(HOOK,), policy_fetch=False
+        "cache=cold": Expect(
+            1, (_POLICY_DENY_PKG, _BUNDLE_DENIED), absent=(HOOK,), policy_fetch=True
         ),
-        "cache=stale<7d": Expect(0, (r"(?i)stale",), absent=(HOOK,)),
+        "cache=warm-fresh": Expect(
+            1,
+            (r"\(cached, fetched \d+s ago\)", _BUNDLE_DENIED),
+            absent=(HOOK,),
+            policy_fetch=False,
+        ),
+        "cache=stale<7d": Expect(1, (r"(?i)stale", _BUNDLE_DENIED), absent=(HOOK,)),
         "cache=stale>7d-or-expired": Expect(0, (UNREACHABLE,), absent=(HOOK,)),
     },
 )
@@ -1018,7 +1074,7 @@ def _site_rows():
             if expect.smoke:
                 marks.append(pytest.mark.lifecycle_smoke)
             if expect.xfail:
-                marks.append(pytest.mark.xfail(strict=True, reason=expect.xfail))
+                marks.append(expect.xfail.mark())
             yield pytest.param(cell_id, id=cell_id, marks=marks)
 
 
@@ -1033,6 +1089,188 @@ def _replay(world: World) -> RowReplay:
         when=(),
     )
     return RowReplay(world, row)
+
+
+def _audit_layers(
+    world: World,
+    options: str,
+    expected_exit: int,
+    *,
+    discovered: str = "deny-pkg",
+    ci: bool = True,
+    disabled: bool = False,
+) -> CommandResult:
+    """P-INV-I4/I7: applying or refusing a policy must leave the checkout intact."""
+    replay = _replay(world)
+    _installed_parked_exec(world, replay)
+    use_policy(world, discovered)
+    if disabled:
+        world.env["APM_POLICY_DISABLE"] = "1"
+    (world.project / "context.yml").write_text(
+        "name: context\nversion: '1.0'\nenforcement: block\n"
+        "dependencies:\n  deny: ['**/p-skill']\n",
+        encoding="utf-8",
+    )
+    (world.project / "loose.yml").write_text(
+        "name: loose\nversion: '1.0'\nenforcement: warn\ndependencies:\n  allow: ['**']\n",
+        encoding="utf-8",
+    )
+    before = replay.observe()
+    replay.step({"run": f"apm audit {'--ci' if ci else ''} {options}", "exit": expected_exit})
+    after = replay.observe()
+    assert not oracles.durable_changes(before, after)
+    assert after.state.lockfile_bytes == before.state.lockfile_bytes
+    assert replay.last is not None
+    return replay.last
+
+
+@pytest.mark.parametrize("fmt", ["text", "json", "sarif"])
+def test_audit_policy_add_tightens_discovery(lifecycle_world: World, fmt: str) -> None:
+    result = _audit_layers(lifecycle_world, f"--policy-add ./context.yml -f {fmt}", 1)
+    if fmt == "text":
+        assert "policy-deny-pkg/.github" in result.stderr and "context.yml" in result.stderr
+        assert "enforcement=block" in result.stderr
+        details = result.stdout + result.stderr
+    else:
+        report = json.loads(result.stdout)
+        if fmt == "json":
+            policy = report["policy"]
+            check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+            assert not check["passed"]
+            details = "\n".join(check["details"])
+        else:
+            run = report["runs"][0]
+            policy = run["invocations"][0]["properties"]["policy"]
+            details = "\n".join(
+                r["message"]["text"] for r in run["results"] if r["ruleId"] == "dependency-denylist"
+            )
+        assert policy["enforced"] and policy["enforcement"] == "block"
+        base, context = policy["chain"]
+        assert base.endswith("policy-deny-pkg/.github") and context.endswith("context.yml")
+    assert "p-exec: denied by pattern" in details
+    assert "p-skill: denied by pattern" in details
+
+
+def test_audit_policy_add_order_and_no_relaxation(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world,
+        "--policy-add ./context.yml --policy-add org --policy-add ./loose.yml -f json",
+        1,
+    )
+    report = json.loads(result.stdout)
+    base, first, second = report["policy"]["chain"]
+    assert base.endswith("policy-deny-pkg/.github")
+    assert first.endswith("context.yml") and second.endswith("loose.yml")
+    assert report["policy"]["enforcement"] == "block"
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert not check["passed"] and len(check["details"]) == 2
+
+
+def test_audit_policy_add_unreachable_fails_closed(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add policy-unreachable/.github --policy-add ./loose.yml", 1
+    )
+    assert "policy-unreachable/.github" in result.stderr and "HTTP 503" in result.stderr
+    assert "--policy-add" in result.stderr
+
+
+def test_audit_policy_add_keeps_warn_discovery_visible(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add ./context.yml -f json", 1, discovered="unreachable"
+    )
+    assert "Discovered policy" in result.stderr and "HTTP 503" in result.stderr
+    report = json.loads(result.stdout)
+    assert report["policy"]["enforced"] and report["policy"]["source"].endswith("context.yml")
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert not check["passed"] and "p-skill" in check["details"][0]
+
+
+def test_audit_policy_add_allows_compliant_project(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add ./loose.yml -f json", 0, discovered="allow"
+    )
+    report = json.loads(result.stdout)
+    assert report["passed"] and report["policy"]["enforcement"] == "block"
+    assert report["policy"]["chain"][-1].endswith("loose.yml")
+
+
+@pytest.mark.parametrize(("second", "expected_exit"), [("warn", 0), ("block", 1)])
+def test_audit_policy_add_layers_share_one_enforcement(
+    lifecycle_world: World, second: str, expected_exit: int
+) -> None:
+    """Two additions deny one package each; enforcement is the stricter of all layers."""
+    layers = {
+        "base": "enforcement: warn\ndependencies:\n  allow: ['**']\n",
+        "a": "enforcement: warn\ndependencies:\n  deny: ['**/p-exec']\n",
+        "b": f"enforcement: {second}\ndependencies:\n  deny: ['**/p-skill']\n",
+    }
+    for name, body in layers.items():
+        (lifecycle_world.project / f"{name}.yml").write_text(
+            f"name: {name}\nversion: '1.0'\n{body}", encoding="utf-8"
+        )
+    options = "--policy ./base.yml --policy-add ./a.yml --policy-add ./b.yml --no-fail-fast -f json"
+    result = _audit_layers(lifecycle_world, options, expected_exit)
+
+    report = json.loads(result.stdout)
+    assert report["policy"]["chain"] == ["file:base.yml", "file:a.yml", "file:b.yml"]
+    assert report["policy"]["source"] == "file:base.yml + file:a.yml + file:b.yml"
+    assert report["policy"]["enforcement"] == second
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert len(check["details"]) == 2
+    assert any("p-exec: denied by pattern" in detail for detail in check["details"])
+    assert any("p-skill: denied by pattern" in detail for detail in check["details"])
+    warned = second == "warn"
+    assert check["passed"] is warned and check.get("warned", False) is warned
+    summary = report["summary"]
+    assert summary["warned"] == int(warned) and summary["failed"] == int(not warned)
+    assert summary["passed"] + summary["failed"] == summary["total"]
+    assert report["passed"] is warned
+
+
+def test_audit_policy_replacement_still_selects_one_source(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy ./loose.yml -f json", 0)
+    policy = json.loads(result.stdout)["policy"]
+    assert policy["source"].endswith("loose.yml") and policy["enforcement"] == "warn"
+    assert "chain" not in policy
+
+
+def test_audit_policy_add_uses_selected_base(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world,
+        "--policy-add ./context.yml --policy ./loose.yml --policy-add org -f json",
+        1,
+    )
+    report = json.loads(result.stdout)
+    base, context = report["policy"]["chain"]
+    assert base.endswith("loose.yml") and context.endswith("context.yml")
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert len(check["details"]) == 1 and "p-skill" in check["details"][0]
+
+
+def test_audit_policy_add_cannot_rescue_missing_base(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy ./missing.yml --policy-add ./loose.yml", 1)
+    assert "missing.yml" in result.stderr and "not found" in result.stderr
+
+
+def test_audit_policy_add_discloses_operator_disable(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy-add ./missing.yml -f json", 0, disabled=True)
+    assert not json.loads(result.stdout)["policy"]["enforced"]
+    assert "APM_POLICY_DISABLE=1" in result.stderr and "--policy-add" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("options", "ci", "reason"),
+    [
+        ("--policy-add ./context.yml", False, "requires --ci"),
+        ("--no-policy --policy-add ./context.yml", True, "mutually exclusive"),
+        ("--policy-add '  '", True, "must not be blank"),
+    ],
+)
+def test_audit_policy_add_refuses_invalid_usage(
+    lifecycle_world: World, options: str, ci: bool, reason: str
+) -> None:
+    result = _audit_layers(lifecycle_world, options, 2, ci=ci)
+    assert "--policy-add" in result.stderr and reason in result.stderr
 
 
 def run_site_row(world: World, cell_id: str) -> None:

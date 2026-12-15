@@ -44,21 +44,23 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 
 | Argument | Description |
 | --- | --- |
-| `PACKAGES...` | Optional. One or more dependency names to refresh (short name like `compliance-rules`, canonical `owner/repo`, or `plugin@marketplace`). Omit to refresh everything. Unknown names exit 1 with the available list, also when `apm.yml` declares no APM dependencies. |
+| `PACKAGES...` | Optional. One or more dependency names to refresh (short name like `compliance-rules`, canonical `owner/repo`, or `plugin@marketplace`). A dependency's exact key always selects that dependency, before any short name or alias. Omit to refresh everything. Unknown names exit 1 with the available list, also when `apm.yml` declares no APM dependencies. |
 
 ## Options
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--yes`, `-y` | off | Skip the interactive prompt and accept the plan. Required for non-interactive use. |
-| `--dry-run` | off | Compute and print the plan without prompting and without writing the manifest, lockfile, or filesystem. |
+| `--dry-run` | off | Compute and print the plan without prompting, without writing the manifest, lockfile, or filesystem, and without running lifecycle scripts. |
 | `--verbose`, `-v` | off | Show per-dependency resolution detail (old ref, new ref, source) and full error context. |
 | `--global`, `-g` | off | Refresh user-scope dependencies under `$APM_HOME` (default `~/.apm`) instead of the current project (mirrors `apm install -g`). |
 | `--force` | off | Overwrite locally-authored files and deploy despite critical security findings. It does not change ref freshness: update still requires current upstream refs. Use only after independent verification. |
 | `--parallel-downloads N` | `4` | Max concurrent package downloads. `0` disables parallelism. |
 | `--trust-transitive-mcp` | off | Deploy unapproved transitive MCP servers for this run only, as with [`apm install`](../install/). Neither `apm.yml` nor `apm.lock.yaml` carries this consent; to keep a server, run [`apm approve`](../approve/) on its package. |
+| `--policy SOURCE` | none | Also enforce this policy, as with [`apm install --policy`](../install/#policy-and-trust). It combines with auto-discovered org policy and can only add constraints; a source that cannot be loaded fails the command before anything is written. Not valid with `--global`. |
 | `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. |
 | `--legacy-skill-paths` | off | Keep refreshed skills in per-client paths (`.cursor/skills/`, `.github/skills/`, ...) instead of the converged `.agents/skills/`. Pass it when the project was installed with `apm install --legacy-skill-paths`. Env: `APM_LEGACY_SKILL_PATHS=1`. |
+| `--format`, `-f` | `text` | `json` writes one versioned document to stdout; see [JSON output](#json-output). It never prompts: applying still needs `--yes`. |
 
 ## Examples
 
@@ -103,7 +105,7 @@ apm update
 
 ## Behavior
 
-- **Re-resolve every dep.** Each entry in `apm.yml` is resolved against its remote source for the newest version or ref allowed by the constraint (registry version, branch tip, latest matching tag, etc.). Full-SHA revision pins move only to the commit behind the latest annotated semver tag; branch refs and lightweight tags are refused. Local-path deps are skipped.
+- **Re-resolve every dep.** Each entry in `apm.yml` is resolved against its remote source for the newest version or ref allowed by the constraint (registry version, branch tip, latest matching tag, etc.). Full-SHA revision pins move only to the commit behind the latest annotated semver tag; branch refs and lightweight tags are refused. Local-path deps are re-snapshotted, as `apm install` does: a changed local package is redeployed and its lock row updated, and an unchanged one is a no-op. A missing local source (direct or transitive) fails the update with exit 1 and names the fix; nothing is written.
 - **Refreshes preserve the active package.** Replacement content downloads and
   passes package validation in an isolated transaction path before publication.
   Failed downloads or validation keep the previous package active. Failed
@@ -112,7 +114,7 @@ apm update
   [recovery guidance](../../../troubleshooting/install-failures/#windows-file-locks-and-incomplete-recovery)
   before rerunning `apm update`; the prior package may not be active.
 - **Marketplace catalogs are revalidated.** Each catalog behind a `name` + `marketplace` dependency is fetched once per run instead of trusting the cached copy. If it cannot be verified, the update fails with no changes. `plugin@marketplace` selects that dependency. If a marketplace name now points at a different origin than `apm.lock.yaml` recorded (`source_url`), the update fails naming both origins and changes nothing.
-- **Newer lockfiles are refused.** If `apm.lock.yaml` was written by a newer APM, `apm update` exits 1 before changing anything, naming both versions and how to upgrade; see [Lockfile written by a newer APM](../../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
+- **Unsupported lockfile formats are refused.** `apm update` refuses an unsupported lockfile format: it exits 1 before changing anything and says how to upgrade. A lockfile written by a newer APM in a supported format prints one warning, and fields this APM does not know are kept; see [Compatibility](../../compatibility/).
 - **Registry-only proxies.** Under `PROXY_REGISTRY_ONLY=1`, `apm update` re-resolves dependencies locked to direct VCS sources through the registry; a targeted update still requires the entries it keeps to be registry-routed.
 - **Mutable refs require upstream freshness.** APM resolves mutable Git refs through the authenticated upstream. If upstream resolution fails, the update fails instead of silently substituting a ref from the local bare Git cache. Content already cached for the freshly resolved SHA may still be reused.
 - **Registry deps.** Updates stay within the manifest constraint and use the configured registry. An exact `1.7.0` or `=1.7.0` pin remains **unchanged** even when `apm outdated` reports `Latest` as `1.8.0`. To take an outside-constraint release, [select it explicitly](../outdated/#registry-reporting). Unlike read-only `outdated`, `update` can write the manifest, lockfile, modules, and deployed files.
@@ -123,7 +125,8 @@ apm update
   - **unchanged** -- already at the latest matching version or ref.
 - **Consent gate.** The prompt defaults to **No**. Without `--yes`, declining (or running in a non-interactive context) aborts with a clean exit; the manifest, lockfile, and workspace are untouched.
 - **No partial consent.** A single prompt covers both revision-pin manifest rewrites and the normal update plan; declining leaves everything unchanged.
-- **`--dry-run` skips the prompt.** It computes and prints the plan, including revision-pin SHA/tag rewrites, but never writes and never asks.
+- **Pre scripts run after consent.** When the plan has changes, `pre-update` and then `pre-install` scripts run only after you approve (answer yes, or pass `--yes`), once each, before anything is applied. A run declined or stopped at the consent gate runs neither. A run with no changes to apply runs them as before. The order is `pre-update`, `pre-install`, `post-install`, `post-update`.
+- **`--dry-run` skips the prompt.** It computes and prints the plan, including revision-pin SHA/tag rewrites, but never writes, never asks, and runs no `pre-update`, `pre-install`, `post-install` or `post-update` script.
 - **Target contraction is reconciled.** A successful update removes unchanged dependencies' deployed files, lockfile ownership, and merge-hook config/sidecar entries for targets no longer declared in `apm.yml`, even when no dependency ref changes -- same contract as [`apm install`'s target-contraction note](../install/#notes); see [Hooks and commands](../../../producer/write-primitives/#hooks-and-commands) for what the merge-hook config/sidecar files are.
 - **One target decision covers services.** The effective target used for package deployment is reused for MCP and LSP reconciliation. Saved config targets are not re-detected or dropped after package updates. Required native config failures exit non-zero.
 - **No-op and service-only repair.** An accepted update with no dependency ref changes still reconciles missing MCP/LSP config. A manifest with only MCP/LSP dependencies also uses `apm update` as a configuration repair pass; `--dry-run` previews this without writing.
@@ -136,11 +139,79 @@ APM emits one summary warning and retains its current SHA while continuing with
 unrelated updates. Use `--verbose` to list each retained pin. Transport failures
 and malformed or ambiguous tag records still fail the update before writes.
 
+## JSON output
+
+`apm update --format json` runs the same update and writes exactly one JSON
+document to stdout for every handled outcome: preview, refusal, apply,
+no-op and handled failure. The plan, progress, lifecycle-script output and
+warnings go to stderr. The envelope matches `apm list -f json` and
+`apm outdated -f json`.
+
+```json
+{
+  "schema_version": 1, "command": "update", "apm_version": "0.41.0", "ok": true,
+  "data": {
+    "scope": "project",
+    "selected": [],
+    "dry_run": false,
+    "assume_yes": true,
+    "outcome": "applied",
+    "plan": {
+      "available": true,
+      "unchanged": 3,
+      "changes": [{
+        "package": "acme/agent-skills", "lock_key": "acme/agent-skills", "action": "update",
+        "from": {"ref": "main", "commit": "<old sha>"},
+        "to": {"ref": "main", "commit": "<new sha>"},
+        "observed": "applied"
+      }]
+    },
+    "observed": {"applied": 1, "not-applied": 0, "unknown": 0, "attempted": true},
+    "cache_restored": false
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `outcome` | `preview` (`--dry-run`), `applied`, `no-changes`, `no-plan` (nothing to resolve, for example no APM dependencies), or `failed`. |
+| `plan.changes[].action` | `add`, `update`, `remove`, or `revision-pin` (a full-SHA pin moved to an annotated tag; `to.ref` is the tag). |
+| `plan.changes[].observed` | Read back from `apm.lock.yaml` after the run by comparing the planned ref, commit and (for local packages) content hash: `applied`, `not-applied` or `unknown`. Always `null` for a preview or when nothing was attempted. |
+| `observed.attempted` | `true` once consent was given and changes were applied. |
+| `cache_restored` | The lockfile was unchanged and missing or stale `apm_modules/` copies were restored by a run that succeeded. |
+| `errors` | Present when `ok` is `false`: `code` and `message`. |
+
+JSON output never asks for consent and never waits on any prompt, including
+executable-approval prompts; the run behaves as if `APM_NON_INTERACTIVE=1`:
+
+| Situation | Result |
+|---|---|
+| Changes planned, no `--yes` | Exit `1`, `consent-required`, nothing written. Add `--yes` to apply. |
+| No project `apm.yml` | Exit `1`, `project-scope-required`. JSON output never forwards to `apm self-update`. |
+| `--check`, with or without `--global` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
+| `--global` without `$APM_HOME/apm.yml` | Exit `1`, `manifest-not-found`. |
+| Any other failure, including a refused lockfile | The text-mode exit code, `update-failed`, details on stderr. |
+
+A failed update does not mean every planned change failed, or that anything
+was rolled back. Read each change's `observed` value. An unknown package name
+is a handled failure (`update-failed`, exit `1`). Click usage errors, such as an
+unknown option, print plain text to stderr and exit `2` before a report can be
+built.
+
+Preview in CI, then apply:
+
+```bash
+apm update --dry-run -f json | jq '.data.plan.changes[] | {lock_key, from, to}'
+apm update --yes -f json | jq -e '.ok and ([.data.plan.changes[] | select(.observed != "applied")] | length == 0)'
+```
+
 ## Back-compat: `apm update` used to be the self-updater
 
 In earlier releases, `apm update` self-updated the **APM CLI binary**. That behavior moved to [`apm self-update`](../self-update/) and `apm update` was repurposed as the dependency updater described above.
 
 For one release after the rename, running `apm update` from a directory **without an `apm.yml`** prints a deprecation banner and forwards to `apm self-update`. This shim is removed in the next minor release. Use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
+
+`apm update` never uses an `apm.yml` in or above your home directory from a folder below it, and never forwards that case to `apm self-update`: it exits 1 naming the file and writes nothing. Run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm update -g` for the user scope, or run `apm update` from that file's directory.
 
 ## Related
 

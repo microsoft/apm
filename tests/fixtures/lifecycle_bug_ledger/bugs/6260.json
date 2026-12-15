@@ -1,0 +1,36 @@
+{
+  "issue": 6260,
+  "pr": 6263,
+  "fixed_in": "Unreleased",
+  "summary": "After a pull whose apm.lock.yaml dropped a hook package, apm install kept that package's merged entry in .claude/settings.json and Claude kept running it, while apm audit --ci printed a 'Run apm install' remedy that changed nothing. A full, non-frozen project install now retires such an entry when it matches its sidecar record exactly and no locked or declared dependency accounts for it, also when no dependency remains; an edited or unattributable entry is kept, keeps its claim and is named with a manual remedy, which audit --ci prints too.",
+  "why_missed": "Hook retirement cells removed packages through uninstall, never through a pulled lockfile, so I5 never saw a dropped package's merged hook entry kept",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pull_that_drops_the_last_hook_package_retires_its_entry",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pull_that_drops_a_hook_package_retires_its_entry",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pulled_drop_keeps_an_entry_the_user_edited_and_names_it",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_unreadable_sidecar_refuses_the_retirement_and_changes_nothing",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_linked_project_hook_config_is_left_untouched",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_frozen_dry_run_and_narrowed_installs_retire_nothing",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_edited_entry_of_the_last_dropped_package_is_named_on_every_run",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_user_entry_reading_from_the_folder_keeps_it_unnamed",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_the_fast_path_declines_an_unaccounted_entry_once_and_then_hits_again",
+    "tests/unit/install/test_unlocked_hook_entries.py::test_without_a_sidecar_the_gate_stats_each_active_sidecar_once_and_reads_nothing",
+    "tests/unit/install/test_unlocked_hook_entries.py::test_every_spelling_of_a_locked_package_is_accounted_and_a_dropped_one_is_not",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_case_only_marker_of_a_live_package_is_kept_when_its_hooks_are_not_redeployed",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_case_only_marker_of_a_dropped_package_is_still_retired",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_kept_entrys_credential_shaped_command_is_masked_in_install_and_audit",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_hand_added_and_other_tools_entries_never_decline_or_retire",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_bare_legacy_entry_of_the_last_dropped_package_is_named_on_every_run",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_distinct_kept_entries_that_print_alike_are_counted_and_the_remedy_converges",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_kept_entrys_receipted_script_stays_with_its_settings"
+  ],
+  "negative_control": "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_pull_that_drops_the_last_hook_package_retires_its_entry"
+}

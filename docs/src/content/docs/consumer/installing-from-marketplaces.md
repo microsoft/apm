@@ -83,9 +83,9 @@ Use the native command for a personal tool. Use `apm install` when the plugin
 belongs to the project.
 
 
-A Claude Code plugin installed with `apm install -g --target claude <plugin>@<marketplace>`
-is deployed whole and registered in Claude Code's settings; see
-[Claude Code plugins at user scope](../install-plugins/#claude-code-plugins-at-user-scope).
+A Claude Code plugin installed with `apm install <plugin>@<marketplace>` for
+`claude` or `copilot` is deployed whole to `.agents/plugins/` and declared in
+the harness settings; see [Native plugins](../install-plugins/#native-plugins).
 
 ## How marketplace installs lock
 
@@ -108,9 +108,32 @@ plus where it was found:
   locked commit still pins the download. If the marketplace now selects another
   source or commit, install fails; run `apm update <plugin>@<marketplace>` to
   move to it.
+- An entry the marketplace routes through a package registry locks the exact
+  version, `resolved_url` and `resolved_hash` instead of a commit, and replays
+  through a registry declared in `apm.yml`, like any registry dependency; the
+  archive hash is checked before anything is extracted. `apm install <plugin>@<marketplace>`
+  writes such an entry to `apm.yml` in registry form (`id`, `registry`,
+  `version`), never as a Git entry.
+- A plugin from a local catalog (a directory or a `marketplace.json` file) is
+  locked by its content, not a commit. `apm install` reads the catalog again,
+  so catalog edits apply. `apm install --frozen` passes while the catalog still
+  selects the locked plugin directory and its content is unchanged, and
+  otherwise fails without writing anything; run `apm install` to lock the
+  change.
 - `apm update` and `apm install --refresh` revalidate the marketplace and fail
   rather than use stale data. `apm marketplace update` refreshes the cached
   list and nothing else.
+- When the marketplace moves a plugin to another directory of the same
+  repository, `apm update` moves it there and rewrites its `path:` in
+  `apm.yml`. A move to another repository is kept, with one warning naming the
+  uninstall and reinstall that switch it.
+- The lockfile records one marketplace per Git source. If `apm.yml` declares
+  two marketplace entries that resolve to the same source (for example
+  `review@contoso` and `review@mirror`), `apm install` refuses before writing
+  anything and names both entries and the source; keep one of them. A project
+  an older APM already installed that way gets the same message from
+  `apm update`: keep one entry, run `apm install` so the lockfile records it,
+  then run `apm update`.
 - The name `contoso` is local to your machine. If it later points at a
   different marketplace, `apm update`, `apm install <plugin>@contoso` (with or
   without `-g`), `apm outdated` and any other re-resolution fail and name both
@@ -212,15 +235,22 @@ The plugin appears with its primitive counts. Commit `apm.yml` and
 ## When things go wrong
 
 - **`ref changed: was '...', now '...'`.** The marketplace moved a plugin
-  version you already installed to another ref. Confirm with the publisher,
-  then run `apm update` to accept it.
+  version you already installed to another commit. Confirm with the publisher,
+  then run `apm update` to accept it, or, when a package you are adding brings
+  the plugin, `apm install <package> --accept-ref-change`. A catalog SHA that
+  the pinned tag points to is the same commit: it is accepted and the pin
+  moves to the SHA. If APM cannot read the tag's commit (offline, no access),
+  it refuses; retry when the remote is reachable. Pins belong to the catalog, not its
+  name: re-adding a name for another catalog starts without pins, and
+  removing a marketplace keeps its catalog pinned.
 - **`marketplace.json` changed but my install did not.** Expected: run
   `apm outdated` to see it, then `apm update`.
 - **Refused bare cross-repo source on `*.ghe.com`.** The entry would fall back
   to public `github.com`, so APM refuses it as a dependency-confusion risk.
   Ask the publisher to host-qualify the entry. A bare `owner/repo` is accepted
   when your `GITHUB_HOST` is the marketplace host, because it then resolves
-  to that host.
+  to that host. A `default_host:` in `apm.yml` does not admit it: an
+  operator setting, not a manifest, decides which host a bare entry trusts.
 - **The plugin installs but is incomplete in Claude Code.** See
   [Install plugins](../install-plugins/#known-gaps).
 

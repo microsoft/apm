@@ -1,0 +1,16 @@
+{
+  "issue": 5880,
+  "fixed_in": "Unreleased",
+  "summary": "apm update kept a marketplace plugin's locked subdirectory after its catalog moved it to another subdirectory, deploying the old folder at the new commit without a warning.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_update_migrates_a_subdir_the_catalog_moved",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_subdir_moved_to_another_repository_is_kept_with_one_remedy",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_subdir_the_catalog_moved_in_the_same_repo_migrates"
+  ]
+}

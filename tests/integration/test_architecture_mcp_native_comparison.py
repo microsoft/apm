@@ -28,7 +28,11 @@ def test_mcp_native_comparison_guard_is_registered_and_clean() -> None:
             "    protected_clients = native_comparison_clients(\n",
             "    protected_clients = _local_runtime_gate(\n",
         ),
-        (OWNER, "if client.compares_native_connections:", "if runtime == 'claude':"),
+        (
+            OWNER,
+            "        clients[runtime] = client\n",
+            "        if runtime == 'claude':\n            clients[runtime] = client\n",
+        ),
     ],
 )
 def test_mcp_native_comparison_guard_rejects_bypass(path: str, old: str, new: str) -> None:

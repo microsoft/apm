@@ -1,0 +1,16 @@
+{
+  "issue": 5651,
+  "fixed_in": "Unreleased",
+  "summary": "After one scope's manifest flipped targets: from claude to codex without a reinstall, the other scope's uninstall, cleanup or prune deleted the flipped scope's still-recorded Claude entries. Protection now comes from the paths the lockfile records under the target root, not the manifest's current targets.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_targets_edit_without_reinstall_keeps_the_other_scopes_entries",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall"
+  ]
+}

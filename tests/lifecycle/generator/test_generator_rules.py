@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import itertools
 import json
 import subprocess
 from functools import cache
@@ -21,7 +20,7 @@ import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import oracles, receipts
-from tests.lifecycle.generator import bin_pin, emit, replay
+from tests.lifecycle.generator import anchors, bin_pin, emit, replay
 from tests.lifecycle.generator.covering import refusal_line
 from tests.lifecycle.generator.factors import (
     FACTORS,
@@ -32,22 +31,37 @@ from tests.lifecycle.generator.factors import (
 )
 from tests.lifecycle.generator.rules import (
     ACCEPTS_EVIDENCE,
-    EVIDENCE_WINDOW,
     FIRST_PARTY_MCP_CELL,
     LOCAL_BUNDLE_REFUSALS,
     MARKETPLACE_ADD_REFUSAL,
+    ORG_DENY_OPS,
     REFUSAL_EVIDENCE,
+    RETIRED_MCP_OWNERS,
     RULE_CELL_REFUSALS,
     RULES,
+    U_BIN_BUNDLE_PIN,
     U_BIN_PIN,
+    U_USER_ORG_POLICY_PIN,
     UNINSTALL_MCP_REFUSALS,
     USER_SCOPE_EVIDENCE,
     Verdict,
     classify,
+    mapped_cell,
     refusal_cell,
 )
-from tests.lifecycle.generator.space import build_space, raw_cells
-from tests.lifecycle.generator.witnesses import credited_ids, machine_cells
+from tests.lifecycle.generator.space import Entry, build_space, raw_cells
+from tests.lifecycle.generator.witnesses import (
+    BIN_WITNESSES,
+    FORM_SOURCES,
+    GATE_PLUGIN_BIN_SPINE,
+    SOURCE_SPINE,
+    SOURCE_SPINE_UNOBSERVED,
+    credits,
+    credits_bin,
+    credits_dimension,
+    deployable_prims,
+    machine_cells,
+)
 from tests.lifecycle.obligations import Obligation, promise_ids, uncovered
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -221,11 +235,55 @@ def _anchors():
     yield from USER_SCOPE_EVIDENCE.values()
 
 
-def test_every_rule_cites_code_that_still_says_it() -> None:
+def _line_citations() -> list[str]:
+    sources = sorted(Path(anchors.__file__).parent.glob("*.py"))
+    found = [
+        f"{path.name}:{number}: {match.group(0)}"
+        for path in sources
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        for match in anchors.LINE_CITATION.finditer(line)
+    ]
+    return found + [
+        f"{rule}: {item}"
+        for rule, entry in _document()["rules"].items()
+        for item in entry["evidence"]
+        if anchors.LINE_CITATION.search(item)
+    ]
+
+
+def test_every_rule_cites_a_symbol_that_still_says_it() -> None:
+    """Evidence names a symbol, never a line number (#4696): a line citation moves
+    with every edit to the cited file, so unrelated PRs conflict in a merge train."""
     for anchor in _anchors():
+        spans = anchors.symbols(anchor.path)
+        assert anchor.symbol in spans, f"{anchor}: symbol is gone"
+        start, end = spans[anchor.symbol]
         lines = (_ROOT / anchor.path).read_text(encoding="utf-8").splitlines()
-        window = lines[anchor.line - 1 : anchor.line - 1 + EVIDENCE_WINDOW]
-        assert any(anchor.needle in line for line in window), f"{anchor}: {anchor.needle!r}"
+        body = "\n".join(lines[start - 1 : end])
+        assert anchor.needle in body, f"{anchor}: {anchor.needle!r}"
+    assert _line_citations() == []
+    assert anchors.LINE_CITATION.search("see install/services.py" + ":1025")
+    assert anchors.LINE_CITATION.search("docs/a.md" + ":4-9")
+    assert not anchors.LINE_CITATION.search("src/apm_cli/commands/install.py::install")
+
+
+def test_a_markdown_section_runs_past_comments_in_its_code_fences(tmp_path: Path) -> None:
+    """A shell comment inside a fence is code, not a heading: it neither ends the
+    section nor becomes an anchor of its own. A fence line with an info string
+    inside a block is content, not its close."""
+    page = tmp_path / "page.md"
+    page.write_text(
+        "# Page\n\n## Add a server\n\n```bash\n# From a registry\napm install --mcp x\n"
+        "```not-a-closing-fence\n## Code, not a heading\n"
+        "````\n\n~~~\n## Not a heading\n~~~\n\nRe-declare it.\n\n## Next\n",
+        encoding="utf-8",
+    )
+    spans = anchors.symbols("page.md", tmp_path)
+    assert sorted(spans) == ["", "Add a server", "Next", "Page"]
+    start, end = spans["Add a server"]
+    section = page.read_text(encoding="utf-8").splitlines()[start - 1 : end]
+    assert "Re-declare it." in section
+    assert "## Next" not in section
 
 
 def test_generated_outputs_are_checked_in_without_aggregates() -> None:
@@ -268,12 +326,15 @@ def test_parallel_prs_crediting_adjacent_cells_merge_cleanly(tmp_path: Path) -> 
     """Two PRs that credit neighbouring cells merge to exactly their regenerated union."""
     base = json.loads(_generated()[0])
     keys = list(base["obligations"])
-    first = next(
-        key
-        for key, after in itertools.pairwise(keys)
-        if base["obligations"][key]["status"] == base["obligations"][after]["status"] == "baseline"
-    )
-    second = keys[keys.index(first) + 1]
+    # Two neighbouring cells in baseline: the ledger may hold none, so demote them.
+    first, second = keys[0], keys[1]
+    for key in (first, second):
+        record = base["obligations"][key]
+        base["obligations"][key] = {
+            name: value
+            for name, value in record.items()
+            if name not in ("credited_by", "tracking", "witness")
+        } | {"status": "baseline"}
     ours, theirs, union = (copy.deepcopy(base) for _ in range(3))
     _promote(ours, first, "ours")
     _promote(theirs, second, "theirs")
@@ -365,15 +426,17 @@ def test_a_refusal_that_wrote_bytes_earns_nothing(tmp_path: Path) -> None:
 
 
 def test_machine_witnessed_obligations_are_implied_by_their_credited_ids() -> None:
-    cells = {cell.id: cell for cell in machine_cells()}
+    cells: dict[str, list] = {}
+    for cell in machine_cells():
+        cells.setdefault(cell.id, []).append(cell)
     witnessed = {
         key: entry for key, entry in _document()["obligations"].items() if "credited_by" in entry
     }
     assert witnessed
     for key, entry in witnessed.items():
         for machine_id in entry["credited_by"]:
-            assert cells[machine_id].witness == entry["witness"], (key, machine_id)
-            assert key in set(credited_ids(cells[machine_id])), (key, machine_id)
+            assert {c.witness for c in cells[machine_id]} == {entry["witness"]}, (key, machine_id)
+            assert any(key in set(credits(c)) for c in cells[machine_id]), (key, machine_id)
 
 
 @pytest.mark.usefixtures("isolated_receipts")
@@ -382,14 +445,15 @@ def test_a_machine_receipt_discharges_only_the_cells_it_implies(tmp_path: Path) 
     entry = _document()["obligations"][key]
     assert "T4|install|project|newer" in entry["credited_by"]
     before = after = _observation(tmp_path)
-    result = CommandResult(("apm", "install"), 1, "", "", tmp_path)
+    # A converged install on a newer-stamped lock runs and changes nothing (#5549).
+    result = CommandResult(("apm", "install"), 0, "", "", tmp_path)
     oracles.check_obligation(
         "T4|install|project|newer",
         strength="e2e-evidence",
         before=before,
         after=after,
         result=result,
-        evidence=oracles.Evidence(unchanged={"project": ("*",)}, exit=1),
+        evidence=oracles.Evidence(unchanged={"project": ("*",)}, exit=0),
     )
     earned = receipts.earned()
     aliased = Obligation(key, strength=entry["strength"], aliases=tuple(entry["credited_by"]))
@@ -433,7 +497,7 @@ _MCP_SERVER_SOURCES = frozenset({"mcp-registry", "inline-mcp"})
 
 
 def _u6(cell) -> bool:
-    """pack provenance is the dependencies / marketplace block, never a SRC (pack.py:32-33)."""
+    """pack provenance is the dependencies / marketplace block, never a SRC (pack.py::_PACK_HELP)."""
     return cell.get("OP") == "pack" and cell.get("SRC") is not None
 
 
@@ -443,13 +507,15 @@ def _u8(cell) -> str | None:
     if src is None or _u6(cell):
         return None
     if op == "bundle-install" and src != "local-bundle":
-        return "bundle-install from a non-bundle source"  # install.py:1233 detect_local_bundle
+        return "bundle-install from a non-bundle source"  # install.py::install detect_local_bundle
     if op == "mcp-install" and src not in _MCP_SERVER_SOURCES:
-        return "install --mcp from a package source"  # install.py:971 --url, 997 --registry
+        return "install --mcp from a package source"  # install.py::install --url, --registry
     if src in _MCP_SERVER_SOURCES and prim not in (None, "mcp"):
         return "an MCP server source for a non-MCP primitive"
     if src == "native-plugin" and prim == "canvas":
-        return "a native plugin carries no canvas"  # canvas_integrator.py:5 .apm/extensions/
+        return (
+            "a native plugin carries no canvas"  # canvas_integrator.py docstring: .apm/extensions/
+        )
     return None
 
 
@@ -462,11 +528,11 @@ def _u8_mapping(cell) -> str | None:
     if op == "install" and src == "local-bundle":
         return "install of a local bundle is bundle-install"  # install.md: apm install ./b.zip
     if op == "marketplace" and src not in _MARKETPLACE_ADD_SOURCES:
-        return "marketplace add of a source without a catalog"  # registration.py:45
+        return "marketplace add of a source without a catalog"  # registration.py::MarketplaceManifestNotFoundError
     if op == "uninstall" and src in _MCP_SERVER_SOURCES:
-        return f"uninstall of an MCP server ({src})"  # uninstall/engine.py:710, 869
+        return f"uninstall of an MCP server ({src})"  # uninstall/engine.py::_mcp_server_hint
     if src == "local-bundle" and op in ("uninstall", "update", "prune"):
-        return f"{op} of a local bundle"  # uninstall/engine.py:690, update.py:448, prune.py:199
+        return f"{op} of a local bundle"  # _mcp_server_hint, update.py::_explain_local_bundles, prune.py::prune
     if src == "local-bundle" and op is None and {"FROZEN", "UPDATE"} & set(cell):
         # Only an install states a bundle; it refuses --frozen ("positional packages")
         # and --update (install.py rejected_flags), so the pair lands on that refusal.
@@ -475,11 +541,16 @@ def _u8_mapping(cell) -> str | None:
 
 
 def _u3(cell) -> bool:
-    """edited is relative to a receipt; unknown provenance has no lock (deployment_ledger.py:588)."""
+    """edited is relative to a receipt; unknown provenance has no lock (deployment_ledger.py::DeploymentLedgerCodec)."""
     deployed, lock = cell.get("DEPLOYED"), cell.get("LOCK")
     return (deployed in ("clean", "edited") and lock == "absent") or (
         deployed == "present-provenance-unknown" and lock not in (None, "absent")
     )
+
+
+def _u_mcpown_user(cell) -> bool:
+    """Retired MCP owners exist only at project scope (retired_destinations.py::split_mcp_claims)."""
+    return cell.get("SCOPE") == "user" and cell.get("MCPOWN") in ("vscode", "legacy-receipt")
 
 
 @cache
@@ -503,7 +574,10 @@ def _raw() -> dict[str, dict[str, str]]:
         ("U3", _u3),
         ("U6", _u6),
         ("U8", lambda cell: _u8(cell) is not None),
-        ("U-BIN", lambda cell: _u_bin(cell)),
+        ("U-BIN-OPS", lambda cell: _u_bin_ops(cell)),
+        ("U-BIN-BUNDLE", lambda cell: _u_bin_bundle(cell)),
+        ("U-MCPOWN-USER", _u_mcpown_user),
+        ("U-USER-SCOPE-ORG-POLICY", lambda cell: _u_user_org_policy(cell)),
     ],
 )
 def test_definition_rule_removes_exactly_the_cells_its_text_names(rule, holds) -> None:
@@ -546,6 +620,16 @@ def test_executable_gate_levels_of_an_mcp_source_map_to_the_first_party_rule_cel
         cell_id("pair", {"SRC": src, "GATE": gate})
         for src in ("inline-mcp", "mcp-registry")
         for gate in executable
+    } | {
+        cell_id("T1", {"OP": "mcp-install", "PRIM": "mcp", "GATE": gate}) for gate in executable
+    } | {
+        # R5: approve / deny decide only installed packages (see the live scan test).
+        cell
+        for src in ("inline-mcp", "mcp-registry")
+        for cell in (
+            cell_id("pair", {"OP": "approve-deny", "SRC": src}),
+            cell_id("T3", {"OP": "approve-deny", "SRC": src, "PRIM": "mcp"}),
+        )
     }
     assert all(data["mapped"][key]["maps_to"] == FIRST_PARTY_MCP_CELL for key in mapped)
     rule = data["obligations"][FIRST_PARTY_MCP_CELL]
@@ -559,7 +643,12 @@ def test_executable_gate_levels_of_an_mcp_source_map_to_the_first_party_rule_cel
 def test_u8_mappings_name_the_cell_or_refusal_each_shape_lands_on() -> None:
     data = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))
     mapped = {key: entry for key, entry in data["mapped"].items() if entry["rules"][0] == "U8"}
-    named = {key for key, cell in _raw().items() if _u8_mapping(cell) is not None}
+    # U-BIN-BUNDLE removes install of a local bundle shipping bin/ before U8 maps it.
+    named = {
+        key
+        for key, cell in _raw().items()
+        if _u8_mapping(cell) is not None and key not in _removed_by("U-BIN-BUNDLE")
+    }
     assert set(mapped) == named, sorted(set(mapped) ^ named)[:10]
     clauses: dict[str, int] = {}
     for key, entry in mapped.items():
@@ -581,7 +670,7 @@ def test_u8_mappings_name_the_cell_or_refusal_each_shape_lands_on() -> None:
         else:
             assert entry["maps_to"] == UNINSTALL_MCP_REFUSALS[cell["SRC"]], key
     assert clauses == {
-        "install of a local bundle is bundle-install": 9,
+        "install of a local bundle is bundle-install": 8,
         "marketplace add of a source without a catalog": 43,
         "uninstall of a local bundle": 9,
         "update of a local bundle": 9,
@@ -603,22 +692,354 @@ def test_every_removed_and_mapped_cell_names_its_rules() -> None:
         ), key
 
 
-# -- U-BIN: bin/ at project scope is unreachable (self-reinstating) -------------
+# -- U-BIN: bin/ at project scope only inside a whole plugin (#4894) ----------
 
 
-def _u_bin(cell) -> bool:
-    """bin/ deploys only at user scope (exec_gate.py:508 scope is not InstallScope.USER)."""
-    return cell.get("PRIM") == "bin" and cell.get("SCOPE") == "project"
+def _u_bin_ops(cell) -> bool:
+    """A gate level of bin/ under a command bin/ never reaches; an org deny stays a cell."""
+    return (
+        set(cell) == {"OP", "PRIM", "GATE"}
+        and cell["PRIM"] == "bin"
+        and cell["OP"] in ("pack", "marketplace", "bundle-install")
+        and cell["GATE"] != "denied-dependency"
+    )
+
+
+def test_u_bin_ops_premises_hold_in_the_live_cli() -> None:
+    """Tripwire: U-BIN-OPS lapses the moment a premise changes in the source.
+
+    pack and every marketplace subcommand must keep no user-scope form (audit is
+    not exempt: its drift replay fingerprints a whole native plugin's bin/), and plugin_bin_deployable must keep requiring a marketplace plugin at
+    user scope (the U-BIN pin hashes that predicate); the closed-world pin of the
+    bin/ writer (security/u_bin.py) keeps a local bundle from ever writing bin/.
+    """
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+    from tests.lifecycle.security import u_bin
+
+    subcommands = ("package", "add", "list", "browse", "update", "remove", "audit", "check")
+    commands = [("pack",)]
+    commands += [("marketplace", name) for name in subcommands]
+    for words in commands:
+        result = CliRunner().invoke(cli, [*words, "--help"])
+        assert result.exit_code == 0, (words, result.output)
+        assert "--global" not in result.output and "-g," not in result.output, words
+    assert bin_pin.predicate_digest() == U_BIN_PIN
+    assert u_bin.pin_holds()
 
 
 def test_u_bin_pin_matches_the_predicate_and_is_recorded() -> None:
     assert bin_pin.predicate_digest() == U_BIN_PIN
     data = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))
-    assert data["pins"] == {"U-BIN": U_BIN_PIN}
+    assert data["pins"] == {
+        "U-BIN": U_BIN_PIN,
+        "U-BIN-BUNDLE": U_BIN_BUNDLE_PIN,
+        "U-USER-SCOPE-ORG-POLICY": U_USER_ORG_POLICY_PIN,
+    }
 
 
-def test_a_changed_predicate_reinstates_the_u_bin_cells_as_must_cover(monkeypatch) -> None:
-    cell = {"PRIM": "bin", "SCOPE": "project"}
-    assert classify("pair", cell) == Verdict("removed", ("U-BIN",))
+def test_a_whole_plugin_keeps_project_bin_cells_and_witnesses_prune() -> None:
+    """A trusted plugin deploys bin/ whole at project scope, so no bin cell is removed
+    and the plugin bin spine witnesses prune at every gate level it reaches."""
+    data = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))
+    assert not _removed_by("U-BIN")
+    spine = "test_gate_plugin_bin_spine_credits_project_scope_prune_cells"
+    cells = [
+        "pair|PRIM=bin|SCOPE=project",
+        *(
+            cell_id("T1", {"OP": "prune", "GATE": gate, "PRIM": "bin"})
+            for gate in ("none", "unapproved-exec", "denied-dependency")
+        ),
+        cell_id("T1", {"OP": "marketplace", "GATE": "denied-dependency", "PRIM": "bin"}),
+    ]
+    for key in cells:
+        entry = data["obligations"][key]
+        assert entry["status"] == "required" and entry["witness"].endswith(spine), (key, entry)
+
+
+# -- U-BIN-BUNDLE: a local bundle never deploys bin/ (#4095 lane T-1c) ----------
+
+
+def _u_bin_bundle(cell) -> bool:
+    """A PRIM=bin cell of a local bundle that no earlier rule removes and U8 maps to
+    no rule cell (install of a local bundle is bundle-install, so it goes too)."""
+    if cell.get("PRIM") != "bin" or not (
+        cell.get("OP") == "bundle-install" or cell.get("SRC") == "local-bundle"
+    ):
+        return False
+    if _u_bin_ops(cell) or _u6(cell) or _u8(cell) is not None:
+        return False
+    mapped = mapped_cell(cell)
+    return mapped is None or not isinstance(mapped[0], str)
+
+
+def test_u_bin_bundle_removes_the_bundle_bin_cells_and_keeps_the_deny_refusal() -> None:
+    """The ruled cells are removed; the bundle deny itself stays witnessed by the spine."""
+    removed = _removed_by("U-BIN-BUNDLE")
+    for key in (
+        "T1|OP=bundle-install|PRIM=bin|GATE=denied-dependency",
+        "pair|OP=bundle-install|PRIM=bin",
+        *(
+            f"T3|OP={op}|SRC=local-bundle|PRIM=bin"
+            for op in ("approve-deny", "audit", "bundle-install", "compile", "lock")
+        ),
+    ):
+        assert key in removed, key
+    assert bin_pin.bundle_bin_digest() == U_BIN_BUNDLE_PIN, (
+        "the bundle deploy routing changed: re-prove that a bundle deploys no bin/ "
+        "(test_u_bin_seam.py tripwire), then update U_BIN_BUNDLE_PIN"
+    )
+    kept = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["obligations"]
+    deny = kept["pair|OP=bundle-install|GATE=denied-dependency"]
+    assert deny["status"] == "required", deny
+
+
+def test_a_changed_bundle_routing_reinstates_the_bundle_bin_cells(monkeypatch) -> None:
+    cell = {"OP": "bundle-install", "PRIM": "bin", "GATE": "denied-dependency"}
+    assert classify("T1", cell) == Verdict("removed", ("U-BIN-BUNDLE",))
+    monkeypatch.setattr(bin_pin, "bundle_bin_digest", lambda *_: "0" * 64)
+    assert classify("T1", cell).rules == ("U-BIN-BUNDLE",)
+    assert classify("T1", cell).must_cover
+
+
+# -- U-USER-SCOPE-ORG-POLICY: user scope discovers no org policy (#3703) ----------
+
+
+def _u_user_org_policy(cell) -> bool:
+    """An org dependency deny under install/lock/update/mcp-install at user scope."""
+    op = cell.get("OP") or ("install" if "FROZEN" in cell else None)
+    return (
+        cell.get("GATE") == "denied-dependency"
+        and cell.get("SCOPE") == "user"
+        and op in ("install", "lock", "update", "mcp-install")
+    )
+
+
+def test_u_user_scope_org_policy_lapses_when_3703_lands(tmp_path) -> None:
+    """Tripwire: the rule removes the #3703 cells only while user scope discovers no
+    org policy. #3703 must change core/scope.policy_discovery_uses_git_remote, so
+    the digest differs and this test fails, as does the live check below: drop
+    the rule and restore the cells as strict obligations then.
+    """
+    from apm_cli.core.scope import get_apm_home, policy_discovery_uses_git_remote
+
+    assert bin_pin.user_org_policy_digest() == U_USER_ORG_POLICY_PIN, (
+        "#3703 changed the user-scope org-policy decision: drop U-USER-SCOPE-ORG-POLICY"
+    )
+    assert policy_discovery_uses_git_remote(get_apm_home()) is False
+    assert policy_discovery_uses_git_remote(tmp_path) is True
+    removed = _removed_by("U-USER-SCOPE-ORG-POLICY")
+    assert removed == {"T2|SCOPE=user|GATE=denied-dependency|FROZEN=on"}
+    kept = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["obligations"]
+    assert kept["pair|OP=install|GATE=denied-dependency"]["status"] == "required"
+    # A scope-free bin cell rests only on a witness that deploys bin/ (#4981): the project
+    # matrix's p-exec bin/ never deploys, so each cell names a bin witness or is baseline.
+    for op in sorted(ORG_DENY_OPS):
+        key = f"T1|OP={op}|PRIM=bin|GATE=denied-dependency"
+        entry = kept[key]
+        if "witness" in entry:
+            assert credits_bin(entry["witness"], parse_cell(key)[1]), (op, entry)
+        else:
+            assert entry["status"] == "baseline", (op, entry)
+
+
+def test_a_local_path_bin_cell_maps_to_the_native_plugin_source_while_u_bin_holds(
+    monkeypatch,
+) -> None:
+    """U-BIN-SRC: a local directory that can deploy bin/ is a Claude plugin directory, the
+    native-plugin source; the mapping's targets are witnessed, and it lapses with U-BIN."""
+    data = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))
+    mapped = {k: v for k, v in data["mapped"].items() if v["rules"] == ["U-BIN-SRC"]}
+    ops = ("approve-deny", "audit", "compile", "install", "lock", "prune", "uninstall", "update")
+    named = {f"T3|OP={op}|SRC=local-path|PRIM=bin" for op in ops} | {"pair|SRC=local-path|PRIM=bin"}
+    assert set(mapped) == named, sorted(set(mapped) ^ named)
+    for key, entry in mapped.items():
+        assert entry["maps_to"] == key.replace("SRC=local-path", "SRC=native-plugin"), entry
+        target = data["obligations"][entry["maps_to"]]
+        assert target["status"] == "required", (key, target)
+    cell = {"OP": "install", "SRC": "local-path", "PRIM": "bin"}
+    assert classify("T3", cell).rules == ("U-BIN-SRC",)
     monkeypatch.setattr(bin_pin, "predicate_digest", lambda *_: "0" * 64)
-    assert classify("pair", cell) == Verdict("obligation", ("U-BIN",), must_cover=True)
+    assert classify("T3", cell) == Verdict("obligation", ())
+
+
+def test_a_changed_user_scope_policy_decision_reinstates_the_cells(monkeypatch) -> None:
+    pins = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["pins"]
+    assert pins["U-USER-SCOPE-ORG-POLICY"] == U_USER_ORG_POLICY_PIN, pins
+    cell = {"SCOPE": "user", "GATE": "denied-dependency", "FROZEN": "on"}
+    assert classify("T2", cell) == Verdict("removed", ("U-USER-SCOPE-ORG-POLICY",))
+    monkeypatch.setattr(bin_pin, "user_org_policy_digest", lambda *_: "0" * 64)
+    assert classify("T2", cell) == Verdict(
+        "obligation", ("U-USER-SCOPE-ORG-POLICY",), must_cover=True
+    )
+
+
+def test_a_strict_only_spine_never_hides_a_passing_spine() -> None:
+    """The user-scope bin spine implies this pair only through strict #3703 cells and
+    sorts first by node id; the project matrix passes it, so it stays required."""
+    key = "pair|OP=install|GATE=denied-dependency"
+    entry = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["obligations"][key]
+    assert entry["status"] == "required", entry
+    assert entry["witness"].endswith("test_gate_matrix_credits_op_prim_gate_cells[project]"), entry
+    assert "tracking" not in entry, entry
+
+
+def test_no_ungoverned_user_scope_step_credits_an_org_deny() -> None:
+    """User scope discovers no org policy (#3703): a bin spine step under the org
+    deny never evaluates it, so only a strict known cell may carry that label, and
+    no required obligation rests on a user-scope denied-dependency receipt."""
+    from tests.lifecycle.machines._gate_bin import KNOWN_DD, bin_cells
+
+    credited = {key for key in bin_cells() if key.endswith("|denied-dependency|user")}
+    assert credited == set(KNOWN_DD), sorted(credited ^ set(KNOWN_DD))
+    rows = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["obligations"]
+    for key in (
+        "pair|OP=compile|GATE=denied-dependency",
+        "pair|OP=lock|GATE=denied-dependency",
+        "pair|OP=mcp-install|GATE=denied-dependency",
+        "pair|OP=uninstall|GATE=denied-dependency",
+        "pair|OP=approve-deny|GATE=denied-dependency",
+    ):
+        assert rows[key]["status"] == "required", (key, rows[key])
+        assert rows[key]["witness"].endswith("[project]"), (key, rows[key])
+    # The project matrix's p-exec bin/ never deploys there, so it credits no bin cell
+    # (#4981); the whole-plugin bin spine, whose bin/ deploys at project scope, does.
+    bin_cell = "T1|OP=compile|PRIM=bin|GATE=denied-dependency"
+    assert rows[bin_cell]["witness"] == GATE_PLUGIN_BIN_SPINE, (bin_cell, rows[bin_cell])
+    assert rows[bin_cell]["credited_by"] == ["G1|compile|bin|denied-dependency|project|plugin"]
+    for key, row in rows.items():
+        user_only = row.get("credited_by") and all(
+            cell.endswith("|denied-dependency|user") for cell in row["credited_by"]
+        )
+        if user_only:
+            assert row["status"] == "known-failing", (key, row)
+
+
+# -- U-MCPOWN-USER: bound to the live retired-claim reader ---------------------------
+
+
+def test_u_mcpown_user_holds_only_while_the_reader_ignores_user_scope(tmp_path) -> None:
+    """The removal stands only while split_mcp_claims returns no retired claims at user scope.
+
+    A pre-0.37 lock with a vscode claim and an unsettled copilot claim yields
+    retired claims at project scope; the same lock at user scope yields none.
+    If the reader ever reports user-scope retired claims, the U-MCPOWN-USER
+    cells are reachable again and this test fails.
+    """
+    from apm_cli.install.mcp.retired_destinations import split_mcp_claims
+
+    def claims(user_scope: bool):
+        servers = {"copilot": ["srv"], "vscode": ["srv"]}
+        hashes = {"copilot": {"srv": "sha256:" + "0" * 64}, "vscode": {"srv": "sha256:" + "1" * 64}}
+        return split_mcp_claims(
+            servers, hashes, apm_version="0.36.0", project_root=tmp_path, user_scope=user_scope
+        )
+
+    # No retired destination file on disk: the verdict comes from the lock claims alone.
+    assert not (tmp_path / ".github" / "mcp.json").exists()
+    project = claims(user_scope=False)
+    assert project.names["vscode"] == {"srv"}, "the fixture lock carries a retired claim"
+    user = claims(user_scope=True)
+    assert not any(user.names.values()) and not any(user.hashes.values()), user
+    removed = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["removed"]
+    recorded = {key for key, rules in removed.items() if "U-MCPOWN-USER" in rules}
+    assert recorded == {f"pair|SCOPE=user|MCPOWN={owner}" for owner in RETIRED_MCP_OWNERS}, recorded
+
+
+def test_only_a_changed_target_set_routes_an_offline_pair_to_target_history() -> None:
+    """An unchanged TGT is no target history: its offline pair belongs to T-6e."""
+    for tgt, lane in (
+        ("single-widened", "T-6a"),
+        ("multi-narrowed", "T-6a"),
+        ("changed", "T-6a"),
+        ("single-unchanged", "T-6e"),
+        ("multi-unchanged", "T-6e"),
+    ):
+        cell = {"TGT": tgt, "NET": "offline"}
+        entry = Entry(id=cell_id("pair", cell), family="pair", cell=cell, strength="e2e")
+        assert emit.lane_for(entry) == lane, (tgt, emit.lane_for(entry))
+    ledger = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))["obligations"]
+    unchanged = {
+        key: entry["lane"]
+        for key, entry in ledger.items()
+        if entry["family"] == "pair" and "NET=offline" in key and "-unchanged" in key
+    }
+    assert len(unchanged) == 2 and set(unchanged.values()) == {"T-6e"}, unchanged
+
+
+# -- a witness credits only the primitives it exercises (#4981, generalized) -----
+
+
+def test_cells_are_credited_only_by_a_witness_that_exercises_their_primitive(
+    tmp_path: Path,
+) -> None:
+    """A receipt proves a primitive only when its witness deploys it (or its gate decides
+    it) at the cell's scope: a row acting on p-exec at project scope never deploys its
+    loose bin/, and the source spine never observed a registry or local bundle
+    executable at a non-install step (dimension audit, run 45258714621)."""
+    data = json.loads(_OBLIGATIONS.read_text(encoding="utf-8"))
+    wrong = sorted(
+        key
+        for key, entry in data["obligations"].items()
+        if "witness" in entry and not credits_dimension(entry["witness"], parse_cell(key)[1])
+    )
+    assert wrong == [], (
+        f"{len(wrong)} cells credited by a witness that never exercises them: {wrong[:5]}"
+    )
+    root = Path(__file__).parents[3]
+    for node in BIN_WITNESSES:
+        path, name = node.split("::")
+        assert f"def {name.split('[')[0]}(" in (root / path).read_text(encoding="utf-8"), node
+    for op, src, prim in SOURCE_SPINE_UNOBSERVED:
+        key = f"T3|OP={op}|SRC={src}|PRIM={prim}"
+        entry = data["obligations"].get(key)
+        # Unobserved by the source spine: baseline, removed by a rule, or credited by
+        # another spine that does observe it (the registry kit spine, #4096).
+        assert entry is None or entry.get("witness") != SOURCE_SPINE, (key, entry)
+    # A projected pair keeps no unexercised step among its credits (it names no OP).
+    unexercised = {
+        f"T3|{op}|{form}|{prim}"
+        for form, src in FORM_SOURCES.items()
+        for op, unobserved_src, prim in SOURCE_SPINE_UNOBSERVED
+        if src == unobserved_src
+    }
+    projected = sorted(
+        key
+        for key, entry in data["obligations"].items()
+        if unexercised & set(entry.get("credited_by") or ())
+    )
+    assert projected == [], f"credited by an unexercised source step: {projected[:5]}"
+    # Negative controls: the static rule refuses what a witness cannot exercise.
+    project_bin = {"OP": "install", "PRIM": "bin", "SCOPE": "project"}
+    assert not credits_dimension("tests/x.py::test_row", project_bin)
+    assert credits_bin("tests/x.py::test_row", {"PRIM": "skill"})
+    assert not credits_dimension(SOURCE_SPINE, {"OP": "lock", "SRC": "pkg-registry", "PRIM": "lsp"})
+    assert credits_dimension(SOURCE_SPINE, {"OP": "install", "SRC": "pkg-registry", "PRIM": "lsp"})
+    assert credits_dimension("tests/x.py::test_row", {"OP": "audit", "SRC": "git", "PRIM": "hook"})
+    assert "other-file" in deployable_prims("project")
+    assert "other-file" not in deployable_prims("user")
+    assert not credits_dimension("tests/x.py::test_row", {"PRIM": "other-file", "SCOPE": "user"})
+    # The runtime half: an admitted gate-matrix install must leave its primitive deployed.
+    from tests.lifecycle.oracles import Observation, dimension_problems
+
+    def observed(*deployed: str) -> Observation:
+        return Observation(
+            state=None,
+            artifacts=None,
+            deployed=frozenset(deployed),
+            deploy_root=tmp_path,
+            lock=None,
+        )
+
+    ok = CommandResult(("apm", "install"), 0, "", "", tmp_path)
+    cell = "G1|install|hook|allowed|project"
+    assert dimension_problems(cell, observed("p-exec/hook/copilot"), ok) == []
+    assert dimension_problems(cell, observed("p-exec/mcp/copilot"), ok) == [
+        f"{cell}: the admitted hook is not deployed after install; nothing exercised it"
+    ]
+    # A withheld primitive, a refusal and a non-resolving step are the gate's decision.
+    assert dimension_problems("G1|install|hook|unapproved-exec|project", observed(), ok) == []
+    refused = CommandResult(("apm", "install"), 1, "", "", tmp_path)
+    assert dimension_problems(cell, observed(), refused) == []
+    assert dimension_problems("G1|audit|hook|allowed|project", observed(), ok) == []

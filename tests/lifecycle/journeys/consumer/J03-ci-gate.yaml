@@ -66,8 +66,11 @@ steps:
     exit: 1
     files: []
     key_lines: ["[x]", apm.lock.yaml]
+    # Under CI plain 'apm install' is frozen again, so the tip names --no-frozen (#5549).
     remediate:
-      - {advice: apm install}
+      - advice: apm install --no-frozen
+        outcome:
+          has: {apm.lock.yaml: [apm-guide]}
   - n: 8
     edit:
       - replace: apm.yml
@@ -81,3 +84,5 @@ steps:
       fence: .github/workflows/apm.yml
       commands: [apm install --frozen, apm audit --ci]
       pins: true
+harness_variants:
+  targets: [pi]

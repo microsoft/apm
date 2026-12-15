@@ -1,12 +1,15 @@
-"""Keep the older-CLI lockfile gate routed through its owner (#2334).
+"""Keep the lockfile format gate routed through its owner (#2334, #5549).
 
 ``deps/lockfile_generator.py`` owns whether the running CLI may use a
-lockfile another APM generated. ``ensure_lockfile_writable`` (and so every
-``LockFile.write``) enforces it; commands that write, replay or certify the
-lockfile call it at entry; ``LockFile.read`` warns read-only callers.
+lockfile: compatibility is decided by its format (``lockfile_version``, and
+no duplicated ``apm_version`` / ``lockfile_version`` key), not by the APM that
+wrote it. ``ensure_lockfile_writable`` (and so every ``LockFile.write``)
+enforces the format rule as a backstop; commands that write, replay or
+certify the lockfile call it at entry. A newer writer in a supported format
+only warns, once per process (``warn_if_newer``, also from ``LockFile.read``).
 
-The gate's only signal is the ``apm_version`` stamp, so ``LockFile.write``
-stamps the running CLI and no other module serialises a lockfile itself (#3962).
+``apm_version`` records the last writer, so ``LockFile.write`` stamps the
+running CLI and no other module serialises a lockfile itself (#3962).
 """
 
 import re
@@ -23,7 +26,7 @@ _ROUTES = (
     (_OWNER, "_precedence", "release_precedence"),
     (_LOCKFILE, "ensure_lockfile_writable", "assert_writable"),
     (_LOCKFILE, "write", "ensure_lockfile_writable"),
-    (_LOCKFILE, "read", "warn_if_newer"),
+    (_LOCKFILE, "_read_document", "warn_if_newer"),
     ("src/apm_cli/commands/install.py", "install", "check_current_cli"),
     ("src/apm_cli/commands/update.py", "_run_dep_update", "require_current_cli"),
     ("src/apm_cli/commands/uninstall/cli.py", "uninstall", "require_current_cli"),
@@ -166,7 +169,7 @@ RULES = (
         RULE_ID,
         "contracts_tests",
         (RULE_ID,),
-        "An older APM refuses a newer generator's lockfile through one owner.",
+        "APM refuses an unreadable lockfile format through one owner.",
         _check,
     ),
     Rule(

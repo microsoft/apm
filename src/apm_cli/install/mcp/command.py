@@ -133,12 +133,15 @@ def run_mcp_policy_preflight(
     the registry override is active so the transport check resolves a
     registry server against the same registry the install will query. A
     blocked server is refused exactly as ``apm install`` refuses it.
-    *policy_root* is the scope manifest root (``$APM_HOME`` under ``-g``).
+    *policy_root* is the scope manifest root (``$APM_HOME`` under ``-g``);
+    org ``dependencies.require`` is judged against the APM dependencies its
+    manifest declares (#5964).
     """
     registry_url, registry_source = registry
+    from ...models.apm_package import APMPackage
     from ...models.dependency.mcp import MCPDependency
     from ...policy.install_preflight import PolicyBlockError
-    from ..commit_gate import enforce_mcp_policy, refuse_blocked_mcp
+    from ..commit_gate import enforce_mcp_policy, mcp_gate_apm_deps, refuse_blocked_mcp
 
     resolved_transport = transport
     if resolved_transport is None:
@@ -152,6 +155,12 @@ def run_mcp_policy_preflight(
         registry=False if url or command_argv else None,
         url=url,
     )
+    manifest_path = manifest_file(policy_root)
+    manifest = APMPackage.from_apm_yml(manifest_path) if manifest_path.is_file() else None
+    from ...deps.lockfile import LockFile, get_lockfile_path
+
+    lock_path = get_lockfile_path(policy_root)
+    lock = LockFile.read(lock_path) if manifest is not None and lock_path.is_file() else None
     try:
         with registry_env_override(
             registry_url,
@@ -162,6 +171,7 @@ def run_mcp_policy_preflight(
             # a policy subject; target policy judges the selection itself.
             enforce_mcp_policy(
                 [dependency],
+                require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
                 brought_in_by=None,
                 runtime=None,
                 target_decision=None,
@@ -216,6 +226,50 @@ def _reconcile_mcp_entry(
         target_decision=target_decision,
         frozen_disposition=InstallService.frozen_disposition(command),
     )
+
+
+def _refuse_native_mcp_collision(
+    dep,
+    *,
+    apm_dir: Path,
+    scope: InstallScope | None,
+    runtime: str | None,
+    exclude: str | None,
+    target: str | list[str] | None,
+    target_decision: EffectiveTargetDecision | None,
+    logger,
+) -> None:
+    """Refuse a self-defined server that collides with a native connection, before apm.yml (#4759).
+
+    Runs the install's native collision projection (#4745) on the entry, so a
+    refused ``--mcp`` install writes neither the manifest nor any target file.
+    A lockfile or target set the projection cannot read is left to the MCP
+    stage, which keeps the same comparison as its backstop.
+    """
+    from apm_cli.core.scope import is_user_scope
+
+    from ...deps.lockfile import resolve_lockfile_path_for_read
+    from ..errors import MCPNativeConflictError
+    from .collision_preflight import refuse_projected_mcp_collisions
+
+    try:
+        refuse_projected_mcp_collisions(
+            [dep],
+            lockfile=LockFile.read(resolve_lockfile_path_for_read(apm_dir, read_only=True)),
+            project_root=apm_dir,
+            user_scope=is_user_scope(scope),
+            logger=logger,
+            runtime=runtime,
+            exclude=exclude,
+            apm_config=None,
+            explicit_target=target,
+            target_decision=target_decision,
+            scope=scope,
+        )
+    except MCPNativeConflictError:
+        raise
+    except Exception as exc:
+        logger.verbose_detail(f"MCP collision preflight deferred to install: {exc}")
 
 
 def run_mcp_install(  # noqa: PLR0913
@@ -328,6 +382,18 @@ def run_mcp_install(  # noqa: PLR0913
             f"would add MCP server '{mcp_name}' to {manifest_label(manifest_path)}"
         )
         return
+
+    if APM_DEPS_AVAILABLE and is_self_defined:
+        _refuse_native_mcp_collision(
+            dep,
+            apm_dir=apm_dir,
+            scope=scope,
+            runtime=runtime,
+            exclude=exclude,
+            target=target,
+            target_decision=target_decision,
+            logger=logger,
+        )
 
     if initial_manifest_config is not None:
         from ...models.manifest_bootstrap import write_minimal_manifest

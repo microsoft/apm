@@ -22,6 +22,7 @@ from tests.integration.test_govern_core_contract import (
 from tests.integration.test_public_github_anonymous_lifecycle_e2e import _child_environment
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
@@ -210,7 +211,7 @@ def test_project_file_forms_repeat_edit_audit_and_remove(
     assert user_file.read_bytes() == b"User-owned content.\n"
     assert source.read_bytes() == _content("edited")
     assert not load_yaml(scenario.project.manifest_path).get("dependencies", {}).get("apm")
-    assert not (scenario.project.root / "apm.lock.yaml").exists()
+    assert is_empty_lock(scenario.project.root / "apm.lock.yaml")
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
@@ -231,18 +232,20 @@ def test_user_file_absolute_and_home_relative_lifecycle(
     scenario.run("install", "--global", *_INSTALL)
     assert _assert_state(root, deployment, source, reference, directory, user=True) == first
     source.write_bytes(_content("edited"))
+    # Update refreshes a changed local file the way install does (#5463).
     scenario.run("update", "--global", "--yes", "--target", "copilot")
-    assert (deployment / directory / source.name).read_bytes() == _content()
-    assert load_yaml(root / "apm.lock.yaml") == first
+    assert (deployment / directory / source.name).read_bytes() == _content("edited")
+    edited = _assert_state(root, deployment, source, reference, directory, user=True)
+    assert edited != first
     scenario.run("install", "--global", *_INSTALL)
-    _assert_state(root, deployment, source, reference, directory, user=True)
+    assert _assert_state(root, deployment, source, reference, directory, user=True) == edited
     scenario.run("update", "--global", "--yes", "--target", "copilot")
-    _assert_state(root, deployment, source, reference, directory, user=True)
+    assert _assert_state(root, deployment, source, reference, directory, user=True) == edited
     assert (root / "apm.yml").read_bytes() == manifest
     _assert_audit_read_only(scenario, user=True)
     scenario.run("uninstall", "--global", f"_local/{source.name}")
     assert not (deployment / directory / source.name).exists()
-    assert not (root / "apm.lock.yaml").exists()
+    assert is_empty_lock(root / "apm.lock.yaml")
     assert not (root / "apm_modules" / "_local" / source.name).exists()
     assert not load_yaml(root / "apm.yml").get("dependencies", {}).get("apm")
     assert source.read_bytes() == _content("edited")
@@ -274,10 +277,11 @@ def test_project_absolute_and_home_file_claude_lifecycle(
         "instructions": (
             "instructions",
             "Local rules",
-            b"---\ndescription: Local rules\napplyTo: 'src/**'\n"
+            # Path-scoped: Claude loads directory globs from AGENTS.md (#3939).
+            b"---\ndescription: Local rules\napplyTo: 'src/**/*.py'\n"
             b"---\n# Rule\nUse initial guidance.\n",
             ".claude/rules/xyz.md",
-            b'---\npaths:\n  - "src/**"\n---\n\n# Rule\nUse initial guidance.\n',
+            b'---\npaths:\n  - "src/**/*.py"\n---\n\n# Rule\nUse initial guidance.\n',
         ),
         "prompt": (
             "prompts",
@@ -414,7 +418,7 @@ def test_project_absolute_and_home_file_claude_lifecycle(
     assert not target.is_symlink()
     assert not materialized.exists()
     assert not materialized.is_symlink()
-    assert not (root / "apm.lock.yaml").exists()
+    assert is_empty_lock(root / "apm.lock.yaml")
     manifest_after = load_yaml(scenario.project.manifest_path)
     assert manifest_after["targets"] == ["claude"]
     assert not manifest_after.get("dependencies", {}).get("apm")
@@ -601,7 +605,9 @@ def test_direct_file_symlink_retarget_preserves_owned_state(
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
-@pytest.mark.parametrize("escape", ["absolute", "parent-traversal"])
+@pytest.mark.parametrize(
+    "escape", ["absolute", "parent-traversal", "backslash-traversal", "mixed-traversal"]
+)
 def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     tmp_path: Path, apm_binary_path: Path, kind: str, directory: str, escape: str
 ) -> None:
@@ -616,9 +622,16 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     personal.write_bytes(b"User-owned content.\n")
     outside = scenario.isolated.home / f"private.{kind}.md"
     outside.write_bytes(_content("consumer-only bytes"))
-    child = outside.as_posix() if escape == "absolute" else f"../../../../../home/{outside.name}"
+    traversal = f"../../../../../home/{outside.name}"
+    child = {
+        "absolute": outside.as_posix(),
+        "parent-traversal": traversal,
+        # #4699: backslash forms normalise to the / form and hit the same guard.
+        "backslash-traversal": traversal.replace("/", "\\"),
+        "mixed-traversal": "..\\..\\../../../home/" + outside.name,
+    }[escape]
     remote_root = root / "apm_modules" / "fixture-local-file" / "remote-parent"
-    assert (remote_root / child).resolve() == outside.resolve()
+    assert (remote_root / child.replace("\\", "/")).resolve() == outside.resolve()
     parent = LocalPackageFactory(scenario.isolated.package_root).create(
         "remote-parent", dependencies=({"path": child},), targets=("copilot",)
     )
@@ -671,6 +684,8 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
         assert "absolute paths inside remote packages are not allowed" in diagnostic
     else:
         assert "outside" in diagnostic
+        # Parity (#4699): every traversal spelling is refused naming its / form.
+        assert f"Refusing to install local_path dependency '{traversal}'" in diagnostic
     assert token not in result.stdout + result.stderr
     assert scenario.project.manifest_path.read_bytes() == manifest_before
     current = load_yaml(root / "apm.lock.yaml")

@@ -70,8 +70,13 @@ class RegistryClient(Protocol):
         file_path: str,
         ref: str = "main",
         resilient_get: Callable | None = None,
+        *,
+        fold_case: bool = False,
     ) -> bytes | None:
         """Fetch a single file from the registry.
+
+        ``fold_case`` lets the registry also try the lowercase owner/repo path
+        after the literal one misses (``ArtifactoryRouter.proxy_path_folds_case``).
 
         Returns raw file bytes on success, or ``None`` when the file
         cannot be fetched (caller should fall back to full-archive
@@ -106,6 +111,9 @@ class RegistryConfig:
     enforce_only:
         When ``True``, direct VCS downloads are blocked -- only the proxy
         may serve packages.
+    port:
+        The port *url* names, or ``None`` for the scheme's default port.
+        Requests go to :attr:`authority`, never to *host* alone.
     """
 
     url: str
@@ -114,6 +122,7 @@ class RegistryConfig:
     scheme: str
     token: str | None
     enforce_only: bool
+    port: int | None = None
 
     # -- factory ------------------------------------------------------------
 
@@ -145,10 +154,14 @@ class RegistryConfig:
         parsed = urlparse(url)
         if parsed.scheme not in ("https", "http"):
             return None
+        from ..utils.http_credentials import default_port, origin_key
+
         host = parsed.hostname
         prefix = parsed.path.strip("/")
-        if not host or not prefix:
+        origin = origin_key(url)
+        if not host or not prefix or origin is None:
             return None
+        port = None if origin[2] == default_port(parsed.scheme) else origin[2]
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
 
@@ -168,9 +181,15 @@ class RegistryConfig:
             scheme=parsed.scheme,
             token=token,
             enforce_only=enforce_only,
+            port=port,
         )
 
     # -- helpers ------------------------------------------------------------
+
+    @property
+    def authority(self) -> str:
+        """``host[:port]`` of the configured origin: what every request URL names."""
+        return proxy_authority(self.host, self.port)
 
     def get_headers(self) -> dict:
         """Return HTTP headers for authenticating against this registry."""
@@ -179,10 +198,14 @@ class RegistryConfig:
         return {}
 
     def serves(self, scheme: str, host: str) -> bool:
-        """Return whether ``scheme://host`` is this registry's own origin."""
-        return (scheme or "").lower() == self.scheme.lower() and (
-            host or ""
-        ).lower() == self.host.lower()
+        """Return whether ``scheme://host`` is this registry's own origin.
+
+        *host* is a request authority (``host[:port]``); scheme, host name
+        and effective port must all match the configured origin. An origin
+        that cannot be parsed on either side never matches.
+        """
+        requested = proxy_origin(scheme, host)
+        return requested is not None and requested == proxy_origin(self.scheme, self.authority)
 
     def headers_for(self, scheme: str, host: str) -> dict:
         """Return registry auth headers only for this registry's own origin.
@@ -190,7 +213,7 @@ class RegistryConfig:
         A dependency may name any Artifactory-style host (explicit FQDN form
         or a lockfile ``host`` field); the registry token is scoped to the
         configured ``PROXY_REGISTRY_URL`` origin and is never attached to a
-        request for a different scheme or host.
+        request for a different scheme, host or port.
         """
         if not self.serves(scheme, host):
             return {}
@@ -256,6 +279,31 @@ class RegistryConfig:
             if dep.registry_prefix and not dep.content_hash:
                 missing.append(dep)
         return missing
+
+
+# ---------------------------------------------------------------------------
+# Proxy origin: the one rule for where a proxy request goes
+# ---------------------------------------------------------------------------
+
+
+def proxy_authority(host: str, port: int | None) -> str:
+    """``host[:port]`` for a request URL; an IPv6 literal is bracketed."""
+    named = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return named if port is None else f"{named}:{port}"
+
+
+def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, effective port)`` of a request to ``scheme://authority``.
+
+    Delegates to the one origin rule (:func:`apm_cli.utils.http_credentials.origin_key`):
+    ``h`` and ``h:443`` are one https origin. ``None`` for an unknown scheme,
+    or an authority that carries userinfo, a path or an unparsable host or port.
+    """
+    if not authority or any(mark in authority for mark in "@/?#"):
+        return None
+    from ..utils.http_credentials import origin_key
+
+    return origin_key(f"{scheme}://{authority}")
 
 
 # ---------------------------------------------------------------------------
