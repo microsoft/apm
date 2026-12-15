@@ -161,6 +161,17 @@ A plugin that previously had hooks installed loose is refused with
 (add `--global` at user scope). A plugin without loose hooks switches on the
 next install, and APM removes its stale loose files.
 
+### Start Claude Code at the project root
+
+Claude Code loads a project's plugins only in sessions started at the project
+root, or moved there with `/cd`. It reads the project's `.claude/settings.json`
+from the directory a session starts in and does not search parent directories
+([settings](https://code.claude.com/docs/en/settings),
+[plugin loading](https://code.claude.com/docs/en/plugins/loading.md)). A session
+started in a subdirectory such as `src/` loads none of the plugins APM declared.
+The install that first registers the project's marketplace prints one `[i]`
+line saying so. User-scope plugins (`-g`) load in every session.
+
 ### Commit native plugins
 
 Commit `.agents/plugins/`, `.claude/settings.json`,
@@ -265,7 +276,8 @@ Work down this list:
    plugin may be parked (step 3), or `false` in `enabledPlugins` turned it off.
 3. **Is something parked?** Run `apm approve --pending` (from `~/.apm` for user-scope
    plugins). Parked items need `apm approve <package>` and another install.
-4. **Did Claude Code load the change?** Start it from the repository root,
+4. **Did Claude Code load the change?** Start it from the repository root
+   ([a subdirectory session loads none](#start-claude-code-at-the-project-root)),
    accept the folder-trust prompt and start a new session (or run
    `/reload-plugins`). Copilot CLI 1.0.81 or later loads the same plugins.
 5. **Does a hook fail at runtime?** Check [Known gaps](#known-gaps).
