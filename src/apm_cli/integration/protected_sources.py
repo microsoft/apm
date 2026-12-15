@@ -207,28 +207,43 @@ def _cowork_target(rel_path: str) -> Path | None:
         return None
 
 
-def _physical(root: Path, rel: str) -> str | None:
-    """*rel* (under the user deploy root) spelled through a user-owned harness link (#5578).
+def _is_link(path_text: str, memo) -> bool:
+    """One lstat per directory per command, shared by every claim below it."""
+    key = ("is-link", path_text)
+    seen = None if memo is None else memo.get(key)
+    if seen is None:
+        seen = os.path.islink(path_text)
+        if memo is not None:
+            memo[key] = seen
+    return seen
 
-    A harness folder such as ``~/.agents/skills`` may link to ``~/.claude/skills``, so a
-    claim names a source through that alias. Only a claim's first three ancestors (the
-    harness roots) are checked: one memoized lstat each, a realpath only for a link, so
-    the cost is per harness root, not per claim. A false match only releases a claim.
+
+def _physical(root: Path, rel: str) -> str | None:
+    """*rel* (under the user deploy root) spelled through any user-owned link on its path.
+
+    A harness folder such as ``~/.agents/skills`` may link to ``~/.claude/skills``, or a
+    folder deeper inside a deployed skill may link into a source (#5578), so a claim
+    names a source through that alias. Every ancestor directory is checked once per
+    command (a memoized lstat shared across claims); only a claim with a link on its
+    path resolves its directory (one memoized realpath). A false match only releases.
     """
     parts = [part for part in rel.split("/") if part]
     memo = invocation_memo("protected_sources")
     prefix = str(root)
-    for depth, part in enumerate(parts[:-1][:3]):
+    for part in parts[:-1]:
         prefix = os.path.join(prefix, part)
-        key = ("harness-link", prefix)
-        target = _UNSEEN if memo is None else memo.get(key, _UNSEEN)
-        if target is _UNSEEN:
-            target = os.path.realpath(prefix) if os.path.islink(prefix) else None
-            if memo is not None:
-                memo[key] = target
-        if target:
-            return _key(os.path.join(target, *parts[depth + 1 :]))
-    return None
+        if _is_link(prefix, memo):
+            break
+    else:
+        return None
+    parent = os.path.join(str(root), *parts[:-1])
+    key = ("physical", parent)
+    real = None if memo is None else memo.get(key)
+    if real is None:
+        real = os.path.realpath(parent)
+        if memo is not None:
+            memo[key] = real
+    return _key(os.path.join(real, parts[-1]))
 
 
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:

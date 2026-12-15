@@ -575,3 +575,47 @@ def test_a_user_scope_source_behind_a_harness_link_survives_uninstall(
     assert removed.returncode == 0, _evidence(removed)
     assert (source / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(removed)
     assert _tree(source) == original, _evidence(removed)
+
+
+@pytest.mark.parametrize("command", ["uninstall", "switch"])
+@pytest.mark.parametrize("linked", ["resources", "resources/deep"], ids=["depth-4", "depth-5"])
+def test_a_user_scope_source_behind_a_deep_link_survives(
+    tmp_path: Path, apm_binary_path: Path, linked: str, command: str
+) -> None:
+    """(4) A user link inside the deployed skill folder (ancestor depth 4 or 5, below the
+    harness roots) points into the declared source: no cleanup deletes through it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / _SOURCE
+    (source / "resources" / "deep").mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "resources" / "deep" / "notes.txt").write_bytes(b"keep me\n")
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+
+    def declare(targets: str) -> None:
+        manifest.write_text(
+            f"name: user\nversion: 1.0.0\ntargets: [{targets}]\n"
+            f"dependencies:\n  apm:\n    - path: ~/{_SOURCE}\n",
+            encoding="ascii",
+        )
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = isolated.subprocess_env()
+    declare("claude, copilot, cursor, opencode")
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    copy = isolated.home / ".agents" / "skills" / "review" / linked
+    assert copy.is_dir(), _evidence(installed)
+    shutil.rmtree(copy)
+    copy.symlink_to(source / linked, target_is_directory=True)
+    original = _tree(source)
+
+    if command == "uninstall":
+        argv = ("uninstall", "-g", f"~/{_SOURCE}")
+    else:
+        declare("claude")
+        argv = ("install", "-g", "--no-policy")
+    result = runner.run(argv, cwd=isolated.work_root, env=env)
+
+    assert result.returncode == 0, _evidence(result)
+    assert _tree(source) == original, _evidence(result)
