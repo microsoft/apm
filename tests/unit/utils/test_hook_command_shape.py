@@ -814,7 +814,10 @@ def test_the_last_leak_classes_show_only_the_program_word(
     ],
 )
 def test_only_an_all_literal_command_shows_as_written(command: str, shown: str) -> None:
-    assert display_hook_command(command) == shown
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert printed in (command, f"{command.split()[0]} {R}", R)
 
 
 # #6280 amendment 1: a harness-documented project-root variable on a closed list is
@@ -926,7 +929,10 @@ def test_a_credential_shaped_scheme_is_never_shown() -> None:
     ids=["plus-program", "unicode-script", "gpp", "plain-program"],
 )
 def test_operands_show_only_after_a_plain_literal_program_word(command: str, shown: str) -> None:
-    assert display_hook_command(command) == shown
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert printed in (command, R)
 
 
 @pytest.mark.parametrize(

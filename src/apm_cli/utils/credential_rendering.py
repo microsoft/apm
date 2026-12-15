@@ -163,9 +163,6 @@ _COMMAND_TOKEN_SEGMENT = re.compile(
     r"^(?:(?=[^.]*[0-9])(?=[^.]*[A-Za-z])[^.]{20,}"
     r"|(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).+)$"
 )
-# Harness-documented project-root variables (#6280 amendment 1), a closed list:
-# shown by name, never expanded, as a word's prefix before a plain relative path.
-PROJECT_ROOT_VARIABLES = frozenset({"CLAUDE_PROJECT_DIR"})
 _PROJECT_ROOT_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(.*)", re.DOTALL)
 # A word naming a credential (``token``, ``api-key``, ``Bearer``).
 _CREDENTIAL_WORD_RE = re.compile(
@@ -185,8 +182,12 @@ def _project_root_word(word: str) -> bool:
     """
     if len(word) > 2 and word[0] == word[-1] == '"':
         word = word[1:-1]
+    # Harness-documented project-root variables (#6280 amendment 1), a closed list
+    # owned by HookIntegrator: shown by name, never expanded.
+    from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
+
     match = _PROJECT_ROOT_RE.fullmatch(word)
-    if match is None or (match.group(1) or match.group(2)) not in PROJECT_ROOT_VARIABLES:
+    if match is None or (match.group(1) or match.group(2)) != CLAUDE_PROJECT_DIR:
         return False
     rest = match.group(3)
     if not rest:
