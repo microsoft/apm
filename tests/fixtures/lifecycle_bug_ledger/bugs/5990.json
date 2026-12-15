@@ -10,7 +10,8 @@
     "outcome.status_matches_state",
     "transaction.failed_command_preserves_state",
     "lockfile.frozen_preserves_bytes",
-    "filesystem.regular_files_only"
+    "filesystem.regular_files_only",
+    "upgrade.previous_release_state_accepted"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_agent_folder_skills_install_and_nothing_else_from_the_folder",
@@ -81,6 +82,7 @@
     "tests/unit/utils/test_hook_command_shape.py::test_l14_an_env_value_shows_only_as_a_pure_reference",
     "tests/integration/test_script_command_display.py::test_l4_the_script_listing_masks_command_values",
     "tests/integration/test_script_command_display.py::test_l5_preview_masks_the_original_and_compiled_command",
-    "tests/unit/utils/test_hook_command_shape.py::test_r3_the_runtime_lines_mask_command_args_and_env_values"
+    "tests/unit/utils/test_hook_command_shape.py::test_r3_the_runtime_lines_mask_command_args_and_env_values",
+    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_the_0_40_2_skills_change_is_red_and_its_fix_is_green"
   ]
 }

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 873,
+  "unmapped_ceiling": 875,
   "ceiling_history": [
     {
       "from": 848,
@@ -16,6 +16,11 @@
       "from": 868,
       "to": 875,
       "reason": "Merge of main 04a22463 into #6417: main added remedy sites in native_plugins/claude_marketplaces.py (shared_marketplace_remedy: apm install; the advisory apm audit --ci), marketplace/lock_check.py (LockCheckReport.failure_message and .mismatch_message: apm install), config.py (apm config set mcp-registry-url <url>, apm config unset mcp-registry-url), install/local_edits.py::frozen_deployed_tip (apm export-patch and apm install --no-frozen, moved from install/service.py) and commands/outdated.py::_render_text (apm install, apm update, moved from ::outdated); all counted unmapped. 'failed' joins the prose words, so 'apm audit failed; ...' is not a remedy. 14/889 mapped, 875 unmapped."
+    },
+    {
+      "from": 875,
+      "to": 877,
+      "reason": "Merge of main d34ff041 into #6417: #6504 (T-044) adds install/retired_renders.py::_refresh (apm install) and ::frozen_scope (apm install --no-frozen), counted unmapped; #6583 moves malformed_hook_event and special_hook_config_refusal from integration/hook_ownership.py to hook_event_validation.py (no count change). 14/891 mapped, 877 unmapped."
     }
   ],
   "unrendered_catalog": [],
@@ -4302,6 +4307,22 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "stale-render-refresh"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/retired_renders.py::frozen_scope | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "stale-render-adopt"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/service.py::<module> | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -4713,15 +4734,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/hook_integrator.py::HookIntegrator._rewrite_command_for_target | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "hook-path-escapes-package"
-      ]
-    },
-    {
-      "id": "src/apm_cli/integration/hook_ownership.py::malformed_hook_event | apm install",
+      "id": "src/apm_cli/integration/hook_event_validation.py::malformed_hook_event | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4729,12 +4742,12 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/hook_ownership.py::malformed_hook_event | apm install -g",
+      "id": "src/apm_cli/integration/hook_event_validation.py::malformed_hook_event | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/integration/hook_ownership.py::special_hook_config_refusal | apm install",
+      "id": "src/apm_cli/integration/hook_event_validation.py::special_hook_config_refusal | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4742,9 +4755,17 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/hook_ownership.py::special_hook_config_refusal | apm install -g",
+      "id": "src/apm_cli/integration/hook_event_validation.py::special_hook_config_refusal | apm install -g",
       "command": "apm install -g",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/integration/hook_integrator.py::HookIntegrator._rewrite_command_for_target | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hook-path-escapes-package"
+      ]
     },
     {
       "id": "src/apm_cli/integration/hook_shared_scope.py::_name_kept_for_unreadable | apm install",
