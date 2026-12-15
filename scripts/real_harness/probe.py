@@ -1518,9 +1518,9 @@ def unauthenticated_session(row: dict) -> str | None:
         return f"harness auth failed ({auth})"
     if not signals[proof]:
         want = (
-            "RH_PROBE_TOOL_OK or RH_NO_TOOL"
+            "the reply word the cell asked for"
             if proof == "session_authenticated"
-            else "RH_PROBE_TOOL_OK"
+            else ("RH_PROBE_TOOL_OK")
         )
         return f"no authenticated model reply ({want})"
     return None

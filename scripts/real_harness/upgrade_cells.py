@@ -53,10 +53,18 @@ EDIT = "RH_LOCAL_EDIT"
 STEPS = ("v1", "v2", "clone", "fork", "fork-warm", "edit", "rollback-frozen", "rollback")
 # The origin each clone declares: the team's own remote, or another repository.
 CLONES = {"clone": probe.ORIGIN, "fork": "https://github.com/rh-fork/consumer.git"}
-SESSION_PROMPT = "Reply with the single word OK."
+# Every Copilot session must answer with REPLY_WORD: a hook marker alone shows the
+# session started, not that it authenticated (unauthenticated_session in probe.py).
+REPLY_WORD = "RH_UP_OK"
+SESSION_PROMPT = f"Reply with the single word {REPLY_WORD}."
 # Copilot reports no skill content outside a session; its `skill list` is configured
 # state, never proof of a load, so the edit's content comes from the model's reply.
-EDIT_PROMPT = f"Reply with the exact description of the skill {UP_SKILL} and nothing else."
+EDIT_PROMPT = (
+    f"Reply with the word {REPLY_WORD}, then the exact description of the skill {UP_SKILL},"
+    " and nothing else."
+)
+# The one row with no harness session, so no model reply to prove.
+NO_SESSION_STEPS = ("rollback-frozen",)
 
 
 def _digest(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, str]:
@@ -238,6 +246,7 @@ class UpgradeCell(probe.Cell):
                 seen["auth"] = next((m for m in probe._AUTH_BLOCKERS if m in output), None)
                 seen["started"] = bool(probe._read(self.hook_marker)) or proc.returncode == 0
                 seen["reply"] = probe._tail(output, 1500)
+                seen["authenticated"] = not seen["auth"] and REPLY_WORD in output
         seen["hook"] = probe._read(self.hook_marker).split()
         return seen
 
@@ -253,12 +262,18 @@ class UpgradeCell(probe.Cell):
             "verdict": verdict,
             "reason": reason,
             "loaded": seen or {},
-            "signals": {},
+            "signals": self.row_signals(step, seen),
             "evidence": {
                 k: v for k, v in self.evidence.items() if k.startswith(step.split("-")[0])
             },
         }
         self.rows.append(row)
+
+    def row_signals(self, step: str, seen: dict | None) -> dict:
+        """Copilot session rows carry their authenticated-reply proof for --fail-blocked."""
+        if self.harness != "copilot" or step in NO_SESSION_STEPS:
+            return {}
+        return {"session_authenticated": bool((seen or {}).get("authenticated"))}
 
     def session_row(self, step: str, want: str, cwd: Path, home: Path) -> dict:
         seen = self.observe(step, cwd, home)

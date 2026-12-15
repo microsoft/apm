@@ -394,7 +394,29 @@ def test_a_policy_negative_copilot_cell_passes_with_a_token_when_the_session_aut
     _cell(out, cell, "DOES NOT LOAD", signals={**signals, "session_authenticated": False})
     assert probe.check(out, expected, fail_blocked=True) == [
         f"{cell}: DOES NOT LOAD, but no authenticated model reply"
-        " (RH_PROBE_TOOL_OK or RH_NO_TOOL) although a token was provided"
+        " (the reply word the cell asked for) although a token was provided"
+    ]
+
+
+def test_a_startup_only_copilot_upgrade_session_fails_with_a_token(tmp_path: Path) -> None:
+    """VL thread 5: the v2 hook fired, then no reply: LOADS by the hook, unproven by the gate."""
+    cell = upgrade_cells.UpgradeCell(tmp_path / "cells", "copilot", "upgrade", "project")
+    startup_only = {"started": True, "hook": ["RH_UP_V2"], "auth": None, "authenticated": False}
+    cell.add_row("v2", *upgrade_cells.version_verdict("v2", startup_only), startup_only)
+    cell.add_row("rollback-frozen", "REFUSED", "exit 1; writes=[]", {"no_writes": True})
+    replied = {**startup_only, "authenticated": True}
+    cell.add_row("v1", *upgrade_cells.version_verdict("v2", replied), replied)
+    out = tmp_path / "out"
+    for row in cell.rows:
+        _cell(out, row["cell"], row["verdict"], signals=row["signals"])
+    expected = tmp_path / "expected.json"
+    cells = {row["cell"]: {"verdict": row["verdict"]} for row in cell.rows}
+    expected.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    assert [row["verdict"] for row in cell.rows] == ["LOADS", "REFUSED", "LOADS"]
+    assert probe.check(out, expected) == []
+    assert probe.check(out, expected, fail_blocked=True) == [
+        "copilot-upgrade-v2-project: LOADS, but no authenticated model reply"
+        " (the reply word the cell asked for) although a token was provided"
     ]
 
 
