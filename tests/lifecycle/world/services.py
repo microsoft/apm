@@ -771,14 +771,18 @@ class WorldServices:
                 return ScriptedResponse(200, {"Content-Type": "text/plain"}, content)
         return _not_found()
 
-    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+    def registry_documents(self) -> dict[str, dict]:
+        """Every MCP registry server document this world serves, by name."""
         document = {
             "name": REGISTRY_SERVER,
             "description": "Lifecycle world registry server",
             "version": "1.0.0",
             "remotes": [{"transport_type": "http", "url": REGISTRY_REMOTE}],
         }
-        documents = {REGISTRY_SERVER: document, **self.mcp_servers}
+        return {REGISTRY_SERVER: document, **self.mcp_servers}
+
+    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+        documents = self.registry_documents()
         path = urlsplit(request.target).path
         if path == "/v0.1/servers":
             summaries = [

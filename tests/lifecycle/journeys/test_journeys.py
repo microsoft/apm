@@ -854,7 +854,13 @@ class JourneyRun:
                     if p.is_file()
                 )
         cache = Path(self.world.env["APM_CACHE_DIR"])
-        deployed, self._allowed = gate.observe(project, self.world.apm_home, cache)
+        deployed, self._allowed = gate.observe(
+            project,
+            self.world.apm_home,
+            cache,
+            policy_source=self.world.env.get("APM_POLICY_SOURCE"),
+            registry=self.world.services.registry_documents(),
+        )
         return Observation(
             state=LifecycleStateSnapshot.capture(
                 project,

@@ -49,7 +49,7 @@ import hashlib
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -64,13 +64,17 @@ UNOWNED = "<unowned>"
 # Hook files one package owns, one per file, and the target that writes them.
 _HOOK_FILES: Mapping[str, str] = {".github/hooks/*.json": "copilot", ".kiro/hooks/*": "kiro"}
 # Shared configs whose hook entries sit under an event container, and their target.
+_NAMED_CONTAINERS = "*"
+_APM_CONTAINER = "apm"
 _HOOK_CONFIGS: Mapping[str, tuple[str, str]] = {
     ".claude/settings.json": ("hooks", "claude"),
     ".gemini/settings.json": ("hooks", "gemini"),
     ".cursor/hooks.json": ("hooks", "cursor"),
     ".codex/hooks.json": ("hooks", "codex"),
     ".windsurf/hooks.json": ("hooks", "windsurf"),
-    ".agents/hooks.json": ("apm", "antigravity"),
+    # Antigravity reads every top-level container but ``version``
+    # (hook_native_formats.inspect_native_hooks, named_containers); APM writes ``apm``.
+    ".agents/hooks.json": (_NAMED_CONTAINERS, "antigravity"),
 }
 _SIDECAR = "apm-hooks.json"
 _MARKER = "_apm_source"
@@ -100,6 +104,17 @@ class Gates:
     policies: tuple[Any, ...]  # policy.schema.ApmPolicy, this project's resolved org policy
     lock: LockFile | None
     governed: bool
+    # The registry server documents the world serves, by name (durable fixture data).
+    registry: Mapping[str, Mapping] = field(default_factory=dict)
+
+    def registry_entry(self, declaration: Any) -> dict[str, Any] | None:
+        """The stable registry entry *declaration* deploys from, as
+        ``security.trust.resolve_registry_entry`` shapes it, or ``None`` when unknown."""
+        document = self.registry.get(str(declaration.name))
+        if not isinstance(document, Mapping):
+            return None
+        stable = ("name", "version", "packages", "remotes")  # resolve_registry_entry's keys
+        return {key: copy.deepcopy(document[key]) for key in stable if key in document}
 
     def admits(self, owner: str, surface: Surface) -> bool:
         if owner == UNOWNED:
@@ -144,7 +159,7 @@ class Gates:
 
         policy = self.policies[0] if self.policies else None
         admission = McpAdmission(
-            self.trust, registry_resolver=lambda _declaration: None, org_policy=lambda: policy
+            self.trust, registry_resolver=self.registry_entry, org_policy=lambda: policy
         )
         keys = locked_dependency_approval_keys(dependency)
         declarations = _mcp_declarations(install_path(self.project, dependency))
@@ -217,18 +232,24 @@ def _mapping(value: object) -> Mapping:
     return value if isinstance(value, Mapping) else {}
 
 
-def _project_policies(project: Path, cache: Path) -> list[Any]:
+def _project_policies(project: Path, cache: Path, policy_source: str | None = None) -> list[Any]:
     """The cached org policies that govern *project*: its resolved source, else every entry.
 
     Discovery caches per project under ``<cache>/policy_v1/<key>`` and records
     which candidate resolved (``*.resolution.json``, ``_cached_candidates.record``).
+    A source selected through ``APM_POLICY_SOURCE`` (*policy_source*) replaces
+    Git-remote discovery and caches under ``<key>/selected-source/`` instead
+    (``discovery._get_cache_dir``), so only that directory governs then.
     Each entry parses through the production policy loader.
     """
+    from apm_cli.core.scope import policy_discovery_uses_git_remote
     from apm_cli.policy.discovery import POLICY_CACHE_DIR, _cache_key
     from apm_cli.policy.parser import load_policy
 
     key = hashlib.sha256(str(project.expanduser().resolve()).encode("utf-8")).hexdigest()[:16]
     directory = cache / POLICY_CACHE_DIR / key  # discovery._get_cache_dir under *cache*
+    if policy_source and policy_discovery_uses_git_remote(project):
+        directory = directory / "selected-source"
     if not directory.is_dir():
         return []
     sources = [
@@ -274,17 +295,29 @@ def _read_lock(project: Path) -> LockFile | None:
     return LockFile.read(lockfile) if lockfile.is_file() else None
 
 
-def read_gates(project: Path, apm_home: Path, cache: Path) -> Gates:
-    """The gates in force for *project*: its manifest, the user config and its org policy."""
+def read_gates(
+    project: Path,
+    apm_home: Path,
+    cache: Path,
+    *,
+    policy_source: str | None = None,
+    registry: Mapping[str, Mapping] | None = None,
+) -> Gates:
+    """The gates in force for *project*: its manifest, the user config and its org policy.
+
+    *policy_source* is the journey's ``APM_POLICY_SOURCE``; *registry* the MCP
+    registry documents its world serves.
+    """
     lock = _read_lock(project)
-    policies = tuple(_project_policies(project, cache))
+    policies = tuple(_project_policies(project, cache, policy_source))
     trust = _trust_context(project, apm_home, policies[0] if policies else None, lock)
     manifest = _mapping(_read_yaml(project / "apm.yml"))
     fail_closed = _mapping(manifest.get("policy")).get("fetch_failure_default") == "block" or any(
         policy.fetch_failure == "block" for policy in policies
     )
     block = any(policy.enforcement == "block" for policy in policies)
-    return Gates(project, trust, policies, lock, trust.gate_enabled or block or fail_closed)
+    governed = trust.gate_enabled or block or fail_closed
+    return Gates(project, trust, policies, lock, governed, dict(registry or {}))
 
 
 def _root_mcp_entries(project: Path) -> list[tuple[str, dict | None]]:
@@ -411,25 +444,34 @@ def _hook_entries(project: Path) -> Iterator[tuple[str, str, str | None]]:
     from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
 
     for relative, (container, target) in _HOOK_CONFIGS.items():
-        native = _mapping(_read_json(project / relative)).get(container)
-        if not isinstance(native, Mapping):
-            continue
-        events = {
-            str(event): [copy.deepcopy(e) for e in entries if isinstance(e, Mapping)]
-            for event, entries in native.items()
-            if isinstance(entries, list)
-        }
-        sidecar = _read_json((project / relative).with_name(_SIDECAR))
-        if isinstance(sidecar, dict):
-            reinject_apm_source_from_sidecar(events, sidecar)
-        for event, entries in events.items():
-            seen: dict[str, int] = {}
-            for entry in entries:
-                digest = _digest(entry)
-                seen[digest] = seen.get(digest, 0) + 1
-                marker = entry.get(_MARKER)
-                where = f"{relative}#{event}/{digest}/{seen[digest]}"
-                yield where, target, None if marker is None else str(marker)
+        document = _mapping(_read_json(project / relative))
+        if container == _NAMED_CONTAINERS:
+            containers = [
+                (str(name), value) for name, value in document.items() if name != "version"
+            ]
+        else:
+            containers = [(None, document.get(container))]
+        for name, native in containers:
+            if not isinstance(native, Mapping):
+                continue
+            events = {
+                str(event): [copy.deepcopy(e) for e in entries if isinstance(e, Mapping)]
+                for event, entries in native.items()
+                if isinstance(entries, list)
+            }
+            # APM's sidecar records describe its own container only.
+            sidecar = _read_json((project / relative).with_name(_SIDECAR))
+            if isinstance(sidecar, dict) and name in (None, _APM_CONTAINER):
+                reinject_apm_source_from_sidecar(events, sidecar)
+            prefix = f"{relative}#" if name is None else f"{relative}#{name}:"
+            for event, entries in events.items():
+                seen: dict[str, int] = {}
+                for entry in entries:
+                    digest = _digest(entry)
+                    seen[digest] = seen.get(digest, 0) + 1
+                    marker = entry.get(_MARKER)
+                    where = f"{prefix}{event}/{digest}/{seen[digest]}"
+                    yield where, target, None if marker is None else str(marker)
 
 
 def _hook_items(project: Path, lock: LockFile | None, owner: str, target: str, where: str):
@@ -488,10 +530,17 @@ def deployed_surfaces(project: Path) -> tuple[Surface, ...]:
     return tuple(dict.fromkeys(surfaces))
 
 
-def observe(project: Path, apm_home: Path, cache: Path) -> tuple[frozenset[str], frozenset[str]]:
+def observe(
+    project: Path,
+    apm_home: Path,
+    cache: Path,
+    *,
+    policy_source: str | None = None,
+    registry: Mapping[str, Mapping] | None = None,
+) -> tuple[frozenset[str], frozenset[str]]:
     """(deployed, allowed) surface ids of *project*; allowed is the admitted subset."""
     surfaces = deployed_surfaces(project)
-    gates = read_gates(project, apm_home, cache)
+    gates = read_gates(project, apm_home, cache, policy_source=policy_source, registry=registry)
     deployed = frozenset(surface.id for surface in surfaces)
     allowed = frozenset(
         surface.id
