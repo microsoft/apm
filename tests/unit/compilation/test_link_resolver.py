@@ -1271,6 +1271,7 @@ class TestResolveLinksForCompilation:
         assert "[notes](../pkg/.apm/context/notes.context.md)" in result
         assert f"[secret]({into_project})" in result
         assert [link for _, link in resolver.escaped_links] == [into_project]
+        assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
 
 
 class TestGetReferencedContexts:
