@@ -1,4 +1,4 @@
-"""Explicit ``--policy`` source composition for install/update (#1925)."""
+"""Explicit source composition for install/update (#1925) and CI audit (#5992)."""
 
 from __future__ import annotations
 
@@ -85,6 +85,55 @@ def test_explicit_source_cannot_loosen_discovered(project: Path) -> None:
     assert result.policy.enforcement == "block"
     allowed, _ = check_dependency_allowed("contoso/pkg-b", result.policy.dependencies)
     assert not allowed
+
+
+def test_additions_tighten_one_another_in_order_over_pinned_base(project: Path) -> None:
+    (project / "base.yml").write_text(_LOOSE, encoding="utf-8")
+    (project / "first.yml").write_text(_DENY_B, encoding="utf-8")
+    (project / "last.yml").write_text(
+        _DENY_B.replace("org", "last").replace("pkg-b", "pkg-c"), encoding="utf-8"
+    )
+    pin = f"sha256:{discovery.compute_policy_hash(_LOOSE, 'sha256')}"
+    additions = ("./first.yml", "./last.yml")
+    result = discover_policy_with_chain(
+        project, policy_override="./base.yml", additive_sources=additions, expected_hash=pin
+    )
+    assert result.policy.name == "last" and result.policy.enforcement == "block"
+    for dependency in ("contoso/pkg-b", "contoso/pkg-c"):
+        assert not check_dependency_allowed(dependency, result.policy.dependencies)[0]
+
+    (project / "base.yml").write_text(_DENY_B, encoding="utf-8")
+    mismatch = discover_policy_with_chain(
+        project, policy_override="./base.yml", additive_sources=additions, expected_hash=pin
+    )
+    assert mismatch.outcome == "hash_mismatch" and not mismatch.found
+    assert classify_discovery_outcome(mismatch, fetch_failure_default="warn").blocks
+
+
+def test_addition_does_not_override_required_discovery(project: Path) -> None:
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\npolicy:\n  fetch_failure_default: block\n", encoding="utf-8"
+    )
+    (project / "local.yml").write_text(_DENY_B, encoding="utf-8")
+    result = discover_policy_with_chain(project, additive_sources=("./local.yml",))
+    assert not result.found and result.outcome == "no_git_remote"
+    assert classify_discovery_outcome(result, fetch_failure_default="block").blocks
+
+
+def test_addition_resolution_error_is_required_and_stops_the_fold() -> None:
+    def resolve(source: str) -> PolicyFetchResult:
+        assert source == "team/first"
+        raise OSError("unavailable")
+
+    result = compose_explicit_policy(
+        _found(_DENY_B, "org:contoso/.github"),
+        resolve,
+        additive_sources=("team/first", "team/last"),
+    )
+    (failed,) = result.unavailable_sources
+    assert failed.explicit and failed.source == "team/first"
+    assert "OSError" in failed.fetch_error
+    assert classify_discovery_outcome(result, fetch_failure_default="warn").blocks
 
 
 @pytest.mark.parametrize("default", ["warn", "block"])

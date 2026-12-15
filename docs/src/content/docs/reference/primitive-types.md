@@ -8,7 +8,9 @@ This legacy note describes an earlier primitive discovery design. For current de
 
 ## Migrate context files
 
-Context files (`*.context.md`, `*.memory.md`) are deprecated: they work unchanged in this version and stop working in v0.41.0. `apm compile` and `apm install` warn once per run. To migrate now, move their text into a skill's `references/` folder and link it from that skill's `SKILL.md` as `references/<file>.md`.
+Context files (`*.context.md`, `*.memory.md`) are deprecated but still work. Removal is postponed until a migration preserves relative links. `apm compile` and `apm install` warn once per run.
+
+If instructions link to a context file, leave it in place. For content used only by a skill, you can move the text into that skill's `references/` folder and link to it from `SKILL.md` as `references/<file>.md`.
 
 ## Overview
 
