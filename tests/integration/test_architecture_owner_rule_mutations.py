@@ -464,6 +464,43 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/security/audit_report.py",
+            '"schema_version": JSON_SCHEMA_VERSION,',
+            '"schema_version": 1,',
+            id="audit-report-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/policy.py",
+            "json.dumps(with_schema_version(report), indent=2, sort_keys=True)",
+            'json.dumps({"schema_version": 1, **report}, indent=2, sort_keys=True)',
+            id="policy-status-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/pack.py",
+            "from ..utils.json_output import with_schema_version\n",
+            "with_schema_version = dict\n",
+            id="pack-drops-the-owner",
+        ),
+    ],
+)
+def test_json_schema_version_cannot_bypass_its_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """JSON object emitters take schema_version from utils/json_output.py (#6310)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.output_diagnostics"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
             "src/apm_cli/models/dependency/identity.py",
             "    if port:\n",
             "    if False:\n",
