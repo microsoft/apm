@@ -246,6 +246,21 @@ def read_snapshot(path: Path) -> bytes:
         return handle.read()
 
 
+def presence(path: Path) -> str:
+    """``present``, ``absent`` (ENOENT only) or ``unknown`` (any other lstat failure).
+
+    The one reading of whether a personal copy exists: only a missing entry is
+    absent; a path that cannot be examined is never reported as gone.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except OSError:
+        return "unknown"
+    return "present"
+
+
 def file_digest(path: Path) -> str:
     """sha256 of a regular file; a FIFO, device, folder or final link raises OSError."""
     from ..utils.path_security import open_regular_file
