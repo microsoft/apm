@@ -1,8 +1,9 @@
 """Every hook event APM writes is one its harness documents, mapped as upstream maps it (#6644).
 
 Table-driven over every hook target in ``KNOWN_TARGETS``. Each pinned list and
-mapping row cites its source; a harness without a verified list is named in
-``UNPINNED`` with its reason, so a new hook target can never pass unchecked.
+mapping row cites its source. A harness whose hook events or hook file cannot be
+verified gets no hooks at all (``NO_HOOKS``), so a new hook target can never
+pass unchecked (1.0 hook-event contract).
 Event names alone are not enough: a name can exist and still fire at another
 lifecycle point (Claude's per-turn ``Stop`` written as Gemini's once-per-session
 ``SessionEnd``), so each harness with an upstream mapping is checked row by row.
@@ -55,6 +56,70 @@ DOCUMENTED: dict[str, tuple[frozenset[str], str]] = {
         "https://docs.github.com/en/copilot/reference/hooks-reference (hook types table)",
     ),
 }
+# Copilot also documents a VS Code compatible PascalCase name per event ("x / X" pairs).
+DOCUMENTED["copilot"] = (
+    DOCUMENTED["copilot"][0]
+    | {
+        "Stop",
+        "ErrorOccurred",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PreCompact",
+        "PreToolUse",
+        "SessionEnd",
+        "SessionStart",
+        "SubagentStop",
+        "UserPromptSubmit",
+    },
+    DOCUMENTED["copilot"][1] + " and its VS Code compatible PascalCase pairs",
+)
+DOCUMENTED["codex"] = (
+    frozenset(
+        {
+            "SessionStart",
+            "SessionEnd",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "PermissionRequest",
+            "PreCompact",
+            "PostCompact",
+            "PreModelRequest",
+            "PostModelRequest",
+            "SubagentStart",
+            "SubagentStop",
+            "Stop",
+        }
+    ),
+    "https://developers.openai.com/codex/hooks (events; project file .codex/hooks.json)",
+)
+DOCUMENTED["kiro"] = (
+    frozenset(
+        {
+            "UserPromptSubmit",
+            "Stop",
+            "SubagentStop",
+            "SessionStart",
+            "SessionEnd",
+            "AgentSpawn",
+            "PreCompact",
+            "PostCompact",
+            "PreToolUse",
+            "PostToolUse",
+            "PermissionRequest",
+            "PostFileSave",
+            "PreTaskExec",
+        }
+    ),
+    "https://kiro.dev/docs/hooks/ (schema, PostFileSave), /docs/hooks/types/ (trigger ids),"
+    " /docs/hooks/actions/ (PreTaskExec)",
+)
+DOCUMENTED["antigravity"] = (
+    frozenset(
+        {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
+    ),
+    "https://antigravity.google/docs/hooks (Supported events; .agents/hooks.json)",
+)
 
 # harness -> (source, {source event: harness event}), copied row by row from upstream.
 UPSTREAM_MAPPINGS: dict[str, tuple[str, dict[str, str]]] = {
@@ -95,37 +160,47 @@ DEVIATIONS: dict[tuple[str, str], str] = {
     ("gemini", "SubAgentStop"): "same as SubagentStop (reported to QL, #6644)",
 }
 
-# Hook targets with no verified, source-cited event list yet (reported to QL, #6644).
-UNPINNED: dict[str, str] = {
-    "codex": "developers.openai.com/codex/hooks names events in prose only; no list pinned yet",
-    "windsurf": "docs.windsurf.com hooks page did not yield a verifiable event list",
-    "kiro": "kiro.dev/docs/hooks lists triggers across pages; not pinned yet",
-    "antigravity": "antigravity.google/docs/hooks: only nested Pre/PostToolUse verified",
+# Harnesses APM writes no hooks for, each with the verified reason. Windsurf is now
+# Devin Local, which reads project hooks only from .devin/hooks.v1.json (or
+# .devin/config*.json, .claude/settings*.json); nothing documents the
+# .windsurf/hooks.json APM wrote, so every Windsurf hook there was dead.
+NO_HOOKS: dict[str, str] = {
+    "windsurf": "https://docs.devin.ai/cli/extensibility/hooks/overview.md (Where Hooks Live),"
+    " linked from https://docs.windsurf.com/windsurf/cascade/hooks.md",
 }
-
-# Mapped events a harness does not document today, held exactly (reported to QL, #6644):
-# a fix removes the entry here, a new violation fails.
-KNOWN_UNDOCUMENTED: frozenset[tuple[str, str]] = frozenset(
-    {("copilot", "preTaskExecution"), ("copilot", "postTaskExecution")}
-)
 
 
 def _hook_targets() -> set[str]:
     return {name for name, target in KNOWN_TARGETS.items() if "hooks" in target.primitives}
 
 
-def test_every_hook_target_is_pinned_or_named_unpinned() -> None:
-    assert _hook_targets() == set(DOCUMENTED) | set(UNPINNED)
-    assert not set(DOCUMENTED) & set(UNPINNED)
+def test_every_hook_target_has_a_pinned_cited_event_list() -> None:
+    assert _hook_targets() == set(DOCUMENTED)
+    assert not _hook_targets() & set(NO_HOOKS)
 
 
 @pytest.mark.parametrize("harness", sorted(DOCUMENTED))
 def test_every_mapped_event_is_one_the_harness_documents(harness: str) -> None:
     documented, source = DOCUMENTED[harness]
-    written = set(_HOOK_EVENT_MAP.get(harness, {}).values())
-    undocumented = {(harness, event) for event in written - documented}
-    known = {row for row in KNOWN_UNDOCUMENTED if row[0] == harness}
-    assert undocumented == known, f"not in {source}: {sorted(undocumented - known)}"
+    undocumented = set(_HOOK_EVENT_MAP.get(harness, {}).values()) - documented
+    assert not undocumented, f"not in {source}: {sorted(undocumented)}"
+
+
+@pytest.mark.parametrize("harness", sorted(set(DOCUMENTED) - {"claude", "cursor"}))
+def test_an_undocumented_event_is_never_written(harness: str) -> None:
+    """Every spelling APM knows, plus a stray name: only documented events survive.
+
+    Claude (refuses at install, #5584) and Cursor (refuses in its renderer) keep
+    their own fail-closed paths; every other harness skips with one warning.
+    """
+    documented, source = DOCUMENTED[harness]
+    event_map = _HOOK_EVENT_MAP.get(harness, {})
+    spellings = {event for table in _HOOK_EVENT_MAP.values() for event in table} | {"Bogus"}
+    hook = [{"hooks": [{"type": "command", "command": "x"}]}]
+    document = {"hooks": dict.fromkeys(sorted(spellings), hook)}
+    kept, _ = representable_hooks(document, harness, event_map)
+    written = {event_map.get(event, event) for event in kept}
+    assert written <= documented, f"not in {source}: {sorted(written - documented)}"
 
 
 @pytest.mark.parametrize("harness", sorted(UPSTREAM_MAPPINGS))
