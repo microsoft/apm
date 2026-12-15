@@ -119,6 +119,7 @@ def reject_manifest_before_write(
     *,
     cli_target: str | list[str] | None = None,
     create_config: bool = True,
+    scope: Any = None,
 ) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
@@ -128,7 +129,7 @@ def reject_manifest_before_write(
     twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
     disabled experimental targets prints the enable hints and raises
     :class:`NoEnabledTargetRequested` (#6328); a ``--target`` outside apm.yml's
-    declared ``targets:`` raises :class:`NotATeamTarget` (#5955).
+    declared ``targets:`` raises :class:`NotATeamTarget` (#5955), at project scope only.
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
@@ -137,12 +138,14 @@ def reject_manifest_before_write(
     reject_duplicate_local_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
+    from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 
-    refuse_outside_targets(
-        split_declared_targets(package_target_selection(apm_package), cli_target), logger
+    split = split_declared_targets(
+        package_target_selection(apm_package), cli_target, user_scope=scope is InstallScope.USER
     )
+    refuse_outside_targets(split, logger)
 
 
 def _declared_local_refs(data: Any) -> list[Any]:
