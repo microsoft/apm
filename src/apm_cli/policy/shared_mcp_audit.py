@@ -4,7 +4,8 @@ Some runtimes keep no workspace MCP config: a project install writes one
 user-wide file every project of the user shares (Windsurf, Hermes, IntelliJ).
 Another project's install can remove an entry there that this project's
 lockfile still declares. ``apm audit --ci`` reports each declared entry this
-machine's install of the project wrote that is missing from such a file, and a
+machine's install of the project wrote, or adopted as an identical entry already
+there (#6408), that is missing from such a file, and a
 file it cannot read as unusable, never as a config without servers. The check
 only warns: it never fails the audit or changes its exit code. Without that
 local write evidence (a fresh clone, a cold CI runner) or with the file absent,
@@ -42,8 +43,10 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
 
 
 def _written_here(project_root: Path) -> dict[str, set[str]]:
-    """Servers this machine's install of the project recorded writing to the config each
-    runtime selects now, by runtime; a record of another profile's config proves nothing.
+    """Servers this machine's install of the project recorded writing, or adopting, in the
+    config each runtime selects now, by runtime; a record of another profile's config
+    proves nothing. An adopted entry is the identical one another project wrote, found
+    already there (#6408): this project relies on it, so its removal is reported too.
 
     Unusable evidence proves nothing here; ``kept-mcp-entries`` reports it.
     """
@@ -53,7 +56,7 @@ def _written_here(project_root: Path) -> dict[str, set[str]]:
         store = McpWriteReceipts.open(project_root, user_scope=False)
     except (OSError, ValueError):
         return {}
-    return store.written_to_selected()
+    return store.written_to_selected(adopted=True)
 
 
 def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:

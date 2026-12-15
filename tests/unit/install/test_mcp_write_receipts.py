@@ -20,6 +20,7 @@ from apm_cli.install.mcp.write_receipts import (
     forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
+    note_mcp_adoption,
     note_mcp_write,
     retire_undeclared_mcp_writes,
 )
@@ -1591,3 +1592,89 @@ def test_the_audit_path_never_builds_the_client_that_creates_vscode(
     vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
     assert vscode == [], vscode
     assert not (project / ".vscode").exists()
+
+
+# -- adopted shared entries (#6408) -----------------------------------------------
+
+_SHARED_RUNTIME = "windsurf"  # keeps one user-wide MCP config, never a workspace one
+
+
+def _shared(project: Path) -> Path:
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(_SHARED_RUNTIME, project_root=project)
+    return Path(client.peek_config_path())
+
+
+def _plant_shared(project: Path, servers: dict) -> Path:
+    config = _shared(project)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": servers}, indent=2) + "\n")
+    return config
+
+
+def _adopt(project: Path, runtime: str = _SHARED_RUNTIME) -> McpWriteReceipts:
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        note_mcp_adoption(runtime, SERVER)
+    return McpWriteReceipts.open(project, user_scope=False)
+
+
+def test_an_adopted_shared_entry_is_recorded_apart_from_the_writes(project: Path) -> None:
+    config = _plant_shared(project, {SERVER: ENTRY})
+
+    store = _adopt(project)
+
+    (adopted,) = store.adopted.values()
+    assert (adopted.runtime, adopted.name, adopted.key) == (_SHARED_RUNTIME, SERVER, SERVER)
+    assert adopted.config == config.absolute().as_posix()
+    assert store.writes == {}
+
+
+def test_an_identical_workspace_entry_is_never_adopted(project: Path) -> None:
+    _write_entries(project, {SERVER: ENTRY})
+
+    store = _adopt(project, "copilot")
+
+    assert store.adopted == {} and store.writes == {}
+    assert not store.path.exists()
+
+
+def test_an_adopted_entry_is_never_retired_or_removed(project: Path) -> None:
+    """No removal authority: neither retirement path touches an adopted entry."""
+    config = _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+    before = config.read_bytes()
+    logger = _Logger()
+
+    retire_undeclared_mcp_writes(
+        set(), project_root=project, user_scope=False, exclude=None, logger=logger
+    )
+    retire_unclaimed_mcp_writes({}, {}, project, False, None, logger)
+
+    assert config.read_bytes() == before
+    assert not logger.removed and not logger.warnings
+    assert set(McpWriteReceipts.open(project, user_scope=False).adopted) != set()
+
+
+def test_an_adoption_is_dropped_once_its_entry_is_absent(project: Path) -> None:
+    _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+    _plant_shared(project, {})
+
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        pass
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    assert store.adopted == {} and not store.path.exists()
+
+
+def test_an_adoption_this_project_then_writes_becomes_its_write(project: Path) -> None:
+    _plant_shared(project, {SERVER: ENTRY})
+    _adopt(project)
+
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        note_mcp_write(_SHARED_RUNTIME, SERVER, mcp_native_hash(ENTRY))
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    assert store.adopted == {}
+    assert [write.name for write in store.writes.values()] == [SERVER]

@@ -195,7 +195,6 @@ def _install_registry_group(  # noqa: PLR0913
         claim_shared_destination,
         compare_native_mcp_connection,
         native_comparison_clients,
-        peer_wrote_shared_entry,
         retain_native_receipt,
     )
     from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -415,10 +414,15 @@ def _install_registry_group(  # noqa: PLR0913
                                     requested_info=server_info_cache.get(dep),
                                     replace=dep in stale_receipts,
                                 )
-                            if peer_wrote_shared_entry(
-                                rt, dep, written_connections, user_scope=user_scope
-                            ):
-                                successful_runtimes.append(rt)
+                            _matched_without_write(
+                                state,
+                                rt,
+                                dep,
+                                server_info_cache.get(dep),
+                                written_connections,
+                                successful_runtimes,
+                                user_scope=user_scope,
+                            )
                             logger.verbose_detail(f"{dep} already matches {rt}; no write")
                             continue
                         replace_existing = state is NativeMcpConnectionState.UPDATE_MANAGED
@@ -671,6 +675,30 @@ def _validate_target_configs(
         ).validate_config_for_install()
     ]
     _raise_strict_config_failures(unsafe_runtimes, console=console, logger=logger)
+
+
+def _matched_without_write(
+    state: Any,
+    runtime: str,
+    name: str,
+    requested_info: dict | None,
+    written_connections: set[tuple[str, str]] | None,
+    successful_runtimes: list[str],
+    *,
+    user_scope: bool,
+) -> None:
+    """Settle an entry that already matches its declaration, so nothing is written.
+
+    A shared-file peer that wrote it this run makes *runtime* configured too;
+    otherwise an entry APM does not manage is adopted, never claimed (#6408).
+    """
+    from apm_cli.install.mcp.ownership import NativeMcpConnectionState, peer_wrote_shared_entry
+    from apm_cli.install.mcp.write_receipts import note_mcp_adoption
+
+    if peer_wrote_shared_entry(runtime, name, written_connections, user_scope=user_scope):
+        successful_runtimes.append(runtime)
+    elif state is NativeMcpConnectionState.MATCHING_FOREIGN:
+        note_mcp_adoption(runtime, name, requested_info)
 
 
 def _record_managed_server(
@@ -1287,7 +1315,6 @@ def _install_self_defined_deps(
         claim_shared_destination,
         compare_native_mcp_connection,
         native_comparison_clients,
-        peer_wrote_shared_entry,
         reconcile_legacy_truncated_key,
         retain_native_receipt,
     )
@@ -1487,10 +1514,15 @@ def _install_self_defined_deps(
                             requested_info=synthetic_info,
                             replace=dep.name in stale_receipts,
                         )
-                    if peer_wrote_shared_entry(
-                        rt, dep.name, written_connections, user_scope=user_scope
-                    ):
-                        successful_runtimes.append(rt)
+                    _matched_without_write(
+                        state,
+                        rt,
+                        dep.name,
+                        synthetic_info,
+                        written_connections,
+                        successful_runtimes,
+                        user_scope=user_scope,
+                    )
                     logger.verbose_detail(f"{dep.name} already matches {rt}; no write")
                     continue
                 replace_existing = state is NativeMcpConnectionState.UPDATE_MANAGED
