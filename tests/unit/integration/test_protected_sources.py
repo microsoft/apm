@@ -715,3 +715,46 @@ def test_a_direct_service_install_keeps_its_resolved_sources(tmp_path: Path) -> 
     finally:
         forget_resolved_sources(token)
     assert not protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_a_source_link_re_pointed_after_cleanup_is_judged_afresh_in_the_same_command(
+    tmp_path: Path,
+) -> None:
+    """The receipt-orphan pass runs after the cleanup phase in one install, after writes
+    (post_deps_local, services, plugins) that may re-point a link on a source's path.
+    Its query resolves the source again, never from the cleanup's memo."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
+    )
+
+    root = _project(tmp_path, "./review")
+    (root / ".agents" / "skills" / "review").mkdir(parents=True)
+    (root / "review").symlink_to(root / ".claude" / "skills" / "review")
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[])
+
+    with invocation_scope():
+        token = note_resolved_sources(ctx)  # the cleanup phase
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+        assert not protected_source(root, ".agents/skills/review/SKILL.md")
+        forget_resolved_sources(token)
+        (root / "review").unlink()  # a later write in the same command re-points it
+        (root / "review").symlink_to(root / ".agents" / "skills" / "review")
+        user_file = root / ".agents" / "skills" / "review" / "SKILL.md"
+        user_file.write_bytes(b"the user's own skill\n")
+        claim = ".agents/skills/review/SKILL.md"
+        # the receipt-orphan pass: the same deletion owner, a later query
+        result = remove_stale_deployed_files(
+            [claim],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={claim: compute_file_hash(user_file)},
+        )
+
+    assert user_file.read_bytes() == b"the user's own skill\n", result
+    assert claim in result.released, result

@@ -31,6 +31,8 @@ _RESOLVED: ContextVar[tuple[str, bool, Path, tuple] | None] = ContextVar(
     "apm_resolved_local_sources", default=None
 )
 _UNSEEN = object()
+# Memo entries a filesystem write can stale: dropped when a cleanup starts and ends.
+_PATH_STATE = frozenset({"merged", "resolved", "canonical", "is-link", "link-target", "real-root"})
 
 
 def _key(path: str) -> str:
@@ -264,13 +266,36 @@ def note_resolved_sources(ctx) -> Token:
             or getattr(reference, "local_path", None)
         )
     )
-    # _protected merges them per query; the memoized declared sources stay valid.
+    _forget_path_state()  # judged against the tree this cleanup sees, not an earlier one
     return _RESOLVED.set((str(ctx.project_root), user_scope, Path(anchor), references))
 
 
 def forget_resolved_sources(token: Token) -> None:
-    """End the cleanup's view of the resolved graph (see :func:`note_resolved_sources`)."""
+    """End the cleanup's view of the resolved graph (see :func:`note_resolved_sources`).
+
+    A later query in the same command (the receipt-orphan pass, after services and
+    plugin writes) resolves every source again, so a link or folder those writes
+    re-point is judged as it now is.
+    """
     _RESOLVED.reset(token)
+    _forget_path_state()
+
+
+def _forget_path_state() -> None:
+    """Drop the declared sources and every resolved spelling from the command's memo."""
+    memo = invocation_memo("protected_sources")
+    if memo is None:
+        return
+    for key in [k for k in memo if _is_path_state(k)]:
+        del memo[key]
+
+
+def _is_path_state(key: object) -> bool:
+    if not isinstance(key, tuple) or not key:
+        return False
+    if len(key) == 2 and isinstance(key[0], str) and isinstance(key[1], bool):
+        return True  # the declared sources of one (root, scope)
+    return key[0] in _PATH_STATE
 
 
 def _at_or_below(candidate: str, sources: frozenset[str]) -> bool:
