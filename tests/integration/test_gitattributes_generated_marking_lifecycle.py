@@ -800,3 +800,68 @@ def test_a_monorepo_subproject_under_home_is_still_marked(
     lines = tuple(f"{sub}{line}" for line in _ALPHA_LINES)
     assert world.attributes.read_bytes() == _block(sub, lines).encode()
     assert sorted(home.rglob(".gitattributes")) == [world.attributes]
+
+
+def _claim_directory_only(lock_path: Path, directory: str) -> None:
+    """Rewrite *lock_path* to the legacy shape that records *directory* but none of its files."""
+    import yaml
+
+    data = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    below = directory + "/"
+    for dependency in data["dependencies"]:
+        if directory in dependency.get("deployed_files", []):
+            dependency["deployed_files"] = [
+                p for p in dependency["deployed_files"] if not p.startswith(below)
+            ]
+            hashes = dependency.get("deployed_file_hashes", {})
+            dependency["deployed_file_hashes"] = {
+                k: v for k, v in hashes.items() if not k.startswith(below)
+            }
+    data["deployments"] = [d for d in data["deployments"] if not d["value"].startswith(below)]
+    lock_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def test_a_directory_only_claim_is_marked_file_by_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a lock that claims a skill directory, not its files, still marks each file."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    lock = world.root / "apm.lock.yaml"
+    _claim_directory_only(lock, ".claude/skills/alpha-skill")
+
+    # Uninstalling beta keeps alpha's legacy directory claim and re-syncs the block.
+    world.ok("uninstall", "../beta")
+
+    assert ".claude/skills/alpha-skill\n" in lock.read_text(encoding="utf-8")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    assert _check_attr(world.root, ".claude/skills/alpha-skill/SKILL.md") == "set"
+    audit = world.apm("audit")
+    assert "generated-marking" not in audit.stdout + audit.stderr, _evidence(audit)
+    # A re-install records the files again; the block stays byte-identical.
+    block = world.attributes.read_bytes()
+    world.ok("install")
+    assert world.attributes.read_bytes() == block
+
+
+def test_audit_checks_each_file_under_a_directory_only_claim(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: audit expects the files under a claimed directory, and names one missing once."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    _claim_directory_only(world.root / "apm.lock.yaml", ".claude/skills/alpha-skill")
+
+    current = world.apm("audit")
+    assert "generated-marking" not in current.stdout + current.stderr, _evidence(current)
+
+    skill_line = "/.claude/skills/alpha-skill/SKILL.md linguist-generated"
+    missing = _block("/", tuple(line for line in _ALPHA_LINES if line != skill_line))
+    world.attributes.write_text(missing, encoding="utf-8")
+    drifted = world.apm("audit")
+    assert drifted.returncode == current.returncode, _evidence(drifted)
+    lines = [line for line in drifted.stderr.splitlines() if "generated-marking" in line]
+    assert len(lines) == 1 and "has a stale APM block" in lines[0], _evidence(drifted)
+    assert world.attributes.read_text(encoding="utf-8") == missing
