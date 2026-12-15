@@ -487,7 +487,7 @@ class PinnedDirs:
             return None
         if S_ISLNK(info.st_mode):
             rel = os.path.relpath(candidate, root).replace(os.sep, "/")
-            refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal = PathTraversalError(symlinked_deploy_refusal(rel, Path(root)))
             refusal.link_rel = rel  # named once per command (cleanup.name_refused_link_once)
             raise refusal
         return None
@@ -1040,12 +1040,22 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
     *link* is repository- or user-controlled: it is shown as printable ASCII (#5215).
+    When *root* is provided and ``root / link`` is readable via ``os.readlink``,
+    the link is rendered as ``<link> -> <target>`` (#5657).
     A ``-g`` link into an APM package (*link* below *root*) names the package's
     ``apm.yml`` and the two ways out (#5648, R153).
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(link)
+    shown_with_target = shown
+    if root is not None:
+        try:
+            target = os.readlink(Path(root) / link)
+        except OSError:
+            target = None
+        if target is not None:
+            shown_with_target = printable_ascii_text(f"{link} -> {target}")
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
     found = (
         package_source_reached(os.path.join(root, link))
@@ -1061,7 +1071,7 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
             f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
             f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
         )
-    return f"Refusing deployment through a symlinked path component: {shown}. {remedy}"
+    return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
 
 
 class SymlinkedDeployError(PathTraversalError):
@@ -1351,7 +1361,7 @@ def _home_link_refusal(path: Path) -> str | None:
         if candidate.is_symlink():
             if not user_owned_link(candidate):
                 return _foreign_link_refusal(candidate)
-            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix())
+            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix(), home)
     return None
 
 

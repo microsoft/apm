@@ -390,7 +390,7 @@ def test_symlinked_deploy_root_never_scans_outside_project(
     )
     assert _UNRECORDED not in audit.stdout
     assert audit.stderr == (
-        "Error: Refusing deployment through a symlinked path component: .claude. "
+        f"Error: Refusing deployment through a symlinked path component: .claude -> {os.readlink(deploy_root)}. "
         "Replace the symlink with a regular directory or remove it, then retry.\n"
     )
     assert payload.read_bytes() == _BIDI_BYTES

@@ -10,12 +10,14 @@ utils/path_security.py first_symlink_component (has_symlink_component's walk)
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from apm_cli.install.deployed_paths import deployed_path_entry
-from apm_cli.utils.path_security import SymlinkedDeployError
+from apm_cli.integration.cleanup import refused_link
+from apm_cli.utils.path_security import SymlinkedDeployError, symlinked_deploy_refusal
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I7")]
 
@@ -34,7 +36,7 @@ def test_a_symlinked_component_is_refused_with_the_standard_message(tmp_path: Pa
 
     message = str(refused.value)
     assert message == (
-        "Refusing deployment through a symlinked path component: skills. "
+        f"Refusing deployment through a symlinked path component: skills -> {os.readlink(root / 'skills')}. "
         "Replace the symlink with a regular directory or remove it, then retry."
     )
 
@@ -63,7 +65,7 @@ def test_the_message_names_the_first_linked_component_at_any_depth(tmp_path: Pat
         deployed_path_entry(root / "plain" / "linked" / "deeper" / "SKILL.md", root, [])
 
     assert str(refused.value).startswith(
-        "Refusing deployment through a symlinked path component: plain/linked. "
+        f"Refusing deployment through a symlinked path component: plain/linked -> {os.readlink(root / 'plain' / 'linked')}. "
     )
 
 
@@ -83,5 +85,19 @@ def test_a_linked_directory_name_with_an_escape_byte_is_rendered_inert(tmp_path:
     message = str(refused.value)
     assert "\x1b" not in message
     assert message.startswith(
-        "Refusing deployment through a symlinked path component: sk?[2Jills. "
+        f"Refusing deployment through a symlinked path component: sk?[2Jills -> {os.readlink(root / 'sk\x1b[2Jills')}. "
     )
+
+
+def test_symlinked_deploy_refusal_includes_readlink_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5657: symlinked_deploy_refusal renders <link> -> <target> and refused_link strips the target."""
+    monkeypatch.setattr(os, "readlink", lambda _path: "../outside\x1b[2Jdir")
+
+    message = symlinked_deploy_refusal(".claude/skills", tmp_path)
+    assert message == (
+        "Refusing deployment through a symlinked path component: .claude/skills -> ../outside?[2Jdir. "
+        "Replace the symlink with a regular directory or remove it, then retry."
+    )
+    assert refused_link(RuntimeError(message)) == ".claude/skills"

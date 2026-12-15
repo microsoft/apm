@@ -38,7 +38,7 @@ def test_a_looping_configured_root_is_refused_by_name(
         _resolve_configured_root(root)
 
     assert str(refused.value) == (
-        f"Refusing deployment through a symlinked path component: .codex. {_LOOP}"
+        f"Refusing deployment through a symlinked path component: .codex -> {os.readlink(root)}. {_LOOP}"
     )
 
 
