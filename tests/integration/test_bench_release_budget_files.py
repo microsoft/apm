@@ -329,9 +329,17 @@ def _bench_root(root: Path, new_cpu: float | list[float], pairs: int = 15) -> No
             (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
 
 
-def _budget_report(root: Path, budget: dict, prior: Path | None = None, pairs: int = 15) -> int:
+def _budget_report(
+    root: Path,
+    budget: dict,
+    prior: Path | None = None,
+    pairs: int = 15,
+    base: str = "0.41.0",
+    new: str = "0.42.0",
+) -> int:
     (root / "T.json").write_text(json.dumps(budget), encoding="utf-8")
     argv = ["report", str(root), "--release", "--population", "binary", "--shards", "1"]
+    argv += ["--base", base, "--new", new]
     argv += ["--pairs", str(pairs), "--control", "copy-14-plugins"]
     argv += ["--budget", str(root / "T.json"), "--json", str(root / "out.json")]
     return ci_bench.main(argv + (["--prior", str(prior)] if prior else []))
@@ -408,3 +416,27 @@ def test_a_rerun_ignores_a_settled_cells_new_samples(tmp_path: Path) -> None:
     assert _budget_report(second, budget, first / "out.json", pairs=30) == 0
     cells = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]["cells"]
     assert {c["cell"]: c["verdict"] for c in cells} == {_KEY: "PASS", _REPLAY: "PASS"}
+
+
+def test_a_rerun_of_another_release_comparison_is_refused(tmp_path: Path) -> None:
+    """Attempt 1 compared 0.42.0 with 0.41.0 (cold PASS, replay INCONCLUSIVE). A "rerun"
+    of 0.42.0 against 0.40.0 must not carry that cold PASS over a cold regression."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first, other = tmp_path / "a", tmp_path / "b"
+    spread = [0.9, 1.0, 1.1]
+    _bench_journeys(
+        first, {"install-cold": 1.0, "install-noop-replay": spread, "copy-14-plugins": 1.0}, 15
+    )
+    _bench_journeys(
+        other, {"install-cold": 1.3, "install-noop-replay": 1.0, "copy-14-plugins": 1.0}, 30
+    )
+
+    assert _budget_report(first, budget) == 3
+    refused = _budget_report(other, budget, first / "out.json", pairs=30, base="0.40.0")
+
+    assert refused == 2
+    assert not (other / "out.json").exists()
+    # Judged on its own, that comparison's cold cell is the regression it is.
+    assert _budget_report(other, budget, pairs=30, base="0.40.0") == 1
+    judged = json.loads((other / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == "FAIL"

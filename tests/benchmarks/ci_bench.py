@@ -724,9 +724,10 @@ def _judge_budget(
         prior = json.loads(Path(args.prior).read_text(encoding="utf-8"))["meta"].get("budget")
         if prior is None:
             raise release_engagement.BudgetError(f"{args.prior} carries no budget verdicts")
-    release_engagement.check_rerun(prior, budget)
+    comparison = {"base": meta["base"], "new": meta["new"], "population": population}
+    release_engagement.check_rerun(prior, budget, comparison)
     return release_engagement.judge(
-        rows, cells, budget, meta["instrument"]["verdict"], population, prior
+        rows, cells, budget, meta["instrument"]["verdict"], population, prior, comparison
     )
 
 

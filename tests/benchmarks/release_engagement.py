@@ -240,10 +240,19 @@ def parse_budget(data: object, source: str = "budget") -> dict:
     }
 
 
-def check_rerun(prior: dict | None, budget: dict) -> None:
-    """Exactly one rerun, of an attempt-1 report with a rerunnable cell, under the same T."""
+def check_rerun(prior: dict | None, budget: dict, comparison: dict | None = None) -> None:
+    """Exactly one rerun, of an attempt-1 report with a rerunnable cell, under the same T.
+
+    With *comparison* (base, new, population), the prior must record the same one:
+    a settled verdict from another release comparison is never carried.
+    """
     if prior is None:
         return
+    if comparison is not None and prior.get("comparison") != comparison:
+        raise BudgetError(
+            f"the rerun must compare the same releases as attempt 1: "
+            f"{prior.get('comparison')} is not {comparison}"
+        )
     if prior.get("attempt") != 1:
         raise BudgetError(f"only one rerun: the prior report is attempt {prior.get('attempt')}")
     if not prior.get("rerun"):
@@ -324,6 +333,7 @@ def judge(
     instrument: str,
     population: str,
     prior: dict | None = None,
+    comparison: dict | None = None,
 ) -> dict:
     """Per release cell: PASS, FAIL, INCONCLUSIVE, REPORTED or VOID against its T.
 
@@ -360,6 +370,7 @@ def judge(
             cells.append(_measured(key, row, verdict, budget["gated"].get(key)))
     return {
         "attempt": context["attempt"],
+        "comparison": comparison,
         "thresholds": budget,
         "cells": cells,
         "rerun": any(c["rerunnable"] for c in cells),
