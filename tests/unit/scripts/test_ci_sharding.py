@@ -539,3 +539,23 @@ def test_the_full_run_linter_group_never_shares_a_shard_with_an_architecture_sui
     assert [m for m in full_run if m.startswith("tests/integration/test_architecture")] == [
         entrypoint
     ]
+
+
+def test_the_full_run_linter_group_keeps_a_shard_when_architecture_suites_are_heavier() -> None:
+    """Two heavier architecture suites share a shard rather than join the full-run group."""
+    entrypoint = "tests/integration/test_architecture_linter_entrypoint.py"
+    group = 'pytestmark = pytest.mark.xdist_group(name="architecture_linter_full_run")\n'
+    sources = {
+        entrypoint: f"import pytest\n\n{group}def test_run():\n    pass\n",
+        "tests/integration/test_architecture_a.py": "def test_a():\n    pass\n",
+        "tests/integration/test_architecture_b.py": "def test_b():\n    pass\n",
+    }
+    durations = {
+        entrypoint: 100.0,
+        "tests/integration/test_architecture_a.py": 300.0,
+        "tests/integration/test_architecture_b.py": 300.0,
+    }
+
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+
+    assert (entrypoint,) in plan.shards

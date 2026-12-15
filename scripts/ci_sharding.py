@@ -609,9 +609,12 @@ def partition_modules(
         wall = projected_wall(loads[shard] + unit_seconds[unit], pole, workers)
         return wall, loads[shard], shard
 
+    # A solo group is placed first, onto an empty shard, so later architecture
+    # suites can always avoid it.
     ordered = sorted(
         units,
         key=lambda unit: (
+            not _solo(unit, sources),
             -projected_wall(unit_seconds[unit], unit_poles[unit], workers),
             -unit_seconds[unit],
             unit,
