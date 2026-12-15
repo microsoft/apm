@@ -138,7 +138,9 @@ def test_an_explicit_target_is_the_teams_choice(tmp_path: Path, apm_binary_path:
     assert load_yaml(project / "apm.yml").get("targets") == ["claude"]
 
 
-def _interactive(apm_binary_path: Path, project: Path, env: dict, keys: str) -> tuple[int, str]:
+def _interactive(
+    apm_binary_path: Path, project: Path, env: dict, keys: str
+) -> subprocess.CompletedProcess[str]:
     """Run ``apm init`` on a terminal and type *keys*, as a developer would."""
     controller, child = os.openpty()
     try:
@@ -156,7 +158,7 @@ def _interactive(apm_binary_path: Path, project: Path, env: dict, keys: str) -> 
         output, _ = proc.communicate(timeout=180)
     finally:
         os.close(controller)
-    return proc.returncode, output
+    return subprocess.CompletedProcess(proc.args, proc.returncode, output, "")
 
 
 def _row(output: str, target: str) -> str:
@@ -172,11 +174,14 @@ def test_cell2_interactive_init_records_the_chosen_team_harness(
     project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",), untracked=(".cursor",))
     choose = f"{_OFFERED.index('claude') + 1}\n\n"
 
-    code, output = _interactive(apm_binary_path, project, env, _SETUP + choose + "\n")
+    result = _interactive(apm_binary_path, project, env, _SETUP + choose + "\n")
 
-    assert code == 0, output
-    assert load_yaml(project / "apm.yml").get("targets") == ["claude"], output
-    assert "(found .claude/, tracked)" in output and "(found .cursor/, not tracked)" in output
+    assert result.returncode == 0, result.stdout
+    assert load_yaml(project / "apm.yml").get("targets") == ["claude"], result.stdout
+    assert (
+        "(found .claude/, tracked)" in result.stdout
+        and "(found .cursor/, not tracked)" in result.stdout
+    )
 
 
 @_PTY
@@ -185,9 +190,9 @@ def test_cell3_interactive_init_choosing_none_records_no_key(
 ) -> None:
     project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",), untracked=(".cursor",))
 
-    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+    result = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
 
-    assert code == 0, output
+    assert result.returncode == 0, result.stdout
     _no_team_targets(project)
 
 
@@ -197,12 +202,12 @@ def test_cell4_interactive_init_on_one_folder_still_asks_with_nothing_selected(
 ) -> None:
     project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",))
 
-    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+    result = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
 
-    assert code == 0, output
-    assert "Select targets" in output, output
-    assert "[ ] claude  (found .claude/, tracked)" in _row(output, "claude"), output
-    assert "[x]" not in output, output
+    assert result.returncode == 0, result.stdout
+    assert "Select targets" in result.stdout, result.stdout
+    assert "[ ] claude  (found .claude/, tracked)" in _row(result.stdout, "claude"), result.stdout
+    assert "[x]" not in result.stdout, result.stdout
     _no_team_targets(project)
 
 
@@ -212,8 +217,8 @@ def test_cell6_interactive_init_never_offers_a_home_harness_as_the_teams(
 ) -> None:
     project, env, _ = _repo(tmp_path, apm_binary_path, home=(".codex",))
 
-    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+    result = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
 
-    assert code == 0, output
-    assert "found" not in _row(output, "codex") and "[x]" not in output, output
+    assert result.returncode == 0, result.stdout
+    assert "found" not in _row(result.stdout, "codex") and "[x]" not in result.stdout, result.stdout
     _no_team_targets(project)

@@ -60,7 +60,8 @@ They cannot be combined with `--discover`.
 Target precedence: `--target` flag > existing `apm.yml` targets > interactive
 prompt. `targets:` is the team's set, so `init` never guesses it from the
 harness folders it finds: the prompt lists them, marked `tracked` or
-`not tracked` by git, with none pre-selected. Unattended (`--yes` or no
+`not tracked` by git (no mark outside a git repository or when git cannot
+answer), with none pre-selected. Unattended (`--yes` or no
 terminal), `init` records no `targets:` and prints one line naming the found
 folders and where to declare them:
 

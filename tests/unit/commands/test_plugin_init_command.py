@@ -8,12 +8,12 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from tests.utils.terminal_cli_runner import TerminalCliRunner
 
 pytestmark = pytest.mark.component
 
@@ -269,12 +269,11 @@ class TestPluginInitCommand:
                 project = Path("demo")
                 project.mkdir()
                 (project / "mcp.json").write_text("sentinel\n", encoding="utf-8")
-                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
-                    result = self.runner.invoke(
-                        cli,
-                        ["plugin", "init", "demo", "--format", "agent-plugin"],
-                        input="n\n",
-                    )
+                result = TerminalCliRunner().invoke(
+                    cli,
+                    ["plugin", "init", "demo", "--format", "agent-plugin"],
+                    input="n\n",
+                )
                 assert result.exit_code == 0, result.output
                 assert "mcp.json" in result.output
                 assert Path("mcp.json").read_text(encoding="utf-8") == "sentinel\n"
@@ -488,10 +487,9 @@ class TestRemovedInitFlags:
             os.chdir(tmp)
             try:
                 # Accept the name, version, description and author defaults, then confirm.
-                with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
-                    result = self.runner.invoke(
-                        cli, ["plugin", "init", "demo", *flags], input="\n\n\n\ny\n\ny\ny\n"
-                    )
+                result = TerminalCliRunner().invoke(
+                    cli, ["plugin", "init", "demo", *flags], input="\n\n\n\ny\n\ny\ny\n"
+                )
                 assert result.exit_code == 0, result.output
                 project = Path(tmp) / "demo"
                 manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))

@@ -502,7 +502,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     result = _init_with_picker(lifecycle_world, project, target)
 
     # The picker row init renders (commands/init.py _render_choices), whole line.
-    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found [^,]+, (?:not )?tracked\)"
+    signal = re.escape(target_detection.CANONICAL_SIGNAL[target])
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found {signal}\)"
     assert _has_line(result.stdout, row), (
         f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
@@ -527,8 +528,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     manifest = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8"))
     assert "targets" not in manifest, f"init -y guessed the team set: {manifest['targets']}"
     found = (
-        rf"\[i\] Found harness folders: {re.escape(target_detection.CANONICAL_SIGNAL[target])}"
-        r" \(not tracked\)\. No team targets recorded; declare them under 'targets:' in apm.yml"
+        rf"\[i\] Found harness folders: {signal}"
+        r"\. No team targets recorded; declare them under 'targets:' in apm.yml"
     )
     assert _has_line(quiet.stdout, found), f"init -y did not name the folder:\n{_flat(quiet)}"
 

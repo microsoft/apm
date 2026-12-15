@@ -924,7 +924,8 @@ def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool | No
 
     Project signals only: a home harness is the developer's, never offered
     as the team's. ``tracked`` is whether git tracks anything under it, or
-    ``None`` when git cannot say (no git, or output that is not UTF-8).
+    ``None`` when git cannot say (no repository, a failed listing, or output
+    that is not UTF-8).
     """
     found = [
         (sig.target, sig.source)
@@ -956,8 +957,12 @@ def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool | No
             env=git_subprocess_env(),  # ambient GIT_DIR/GIT_INDEX_FILE never pick the index
         )
     except (OSError, GitOutputDecodeError):
+        listed = None
+    if listed is None or listed.returncode != 0:
+        # Git could not say (not a repository, an unreadable index, a
+        # safe.directory refusal): name the folder, claim nothing.
         return [(target, folder, None) for target, folder in found]
-    tracked = [path for path in listed.stdout.split("\0") if path] if listed.returncode == 0 else []
+    tracked = [path for path in listed.stdout.split("\0") if path]
     return [
         (target, folder, any(path.startswith(folder) for path in tracked))
         for target, folder in found

@@ -12,13 +12,13 @@ Strategy:
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from tests.utils.terminal_cli_runner import TerminalCliRunner
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -241,8 +241,7 @@ class TestInitExistingYml:
         monkeypatch.chdir(tmp_path)
         clear_apm_yml_cache()
         (tmp_path / "apm.yml").write_text("name: existing\nversion: 1.0.0\n")
-        with patch("apm_cli.commands.init._stdin_is_tty", return_value=True):
-            result = runner.invoke(cli, ["init"], input="n\n")
+        result = TerminalCliRunner().invoke(cli, ["init"], input="n\n")
         assert result.exit_code == 0, result.output
         # Output should mention cancellation
         assert "cancel" in result.output.lower() or result.exit_code == 0
