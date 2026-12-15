@@ -114,6 +114,18 @@ def _producer_reruns() -> list[pytest.MarkDecorator]:
 _ON_WINDOWS_PRODUCER_RERUNS = (
     WINDOWS_RECREATED_ROOT.mark() if sys.platform == "win32" else (lambda test: test)
 )
+# The kept 0.40.x pair runs released builds in every phase, candidates included; on
+# Windows each refuses the recreated root (#6332). Pinned to those versions, so the
+# current candidate (labelled "candidate") refusing it is never this xfail.
+WINDOWS_RELEASED_0_40 = KnownFailure(
+    "#6332",
+    "on Windows the released 0.40.x builds refuse their own receipt on a recreated root",
+    r"(?s)\A(?:producer baseline|candidate|control) 'install' by 0\.40\.[1-3] exit \d+:"
+    r".*appears to have been recreated",
+)
+_ON_WINDOWS_RELEASED_0_40 = (
+    WINDOWS_RELEASED_0_40.mark() if sys.platform == "win32" else (lambda test: test)
+)
 # The seeded-fault control on Windows: the 0.40.3 baseline refuses too (#6332), so
 # exit parity hides U3 and the fault shows only as the control's U2 finding.
 _ON_WINDOWS_FAULT_AS_U2 = (
@@ -144,15 +156,8 @@ def _assert_accepted(cell) -> None:
     first, and a producer baseline refusal (known on Windows, #6332) is reported only
     once every candidate-side finding is clear, so its xfail never hides one.
     """
-    label = cell.candidate.label
-    upgraded = cell.upgraded.step("install")
-    assert upgraded.returncode == 0, (
-        f"candidate 'install' by {label} exit {upgraded.returncode}:\n{upgraded.output}"
-    )
-    control = cell.control.step("install")
-    assert control.returncode == 0, (
-        f"control 'install' by {label} exit {control.returncode}:\n{control.output}"
-    )
+    _assert_installs(cell.upgraded, "candidate")
+    _assert_installs(cell.control, "control")
     baseline = cell.baseline.step("install")
     if baseline.returncode != 0:
         _assert_no_findings(cell, candidate_findings(cell))
@@ -161,6 +166,14 @@ def _assert_accepted(cell) -> None:
             f"{baseline.output}"
         )
     _assert_no_findings(cell, findings(cell))
+
+
+def _assert_installs(run, phase: str) -> None:
+    """*run*'s ``apm install`` succeeded; a failure names its phase and engine."""
+    step = run.step("install")
+    assert step.returncode == 0, (
+        f"{phase} 'install' by {run.engine.label} exit {step.returncode}:\n{step.output}"
+    )
 
 
 def _assert_no_findings(cell, found: list[str]) -> None:
@@ -184,10 +197,11 @@ def _phases(
     control_state: bytes = b"same",
     audit: int = 0,
     oracle_error: str | None = None,
+    candidate_label: str = "candidate",
 ) -> Cell:
     """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory."""
     state = {"project/apm.yml": b"same"}
-    old, new = Engine("0.41.0", ("apm",)), Engine("0.42.0", ("apm",))
+    old, new = Engine("0.41.0", ("apm",)), Engine(candidate_label, ("apm",))
 
     def install(engine: Engine, code: int, after: dict, error: str | None = None) -> Run:
         out = _RECREATED if code else ""
@@ -235,6 +249,19 @@ def test_only_the_producer_baseline_refusal_matches_the_windows_xfail(
     assert (signature_mismatch(item, failed.value) is None) is counts, str(failed.value)
 
 
+@pytest.mark.parametrize(
+    ("label", "counts"), [("0.40.2", True), ("candidate", False)], ids=["released", "current"]
+)
+def test_the_released_0_40_xfail_never_matches_the_current_candidate(
+    label: str, counts: bool
+) -> None:
+    """Negative control (#6332): the kept pair's xfail covers its released 0.40.x builds only."""
+    item = SimpleNamespace(get_closest_marker=lambda name: WINDOWS_RELEASED_0_40.mark().mark)
+    with pytest.raises(AssertionError) as failed:
+        _assert_accepted(_phases(producer=1, candidate=1, candidate_label=label))
+    assert (signature_mismatch(item, failed.value) is None) is counts, str(failed.value)
+
+
 @_ON_WINDOWS_PRODUCER_RERUNS
 @pytest.mark.parametrize("world", PR_WORLDS)
 def test_previous_release_state_is_accepted_on_the_pr_tier(tmp_path: Path, world: str) -> None:
@@ -263,13 +290,13 @@ def test_every_producer_and_world_is_accepted(tmp_path: Path, producer: str, wor
 
 
 @pytest.mark.slow
-@_ON_WINDOWS_PRODUCER_RERUNS
+@_ON_WINDOWS_RELEASED_0_40
 def test_the_0_40_2_skills_change_is_red_and_its_fix_is_green(tmp_path: Path) -> None:
     """Kept expected-red pair: 0.40.2 diverges from a fresh install; 0.40.3 does not."""
     producer = producer_engine("0.40.1")
     red = run_upgrade_cell(tmp_path / "red", "skills-repo", producer, producer_engine("0.40.2"))
-    assert red.upgraded.step("install").returncode == 0, red.upgraded.step("install").output
-    assert red.control.step("install").returncode == 0
+    _assert_installs(red.upgraded, "candidate")
+    _assert_installs(red.control, "control")
     problems = findings(red)
     assert any(problem.startswith("U2 ") for problem in problems), problems
     _assert_accepted(
