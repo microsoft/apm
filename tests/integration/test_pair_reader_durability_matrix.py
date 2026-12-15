@@ -40,6 +40,14 @@ Coverage rule.
   cell), so on that row the user's save after the kill introduces the bytes,
   whatever the shape.
 
+Run the printed remedy (``test_running_the_remedy_...``): for each record a
+reader stops on with "Run 'apm install' to continue" -- {a manifest record
+APM cannot read, a deploy journal whose header it cannot read, an orphaned
+deploy store} x {project, user scope} -- the exact command the reader prints
+is run once, and must resolve the record: exit 0, ask for no further step,
+and leave the reader reading. An orphaned manifest record of a source that
+is gone prints no reader remedy (replay drops it), so it has no row.
+
 Red cells are strict xfails naming their class; the pair's owner removes each
 mark in the commit that fixes it.
 """
@@ -48,6 +56,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import shlex
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -65,8 +75,10 @@ from tests.integration.test_journal_kill_windows_lifecycle import (
     _KILLED_EXIT,
     _MANIFEST,
     _install_faulted,
+    _install_killed,
     _outside_ci,
     _state,
+    _stores,
 )
 
 pytestmark = [
@@ -488,3 +500,104 @@ def test_a_non_utf8_apm_yml_is_refused_cleanly_and_kept(
     assert not (world.project / "apm.lock.yaml").exists()
     stores = world.isolated.config_root / "install-snapshots"
     assert not list(stores.glob("manifest-*")) if stores.is_dir() else True
+
+
+# ---------------------------------------------------------------------------
+# Run the printed remedy: unreadable and orphaned record rows
+# ---------------------------------------------------------------------------
+
+_REMEDY = re.compile(r"Run '(apm [^']*)'")
+_RECORDS = ("unreadable-manifest-record", "unreadable-deploy-header", "orphaned-deploy-store")
+_SCOPES = ("project", "user")
+
+
+def _leave_record(world: FaultWorld, record: str, user_scope: bool) -> None:
+    """Kill an install so that *record* is what it leaves for a reader to find."""
+    package = world.write_package("delta")
+    scope = ("-g", "--target", "claude", str(world.project / package)) if user_scope else (package,)
+    if record == "unreadable-manifest-record":
+        if not user_scope:
+            (world.project / "apm.yml").unlink()
+            scope = ("--target", "claude", package)  # a bootstrap: apm.yml written at once
+        _install_killed(world, *scope, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+        stores = _stores(world, "manifest-")
+        assert stores, "the kill left no manifest record"
+        for store in stores:
+            store.write_bytes(b"{not json\n")
+    elif record == "unreadable-deploy-header":
+        _install_killed(world, *scope, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
+        stores = _stores(world)
+        assert stores, "the kill left no deploy journal"
+        for store in stores:
+            journal = store / "journal.jsonl"
+            journal.write_bytes(b"{not json\n" + journal.read_bytes().split(b"\n", 1)[1])
+    else:
+        _install_killed(
+            world,
+            *scope,
+            APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+            APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+        )
+
+
+_REMEDY_LOOPS = (
+    "printed remedy loops into a refusal: the reader says 'Run apm install to continue' for "
+    "a record APM cannot read, and apm install then refuses and asks to delete that record"
+)
+_REMEDY_SCOPE = (
+    "printed remedy omits the scope: a user-scope (-g) record names a bare 'apm install', "
+    "which never reads the user workspace, so the -g reader keeps stopping"
+)
+_REMEDY_REDS = {
+    ("unreadable-manifest-record", "project"): _REMEDY_LOOPS,
+    ("unreadable-manifest-record", "user"): _REMEDY_SCOPE,
+    ("unreadable-deploy-header", "project"): _REMEDY_LOOPS,
+    ("unreadable-deploy-header", "user"): _REMEDY_LOOPS,
+}
+
+
+def _remedy_cells() -> list:
+    return [
+        pytest.param(
+            record,
+            scope,
+            id=f"{record}-{scope}",
+            marks=[pytest.mark.xfail(strict=True, reason=_REMEDY_REDS[(record, scope)])]
+            if (record, scope) in _REMEDY_REDS
+            else [],
+        )
+        for record in _RECORDS
+        for scope in _SCOPES
+    ]
+
+
+@pytest.mark.requires_apm_binary
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process kill")
+@pytest.mark.parametrize(("record", "scope"), _remedy_cells())
+def test_running_the_remedy_a_reader_prints_resolves_the_record(
+    tmp_path: Path, apm_binary_path: Path, record: str, scope: str
+) -> None:
+    """A reader that stops on an unreadable or orphaned record prints one remedy. Running
+    exactly that command resolves the record: it exits 0, never loops into a refusal, and
+    the reader then reads."""
+    world = build_world(tmp_path / "w", apm_binary_path, packages=("alpha",), targets=("claude",))
+    user_scope = scope == "user"
+    _leave_record(world, record, user_scope)
+    reader = ("deps", "list", "-g") if user_scope else ("list",)
+    env = _outside_ci(world.env)
+
+    stopped = world.runner.run(reader, cwd=world.project, env=env)
+    output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+    assert stopped.returncode == 1 and "An interrupted" in output, evidence(stopped)
+    remedies = _REMEDY.findall(output)
+    assert remedies, f"the reader printed no remedy: {evidence(stopped)}"
+
+    remedy = world.runner.run(tuple(shlex.split(remedies[0])[1:]), cwd=world.project, env=env)
+
+    remedied = " ".join(f"{remedy.stdout} {remedy.stderr}".split())
+    assert _TRACEBACK not in remedy.stdout + remedy.stderr, evidence(remedy)
+    assert remedy.returncode == 0, f"'{remedies[0]}' refused: {evidence(remedy)}"
+    assert "delete " not in remedied, f"'{remedies[0]}' asked for another step: {remedied}"
+    after = world.runner.run(reader, cwd=world.project, env=env)
+    assert "An interrupted" not in after.stdout + after.stderr, evidence(after)
+    assert after.returncode == 0, evidence(after)
