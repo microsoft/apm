@@ -1024,10 +1024,7 @@ def test_symlinked_evidence_is_reported_on_a_lockless_install(
 def _recreate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Report *root* at another inode, as a container started from a rebuilt image does."""
     import os
-    import sys
 
-    if sys.platform == "win32":
-        pytest.skip("Windows receipts are not rebound")
     real_stat, resolved = Path.stat, root.resolve()
 
     def stat(self: Path, *args, **kwargs) -> os.stat_result:
@@ -1059,6 +1056,25 @@ def test_a_recreated_root_rebinds_evidence_its_entries_prove(
         recorded["root_identity"][1] + 1,
     ]
     assert rebound["writes"] == recorded["writes"]
+    assert _servers(project) == {SERVER: ENTRY}
+
+
+def test_a_recreated_root_rebinds_evidence_with_the_windows_platform_flag(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6332: the entry proof runs on every OS; the flag gates only a device-only change."""
+    from apm_cli.core import deployment_ledger
+
+    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", False)
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    recorded = json.loads(path.read_text())
+    _recreate_root(monkeypatch, project)
+
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    assert [write.name for write in store.writes.values()] == [SERVER]
+    store.save()
+    assert json.loads(path.read_text())["writes"] == recorded["writes"]
     assert _servers(project) == {SERVER: ENTRY}
 
 

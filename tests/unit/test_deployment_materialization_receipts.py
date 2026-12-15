@@ -287,14 +287,9 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         identity = root / ".apm-local/installation"
         identity.parent.mkdir()
         identity.write_bytes((tmp_path / "old-consumer/.apm-local/installation").read_bytes())
-        from apm_cli.core import deployment_ledger
-
-        if deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
-            # #5611: every recorded file holds its bytes, so the recreated root rebinds.
-            assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
-        else:
-            with pytest.raises(ValueError, match="appears to have been recreated"):
-                _session(root, lock)
+        # #5611, #6332: every recorded file holds its bytes, so the recreated root
+        # rebinds on every OS.
+        assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
 
@@ -1197,6 +1192,39 @@ def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
         data["records"], data["destinations"], data["bindings"] = [], {}, {}
     if case in {"outside-root", "receipt-hash", "no-records"}:
         receipt.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["identical", "edited"])
+def test_a_recreated_root_with_crlf_files_is_proven_on_every_os(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    edited: bool,
+) -> None:
+    """#6332: with the Windows platform flag, byte-identical CRLF files rebind; an edit refuses."""
+    from apm_cli.core import deployment_ledger
+
+    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", False)
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    path.write_bytes(b"---\r\nname: alpha\r\n---\r\n# alpha\r\n")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock)
+    session.record({path: compute_file_hash(path)}, [TARGET], "pkg")
+    session.flush()
+    proof = session.state_path.read_bytes()
+    if edited:
+        path.write_bytes(b"---\r\nname: alpha\r\n---\r\n# alpha edited\r\n")
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)  # a recreated root
+
+    if edited:
+        with pytest.raises(ValueError, match="appears to have been recreated") as refused:
+            _session(root, lock)
+        assert "not every file it records still holds the bytes APM wrote" in str(refused.value)
+        assert session.state_path.read_bytes() == proof
+    else:
+        rebound = _session(root, lock)
+        assert rebound.baseline(path, [TARGET]) == compute_file_hash(path)
+        assert path.read_bytes().count(b"\r\n") == 4
 
 
 @pytest.mark.parametrize(
