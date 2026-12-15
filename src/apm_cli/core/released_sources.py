@@ -15,6 +15,7 @@ An unreadable record fails closed: no render authorizes anything.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -103,10 +104,21 @@ def is_released(released: frozenset[str] | None, physical: Path) -> bool:
     from apm_cli.utils.paths import spelling_key
 
     # Caseless, as one folder on a case-insensitive volume; elsewhere it only over-protects.
+    keys = _caseless(released)
     key = spelling_key(physical.resolve().as_posix())
-    return any(
-        key == (path := spelling_key(entry)) or key.startswith(f"{path}/") for entry in released
-    )
+    while key not in keys:  # O(path depth) lookups, however large a rebuilt record is
+        parent = key.rsplit("/", 1)[0]
+        if parent == key or not parent:
+            return False
+        key = parent
+    return True
+
+
+@functools.lru_cache(maxsize=8)
+def _caseless(released: frozenset[str]) -> frozenset[str]:
+    from apm_cli.utils.paths import spelling_key
+
+    return frozenset(spelling_key(entry) for entry in released)
 
 
 def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> None:

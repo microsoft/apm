@@ -1717,34 +1717,76 @@ def remove_stale_deployed_files(
     return result
 
 
+def _deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | None:
+    """Every deployment root at this scope, from the target table (``KNOWN_TARGETS``):
+    each target's root (its resolved user root under ``-g``), every primitive's shared
+    deploy root and the legacy skill roots; ``None`` when a root cannot be resolved (#6553)."""
+    import contextlib
+
+    from apm_cli.integration.skill_layout import legacy_skill_roots
+    from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+
+    roots = {project_root / legacy for legacy, _ in legacy_skill_roots(user_scope=user_scope)}
+    try:
+        for name, profile in KNOWN_TARGETS.items():
+            if not user_scope:
+                roots.add(project_root / profile.root_dir)
+            elif profile.user_root_resolver is not None:
+                resolved = profile.user_root_resolver()
+                if resolved is not None:
+                    roots.add(Path(resolved))
+            else:
+                with contextlib.suppress(KeyError):  # no user root: nothing deploys there
+                    roots.add(resolve_user_root(name))
+            for mapping in profile.primitives.values():
+                if mapping.deploy_root:  # a shared root such as .agents/
+                    roots.add(project_root / mapping.deploy_root)
+    except Exception:  # an unresolvable root: the enumeration is incomplete
+        return None
+    return sorted(roots)
+
+
 def rebuild_released_record(
     project_root: Path, evidence: DeploymentEvidence, *, user_scope: bool
-) -> None:
+) -> bool:
     """Rebuild an unreadable released-source record fail-closed; nothing is deleted (#6553).
 
-    Every file inside a legacy skill folder that no receipt proves is recorded released,
-    so no render can prove it APM's. This over-protection is the one allowed exception to
-    recording only released sources: such files are kept, never render-cleaned.
+    Every file under every deployment root that no receipt proves is recorded released,
+    so no render can prove it APM's; a link is recorded itself (the record resolves it,
+    covering everything behind it). This over-protection is the one allowed exception to
+    recording only released sources: such files are kept, never render-cleaned. When a
+    root cannot be resolved or walked, nothing is written: the record stays unreadable
+    and every render stays refused. Returns whether the record was rewritten.
     """
-    from apm_cli.core.released_sources import rewrite_released
-    from apm_cli.integration.skill_layout import legacy_skill_roots
+    import os
 
+    from apm_cli.core.released_sources import rewrite_released
+
+    roots = _deployment_roots(project_root, user_scope=user_scope)
+    if roots is None:
+        return False
     held: list[Path] = []
-    for legacy, _converged in legacy_skill_roots(user_scope=user_scope):
-        folder = project_root / legacy
-        if folder.is_symlink() or not folder.is_dir():
+    failed: list[OSError] = []
+    for root in roots:
+        if not root.exists():
             continue
-        for path in folder.rglob("*"):
-            if path.is_symlink() or not path.is_file():
-                continue
-            try:
-                proven = evidence._receipt_match(path) is True
-            except OSError:
-                proven = False
-            if not proven:
-                held.append(path)
+        for folder, dirs, files in os.walk(root, onerror=failed.append):
+            for name in (*dirs, *files):
+                path = Path(folder) / name
+                if path.is_symlink():
+                    held.append(path)
+                elif name in files:
+                    try:
+                        proven = evidence._receipt_match(path) is True
+                    except OSError:
+                        proven = False
+                    if not proven:
+                        held.append(path)
+    if failed:
+        return False
     rewrite_released(project_root, held, user_scope=user_scope)
     evidence._released = False  # read the rebuilt record on the next render verdict
+    return True
 
 
 def rebuild_released_record_from_receipts(project_root: Path, *, user_scope: bool) -> bool:
@@ -1761,10 +1803,9 @@ def rebuild_released_record_from_receipts(project_root: Path, *, user_scope: boo
             diagnostics=DiagnosticCollector(verbose=False),
             kept=(),
         )
-        rebuild_released_record(project_root, evidence, user_scope=user_scope)
+        return rebuild_released_record(project_root, evidence, user_scope=user_scope)
     except (OSError, ValueError):
         return False
-    return True
 
 
 def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:

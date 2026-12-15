@@ -210,3 +210,59 @@ def test_no_record_state_lets_a_render_delete_a_released_source(
 
     assert inner.read_bytes() == _INNER, f"{caller}/{record} deleted the former source"
     assert load_released(root, user_scope=False) is not None
+
+
+_ROOT_KINDS = {
+    "legacy": (".github/skills/bundle/inner", False),
+    "current": (".claude/skills/bundle/inner", False),
+    "user-scope": (".claude/skills/bundle/inner", True),
+}
+
+
+@pytest.mark.parametrize("record", ("readable", "unreadable"))
+@pytest.mark.parametrize("root_kind", tuple(_ROOT_KINDS))
+def test_a_released_source_in_any_deployment_root_survives_a_record_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_kind: str, record: str
+) -> None:
+    """A released, undeclared former source (no receipt, bytes equal to the locked render)
+    in a legacy, current or user-scope deployment root: whether the record is readable or
+    rebuilt fail-closed from an unreadable one, no locked render authorizes deleting it."""
+    from apm_cli.core.released_sources import _record_path, load_released, record_released
+    from apm_cli.integration.cleanup import rebuild_released_record_from_receipts
+
+    rel, user_scope = _ROOT_KINDS[root_kind]
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    root = home if user_scope else tmp_path / "project"
+    source = root / rel
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(_INNER)
+    render_root = tmp_path / "render"
+    (render_root / rel).mkdir(parents=True)
+    (render_root / rel / "SKILL.md").write_bytes(_INNER)
+
+    if record == "readable":
+        record_released(root, [source], user_scope=user_scope)
+    else:
+        path = _record_path(root, user_scope)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        with invocation_scope():  # 'apm install' rebuilds it before its cleanup
+            assert rebuild_released_record_from_receipts(root, user_scope=user_scope)
+    assert load_released(root, user_scope=user_scope) is not None
+
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        render=lambda _owner: render_root,
+        user_scope=user_scope,
+        kept=(),
+    )
+    with invocation_scope():
+        authorized = evidence.authorizes(rel, source)
+
+    assert authorized is False, f"{root_kind}/{record}: a render proved the former source"
+    assert (source / "SKILL.md").read_bytes() == _INNER
