@@ -35,7 +35,7 @@ from ratchet_baseline import (
     validate_provisional,
     write_baseline,
 )
-from ratchet_moves import Move, declared_moves, prove_moves, remap
+from ratchet_moves import Move, declared_moves, prove_moves, refuse_symlinks, remap
 
 LABEL = "complexity"
 LIMITS = {
@@ -260,10 +260,7 @@ def _run(args: argparse.Namespace) -> int:
         if args.baseline is not None
         else root / "tests" / "quality" / "complexity_baseline.json"
     )
-    # A symlinked baseline would be read here but looked up at --base-ref under
-    # its target's path, which skips the growth check.
-    if given.is_symlink():
-        raise BaselineError(f"{LABEL} baseline may not be a symlink: {given}")
+    refuse_symlinks(root, given if given.is_absolute() else Path.cwd() / given, f"{LABEL} baseline")
     baseline = given.resolve()
     payload = load_baseline(baseline, label=LABEL)
     provisional = validate_provisional(payload, baseline, allow=args.allow_provisional, label=LABEL)
@@ -325,7 +322,7 @@ def _rule_changes(moves: list[Move], base: set[Entry], allowed: set[Entry]) -> l
 
     changed = []
     for move in moves:
-        working = rules(allowed, move.old) or rules(allowed, move.new)
+        working = rules(allowed, move.old) | rules(allowed, move.new)
         if working != rules(base, move.old):
             changed.append(move)
     return changed

@@ -686,3 +686,55 @@ def test_a_symlinked_baseline_is_refused(tmp_path: Path) -> None:
 
     assert checked.returncode == 2
     assert "complexity baseline may not be a symlink" in checked.stderr
+
+
+def test_a_baseline_under_a_symlinked_directory_is_refused(tmp_path: Path) -> None:
+    """RED: a symlinked ancestor would also redirect the base-ref lookup."""
+    _scaffold(tmp_path)
+    _write_module(tmp_path, _WIDE_A)
+    _write_baseline(tmp_path, {"src/service.py": {"wide_a": ["PLR0913"]}})
+    _commit_all(tmp_path)
+    quality = tmp_path / "tests" / "quality"
+    quality.rename(tmp_path / "tests" / "elsewhere")
+    quality.symlink_to("elsewhere", target_is_directory=True)
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 2
+    assert "complexity baseline may not be a symlink or sit under one" in checked.stderr
+
+
+def test_a_move_cannot_add_the_destination_rules(tmp_path: Path) -> None:
+    """RED: a working baseline listing rules at both keys cannot widen the moved entry."""
+    _moved_world(tmp_path, _WIDE_A + "\n\n" + _WIDE_B, _BOTH_MOVED)
+    _write_baseline(
+        tmp_path,
+        {
+            "src/moved.py": {"wide_a": ["PLR0911"]},
+            "src/service.py": {"wide_a": ["PLR0913"], "wide_b": ["PLR0913"]},
+        },
+    )
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert (
+        "declared move rejected: src/service.py::wide_a -> src/moved.py::wide_a: "
+        "the rules differ from HEAD"
+    ) in applied.stderr
+
+
+def test_an_unparseable_source_fails_the_proof_closed(tmp_path: Path) -> None:
+    """RED: a file the proof cannot parse never reads as 'the old function is gone'."""
+    _custom_world(
+        tmp_path,
+        {"src/service.py": _WIDE_A},
+        {"src/service.py": "# type: int\n" + _WIDE_A, "src/moved.py": _WIDE_A},
+        _MOVE_A,
+    )
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert "a source does not parse" in applied.stderr
+    assert _baseline(tmp_path) == {"src/service.py": {"wide_a": ["PLR0913"]}}

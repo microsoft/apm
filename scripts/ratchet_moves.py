@@ -114,11 +114,24 @@ def source_at(root: Path, ref: str, path: str) -> str | None:
     return shown.stdout
 
 
+def refuse_symlinks(root: Path, path: Path, label: str) -> None:
+    """Fail when *path* or any directory between it and *root* is a symlink.
+
+    A symlinked file or ancestor is read here but looked up at the base ref
+    under another path, which would skip the growth check.
+    """
+    inside = root in path.parents
+    for candidate in (path, *path.parents) if inside else (path,):
+        if candidate == root:
+            return
+        if candidate.is_symlink():
+            raise BaselineError(f"{label} may not be a symlink or sit under one: {candidate}")
+
+
 def declared_moves(root: Path, ref: str) -> list[Move]:
     """Moves this change declares: the manifest entries new against *ref*."""
     head_path = root / MOVES_RELATIVE
-    if head_path.is_symlink():
-        raise BaselineError(f"complexity move manifest may not be a symlink: {MOVES_RELATIVE}")
+    refuse_symlinks(root, head_path, "complexity move manifest")
     head = parse_moves(head_path.read_text(encoding="utf-8"), "") if head_path.exists() else []
     base_text = source_at(root, ref, MOVES_RELATIVE)
     base = parse_moves(base_text, f" at {ref}") if base_text is not None else []
@@ -137,10 +150,7 @@ def find_functions(source: str, qualname: str) -> list[ast.FunctionDef | ast.Asy
     keys them as one entry, so no single definition can vouch for the others.
     Parsed with type comments so an edited ``# type:`` comment is an edit.
     """
-    try:
-        tree = ast.parse(source, type_comments=True)
-    except SyntaxError:
-        return []
+    tree = ast.parse(source, type_comments=True)  # SyntaxError: the caller fails closed
     found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
 
     def visit(node: ast.AST, prefix: str) -> None:
@@ -238,6 +248,15 @@ def _source_problem(
     """Why *move* is not a move of one function to a new place, or its (old, new) defs."""
     if not (_in_scope(move.old[0], scope) and _in_scope(move.new[0], scope)):
         return "a key is outside the ratchet's Python scope", None
+    try:
+        return _sides(root, ref, move)
+    except SyntaxError as error:
+        return f"a source does not parse ({error.msg}); the move cannot be proven", None
+
+
+def _sides(
+    root: Path, ref: str, move: Move
+) -> tuple[str | None, tuple[ast.AST, ast.AST, str, str] | None]:
     head_old = _read(root / move.old[0])
     if head_old is not None and find_functions(head_old, move.old[1]):
         return "the old function still exists", None
