@@ -132,6 +132,18 @@ def local_path_field(path: object) -> str | None:
     return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
 
 
+def ci_text_local_path(path: object) -> str:
+    """A local path in human-readable output (#6518): in CI, where logs are shared,
+    an absolute one is shown in its JSON form (:func:`local_path_field`); anywhere
+    else, and for any other text, as written."""
+    from ..lens.ci_scope import is_ci
+
+    text = str(path)
+    if _is_local_absolute(text) and is_ci():
+        return local_path_field(text) or LOCAL_PATH_PLACEHOLDER
+    return text
+
+
 def dependency_key_field(key: object) -> str | None:
     """A dependency key: one that is, or holds after ``local:``, an absolute local path
     (a locked local dependency is keyed by its bare path) is replaced whole."""
