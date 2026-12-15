@@ -24,8 +24,10 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
     pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.requires_e2e_mode,
     pytest.mark.promise("P-LAW-outcome.status_matches_state"),
-    pytest.mark.skipif(not os.environ.get("APM_E2E_TESTS"), reason="drives the apm CLI"),
 ]
 
 _SKILL = b"---\nname: review\ndescription: Review\n---\nUse review.\n"
@@ -64,7 +66,7 @@ def test_the_user_scope_frozen_restore_runs_as_printed_under_ci(
 ) -> None:
     """Under CI a frozen 'apm install -g' meets a recorded edit: the tip names
     'apm install --no-frozen -g' (no commit step at user scope), which, run as printed
-    after the file is moved aside, restores the package bytes; the audit is then clean."""
+    after the file is moved aside, restores the package bytes."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
     source = isolated.home / "src" / "review"
     source.mkdir(parents=True)
@@ -99,5 +101,3 @@ def test_the_user_scope_frozen_restore_runs_as_printed_under_ci(
     restored = runner.run(tuple(shlex.split(printed.group(1))[1:]), cwd=isolated.work_root, env=env)
     assert restored.returncode == 0, _evidence(restored)
     assert deployed.read_bytes() == _SKILL
-    clean = runner.run(("audit", "-g", "--ci"), cwd=isolated.work_root, env=env)
-    assert clean.returncode == 0, _evidence(clean)

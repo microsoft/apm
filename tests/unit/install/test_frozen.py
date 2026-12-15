@@ -942,7 +942,10 @@ def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, arg
     )
 
     assert shlex.split(_printed_restore(tip)) == argv
-    assert tip.endswith("then commit the result")
+    if user_scope:  # RA-049: the user scope has no project repo to commit to
+        assert tip.endswith("to restore the locked content") and "commit" not in tip
+    else:
+        assert tip.endswith("then commit the result")
 
 
 def test_the_frozen_tip_takes_its_scope_from_the_user_workspace_owner(tmp_path, monkeypatch):
