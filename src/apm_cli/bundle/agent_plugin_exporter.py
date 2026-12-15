@@ -35,6 +35,7 @@ from ..deps.lockfile import (
     resolve_lockfile_path_for_read,
     resolve_reproducible_timestamp,
 )
+from ..deps.lockfile_regular import read_lockfile_text
 from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
 from ..deps.plugin_root_render import contains_plugin_root
 from ..models.apm_package import APMPackage
@@ -46,7 +47,7 @@ from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_warning
 from ..utils.path_security import ensure_path_within, filesystem_containment, safe_rmtree
 from ..utils.realpath import resolve_path
-from ..utils.yaml_io import load_yaml
+from ..utils.yaml_io import load_yaml_str
 from .credential_files import refuse_credential_files
 from .export_common import (
     _cache_would_contribute_primitives,
@@ -198,7 +199,7 @@ def _is_unchanged_agent_plugin_bundle(bundle_dir: Path) -> bool:
     if lockfile_path.is_symlink() or not lockfile_path.is_file():
         return False
     try:
-        lockfile = load_yaml(lockfile_path)
+        lockfile = load_yaml_str(read_lockfile_text(lockfile_path))
     except Exception:
         return False
     if not isinstance(lockfile, dict):
