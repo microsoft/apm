@@ -7,10 +7,11 @@ callback ("Exception ignored in ..."), so the install would keep running.
 Install calls :func:`raise_if_terminated` at each safe point before anything
 durable, which raises the interrupt again there. Once a write scope's lockfile
 is on disk (:func:`note_durable_commit`) a rollback would leave the lockfile,
-deployed files and manifest disagreeing: a SIGTERM is then deferred, the
-command finishes, and :func:`raise_deferred_termination` raises it as the CLI
-context closes, so Click's own Ctrl+C handler gives the exit code a delivered
-SIGTERM gives. Reading the flags costs no syscall.
+deployed files and manifest disagreeing: until the next write scope opens a
+SIGTERM is deferred, the command and its transaction finish, and
+:func:`raise_deferred_termination` raises it as the CLI context closes, so
+Click's own Ctrl+C handler gives the exit code a delivered SIGTERM gives.
+Reading the flags costs no syscall.
 """
 
 from __future__ import annotations
@@ -40,14 +41,14 @@ def raise_if_terminated() -> None:
 
 
 def note_durable_commit() -> None:
-    """The lockfile is on disk: until its scope closes a SIGTERM finishes instead of rolling back."""
+    """The lockfile is on disk: until the next scope opens a SIGTERM finishes instead of rolling back."""
     global _durable, _deferred
     _durable = True
     _deferred = _deferred or _requested
 
 
 def close_durable_window() -> None:
-    """A write scope opens or closes: a previous scope's commit does not cover the next one."""
+    """A write scope opens: a previous scope's commit does not cover this one."""
     global _durable
     _durable = False
 

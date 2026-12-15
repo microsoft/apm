@@ -26,12 +26,19 @@ pytestmark = [
 ]
 
 
+def _sigterm(*, dropped: bool) -> None:
+    with contextlib.suppress(KeyboardInterrupt) if dropped else contextlib.nullcontext():
+        request_termination()
+
+
 @pytest.mark.parametrize("dropped", [False, True], ids=["delivered", "dropped"])
+@pytest.mark.parametrize("gap", ["after_flush", "after_scope"])
 def test_a_sigterm_after_the_lockfile_commit_finishes_the_install(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dropped: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dropped: bool, gap: str
 ) -> None:
-    """Once native registration flushed the lockfile, a SIGTERM (delivered, or dropped by a
-    finalizer) cannot roll back: lockfile, deployed files and manifest agree (#6457)."""
+    """Once the lockfile is on disk, a SIGTERM (delivered, or dropped by a finalizer) cannot
+    roll back: after native registration flushed it, or after the writer scope closed and
+    before the CLI completes the transaction. Lockfile, deployed files and manifest agree."""
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
     project = tmp_path / "project"
     lock, deployed, manifest = project / "apm.lock.yaml", project / "a.md", project / "apm.yml"
@@ -45,17 +52,22 @@ def test_a_sigterm_after_the_lockfile_commit_finishes_the_install(
         acquire_lock=False,
     )
     # Before the fix the interrupt escaped here and rolled the manifest back.
-    with contextlib.suppress(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
-        try:  # the pipeline's own rollback guard
-            transaction.journal_deploy_writes()
-            write_seam.write_text_lf(deployed, "a\n")
-            transaction.publish_manifest("name: p\ndependencies: {}\n")
-            stage_lockfile(lock, "lockfile_version: '1'\n")
-            transaction.release_deploy_targets()
-            flush_lockfile_writes()
-            with contextlib.suppress(KeyboardInterrupt) if dropped else contextlib.nullcontext():
-                request_termination()
-            _run_phase("finalize", SimpleNamespace(run=lambda _ctx: None), SimpleNamespace())
+    with contextlib.suppress(KeyboardInterrupt):
+        try:  # the install command's own rollback guard
+            with lockfile_write_scope(LockfileWriter.INSTALL):
+                transaction.journal_deploy_writes()
+                write_seam.write_text_lf(deployed, "a\n")
+                transaction.publish_manifest("name: p\ndependencies: {}\n")
+                stage_lockfile(lock, "lockfile_version: '1'\n")
+                transaction.release_deploy_targets()
+                flush_lockfile_writes()
+                if gap == "after_flush":
+                    _sigterm(dropped=dropped)
+                    _run_phase(
+                        "finalize", SimpleNamespace(run=lambda _ctx: None), SimpleNamespace()
+                    )
+            if gap == "after_scope":
+                _sigterm(dropped=dropped)
             transaction.commit(InstallResult())
         except BaseException:
             transaction.rollback()

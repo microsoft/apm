@@ -262,7 +262,6 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
             _commit_or_abandon(active.scope, seam=True)
     finally:
         _active_writer.reset(token)
-        close_durable_window()
 
 
 _seam_held = False
