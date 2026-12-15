@@ -1,0 +1,95 @@
+"""An MCP install for a harness outside the team is personal or refused (#6609, #6608).
+
+``apm install --mcp X --target <h>`` in a declared project (``targets:`` names the
+team's harnesses) follows the overlay rule for an out-of-team ``--target``: the
+harness's MCP config is the developer's personal file (recorded in the clone's
+overlay receipt, never in ``apm.lock.yaml``), or the install refuses and writes
+nothing. A declared harness keeps the team behaviour: its config is locked.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
+
+_SERVER = ("--", "apm-lifecycle-inert-server", "--stdio")
+_TRACEBACK = "Traceback (most recent call last)"
+
+
+def _declared_team(world: TeamWorld) -> Dev:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    return ana
+
+
+def _receipt(dev: Dev) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(dev.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
+def test_an_mcp_install_for_an_undeclared_target_is_personal_or_refused(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _declared_team(world)
+    bob = world.dev("bob", harness="cursor")
+    lock_before = world.lock_bytes(bob)
+    manifest_before = (bob.project / "apm.yml").read_bytes()
+
+    result = bob.apm("install", "--mcp", "p-inline", "--target", "cursor", *_SERVER)
+
+    output = result.stdout + result.stderr
+    assert _TRACEBACK not in output, output
+    lock_after = world.lock_bytes(bob) or b""
+    config = bob.project / ".cursor" / "mcp.json"
+    if result.returncode != 0:  # refused: nothing written, the fix named
+        assert world.lock_bytes(bob) == lock_before, output
+        assert (bob.project / "apm.yml").read_bytes() == manifest_before, output
+        assert not config.exists(), output
+        assert not (bob.project / ".mcp.json").exists(), output
+        assert "apm targets add cursor" in " ".join(output.split()), output
+    else:  # personal: the clone's receipt holds the config, the team lock never does
+        assert config.is_file(), f"--target cursor wrote no cursor MCP config:\n{output}"
+        assert "p-inline" in config.read_text(encoding="utf-8"), output
+        assert (_receipt(bob).get(".cursor/mcp.json") or {}).get("harness") == "cursor", (
+            f"{sorted(_receipt(bob))}\n{output}"
+        )
+        assert b".cursor" not in lock_after, lock_after.decode("utf-8")
+
+
+def test_an_mcp_install_for_a_declared_target_keeps_the_team_behaviour(tmp_path: Path) -> None:
+    """Negative control: the team's own harness locks its MCP server, none of it personal."""
+    world = TeamWorld(tmp_path)
+    ana = _declared_team(world)
+
+    result = ana.apm("install", "--mcp", "p-inline", "--target", "claude", *_SERVER)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _TRACEBACK not in output, output
+    lock = (world.lock_bytes(ana) or b"").decode("utf-8")
+    assert "p-inline" in lock, lock
+    assert "p-inline" in (ana.project / ".mcp.json").read_text(encoding="utf-8"), output
+    assert ".mcp.json" not in _receipt(ana), sorted(_receipt(ana))
