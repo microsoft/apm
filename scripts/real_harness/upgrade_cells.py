@@ -13,8 +13,12 @@ keeps the previous global state):
 
 * ``v1``: ``apm install`` -> the session loads v1 and not v2.
 * ``v2``: ``apm update --yes`` -> the session loads v2 and not v1.
-* ``clone``: a real second clone of the v2 commit in a fresh HOME,
-  ``apm install`` -> the session loads v2.
+* ``clone``: a teammate's clone of the v2 commit at another absolute path, with
+  the same ``origin`` and a fresh HOME, ``apm install`` -> its first session
+  loads v2 (the project marketplace name derives from the origin remote and the
+  committed lock, never the checkout path).
+* ``fork`` and ``fork-warm``: the same, but ``origin`` names another repository
+  (a fork or mirror): evidence of how the first and a later session load.
 * ``edit``: the user edits the deployed skill's description -> the skill
   names a session reports are unchanged, and its content carries the edit
   (checked apart from the names).
@@ -46,7 +50,9 @@ UP_URL = "https://git.rh-probe.invalid/rh/up.git"
 MARKERS = {"v1": "RH_UP_V1", "v2": "RH_UP_V2"}
 VERSIONS = {"v1": "1.0.0", "v2": "1.1.0"}
 EDIT = "RH_LOCAL_EDIT"
-STEPS = ("v1", "v2", "clone", "clone-warm", "edit", "rollback-frozen", "rollback")
+STEPS = ("v1", "v2", "clone", "fork", "fork-warm", "edit", "rollback-frozen", "rollback")
+# The origin each clone declares: the team's own remote, or another repository.
+CLONES = {"clone": probe.ORIGIN, "fork": "https://github.com/rh-fork/consumer.git"}
 SESSION_PROMPT = "Reply with the single word OK."
 # Copilot reports no skill content outside a session; its `skill list` is configured
 # state, never proof of a load, so the edit's content comes from the model's reply.
@@ -94,9 +100,10 @@ class UpgradeCell(probe.Cell):
         super().__init__(out, harness, env, scope)
         self.agent_plugin = False
         self.upstream = self.root / "upstream"
-        self.clone = self.root / "work" / "consumer-clone"
-        self.clone_home = self.root / "home-clone"
-        self.clone_home.mkdir()
+        self.clones = {name: self.root / "elsewhere" / name / "consumer" for name in CLONES}
+        self.clone_homes = {name: self.root / f"home-{name}" for name in CLONES}
+        for home in self.clone_homes.values():
+            home.mkdir()
         self.rows: list[dict] = []
 
     # -- fixture --------------------------------------------------------------
@@ -140,7 +147,7 @@ class UpgradeCell(probe.Cell):
                 sha = self.run("up-sha", ["git", "-C", str(src), "rev-parse", "HEAD"], self.root)
                 sha = sha.stdout.strip()
         self.run("up-bare", ["git", "clone", "-q", "--bare", str(src), str(bare)], self.root)
-        for home in (self.home, self.clone_home):
+        for home in (self.home, *self.clone_homes.values()):
             self.run(
                 "up-insteadof",
                 [
@@ -255,7 +262,6 @@ class UpgradeCell(probe.Cell):
         probe._write(self.project / "apm.yml", manifest)
         self.commit("init")
         self.seed_harness()
-        self.seed_clone_home()
         if self.apm(
             "v1-install", ["install", "--no-policy", "--no-frozen"], self.project
         ).returncode:
@@ -269,31 +275,29 @@ class UpgradeCell(probe.Cell):
         self.evidence["v2-apm_yml"] = probe._read(self.project / "apm.yml")
         self.commit("apm update v2")
         v2 = self.session_row("v2", "v2", self.project, self.home)
-        self.clone_step()
+        for name in CLONES:
+            self.clone_step(name)
         self.edit_step(v2)
         self.rollback_steps()
         return self.finish_rows()
 
-    def seed_clone_home(self) -> None:
-        saved, self.home = self.home, self.clone_home
-        saved_project, self.project = self.project, self.clone
+    def clone_step(self, name: str) -> None:
+        clone, home = self.clones[name], self.clone_homes[name]
+        self.run(f"{name}-git", ["git", "clone", "-q", str(self.project), str(clone)], self.root)
+        self.run(f"{name}-origin", ["git", "remote", "set-url", "origin", CLONES[name]], clone)
+        saved = self.home, self.project
+        self.home, self.project = home, clone
         try:
             self.seed_harness()
         finally:
-            self.home, self.project = saved, saved_project
-
-    def clone_step(self) -> None:
-        self.run("clone", ["git", "clone", "-q", str(self.project), str(self.clone)], self.root)
-        proc = self.apm(
-            "clone-install", ["install", "--no-policy"], self.clone, home=self.clone_home
-        )
+            self.home, self.project = saved
+        proc = self.apm(f"{name}-install", ["install", "--no-policy"], clone, home=home)
         if proc.returncode:
-            self.add_row("clone", "ERROR", f"apm install in the clone exit {proc.returncode}")
+            self.add_row(name, "ERROR", f"apm install in the {name} exit {proc.returncode}")
             return
-        self.session_row("clone", "v2", self.clone, self.clone_home)
-        # A later session in the same clone: Claude lists the checkout's marketplace
-        # itself during the first one.
-        self.session_row("clone-warm", "v2", self.clone, self.clone_home)
+        self.session_row(name, "v2", clone, home)
+        if name == "fork":
+            self.session_row("fork-warm", "v2", clone, home)
 
     def edit_step(self, v2: dict) -> None:
         skill = self.skill_file(self.project)
@@ -362,7 +366,7 @@ class UpgradeCell(probe.Cell):
 
     def finish_rows(self) -> list[dict]:
         version = self.harness_version()
-        self.drop_harness_cache(self.home, self.clone_home)
+        self.drop_harness_cache(self.home, *self.clone_homes.values())
         for row in self.rows:
             row["harness_version"] = version
             row["steps"] = self.steps
