@@ -760,8 +760,13 @@ def test_a_declined_update_leaves_gitattributes_untouched(
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + (before or b"")
 
 
+@pytest.mark.parametrize(
+    "commands",
+    [(("install",),), (("install",), ("update", "--yes"))],
+    ids=["install", "update"],
+)
 def test_a_dotfiles_repository_at_home_is_never_marked(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, commands: tuple[tuple[str, ...], ...]
 ) -> None:
     """A `~/.git` dotfiles repository is not the project's repository (utils.paths owner)."""
     world = _World(tmp_path, apm_binary_path)
@@ -769,14 +774,20 @@ def test_a_dotfiles_repository_at_home_is_never_marked(
     home = world.root.parent  # the project lives under this HOME
     subprocess.run(["git", "init", "-q", str(home)], check=True)
     env = {**world.env, "HOME": str(home)}
+    # A fresh update-check stamp: the once-a-day version check stays offline.
+    stamp = home / ".cache" / "apm" / "last_version_check"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_bytes(b"")
     world.depend(world.alpha)
 
-    installed = world.runner.run(("install",), cwd=world.root, env=env)
+    for command in commands:
+        ran = world.runner.run(command, cwd=world.root, env=env)
 
-    assert installed.returncode == 0, _evidence(installed)
-    assert not (home / ".gitattributes").exists()
-    assert not world.attributes.exists()
-    assert "generated" not in installed.stdout, _evidence(installed)
+        assert ran.returncode == 0, _evidence(ran)
+        assert (world.root / "apm.lock.yaml").exists(), _evidence(ran)
+        assert not (home / ".gitattributes").exists(), _evidence(ran)
+        assert not world.attributes.exists(), _evidence(ran)
+        assert "generated" not in ran.stdout, _evidence(ran)
 
 
 def test_a_monorepo_subproject_under_home_is_still_marked(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -82,6 +84,64 @@ def test_a_directory_only_claim_stands_for_its_real_files(tmp_path: Path) -> Non
         ".claude/skills/a/refs/r.md",
         ".claude/skills/c",
     ]
+
+
+def _count_io(monkeypatch: pytest.MonkeyPatch, junctions: frozenset[str] = frozenset()):
+    """Count lstat and scandir at the os boundary; report *junctions* as Windows junctions."""
+    calls: dict[str, list[str]] = {"lstat": [], "scandir": []}
+    real_lstat, real_scandir = os.lstat, os.scandir
+
+    def lstat(path, *args, **kwargs):
+        calls["lstat"].append(os.fspath(path))
+        if os.fspath(path) in junctions:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o755,
+                st_file_attributes=0x400,  # FILE_ATTRIBUTE_REPARSE_POINT
+                st_reparse_tag=0xA0000003,  # IO_REPARSE_TAG_MOUNT_POINT, a name surrogate
+            )
+        return real_lstat(path, *args, **kwargs)
+
+    def scandir(path=".", *args, **kwargs):
+        calls["scandir"].append(os.fspath(path))
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "scandir", scandir)
+    return calls
+
+
+def test_unhashed_file_claims_cost_one_lstat_each_and_no_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489 cost: a legacy lock with unhashed FILE claims never walks a tree."""
+    for rel in ("x.md", ".claude/rules/y.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("f", encoding="utf-8")
+    lock = _lock("x.md", ".claude/rules/y.md")
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(lock, tmp_path) == [".claude/rules/y.md", "x.md"]
+
+    root = os.fspath(tmp_path)
+    assert sorted(calls["lstat"]) == sorted(
+        os.path.join(root, *rel.split("/")) for rel in ("x.md", ".claude/rules/y.md")
+    )
+    assert calls["scandir"] == []
+
+
+def test_a_directory_claim_never_walks_through_a_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: a junction is a link (utils.path_security.is_link_stat), never walked."""
+    for rel in ("a/SKILL.md", "a/j/inner.md", "jc/f.md", "viaj/d/f.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("f", encoding="utf-8")
+    root = os.fspath(tmp_path)
+    junctions = frozenset(os.path.join(root, *rel.split("/")) for rel in ("a/j", "jc", "viaj"))
+    calls = _count_io(monkeypatch, junctions)
+
+    assert deployed_paths(_lock("a", "jc", "viaj/d"), tmp_path) == ["a/SKILL.md", "jc", "viaj/d"]
+    assert calls["scandir"] == [os.path.join(root, "a")]
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import stat
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -222,24 +223,44 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
 def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     """The regular files under directory *claim*, or None when it is no real directory.
 
-    Never follows a symlink, so every file found lies inside *project_root* (#6489).
+    One ``lstat`` decides an ordinary file claim. Only a real directory has its
+    ancestors checked and is walked, and no link (a symlink or a Windows
+    junction) is ever followed, so every file found lies inside *project_root*
+    (#6489).
     """
-    current = project_root
-    for part in claim.split("/"):
-        current = current / part
-        if current.is_symlink():
+    from ...utils.path_security import is_link_stat
+
+    def plain(path: str) -> os.stat_result | None:
+        try:
+            info = os.lstat(path)
+        except OSError:
             return None
-    if not current.is_dir():
+        return None if is_link_stat(info) else info
+
+    full = plain(os.path.join(project_root, *claim.split("/")))
+    if full is None or not stat.S_ISDIR(full.st_mode):
         return None
+    parts = claim.split("/")
+    for depth in range(1, len(parts)):
+        if plain(os.path.join(project_root, *parts[:depth])) is None:
+            return None
     found: list[str] = []
-    for folder, subdirs, files in os.walk(current):
-        base = Path(folder)
-        subdirs[:] = sorted(name for name in subdirs if not (base / name).is_symlink())
-        found.extend(
-            f"{claim}/{(base / name).relative_to(current).as_posix()}"
-            for name in files
-            if not (base / name).is_symlink() and (base / name).is_file()
-        )
+    pending = [(os.path.join(project_root, *parts), claim)]
+    while pending:
+        folder, rel = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                names = sorted(entry.name for entry in entries)
+        except OSError:
+            continue
+        for name in names:
+            info = plain(os.path.join(folder, name))
+            if info is None:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                pending.append((os.path.join(folder, name), f"{rel}/{name}"))
+            elif stat.S_ISREG(info.st_mode):
+                found.append(f"{rel}/{name}")
     return tuple(found)
 
 

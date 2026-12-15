@@ -188,8 +188,9 @@ replace `apm install`.
   pattern, so APM skips it with a warning rather than widen the pattern.
 - A lockfile entry that names a directory but none of its files (an older
   lockfile shape) is marked file by file, because git attributes on a
-  directory do not reach the files inside it. APM never follows a symlink
-  out of the project to find those files.
+  directory do not reach the files inside it. Every regular file under that
+  directory is marked as generated, including files you add there yourself.
+  APM never follows a symlink or a Windows junction to find those files.
 - A project in a subdirectory writes to the repository-root file, with paths
   from the root (`/packages/app/.claude/...`). Each project in a monorepo
   keeps its own block, named after its path; a new project's block is added at
