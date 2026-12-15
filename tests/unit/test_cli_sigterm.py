@@ -147,7 +147,7 @@ def test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one(
         assert CliRunner().invoke(cli, ["install"]).exit_code == 0
 
     assert outcomes[0] == outcomes[1]
-    assert outcomes[0][0] != 0
+    assert outcomes[0] == (1, "Aborted!")  # interrupted at the CLI close, after it completed
 
 
 def test_a_dropped_sigterm_on_a_command_that_writes_nothing_exits_like_a_delivered_one(
