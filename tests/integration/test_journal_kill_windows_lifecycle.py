@@ -903,3 +903,96 @@ def test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_
     assert "left by an interrupted install" in replayed.stdout + replayed.stderr, evidence(replayed)
     assert _state(world) == converged
     assert list(snapshots.glob("deploy-*")) == [], sorted(snapshots.iterdir())
+
+
+# -- #6403 staged deploy: strict cells (red until publish lands) and directory controls --
+
+
+def _dirs(world: FaultWorld) -> set[str]:
+    """Every directory in the project outside APM's own bookkeeping."""
+    return {
+        path.relative_to(world.project).as_posix()
+        for path in world.project.rglob("*")
+        if path.is_dir()
+        and not path.is_symlink()
+        and not _NOISE.intersection(path.relative_to(world.project).parts)
+    }
+
+
+def _created_dirs(tmp_path: Path, apm_binary_path: Path) -> list[str]:
+    """The directories an uninterrupted install of :func:`_world` creates, shallowest first."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    before = _dirs(control)
+    finished = control.install()
+    assert finished.returncode == 0, evidence(finished)
+    created = sorted(_dirs(control) - before, key=lambda rel: (rel.count("/"), rel))
+    assert created, "the install created no directory to observe"
+    return created
+
+
+def _failed_lock_write(world: FaultWorld) -> None:
+    """An install whose lockfile write fails after every file is deployed; it rolls back."""
+    failed = _install_faulted(world, APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE)
+    assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+
+
+@pytest.mark.xfail(strict=True, reason="#6403: deploy writes are not staged yet")
+def test_a_kill_before_the_rollback_of_a_failed_lock_write_leaves_the_pre_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Strict (#6403): the lockfile write is publish's first step, so when it fails no
+    target was touched, and a kill before the rollback leaves the project as it was."""
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before, before_dirs = _state(world), _dirs(world)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    assert (_state(world), _dirs(world)) == (before, before_dirs)
+
+
+def test_a_rolled_back_install_leaves_no_directory_it_created(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Guard (#6403): an in-process rollback removes every directory the install created."""
+    world = _world(tmp_path / "failed", apm_binary_path)
+    before, before_dirs = _state(world), _dirs(world)
+    _failed_lock_write(world)
+    assert (_state(world), _dirs(world)) == (before, before_dirs)
+
+
+def test_a_rollback_keeps_an_empty_directory_that_existed_before_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#6403): only directories the install created may go; an empty one the
+    project already had stays."""
+    kept = _created_dirs(tmp_path, apm_binary_path)[0]
+    world = _world(tmp_path / "failed", apm_binary_path)
+    (world.project / kept).mkdir(parents=True)
+    before = _state(world)
+    _failed_lock_write(world)
+    assert (world.project / kept).is_dir()
+    assert not any((world.project / kept).iterdir())
+    assert _state(world) == before
+
+
+def test_a_rollback_keeps_a_created_directory_the_user_filled_during_the_kill_window(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#6403): a directory the install created stays, with what the user put in
+    it, when the next install rolls the killed one back and fails its own lockfile write."""
+    created = _created_dirs(tmp_path, apm_binary_path)
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before = _state(world)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    filled = next(rel for rel in created if (world.project / rel).is_dir())
+    note = world.project / filled / "user-notes.md"
+    note.write_text("mine\n", encoding="utf-8")
+    _failed_lock_write(world)  # replays the killed journal, then rolls its own attempt back
+    assert note.read_text(encoding="utf-8") == "mine\n"
+    assert _state(world) == {**before, f"{filled}/user-notes.md": b"mine\n"}
