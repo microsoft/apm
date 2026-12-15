@@ -850,6 +850,11 @@ _RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (_DRIFT_OWNER, "run_replay", ("begin_capture(scratch_root)",)),
     (
+        "src/apm_cli/integration/cleanup.py",
+        "DeploymentEvidence.render_verdict",
+        ("same = same or retired_render_owned(rendered, physical, self._locked, claim)",),
+    ),
+    (
         "src/apm_cli/policy/ci_checks.py",
         "_check_drift",
         (

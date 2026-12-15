@@ -15,6 +15,7 @@
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_retired_renders_run_only_for_a_drifted_file",
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_keeps_a_retired_render_and_writes_nothing",
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_still_fails_every_other_mismatch",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_the_advertised_no_frozen_adoption_rerenders_on_a_fresh_clone",
     "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition"
   ]
 }

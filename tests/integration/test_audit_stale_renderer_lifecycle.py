@@ -432,3 +432,39 @@ def test_frozen_install_on_a_fresh_clone_still_blocks_a_user_edited_hook(
     assert "kept unchanged" not in output, output
     assert world.hook.read_bytes() == edited
     assert world.lock.read_bytes() == lock
+
+
+def test_the_advertised_no_frozen_adoption_rerenders_on_a_fresh_clone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
+    current = world.hook.read_bytes()
+    world.seed_retired()
+    _fresh_clone(world)
+
+    kept = world.run(*_FROZEN, expected=0)
+    # Run the printed remedy verbatim.
+    remedy = re.search(r"Run '(apm [^']+)'", kept.stdout + kept.stderr)
+    assert remedy is not None and remedy.group(1) == "apm install --no-frozen", kept.stdout
+    adopted = world.run(*remedy.group(1).split()[1:], expected=0)
+
+    assert kept.returncode == 0
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert world.hook.read_bytes() == current
+    assert world.run(*_AUDIT, expected=0).returncode == 0
+
+
+def test_no_frozen_on_a_fresh_clone_still_keeps_a_user_edited_hook(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
+    _seed_edit_with_lock_hash(world)
+    _fresh_clone(world)
+    edited = world.hook.read_bytes()
+
+    result = world.run("install", "--no-frozen", "--parallel-downloads", "0", expected=1)
+    output = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 1
+    assert f"Kept {_COPILOT}" in output, output
+    assert world.hook.read_bytes() == edited

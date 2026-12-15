@@ -249,6 +249,42 @@ def keeps_stale_render(path: Path, rendered: str) -> bool:
     return True
 
 
+_INDEXED: dict[int, tuple[Any, dict[str, list[str]]]] = {}
+
+
+def _hashes_for(lock: LockFile) -> dict[str, list[str]]:
+    """The locked-hash index for *lock*, built once per lock object."""
+    cached = _INDEXED.get(id(lock))
+    if cached is None or cached[0] is not lock:
+        cached = _INDEXED[id(lock)] = (lock, _locked_hashes(lock))
+    return cached[1]
+
+
+def retired_render_owned(
+    rendered: Iterable[Path], physical: Path, lock: LockFile | None, claim: str
+) -> bool:
+    """Overwrite evidence: *physical* is a retired render of a locked render's inputs (#6382).
+
+    For the overwrite-evidence owner (``render_verdict``): one of *rendered*
+    (the locked render's scratch files) has captured renderer inputs, the file
+    holds the one hash the lock records for *claim*, and its bytes equal a
+    retired renderer's output for those inputs, line endings aside. Reads
+    *physical* only when a capture applies.
+    """
+    if lock is None:
+        return False
+    for path in rendered:
+        key = str(path)
+        root = next((root for root in _CAPTURES if key.startswith(root + os.sep)), None)
+        inputs = _CAPTURES[root].get(key) if root is not None else None
+        if inputs is None:
+            continue
+        if not _locked_hash_matches(_hashes_for(lock).get(claim, []), physical):
+            return False
+        return _retired_entry(inputs, physical.read_bytes()) is not None
+    return False
+
+
 def mark_stale(
     findings: Iterable[DriftFinding],
     scratch_root: Path,
