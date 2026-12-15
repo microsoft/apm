@@ -1,7 +1,7 @@
 """Team onboarding through the real CLI: a teammate on another harness joins (Refs #5955).
 
 Ana (Claude Code) sets up the shared project and pushes it with its lockfile.
-Bob, whose machine has only Cursor, clones it and runs ``apm install``. The
+Bob, whose machine has only Gemini CLI (which reads neither .claude/ nor CLAUDE.md), clones it and runs ``apm install``. The
 team oracles hold after his first command: the team lockfile is untouched,
 nothing the team committed is deleted, no harness folder outside his own and
 the team's is written, his personal outputs stay out of git, and his own
@@ -18,14 +18,18 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
 
 # Today a project marker for one harness selects only that harness, so a teammate
 # whose machine runs another harness gets nothing his harness reads.
 _ONBOARDING = KnownFailure(
     "#5955",
     "a teammate's own harness gets no team skill",
-    r"cursor has no review/SKILL\.md",
+    r"gemini has no review/SKILL\.md",
     kind="deferred-design",
 )
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
@@ -50,7 +54,7 @@ def _team_project(world: TeamWorld):
 def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
-    bob = world.dev("bob", harness="cursor")
+    bob = world.dev("bob", harness="gemini")
     before, lock_before = bob.snapshot(), world.lock_bytes(bob)
 
     result = bob.apm("install")
@@ -60,6 +64,6 @@ def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     after = bob.snapshot()
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     oracles.no_cross_dev_deletes(bob, args=args)
-    oracles.no_foreign_harness_writes(before, after, own=["cursor"], team=["claude"], args=args)
-    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args=args)
-    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    oracles.no_foreign_harness_writes(before, after, own=["gemini"], team=["claude"], args=args)
+    oracles.no_personal_files(bob, ["gemini"], team=["claude"], args=args)
+    oracles.harness_receives(bob, "gemini", ["review"], args=args)
