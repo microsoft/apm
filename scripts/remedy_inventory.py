@@ -441,7 +441,19 @@ def scan(
                 continue  # the catalog's own definitions are not render sites
             for ident, command in catalog[name]:
                 rendered.add(ident)
-                _add(rows, f"{path}::{qualname}", command)["catalog"].add(ident)
+                word = command.split(" ", 2)[1]
+                if word[0] != "{":
+                    _add(rows, f"{path}::{qualname}", command)["catalog"].add(ident)
+                    continue
+                # An interpolated catalog command word resolves like a template's (#6417).
+                key = (f"{catalog_path}::{ident}", word)
+                if key not in resolutions:
+                    unresolved.append(f"unresolved command word in {key[0]}: {command!r}")
+                    continue
+                used.add(key)
+                for value in resolutions[key]:
+                    site = f"{path}::{qualname}"
+                    _add(rows, site, command.replace(word, value, 1))["catalog"].add(ident)
     for row in rows.values():
         row["catalog"] = sorted(row["catalog"])
         if not row["catalog"]:
@@ -452,7 +464,7 @@ def scan(
         unresolved += [
             f"stale NOT_COMMANDS entry {key!r}" for key in sorted(set(NOT_COMMANDS) - prose)
         ]
-    return [rows[key] for key in sorted(rows)], unrendered, sorted(unresolved)
+    return [rows[key] for key in sorted(rows)], unrendered, sorted(set(unresolved))
 
 
 def collect(src: Path = SRC, names: frozenset[str] | None = None) -> list[dict]:

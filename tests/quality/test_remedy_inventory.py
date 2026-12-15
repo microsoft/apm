@@ -369,3 +369,26 @@ def test_a_logging_template_matches_the_percent_it_prints() -> None:
     pattern = inventory._pattern("apm audit --file /tmp/%%safe/%s")
     assert pattern.fullmatch("apm audit --file /tmp/%safe/AGENTS.md")
     assert not pattern.fullmatch("apm audit --file /tmp/%%safe/AGENTS.md")
+
+
+def test_an_interpolated_catalog_command_resolves_or_fails(tmp_path: Path) -> None:
+    """``_entry("retry", "apm {verb}", ...)`` maps nothing until RESOLUTIONS names it (#6417)."""
+    src = _package(
+        tmp_path,
+        "from apm_cli.core import remediation as r\ndef refuse():\n    return r.RETRY.clause()\n",
+    )
+    (src / "core").mkdir()
+    (src / "core" / "remediation.py").write_text(
+        'RETRY = _entry("retry", "apm {verb}", "retry")\n', encoding="utf-8"
+    )
+    rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions={})
+    assert rows == []
+    assert problems == [
+        "unresolved command word in src/apm_cli/core/remediation.py::retry: 'apm {verb}'"
+    ]
+    resolved = {("src/apm_cli/core/remediation.py::retry", "{verb}"): ("install",)}
+    rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions=resolved)
+    assert problems == []
+    assert [(row["id"], row["catalog"]) for row in rows] == [
+        ("src/apm_cli/commands/fixture.py::refuse | apm install", ["retry"])
+    ]
