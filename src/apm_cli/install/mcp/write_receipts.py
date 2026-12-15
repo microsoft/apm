@@ -209,8 +209,11 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         """
         from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
         from apm_cli.core.scope import InstallScope
+        from apm_cli.utils.paths import resolved_or_none
 
         scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+        if resolved_or_none(Path(project_root)) is None:
+            raise OSError(f"MCP write evidence for {project_root} cannot be read: its path loops")
         session = DeploymentMaterializationSession(Path(project_root), scope, None)
         store = cls(session, Path(project_root), user_scope=user_scope)
         if store._existed:
@@ -957,10 +960,14 @@ def _clear_unusable_note(project_root: Path, *, user_scope: bool) -> None:
 def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
     from apm_cli.core.deployment_ledger import materialization_evidence_paths
     from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.paths import resolved_or_none
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    root = resolved_or_none(Path(project_root))
+    if root is None:
+        return None
     try:
-        state_path, _ = materialization_evidence_paths(Path(project_root).resolve(), scope)
+        state_path, _ = materialization_evidence_paths(root, scope)
     except (OSError, ValueError):
         return None
     return state_path.parent / "mcp" / state_path.name

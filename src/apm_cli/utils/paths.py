@@ -101,6 +101,33 @@ def is_within(path: PurePath, base: PurePath) -> bool:
     return rest is not None
 
 
+def resolved_or_none(path: Path) -> Path | None:
+    """*path* resolved, or None when it cannot be (a symlink loop, an access error).
+
+    The one loop-safe resolve for audit's read-only checks (#6472): a caller reports
+    a None as unreadable, never as a crash or as a missing path.
+    """
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
+        return None
+
+
+def lexists_or_unreadable(path: Path) -> bool | None:
+    """Whether *path* exists without following its last link; None when unreadable.
+
+    Only a missing path is absent. A permission error or a looping folder on the way
+    is unreadable (None), never absent, unlike ``os.path.lexists`` (#6472).
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return None
+    return True
+
+
 def portable_relpath(path: Path, base: Path) -> str:
     """Return a forward-slash relative path, resolving both sides first.
 

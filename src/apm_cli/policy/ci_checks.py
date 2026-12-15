@@ -894,14 +894,17 @@ def _native_mcp_plugin_roots(
     rebound to the live ``apm_modules/`` copy install rendered the entry at.
     """
     from ..constants import APM_MODULES_DIR
+    from ..utils.paths import resolved_or_none
 
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
     roots = dict(view.plugin_roots)
     if modules_root is None:
         return roots
-    scratch = modules_root.resolve()
-    live = (project_root / APM_MODULES_DIR).resolve()
+    scratch = resolved_or_none(modules_root)
+    live = resolved_or_none(project_root / APM_MODULES_DIR)
+    if scratch is None or live is None:
+        return roots
     for name, root in roots.items():
         bound = Path(root)
         if bound.is_relative_to(scratch):

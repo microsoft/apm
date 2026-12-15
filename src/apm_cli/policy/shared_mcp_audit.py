@@ -13,7 +13,6 @@ nothing is judged.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -91,6 +90,7 @@ def _shared_entry_findings(
     from ..core.target_detection import MCP_ONLY_TARGETS
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
+    from ..utils.paths import lexists_or_unreadable
 
     stored = lock.mcp_configs or {}
     omitted = set(lock.mcp_omissions or {})
@@ -112,13 +112,14 @@ def _shared_entry_findings(
         except ValueError:
             continue
         config = _shared_config(client, project_root)
-        if config is None or not os.path.lexists(config):
+        present = lexists_or_unreadable(config) if config is not None else False
+        if config is None or present is False:
             continue
         names = (_deployed_for(view, project_root, runtime) & written[runtime]) - omitted
         if not names:
             continue
         shown = config.as_posix()
-        entries = profile_mcp_entries(client, config)
+        entries = profile_mcp_entries(client, config) if present else None
         if entries is None:
             unusable.append(
                 (
