@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -44,6 +45,8 @@ OPT_OUT_HINT = (
 )
 
 # Files users own that APM merges entries into: never marked, even when recorded.
+# The project's own manifest and lock are never generated output (#6489).
+_PROJECT_FILES = frozenset({"apm.yml", "apm.lock.yaml"})
 _MERGED_SURFACES = frozenset(
     {
         ".claude/settings.json",
@@ -198,26 +201,55 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
     from ...core.deployment_ledger import DeploymentLedgerCodec
 
     recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
-    paths = sorted(
-        {
-            value.rstrip("/")
-            for value in recorded
-            if value.rstrip("/")
-            and not value.startswith(("/", "~"))
-            and ".." not in value.split("/")
-        }
-    )
+    claims = {value: claim for value in recorded if (claim := _claim_path(value)) is not None}
+    paths = sorted(set(claims.values()))
     # A recorded directory is listed by its files, never as a blanket.
     leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
     if project_root is not None:
-        hashed = DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
+        hashed = {
+            claim
+            for value in DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
+            if (claim := _claim_path(value, warn=False)) is not None
+        }
         expanded: list[str] = []
         for leaf in leaves:
             below = None if leaf in hashed else _files_below(project_root, leaf)
             expanded.extend((leaf,) if below is None else below)
         leaves = expanded
-    directories = {value.rstrip("/") for value in recorded if value.endswith("/")}
-    return sorted({p for p in leaves if p not in directories and p not in _MERGED_SURFACES})
+    directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
+    return sorted(
+        {
+            p
+            for p in leaves
+            if p not in directories
+            and p not in _MERGED_SURFACES
+            and posixpath.basename(p).lower() != GITATTRIBUTES_FILENAME
+            and p.lower() not in _PROJECT_FILES
+        }
+    )
+
+
+def _claim_path(value: str, *, warn: bool = True) -> str | None:
+    """*value* as a normalized project-relative path, or None when it is never marked.
+
+    The project root itself and anything under ``.git`` (in any case) would mark
+    every file or git internals, so they are refused with one warning (#6489).
+    """
+    raw = value.replace("\\", "/")
+    if not raw.strip("/") or raw.startswith(("/", "~")) or ".." in raw.split("/"):
+        return None
+    claim = posixpath.normpath(raw)
+    if claim == "." or claim.split("/")[0].lower() == ".git":
+        if warn and value not in _WARNED_CLAIMS:
+            _WARNED_CLAIMS.add(value)
+            printable = value.encode("ascii", "backslashreplace").decode("ascii")
+            _warn(
+                None,
+                f"Not marking generated files for the lockfile entry '{printable}': "
+                "it names the project root or git internals",
+            )
+        return None
+    return claim
 
 
 def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
@@ -254,6 +286,8 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
         except OSError:
             continue
         for name in names:
+            if name.lower() == ".git":
+                continue  # a nested repository's internals are never marked
             info = plain(os.path.join(folder, name))
             if info is None:
                 continue
@@ -490,6 +524,8 @@ _PENDING_REFUSAL: list[GeneratedMarkingRefused] = []
 _WARNED_SKIPS: set[str] = set()
 # Damaged-file warnings already printed for a frozen run (nested wrappers).
 _WARNED_REFUSALS: set[str] = set()
+# Refused lockfile entries already reported in this process.
+_WARNED_CLAIMS: set[str] = set()
 
 
 def note_cancelled() -> None:

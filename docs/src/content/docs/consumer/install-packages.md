@@ -191,6 +191,8 @@ replace `apm install`.
   directory do not reach the files inside it. Every regular file under that
   directory is marked as generated, including files you add there yourself.
   APM never follows a symlink or a Windows junction to find those files.
+  An entry naming the project root or `.git` is skipped with a warning, and
+  `.gitattributes`, `apm.yml` and `apm.lock.yaml` are never marked.
 - A project in a subdirectory writes to the repository-root file, with paths
   from the root (`/packages/app/.claude/...`). Each project in a monorepo
   keeps its own block, named after its path; a new project's block is added at

@@ -856,6 +856,30 @@ def test_a_directory_only_claim_is_marked_file_by_file(
     assert world.attributes.read_bytes() == block
 
 
+def test_a_project_root_claim_never_marks_the_whole_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a "." lock entry would hide every file in review; it marks nothing."""
+    import yaml
+
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    lock = world.root / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    for dependency in data["dependencies"]:
+        if dependency["name"] == "alpha":
+            dependency["deployed_files"] += [".", "./"]
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    removed = world.apm("uninstall", "../beta")
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    for own in (".gitattributes", "apm.yml", "apm.lock.yaml"):
+        assert _check_attr(world.root, own) == "unspecified", own
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

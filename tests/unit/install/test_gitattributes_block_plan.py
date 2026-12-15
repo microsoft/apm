@@ -144,6 +144,68 @@ def test_a_directory_claim_never_walks_through_a_junction(
     assert calls["scandir"] == [os.path.join(root, "a")]
 
 
+def _files(root: Path, *rels: str) -> None:
+    for rel in rels:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("f", encoding="utf-8")
+
+
+def test_a_project_root_claim_marks_and_walks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: "." or "./" would mark every file, .gitattributes and .git included."""
+    _files(tmp_path, ".gitattributes", ".git/config", ".claude/rules/x.md")
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(_lock(".", "./", ".\\"), tmp_path) == []
+    assert calls["scandir"] == []
+
+
+def test_git_internals_are_never_claimed(tmp_path: Path) -> None:
+    """#6489: a .git claim in any case marks nothing (case-insensitive filesystems)."""
+    _files(tmp_path, ".git/config", ".git/hooks/pre-commit")
+
+    assert deployed_paths(_lock(".git", ".GIT/config", ".git/hooks/"), tmp_path) == []
+
+
+def test_a_nested_gitattributes_is_never_marked(tmp_path: Path) -> None:
+    """#6489: no .gitattributes at any depth or case is marked, nor a nested .git."""
+    _files(tmp_path, "a/SKILL.md", "a/.gitattributes", "a/sub/.GITATTRIBUTES", "a/sub/.git/x")
+
+    assert deployed_paths(_lock("a", ".gitattributes"), tmp_path) == ["a/SKILL.md"]
+
+
+def test_a_dot_slash_claim_equals_the_plain_claim(tmp_path: Path) -> None:
+    """#6489: normalized before the merged-surface filter, so ./ cannot smuggle one in."""
+    _files(tmp_path, ".claude/rules/x.md", ".claude/settings.json")
+
+    plain = deployed_paths(_lock(".claude"), tmp_path)
+    assert plain == [".claude/rules/x.md"]
+    assert deployed_paths(_lock("./.claude"), tmp_path) == plain
+    assert deployed_paths(_lock("./.claude/./rules/x.md"), tmp_path) == plain
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [(".",), ("./",), ("", "./apm.yml", "apm.lock.yaml", "./.gitattributes"), (".", "a")],
+    ids=["dot", "dot-slash", "own-files", "dot-and-dir"],
+)
+def test_the_block_never_names_the_projects_own_files(
+    tmp_path: Path, claims: tuple[str, ...]
+) -> None:
+    """#6489 (INT): .gitattributes, apm.yml and apm.lock.yaml are never marked."""
+    _files(tmp_path, ".gitattributes", "apm.yml", "apm.lock.yaml", "a/SKILL.md", "a/apm.yml")
+
+    outcome = plan(
+        "", key="/", prefix="", paths=deployed_paths(_lock(*claims), tmp_path), path=_PATH
+    )
+
+    text = "" if outcome is None or outcome.text is None else outcome.text
+    named = {line.split(" ")[0] for line in text.splitlines() if not line.startswith("#")}
+    assert not named & {"/.gitattributes", "/apm.yml", "/apm.lock.yaml"}, text
+    assert named == ({"/a/SKILL.md", "/a/apm.yml"} if "a" in claims else set()), text
+
+
 @pytest.mark.parametrize(
     "user",
     ["", "*.md text", "*.md text\n", "\ufeff* text\r\n/x -linguist-generated", "a\r\nb\n"],
