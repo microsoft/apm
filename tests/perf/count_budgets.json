@@ -1567,10 +1567,10 @@
         "pr": "#6398"
       },
       "fs.realpath_calls": {
-        "budget": 109,
-        "measured": 103,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
-        "pr": "#6398"
+        "budget": 117,
+        "measured": 111,
+        "reason": "103 -> 111: harnesses enter apm_cli.entrypoint.main through the shipped console (#6346), so the count includes the entrypoint's verified-state record and replay (apm_cli/entrypoint.py verdict_record.replay/recording); this row landed in parallel with #6346 and was measured without it; non-editable Linux PR CI Lifecycle Smoke Shard 2 job 152683226280 at main 48fbefd16",
+        "pr": "#6346"
       },
       "fs.scandir_calls": {
         "budget": 213,
@@ -1673,10 +1673,10 @@
         "pr": "#6376"
       },
       "fs.hashed_bytes": {
-        "budget": 1823,
-        "measured": 1736,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 3008; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 1916,
+        "measured": 1824,
+        "reason": "1736 -> 1824: harnesses enter apm_cli.entrypoint.main through the shipped console (#6346), so the count includes the entrypoint's verified-state record and replay (apm_cli/entrypoint.py verdict_record.replay/recording); this row landed in parallel with #6346 and was measured without it; non-editable Linux PR CI Lifecycle Smoke Shard 2 job 152683226280 at main 48fbefd16",
+        "pr": "#6346"
       },
       "fs.lockfile_reads": {
         "budget": 15,
