@@ -410,3 +410,17 @@ def test_a_named_update_reports_a_restored_transitive_copy(
     assert result.returncode == 0, _evidence(result)
     assert "# edited" not in stale.read_text(encoding="utf-8")
     assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
+
+
+def test_an_unchanged_named_update_with_intact_copies_reports_no_restore(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: parent and child copies intact, nothing to update: no restore claimed."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _document(result)["data"]["cache_restored"] is False, _evidence(result)

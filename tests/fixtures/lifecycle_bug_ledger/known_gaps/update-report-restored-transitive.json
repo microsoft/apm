@@ -1,9 +1,0 @@
-{
-  "id": "update-report-restored-transitive",
-  "summary": "apm update <parent> --format json reports cache_restored false when install restored a stale copy of the parent's transitive dependency (#6586).",
-  "properties": [
-    "outcome.status_matches_state"
-  ],
-  "bounded_by": "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_a_restored_transitive_copy",
-  "next_decision": "Derive cache_restored from the selected subtree the install restores, not the named roots only (#6586)."
-}

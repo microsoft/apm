@@ -68,10 +68,10 @@ def lock_rows(lockfile) -> dict | None:
     """
     if lockfile is None:
         return None
-    from ..utils.credential_rendering import display_ref
-
+    # Raw refs: two refs that display alike (``key=********``) must still compare
+    # apart. Only the emitted fields are masked (see ``_pin``).
     return {
-        dep.get_unique_key(): (display_ref(dep.resolved_ref), dep.resolved_commit, dep.content_hash)
+        dep.get_unique_key(): (dep.resolved_ref or "", dep.resolved_commit, dep.content_hash)
         for dep in lockfile.get_package_dependencies()
     }
 
@@ -87,9 +87,7 @@ def _pin(ref: str | None, commit: str | None) -> dict:
 
 
 def _target(ref: str | None, commit: str | None, content_hash: str | None) -> tuple:
-    from ..utils.credential_rendering import display_ref
-
-    return (display_ref(ref) if ref else None, commit, content_hash)
+    return (ref or None, commit, content_hash)
 
 
 def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:

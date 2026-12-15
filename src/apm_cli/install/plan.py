@@ -405,7 +405,6 @@ def _recorded_ref(
     """
     if (
         new_ref is not None
-        and (old is None or old.resolved_ref is None)
         and getattr(dep, "reference", None) is None
         and getattr(dep, "source", None) != "registry"
     ):

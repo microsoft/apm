@@ -272,6 +272,25 @@ def _module_cache_needs_rehydration(
     return has_locked_dependency
 
 
+def _selected_subtree_keys(
+    lockfile: LockFile | None, only_packages: list[str] | None
+) -> frozenset[str] | None:
+    """The lock keys a named update installs: the named roots and every locked
+    dependency they resolved (``resolved_by``), transitively. None means all."""
+    if not only_packages:
+        return None
+    keys = set(only_packages)
+    rows = dict(lockfile.dependencies) if lockfile is not None else {}
+    grew = True
+    while grew:
+        grew = False
+        for key, dependency in rows.items():
+            if key not in keys and dependency.resolved_by in keys:
+                keys.add(key)
+                grew = True
+    return frozenset(keys)
+
+
 def _locked_copy_contradicts_lock(
     lockfile: LockFile | None, modules_dir: Path, keys: frozenset[str] | None = None
 ) -> bool:
@@ -1571,9 +1590,9 @@ def _run_dep_update_locked(
         _existing_lock,
         _modules_dir,
     ) or _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
-    # The report claims a restoration only for the selected packages: a named
-    # update never resolves or downloads the others, so their copies stay as found.
-    _selected_keys = frozenset(only_packages) if only_packages else None
+    # The report claims a restoration only for the selected subtree: a named update
+    # never resolves or downloads the others, so their copies stay as found.
+    _selected_keys = _selected_subtree_keys(_existing_lock, only_packages)
     _selected_restore_required = _cache_rehydration_required and (
         _selected_keys is None
         or _module_cache_needs_rehydration(_existing_lock, _modules_dir, _selected_keys)
