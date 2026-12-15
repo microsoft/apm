@@ -325,15 +325,16 @@ def _catalog_read_alias(locked_alias: str, read_alias: str) -> str:
 
     Catalog caches are keyed by alias, so another alias of the catalog this
     loop just read could still hold the catalog from before a move. Reading
-    the declaration through *read_alias* when both name one catalog uses the
-    current catalog instead.
+    the declaration through *read_alias* when both name one catalog on one
+    registered ref uses the current catalog instead; another ref is another
+    snapshot, so it never stands in.
     """
     try:
-        same = same_marketplace_catalog(
-            get_marketplace_by_name(locked_alias), get_marketplace_by_name(read_alias)
-        )
+        locked = get_marketplace_by_name(locked_alias)
+        read = get_marketplace_by_name(read_alias)
     except MarketplaceError:
         return locked_alias
+    same = locked.ref == read.ref and same_marketplace_catalog(locked, read)
     return read_alias if same else locked_alias
 
 
