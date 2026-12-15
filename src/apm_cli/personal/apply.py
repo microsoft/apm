@@ -198,7 +198,8 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
         if _has_link_above(project, dest):
             raise _refuse_changed(plan, rel, written)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if not atomic_copy_if_unchanged(src, dest, plan.baseline.get(rel)):
+        data = plan.snapshots[src]
+        if not atomic_copy_if_unchanged(src, dest, plan.baseline.get(rel), data=data):
             raise _refuse_changed(plan, rel, written)
         written += 1
         if written == 1 and os.environ.get(_FAULT_ENV) == "kill":

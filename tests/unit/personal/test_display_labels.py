@@ -30,7 +30,7 @@ _SURFACE = (
 
 def test_a_problem_string_never_carries_a_raw_source_value() -> None:
     problems: list[str] = []
-    allow_all = SimpleNamespace(denial=lambda _pkg: None)
+    allow_all = SimpleNamespace(denial=lambda _pkg: None, unpinned=lambda _refs: [])
     resolve_tree(["https://host.example/o/r?sig=S3CR3T-6507"], Path("."), allow_all, problems)
     assert problems, "an unpinned source must be refused"
     assert all("S3CR3T-6507" not in problem for problem in problems), problems
@@ -183,7 +183,7 @@ def test_scheme_less_userinfo_never_reaches_display(given: str) -> None:
 
 def test_conflicting_ref_values_are_masked_in_the_problem() -> None:
     problems: list[str] = []
-    allow_all = SimpleNamespace(denial=lambda _pkg: None)
+    allow_all = SimpleNamespace(denial=lambda _pkg: None, unpinned=lambda _refs: [])
     # The first source is unpinned, so nothing is fetched; the second conflicts.
     sources = ["acme/review", "acme/review#token=S3CR3T-REF-6507"]
     resolve_tree(sources, Path("."), allow_all, problems)
@@ -193,7 +193,9 @@ def test_conflicting_ref_values_are_masked_in_the_problem() -> None:
 
 def test_two_servers_on_different_ports_never_conflict() -> None:
     problems: list[str] = []
-    deny_all = SimpleNamespace(denial=lambda _pkg: "denied before any fetch")
+    deny_all = SimpleNamespace(
+        denial=lambda _pkg: "denied before any fetch", unpinned=lambda _refs: []
+    )
     sources = ["git.example:8443/org/repo#v1", "git.example:9443/org/repo#v2"]
     resolve_tree(sources, Path("."), deny_all, problems)
     assert problems == ["denied before any fetch", "denied before any fetch"], problems
@@ -205,7 +207,7 @@ def test_a_failing_fetch_never_echoes_a_ref_value(monkeypatch: pytest.MonkeyPatc
     for name in ("PROXY_REGISTRY_URL", "ARTIFACTORY_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     problems: list[str] = []
-    allow_all = SimpleNamespace(denial=lambda _pkg: None)
+    allow_all = SimpleNamespace(denial=lambda _pkg: None, unpinned=lambda _refs: [])
     try:
         resolve_tree(["acme/review#sig=PRIVATE_VALUE"], Path("."), allow_all, problems)
     except ProfileError as exc:

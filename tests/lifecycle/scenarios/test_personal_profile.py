@@ -1183,3 +1183,35 @@ def test_a_content_types_policy_judges_every_root_that_shares_a_label(
     assert refused.returncode != 0
     assert "ships skill" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_pinned_constraint_policy_refuses_a_branch_selection(lifecycle_world: World) -> None:
+    """require_pinned_constraint blocks a '#main' selection before any fetch or write."""
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    org = "pin-personal"
+    tree = a.root / "policy-src-pin-personal"
+    tree.mkdir()
+    document = {
+        "name": "pin",
+        "version": "1.0",
+        "enforcement": "block",
+        "dependencies": {"require_pinned_constraint": True},
+    }
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    a.services.publish(f"{org}/.github", tree, tag=None)
+    _git(a, a.project, "remote", "set-url", "origin", f"https://github.com/{org}/consumer.git")
+    slug = _publish_root_skill(a, "my-pinned", "PINNED")
+    _run(a, "profile", "save", "branch", f"{slug}#main")
+    before = _tree(a.project)
+    fetches = len(a.services.egress_log())
+    refused = _run(a, "profile", "apply", "branch", ok=False)
+    assert refused.returncode != 0
+    assert "dependency-pinned-constraint" in refused.stdout + refused.stderr
+    assert not [r for r in a.services.egress_log()[fetches:] if "my-pinned" in r["path"]]
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    bare = a.services.publish(f"{slug}-sha", a.root / "published-src" / "my-pinned")
+    sha = _git(a, bare, "rev-parse", "v1.0.0").strip()
+    _run(a, "profile", "save", "sha", f"{slug}-sha#{sha}")
+    applied = _run(a, "profile", "apply", "sha")
+    assert applied.returncode == 0
+    assert _personal_state(a, a.project) != {}
