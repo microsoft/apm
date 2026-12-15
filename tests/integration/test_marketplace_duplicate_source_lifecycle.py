@@ -605,10 +605,47 @@ def test_a_catalog_plugin_nested_in_a_declared_git_root_refuses_before_pre_insta
     dump_yaml(manifest, world.root / "apm.yml")
     log = tmp_path / "events.log"
     _log_events(world, log)
+    manifest_before = (world.root / "apm.yml").read_bytes()
 
     result = world.run(*_INSTALL, expected=1)
 
-    output = _one_line(result)
-    assert "packages/review" in output, output
-    assert "pre-install" not in _events(log), output
-    assert "fetch" not in _events(log), output
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert (
+        f"{_HOST}/acme/skills and its subdirectory package {_SOURCE} cannot both be declared"
+    ) in output, output
+    assert (world.root / "apm.yml").read_bytes() == manifest_before
+    assert not (world.root / "apm.lock.yaml").exists(), output
+    assert not (world.root / "apm_modules").exists(), output
+    events = log.read_text().splitlines() if log.exists() else []
+    assert "pre-install" not in events, events
+    fetches = [line for line in events if any(f" {v} " in f" {line} " for v in _FETCH_VERBS)]
+    assert fetches == [], events
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+def test_a_catalog_plugin_beside_only_local_roots_runs_pre_install_first(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control (#6448): with no direct Git root, one catalog plugin cannot nest,
+    so ``pre-install`` still runs first and the install succeeds."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.declare("acme")
+    local = world.root / "local-pkg"
+    (local / "skills" / "mine").mkdir(parents=True)
+    (local / "skills" / "mine" / "SKILL.md").write_text("---\nname: mine\ndescription: d\n---\nb\n")
+    dump_yaml({"name": "local-pkg", "version": "1.0.0"}, local / "apm.yml")
+    manifest = load_yaml(world.root / "apm.yml")
+    manifest["dependencies"]["apm"].append("./local-pkg")
+    dump_yaml(manifest, world.root / "apm.yml")
+    log = tmp_path / "events.log"
+    _log_events(world, log)
+
+    result = world.run(*_INSTALL, expected=0)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    events = _events(log)
+    assert events[0] == "pre-install" and events.count("pre-install") == 1, events
+    assert (world.root / "apm.lock.yaml").is_file(), output

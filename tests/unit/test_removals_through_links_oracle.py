@@ -17,7 +17,7 @@ from tests.lifecycle.oracles import removals_through_links
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
     pytest.mark.promise("P-INV-I10"),
 ]
@@ -154,10 +154,25 @@ def test_i10_x1_never_lets_a_recorded_directory_vouch_for_an_unrecorded_file(
 
 
 @pytest.mark.parametrize(
-    ("link", "alias", "case_folding"),
+    ("link", "alias", "case_folding", "remove", "flagged"),
     [
-        pytest.param(".claude", "z-alias", False, id="two-links-to-one-target"),
-        pytest.param(".Claude", None, True, id="mixed-case-link-on-a-case-folding-volume"),
+        pytest.param(
+            ".claude", "z-alias", False, "skills/x/SKILL.md", False, id="two-links-to-one-target"
+        ),
+        pytest.param(
+            ".claude", "z-alias", False, "notes.md", True, id="two-links-unrecorded-file-flags"
+        ),
+        pytest.param(
+            ".Claude",
+            None,
+            True,
+            "skills/x/SKILL.md",
+            False,
+            id="mixed-case-link-on-a-case-folding-volume",
+        ),
+        pytest.param(
+            ".Claude", None, True, "notes.md", True, id="mixed-case-unrecorded-file-flags"
+        ),
     ],
 )
 def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
@@ -166,10 +181,13 @@ def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
     link: str,
     alias: str | None,
     case_folding: bool,
+    remove: str,
+    flagged: bool,
 ) -> None:
     """I10-X1 judges every link to the target, compared as the volume compares paths:
     a second link to the same folder, or ``~/.Claude`` beside a lock row for
-    ``.claude/...`` on Windows, never turns an authorized ``uninstall -g`` red.
+    ``.claude/...`` on Windows, never turns an authorized ``uninstall -g`` red, and
+    neither spelling lets an unrecorded file go unflagged.
     """
     from apm_cli.deps.lockfile import LockFile
     from tests.lifecycle import oracles
@@ -179,6 +197,7 @@ def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
     home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
     (dotfiles / "claude" / "skills" / "x").mkdir(parents=True)
     (dotfiles / "claude" / "skills" / "x" / "SKILL.md").write_text("apm\n")
+    (dotfiles / "claude" / "notes.md").write_text("mine\n")
     home.mkdir()
     for name in filter(None, (link, alias)):
         (home / name).symlink_to(dotfiles / "claude", target_is_directory=True)
@@ -190,7 +209,11 @@ def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
         return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
 
     before = observe()
-    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").unlink()
+    (dotfiles / "claude" / remove).unlink()
     after = observe()
 
-    assert oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall")) == []
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert [v.message.split(" through link ")[0] for v in found] == (
+        [f"uninstall removed dotfiles:claude/{remove}"] if flagged else []
+    ), found
