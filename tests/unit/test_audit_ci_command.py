@@ -324,8 +324,9 @@ def test_the_footer_words_advisory_and_policy_warnings_apart(
     elif kind == "policy":
         assert lines == [_POLICY_LINE]
     else:
+        # Main's footer order (#6382): advisory, then stale, then policy.
         assert lines == [
+            "1 advisory warning(s); they never fail the audit.",
             "3 check(s) passed; 1 reports violations under 'enforcement: warn' and fail "
             "once the policy switches to block.",
-            "1 advisory warning(s); they never fail the audit.",
         ]
