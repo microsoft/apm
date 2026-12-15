@@ -123,3 +123,35 @@ def test_runtime_setup_refuses_a_version_that_is_not_a_version(
     assert result.returncode == 1
     assert "Invalid Copilot CLI version" in result.stdout + result.stderr
     assert not record.exists()
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+@pytest.mark.parametrize("version", ["npm:other-pkg", "file:../evil", "../path"])
+def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
+    tmp_path: Path, version: str
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    record = tmp_path / "npm-install.txt"
+    _stub(bin_dir, "npm", f'echo "$@" >> "{record}"')
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            str(ROOT / "scripts/runtime/setup-copilot.ps1"),
+            "-Version",
+            version,
+            "-Vanilla",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "Invalid Copilot CLI version" in result.stdout + result.stderr
+    assert not record.exists()
