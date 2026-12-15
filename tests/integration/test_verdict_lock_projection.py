@@ -102,7 +102,9 @@ def test_a_projection_not_bound_to_the_lock_bytes_falls_back_to_the_yaml_lock(
     elif mismatch == "another lock":
         _rebind(project, lock_text + b"# another lock\n", lock)
     else:
-        payload = raw.partition("\n")[2].replace('"v":1', '"v":2')
+        version = lock_projection.VERSION
+        payload = raw.partition("\n")[2].replace(f'"v":{version}', f'"v":{version + 1}')
+        assert payload != raw.partition("\n")[2]
         key = verdict_record._key(create=False)
         _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
     yaml_loads.clear()
@@ -245,3 +247,86 @@ def test_a_run_that_verified_the_projection_records_it_without_parsing_the_lock_
     capsys.readouterr()
     assert verdict_record.replay(["install"]) is True
     assert "up to date in " in capsys.readouterr().out
+
+
+def _case_sensitive(path: Path) -> bool:
+    probe = path / "CaseProbe"
+    probe.mkdir()
+    try:
+        return not (path / "caseprobe").exists()
+    finally:
+        probe.rmdir()
+
+
+def test_a_projected_hit_hashes_the_source_cased_copy(project: Path, capsys) -> None:
+    """#6360 x #6359 (red before the fold: the projection dropped
+    materialization_repo_url, so the hit looked for apm_modules/o/p and missed):
+    the projected replay hashes the copy at apm_modules/O/P, where the install placed it."""
+    modules = project / "apm_modules"
+    if not _case_sensitive(modules):
+        pytest.skip("needs a case-sensitive filesystem")
+    placed = modules / "O" / "P"
+    placed.parent.mkdir()
+    (modules / "o" / "p").rename(placed)
+    (modules / "o").rmdir()
+    lock = project / "apm.lock.yaml"
+    with lock.open("a", encoding="utf-8") as handle:
+        handle.write("  materialization_repo_url: O/P\n")
+    from apm_cli.deps.lockfile import LockFile
+
+    row = LockFile.read(lock).dependencies["o/p"]
+    assert row.to_dependency_ref().get_install_path(modules) == placed
+    _record()
+    capsys.readouterr()
+    assert _projection(project), "the hit must read the projection"
+
+    assert verdict_record.replay(["install"]) is True, "the source-cased copy was not found"
+    assert "up to date in " in capsys.readouterr().out
+    (placed / "apm.yml").write_text("name: tampered\n", encoding="utf-8")
+    assert verdict_record.replay(["install"]) is False, "the hit did not hash apm_modules/O/P"
+    assert capsys.readouterr().out == ""
+
+
+def _version_one(project: Path) -> None:
+    """A correctly keyed projection as #6359 (version 1) wrote it: no alias and no
+    materialization_repo_url in its rows."""
+    key = verdict_record._key(create=False)
+    lock_text = (project / "apm.lock.yaml").read_bytes()
+    tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
+    lock = lock_projection.project(yaml.safe_load(lock_text))
+    dropped = ("alias", "materialization_repo_url")
+    lock["dependencies"] = [
+        {k: v for k, v in row.items() if k not in dropped} for row in lock["dependencies"]
+    ]
+    body = {"v": 1, "lock_tag": tag, "lock": lock}
+    payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
+    _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
+
+
+def test_a_version_one_projection_is_never_decoded_or_re_recorded(project: Path, capsys) -> None:
+    """#6360 review (red at VERSION 1): a projection #6359 wrote decodes, the hit looks
+    for apm_modules/o/p, and the recorder reuses that verified projection, so the
+    record keeps omitting the source-cased path. A version-2 build reads the YAML."""
+    modules = project / "apm_modules"
+    if not _case_sensitive(modules):
+        pytest.skip("needs a case-sensitive filesystem")
+    (modules / "o" / "p").rename(modules / "P")
+    (modules / "o").rename(modules / "O")
+    (modules / "P").rename(modules / "O" / "P")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write("  materialization_repo_url: O/P\n")
+    _record()
+    _version_one(project)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True, "a version-1 projection was decoded"
+    assert "up to date in " in capsys.readouterr().out
+    _record()
+    stored = _projection(project).partition("\n")[2]
+    assert f'"v":{lock_projection.VERSION}' in stored, "re-recorded version 1"
+    assert '"materialization_repo_url":"O/P"' in stored
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (modules / "O" / "P" / "apm.yml").write_text("name: tampered\n", encoding="utf-8")
+    assert verdict_record.replay(["install"]) is False, "the hit did not hash apm_modules/O/P"
+    assert capsys.readouterr().out == ""

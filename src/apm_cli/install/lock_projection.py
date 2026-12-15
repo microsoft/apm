@@ -22,7 +22,9 @@ import hmac
 import json
 from typing import Any
 
-VERSION = 1
+# 2: rows carry alias and materialization_repo_url (#6360); a version-1 projection
+# lacks them, so it is never decoded or re-recorded.
+VERSION = 2
 # The record field that carries the projection (install/verdict_write.py).
 FIELD = "lock_projection"
 # The lock fields the replay reads (verdict_record._provable, _deployed_rels,
@@ -37,6 +39,10 @@ ROW_FIELDS = (
     "deployed_file_hashes",
     "carried_licenses",
     "resolved_commit",
+    # The copy a subdirectory row places (verdict_record._package_parts, #6360):
+    # without them an aliased row would read as unaliased and hash another copy.
+    "alias",
+    "materialization_repo_url",
 )
 _DOMAIN = b"apm-lock-projection\x00"
 # The projection this process last verified (key, lock tag, value): a run that

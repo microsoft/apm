@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
+
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
 _SCRATCH = ".apm-fast-apply"
@@ -245,8 +247,6 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
             raise Decline("non-git source")
-        if getattr(dep, "discovered_via", None) or getattr(dep, "marketplace_plugin_name", None):
-            raise Decline("marketplace source")
         sha = getattr(dep, "resolved_commit", None)
         if not sha:
             raise Decline("unpinned dependency")
@@ -254,8 +254,8 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # locked_content_mismatch proves nothing without one: the full run decides.
             raise Decline("no locked content hash")
         ref = dep.to_dependency_ref()
-        if getattr(ref, "is_virtual", False) or getattr(ref, "virtual_path", None):
-            raise Decline("virtual package")
+        # A subdirectory or marketplace row is keyed like any other: its lock key,
+        # commit and content hash; get_install_path places the selected subdirectory.
         install_path = ref.get_install_path(modules)
         if os.path.lexists(install_path) and (
             install_path.is_symlink() or not install_path.is_dir()
@@ -273,6 +273,9 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             ):
                 raise Decline("stale package copy")
             continue
+        if getattr(ref, "is_virtual", False):
+            # The full run materializes the selected subdirectory: only a proven copy replays.
+            raise Decline("virtual package copy missing")
         try:
             checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
         except Exception:
@@ -935,63 +938,6 @@ def _body_printer(body: tuple[str, ...]) -> Any:
             logger.tree_item(line)
 
     return emit
-
-
-def _refuse_unproven_edges(project_root: Path, lock: Any, staged: list[tuple[Path, Path]]) -> None:
-    """Every declared dependency edge must be satisfied by the lock, as the frozen resolver proves.
-
-    Walks the root manifest (prod and dev) and each locked package's manifest
-    (its verified copy: present, or staged this run) and admits each edge
-    through the resolver's owner, ``ImmutableRequirements`` in frozen mode,
-    without a remote resolver: a ref the lock cannot prove declines.
-    """
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.deps.dependency_graph import DependencyNode
-    from apm_cli.deps.immutable_requirements import (
-        ImmutableRequirementError,
-        ImmutableRequirements,
-    )
-    from apm_cli.models.apm_package import APMPackage
-
-    root = APMPackage.from_apm_yml(manifest_file(project_root))
-    if root.replace_rules:
-        raise Decline("replacement rules")
-    requirements = ImmutableRequirements(root.name, None, lock, frozen=True)
-    copies = {install_path: copy for copy, install_path in staged}
-    queue = [
-        (dep, None) for dep in (*root.get_apm_dependencies(), *root.get_dev_apm_dependencies())
-    ]
-    visited: set[str] = set()
-    while queue:
-        dep, parent = queue.pop(0)
-        if dep.is_parent_repo_inheritance or dep.is_marketplace or dep.is_local:
-            raise Decline("unproven dependency edge")
-        node = DependencyNode(
-            package=APMPackage(name=dep.get_display_name(), version="unknown"),
-            dependency_ref=dep,
-            depth=1 if parent is None else parent.depth + 1,
-            parent=parent,
-        )
-        try:
-            requirements.add(node)
-        except ImmutableRequirementError:
-            raise Decline("immutable requirement not proven by the lock") from None
-        key = dep.get_resolution_key()
-        if key in visited:
-            continue
-        visited.add(key)
-        locked = lock.get_dependency(dep.get_unique_key())
-        if locked is None:
-            raise Decline("unlocked dependency edge")
-        install_path = _install_path(project_root, locked)
-        package_dir = copies.get(install_path, install_path)
-        if not manifest_file(package_dir).is_file():
-            continue
-        try:
-            package = APMPackage.from_apm_yml(manifest_file(package_dir), source_path=package_dir)
-        except (OSError, ValueError):
-            raise Decline("unreadable package manifest") from None
-        queue.extend((child, node) for child in package.get_apm_dependencies())
 
 
 def _install_path(project_root: Path, dep: Any) -> Path:

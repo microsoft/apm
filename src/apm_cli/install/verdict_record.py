@@ -635,16 +635,40 @@ def _body(digest: _Digest, record: dict) -> None:
 
 
 def _provable_row(field: Any) -> bool:
-    """A package copy with a locked content hash at a plain path (W3d R3).
+    """A git package copy with a locked content hash (W3d R3), at the repository
+    path or the subdirectory a virtual row selects (#6332).
 
-    Local, virtual and unhashed packages cannot be proven by a hit, so a run
+    Local, registry and unhashed packages cannot be proven by a hit, so a run
     over them records nothing instead of a record that could never hit.
     *field* reads one lock-row field (a mapping row or a LockedDependency).
     """
     repo = str(field("repo_url") or "")
     if not repo or ".." in repo.split("/") or not field("content_hash"):
         return False
-    return not (field("virtual_path") or field("source"))
+    return _package_parts(field) is not None and not field("source")
+
+
+def _package_parts(field: Any) -> list[str] | None:
+    """The row's copy below ``apm_modules`` (models/dependency/materialization.py):
+    the source-cased repository path, plus the selected subdirectory of a virtual
+    row. An aliased row or a virtual file row (other layouts) or an unsafe segment
+    is ``None``: a hit must hash the copy the install placed, never a leftover."""
+    if field("alias"):
+        return None
+    parts = str(field("materialization_repo_url") or field("repo_url") or "").split("/")
+    virtual = str(field("virtual_path") or "")
+    if virtual:
+        if virtual.endswith(_VIRTUAL_FILE_SUFFIXES):
+            return None
+        parts += virtual.split("/")
+    if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+        return None
+    return parts
+
+
+# models/dependency/reference.py VIRTUAL_FILE_EXTENSIONS (asserted equal in the cells):
+# importing the reference model costs a hit more than the whole replay.
+_VIRTUAL_FILE_SUFFIXES = (".prompt.md", ".instructions.md", ".agent.md")
 
 
 def _provable(lock: dict) -> bool:
@@ -680,10 +704,10 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
             if data is None or f"sha256:{canonical_digest(data)}" != expected:
                 return False
-        repo = str(dep.get("repo_url", ""))
+        parts = _package_parts(dep.get)
         expected = dep.get("content_hash")
-        package = root / "apm_modules" / Path(*repo.split("/"))
-        if package.is_symlink() or not package.is_dir():
+        package = root.joinpath("apm_modules", *parts) if parts else None
+        if package is None or package.is_symlink() or not package.is_dir():
             return False
         from apm_cli.deps.carried_license import verify_locked_package
 

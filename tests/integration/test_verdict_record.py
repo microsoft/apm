@@ -603,12 +603,48 @@ def test_include_syntax_the_reader_does_not_parse_is_never_recorded(
     assert not (_home(project) / "verdicts").exists()
 
 
-@pytest.mark.parametrize("row", ["  source: local\n", "  virtual_path: skills/x\n"])
+@pytest.mark.parametrize(
+    "row",
+    [
+        "  source: local\n",
+        "  virtual_path: prompts/x.prompt.md\n  is_virtual: true\n",
+        # The install places an aliased copy at apm_modules/<alias> (#6360 review).
+        "  alias: tool-copy\n",
+    ],
+)
 def test_a_package_copy_a_hit_cannot_prove_is_never_recorded(project: Path, row: str) -> None:
     with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
         handle.write(row)
     _record()
     assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys) -> None:
+    """#6332 (red at main: no record for a virtual row): the copy of a subdirectory row
+    lives where the materialization owner places it, and only that copy proves a hit."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    assert verdict_record._VIRTUAL_FILE_SUFFIXES == DependencyReference.VIRTUAL_FILE_EXTENSIONS
+    modules = project / "apm_modules"
+    (modules / "o" / "p").rename(modules / "copy")
+    (modules / "o" / "p" / "skills").mkdir(parents=True)
+    (modules / "copy").rename(modules / "o" / "p" / "skills" / "x")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write("  virtual_path: skills/x\n  is_virtual: true\n")
+    (project / "apm.yml").write_text(_MANIFEST.replace("- o/p", "- o/p/skills/x"), encoding="utf-8")
+    row = LockFile.read(project / "apm.lock.yaml").dependencies["o/p/skills/x"]
+    owner = row.to_dependency_ref().get_install_path(modules)
+    assert owner == modules / "o" / "p" / "skills" / "x"
+    cased = {"repo_url": "o/p", "materialization_repo_url": "O/P", "virtual_path": "skills/x"}
+    assert verdict_record._package_parts(cased.get) == ["O", "P", "skills", "x"]
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    shutil.rmtree(owner)
+    assert verdict_record.replay(["install"]) is False, "a missing selected copy replayed"
 
 
 def test_the_run_s_own_environment_changes_are_not_keyed(
