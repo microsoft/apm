@@ -10,6 +10,7 @@ where native stderr under ``Stop`` would otherwise throw.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -17,6 +18,14 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests.utils.runtime_setup_codex import (
+    codex_platform_name,
+    run_setup,
+    sha256,
+    write_fake_archive,
+    write_release_metadata,
+)
 
 pytestmark = [
     pytest.mark.component,
@@ -124,6 +133,81 @@ def test_powershell_check_reads_the_native_exit_code(host: str, tmp_path: Path) 
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "[OK] Demo runtime installed successfully!" in ran.stdout
     assert "AFTER-CHECK" in ran.stdout
+
+
+def _runtime_body(code: int) -> str:
+    return f"#!/bin/sh\necho 9.9.9\nexit {code}\n"
+
+
+def _assert_setup_outcome(result: subprocess.CompletedProcess[str], name: str, code: int) -> None:
+    output = result.stdout + result.stderr
+    if code == 0:
+        assert result.returncode == 0, output
+        assert f"[+] {name} installed successfully! Version: 9.9.9" in result.stdout
+        return
+    assert result.returncode == 1, output
+    assert f"[+] {name} installed successfully!" not in result.stdout
+    assert f"{name} was installed but its version check failed" in result.stdout
+    assert f"Reinstall it with 'apm runtime setup {name.split()[0].lower()}'" in result.stdout
+
+
+@pytest.mark.parametrize("code", (1, 0))
+def test_codex_setup_fails_when_the_installed_codex_cannot_run(tmp_path: Path, code: int) -> None:
+    platform_name = codex_platform_name()
+    if platform_name is None or sys.platform == "win32":
+        pytest.skip("setup-codex.sh runs on Linux and macOS")
+    tarball = tmp_path / f"codex-{platform_name}.tar.gz"
+    metadata = tmp_path / "release.json"
+    write_fake_archive(tarball, _runtime_body(code).encode("ascii"))
+    write_release_metadata(metadata, asset_name=tarball.name, digest=sha256(tarball))
+
+    result = run_setup(tmp_path, release_json=metadata, tarball=tarball)
+
+    _assert_setup_outcome(result, "Codex runtime", code)
+
+
+def _fake_python3(bin_dir: Path, llm_code: int) -> None:
+    """A python3 whose venv holds an llm that exits *llm_code*; pip is a no-op."""
+    llm = bin_dir / "llm-template"
+    llm.write_text(_runtime_body(llm_code), encoding="ascii")
+    (bin_dir / "python3").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "-m venv" ]; then\n'
+        '  mkdir -p "$4/bin"\n'
+        f'  cp "{llm}" "$4/bin/llm"\n'
+        "  printf '#!/bin/sh\\nexit 0\\n' > \"$4/bin/python\"\n"
+        '  cp "$4/bin/python" "$4/bin/pip"\n'
+        '  chmod +x "$4/bin/llm" "$4/bin/python" "$4/bin/pip"\n'
+        "fi\n"
+        "exit 0\n",
+        encoding="ascii",
+    )
+    (bin_dir / "python3").chmod(0o755)
+
+
+@pytest.mark.parametrize("code", (1, 0))
+def test_llm_setup_fails_when_the_installed_llm_cannot_run(tmp_path: Path, code: int) -> None:
+    if sys.platform == "win32":
+        pytest.skip("setup-llm.sh runs on Linux and macOS")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake_python3(bin_dir, code)
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+        "SHELL": "/bin/bash",
+    }
+
+    result = subprocess.run(
+        ["bash", str(_SCRIPTS / "setup-llm.sh"), "--vanilla"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+    _assert_setup_outcome(result, "LLM runtime", code)
 
 
 @pytest.mark.parametrize("extension", (".sh", ".ps1"))
