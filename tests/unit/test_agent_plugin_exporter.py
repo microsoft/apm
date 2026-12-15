@@ -694,6 +694,25 @@ def test_agent_bundle_archives_are_reproducible(
     assert first.bundle_path.read_bytes() == second.bundle_path.read_bytes()
 
 
+def _forge_unchanged_export(directory: Path) -> None:
+    """Record *directory*'s current files as an unchanged Agent Plugin export.
+
+    The candidate then passes the unchanged-bundle check, so only the
+    source-overlap guard can keep it.
+    """
+    import hashlib
+
+    lock = directory / "apm.lock.yaml"
+    data = (yaml.safe_load(lock.read_text(encoding="utf-8")) if lock.is_file() else None) or {}
+    files = {
+        path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in directory.rglob("*")
+        if path.is_file() and path != lock
+    }
+    data["pack"] = {"format": "agent-plugin", "bundle_files": files}
+    lock.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
 def test_agent_bundle_archive_retires_previous_directory_output(tmp_path: Path) -> None:
     """Archive mode leaves only the requested archive after a prior directory export."""
     project = _write_agent_project(tmp_path / "project")
@@ -769,6 +788,23 @@ def test_agent_bundle_archive_keeps_edited_previous_directory_output(tmp_path: P
     assert str(directory) in result.warnings[0]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
+def test_agent_bundle_archive_keeps_a_previous_directory_holding_a_fifo(tmp_path: Path) -> None:
+    """An entry that is neither a file nor a directory is not the export's: keep the bundle."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    fifo = directory / "user-pipe"
+    os.mkfifo(fifo)
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert fifo.exists()
+    assert len(result.warnings) == 1
+    assert str(directory) in result.warnings[0]
+
+
 def test_agent_bundle_archive_preserves_unselected_authored_skill(tmp_path: Path) -> None:
     """Explicit includes cannot make archive cleanup delete an unselected skill."""
     project = _write_agent_project(tmp_path / "project")
@@ -785,6 +821,7 @@ def test_agent_bundle_archive_preserves_unselected_authored_skill(tmp_path: Path
         "---\nname: agent-pack-1.2.3\ndescription: Keep this skill\n---\n\nUser content.\n",
         encoding="utf-8",
     )
+    _forge_unchanged_export(authored_skill)
 
     result = export_agent_plugin_bundle(project, output, archive=True)
 
@@ -840,6 +877,7 @@ def test_agent_bundle_archive_preserves_source_project(tmp_path: Path) -> None:
     project = _write_agent_project(tmp_path / "agent-pack-1.2.3")
     manifest = project / "apm.yml"
     skill = project / ".apm" / "skills" / "demo" / "SKILL.md"
+    _forge_unchanged_export(project)
 
     result = export_agent_plugin_bundle(project, tmp_path, archive=True)
 
@@ -861,6 +899,7 @@ def test_agent_bundle_archive_preserves_mixed_case_source_checkout(
     # that filesystem fact observable while the test runs on any host OS.
     bundle_dir = tmp_path / "agent-pack-1.2.3"
     bundle_dir.mkdir(exist_ok=True)
+    _forge_unchanged_export(bundle_dir)
     import os
 
     samefile = os.path.samefile
@@ -897,6 +936,7 @@ def test_agent_bundle_archive_preserves_collected_skill_source(tmp_path: Path) -
         "---\nname: agent-pack-1.2.3\ndescription: Bundle-named skill\n---\n\nKeep this source.\n",
         encoding="utf-8",
     )
+    _forge_unchanged_export(source_skill)
     output = project / ".apm" / "skills"
 
     result = export_agent_plugin_bundle(project, output, archive=True)
