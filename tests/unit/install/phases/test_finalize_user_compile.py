@@ -456,3 +456,56 @@ class TestHintProjectCompileNeeded:
 
         mock_project_hint.assert_called_once_with(ctx)
         mock_global_hint.assert_not_called()
+
+
+class TestHintNamesTheDeclarationCompileNeeds:
+    """#6572: 'apm compile -g' writes only declared targets, so the hint says so."""
+
+    @pytest.fixture(autouse=True)
+    def _apm_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("APM_HOME", str(tmp_path))
+
+    @staticmethod
+    def _hint(tmp_path, manifest: str | None, *names: str) -> list[str]:
+        from apm_cli.core.scope import InstallScope
+        from apm_cli.install.phases.finalize import _hint_global_root_context
+
+        if manifest is not None:
+            (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
+        targets = [_make_target(name, "agents" if name == "codex" else "claude") for name in names]
+        ctx = _make_install_context(scope=InstallScope.USER, targets=targets)
+        with patch(
+            "apm_cli.compilation.user_root_context.global_instruction_presence",
+            return_value=(True, True),
+        ):
+            _hint_global_root_context(ctx)
+        return [call.args[0] for call in ctx.logger.info.call_args_list]
+
+    def test_an_undeclared_target_is_declared_before_compiling(self, tmp_path):
+        lines = self._hint(tmp_path, "name: u\ntargets: [copilot]\n", "codex")
+        manifest = tmp_path / "apm.yml"
+        assert lines == [
+            "Applicable instructions are available. Add codex to targets: in "
+            f"{manifest}, then run 'apm compile -g' to update root context files for codex."
+        ]
+
+    def test_declared_and_undeclared_targets_get_one_hint_each(self, tmp_path):
+        lines = self._hint(tmp_path, "name: u\ntargets: [claude]\n", "claude", "codex")
+        assert lines == [
+            "Applicable instructions are available. "
+            "Run 'apm compile -g' to update root context files for claude.",
+            "Applicable instructions are available. Add codex to targets: in "
+            f"{tmp_path / 'apm.yml'}, then run 'apm compile -g' to update root context "
+            "files for codex.",
+        ]
+
+    @pytest.mark.parametrize(
+        "manifest",
+        [None, "name: u\n", "name: u\ntargets: [codex]\n"],
+        ids=["absent", "none", "declared"],
+    )
+    def test_the_hint_is_unchanged_when_compile_writes_the_target(self, tmp_path, manifest):
+        assert self._hint(tmp_path, manifest, "codex") == [
+            "Applicable instructions are available. "
+            "Run 'apm compile -g' to update root context files for codex."
+        ]

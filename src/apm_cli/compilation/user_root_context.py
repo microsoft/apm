@@ -392,6 +392,23 @@ def _special_root_refusals(
     return refused
 
 
+def declared_compile_targets(source_root: Path) -> list[str] | None:
+    """The targets ``$APM_HOME/apm.yml`` declares for ``apm compile -g``, as spelled.
+
+    ``None`` means nothing is declared, so every user-scope target is written.
+    Strict, like the compile itself: a broken manifest raises (``OSError``,
+    ``yaml.YAMLError``, ``InvalidManifestError``, ``TargetResolutionError``)
+    instead of reading as "nothing declared".
+    """
+    from ..core.scope import manifest_file
+    from ..models.manifest_targets import read_manifest_target_declaration
+
+    declaration = read_manifest_target_declaration(manifest_file(source_root))
+    if declaration is None or declaration.spelling is None:
+        return None
+    return declaration.restriction(strict=True) or None
+
+
 def _write_pending(
     pending: list[tuple[int, str, Path, str]],
     results: list[UserRootCompileResult],

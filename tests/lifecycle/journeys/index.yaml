@@ -1240,7 +1240,7 @@ journeys:
     - O6
     - O9
   - n: 7
-    cmd: apm compile -g (step 6's printed hint, run as printed)
+    cmd: apm compile -g (step 6's printed hint, run as printed after adding codex to targets)
     argv:
     - - apm
       - compile
@@ -1255,7 +1255,7 @@ journeys:
     - O6
     - O9
   - n: 8
-    cmd: apm compile -g (global targets codex; prints the 'apm audit --file <path>' hint for ~/.codex/AGENTS.md)
+    cmd: apm compile -g (converged; nothing rewritten)
     argv:
     - - apm
       - compile
@@ -1270,7 +1270,7 @@ journeys:
     - O6
     - O9
   - n: 9
-    cmd: apm audit --file <path> (step 8's printed hint, run as printed)
+    cmd: apm audit --file <path> (step 7's printed hint, run as printed)
     argv:
     - - apm
       - audit
