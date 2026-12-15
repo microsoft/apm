@@ -1453,11 +1453,12 @@ journeys:
     - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
     - run 'apm install --no-frozen' to restore the locked content, then commit the result
     forbidden_lines: []
-    files:
-    - apm.lock.yaml
+    files: []
     oracles:
     - O5
+    - O6
     - O8a
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
