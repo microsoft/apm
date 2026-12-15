@@ -32,12 +32,14 @@ def _run(name: str, started: str, conclusion: str | None) -> dict:
         ([("2026-12-15T09:00:00Z", "failure"), ("2026-12-15T09:01:00Z", "cancelled")], 1),
         ([("2026-12-15T09:00:00Z", "cancelled")], 1),
         ([("2026-12-15T09:00:00Z", "failure"), ("2026-12-15T09:01:00Z", "success")], 0),
+        ([("2026-12-15T09:00:00Z", "success"), ("2026-12-15T09:01:00Z", "failure")], 1),
     ],
     ids=[
         "cancelled-duplicate-over-success",
         "cancelled-duplicate-over-failure",
         "only-cancelled",
         "newest-success",
+        "newest-failure-over-older-success",
     ],
 )
 def test_gate_prefers_newest_non_cancelled_run(tmp_path, runs, expected_rc):
