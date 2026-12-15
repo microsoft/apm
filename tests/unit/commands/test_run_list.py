@@ -234,7 +234,7 @@ def test_read_error_exits_1_with_the_error():
         pytest.param("cat user@host", "cat [REDACTED]", "user@", id="at-sign"),
         pytest.param(
             "tool --token 2>/dev/null pw4d9x7q",
-            "tool --token [REDACTED] > [REDACTED]",
+            "tool --token [REDACTED]",
             "pw4d9x7q",
             id="redirect-between-option-and-value",
         ),

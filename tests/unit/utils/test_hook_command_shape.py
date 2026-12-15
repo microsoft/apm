@@ -25,18 +25,18 @@ S = "s3cr3tVALUEq"
 LEAK_FORMS = [
     (f"curl -H 'X-Custom: {S}' https://e/x", f"curl -H 'X-Custom: {R}' https://e/{R}"),
     (f"curl -sH 'X-Custom: {S}' https://e/x", f"curl -sH 'X-Custom: {R}' https://e/{R}"),
-    (f'curl -sSLH "X-Key: {S}" https://e/x', f"curl -sSLH 'X-Key: {R}' https://e/{R}"),
+    (f'curl -sSLH "X-Key: {S}" https://e/x', f"curl -sSLH 'X-Key: {R}' {R}"),
     (f"curl -fsSLu alice:{S} https://e/x", f"curl -f{R} {R} https://e/{R}"),
     (f"curl -su alice:{S} https://e/x", f"curl -s{R} {R} https://e/{R}"),
     (
         f"curl --proxy-header 'X-Key: {S}' https://e/x",
-        f"curl --proxy-header 'X-Key: {R}' https://e/{R}",
+        f"curl --proxy-header 'X-Key: {R}' {R}",
     ),
     # $'...' may vanish, so the header slot stays open for the next word (#6444).
     (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R} 'https: {R}'"),
-    (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl -H 'X-Key: {R}' https://e/{R}"),
-    (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl -H 'X-Key: {R}' https://e/{R}"),
-    (f'curl -H X-Key:"a {S}" https://e/x', f"curl -H 'X-Key: {R}' https://e/{R}"),
+    (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
+    (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl -H 'X-Key: {R}' {R}"),
+    (f'curl -H X-Key:"a {S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
     (
         f"curl -X POST -d @- https://hooks.slack.com/services/T0/B0/{S}",
         f"curl -X {R} -d {R} https://hooks.slack.com/{R}",
@@ -62,16 +62,16 @@ V2_FORMS = [
     ("mysql -pABC db", f"mysql -p{R} {R}"),
     ("tool > /tmp/s3cr3tVALUEq", f"tool > {R}"),
     ("tool >> log && next arg", "tool >> log && next arg"),
-    (f"curl -sSLH 'X-Key: {S}' https://e/x", f"curl -sSLH 'X-Key: {R}' https://e/{R}"),
+    (f"curl -sSLH 'X-Key: {S}' https://e/x", f"curl -sSLH 'X-Key: {R}' {R}"),
     (
         f"curl --header='X-Api-Token: {S}' https://e/x",
-        f"curl --header='X-Api-Token: {R}' https://e/{R}",
+        f"curl --header='X-Api-Token: {R}' {R}",
     ),
     (
         f"curl --header 'X-Api-Token: {S}' https://e/x",
-        f"curl --header 'X-Api-Token: {R}' https://e/{R}",
+        f"curl --header 'X-Api-Token: {R}' {R}",
     ),
-    (f"curl -HX-Api-Token:{S} https://e/x", f"curl -H'X-Api-Token: {R}' https://e/{R}"),
+    (f"curl -HX-Api-Token:{S} https://e/x", f"curl -H'X-Api-Token: {R}' {R}"),
 ]
 
 # Program, flags, script paths and hosts stay readable.
@@ -95,11 +95,12 @@ READABILITY = [
     ),
     ("curl -fsSL -H 'X-Flag;' https://e/i.sh | sh", f"curl -fsSL -H {R} https://e/{R} | sh"),
     # Windows paths are read whole, never stripped of their separators.
-    ("pwsh -File C:\\hooks\\x.ps1", "pwsh -File C:\\hooks\\x.ps1"),
+    # Windows paths lex non-POSIX: only the program word shows (#6482).
+    ("pwsh -File C:\\hooks\\x.ps1", f"pwsh {R}"),
     ("cmd /c C:\\x.bat", f"cmd {R}"),
     (
         f"powershell -NoProfile -File C:\\h\\x.ps1 -Token {S}",
-        f"powershell -NoProfile -File C:\\h\\x.ps1 -T{R} {R}",
+        f"powershell {R}",
     ),
 ]
 
@@ -173,7 +174,7 @@ def test_l1_an_mcp_approve_line_masks_args_and_url_values() -> None:
     remote = mcp_summary(_server(url=f"https://u:{S}@h/x?sig={S}"))
 
     assert S not in stdio and S not in remote
-    assert stdio == f"stdio  mytool --token {R} --key={R} {R}"
+    assert stdio == f"stdio  mytool --token {R}"
     assert remote == f"http  https://h/{R}"
 
 
@@ -497,6 +498,21 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         ("tool --token '' lowersecret123", "lowersecret123"),
         ("tool --token '#' lowersecret123", "lowersecret123"),
         ("tool --token \\\r\n lowersecret123", "lowersecret123"),
+        ("tool --token $(:) lowersecret123", "lowersecret123"),
+        ("tool --token `:` lowersecret123", "lowersecret123"),
+        ("tool --token $UNSET lowersecret123", "lowersecret123"),
+        ("tool --token ${UNSET} lowersecret123", "lowersecret123"),
+        ("tool --token <<< '' lowersecret123", "lowersecret123"),
+        ("tool --token < '' lowersecret123", "lowersecret123"),
+        ("tool -t 87365421 >/dev/null", "87365421"),
+        ("tool -t '87365421' >/dev/null", "87365421"),
+        ("tool --token 87365421 2>&1", "87365421"),
+        ("tool -t {,} lowersecret123", "lowersecret123"),
+        ("tool -t *.nomatch lowersecret123", "lowersecret123"),
+        ("tool -t {fd}>out.txt lowersecret123", "lowersecret123"),
+        ("$(printf tool) lowersecret123", "lowersecret123"),
+        ("`printf tool` lowersecret123", "lowersecret123"),
+        ('tool C:\\x "--token" lowersecret123', "lowersecret123"),
     ],
     ids=[
         "fd-devnull",
@@ -516,10 +532,26 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         "single-quoted-empty-between",
         "hash-quoted",
         "continuation-crlf",
+        "empty-substitution",
+        "empty-backticks",
+        "unset-var",
+        "unset-braced-var",
+        "empty-herestring-target",
+        "empty-input-target",
+        "numeric-value-before-redirect",
+        "quoted-numeric-value",
+        "numeric-value-before-fd-dup",
+        "empty-brace-expansion",
+        "nullglob",
+        "named-fd",
+        "dynamic-program-substitution",
+        "dynamic-program-backticks",
+        "windows-path-non-posix",
     ],
 )
 def test_a_redirection_never_separates_an_option_from_its_value(command: str, value: str) -> None:
-    """#6444: the shell still passes the word after the redirection to the option."""
+    """#6444: only a word the shell definitely passes as the value clears the slot;
+    a dynamic program word or a non-POSIX line masks the rest."""
     from apm_cli.utils.credential_rendering import shape_command_line
 
     assert value not in display_hook_command(command)
@@ -593,39 +625,6 @@ def test_a_credential_word_masks_its_value_across_argv_elements(argv: list[str])
     """#6444: context spans argv elements; the joined line also passes redact_secrets."""
     printed = shape_argv(argv)
     assert argv[-1] not in printed
-
-
-@pytest.mark.parametrize(
-    ("command", "value"),
-    [
-        ("tool --token $(:) lowersecret123", "lowersecret123"),
-        ("tool --token `:` lowersecret123", "lowersecret123"),
-        ("tool --token $UNSET lowersecret123", "lowersecret123"),
-        ("tool --token ${UNSET} lowersecret123", "lowersecret123"),
-        ("tool --token <<< '' lowersecret123", "lowersecret123"),
-        ("tool --token < '' lowersecret123", "lowersecret123"),
-        ("tool -t 87365421 >/dev/null", "87365421"),
-        ("tool -t '87365421' >/dev/null", "87365421"),
-        ("tool --token 87365421 2>&1", "87365421"),
-    ],
-    ids=[
-        "empty-substitution",
-        "empty-backticks",
-        "unset-var",
-        "unset-braced-var",
-        "empty-herestring-target",
-        "empty-input-target",
-        "numeric-value-before-redirect",
-        "quoted-numeric-value",
-        "numeric-value-before-fd-dup",
-    ],
-)
-def test_an_ambiguous_word_never_clears_a_pending_option(command: str, value: str) -> None:
-    """#6444: only a word the shell definitely passes as the value clears the slot."""
-    from apm_cli.utils.credential_rendering import shape_command_line
-
-    assert value not in display_hook_command(command)
-    assert value not in shape_command_line(command)
 
 
 @pytest.mark.parametrize(

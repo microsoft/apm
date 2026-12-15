@@ -284,7 +284,8 @@ def test_header_values_are_displayed_through_the_redaction_owner(
     assert first in settings and second in settings, "the deployed command is unchanged"
     assert first not in result.stdout + result.stderr
     assert second not in result.stdout + result.stderr
-    assert "-H 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+    # Mask-to-end: nothing after a credential header is shown (#6444).
+    assert "-H 'Authorization: [REDACTED]' [REDACTED]" in result.stdout, result.stdout
 
 
 # S-1 (#5990): the real CLI prints no value of AUD's forms 3 and 9, G1-a's
@@ -349,8 +350,8 @@ def test_an_approve_listing_prints_no_hook_or_mcp_value_and_points_at_the_full_t
     assert result.returncode == 0, output
     assert _HB not in output
     assert _deployed(world) == before, "approve never rewrites a deployed file"
-    assert "curl -sSLH 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
-    assert "curl -H 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
+    assert "curl -sSLH 'X-Key: [REDACTED]' [REDACTED]" in result.stdout, output
+    assert "curl -H 'X-Key: [REDACTED]' [REDACTED]" in result.stdout, output
     assert "curl --data-raw [REDACTED] https://e.invalid/[REDACTED] ;" in result.stdout, output
     assert "https://mcp.example.invalid/[REDACTED]" in result.stdout, output
     assert "npx -y [REDACTED] --api-key [REDACTED]" in result.stdout, output
@@ -498,9 +499,9 @@ def test_an_approval_lists_every_hook_command_and_the_file_on_disk(
     assert _G1 not in output, output
     assert output.isascii(), output
     for line in (
-        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED] --mode [REDACTED]",
+        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED]",
         "PostToolUse: ./scripts/format.sh",
-        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' https://c.example.com/",
+        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' [REDACTED]",
     ):
         assert line in result.stdout, output
     assert "more)" not in result.stdout, output

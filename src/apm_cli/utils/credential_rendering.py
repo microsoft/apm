@@ -378,15 +378,17 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
     # The pending value slot of an option or header (#6444). Only a word the
     # shell definitely passes as that value clears it; an ambiguous word (empty,
     # an expansion that may vanish, a redirection, its fd or target) keeps it.
+    # After a credential option, a credential header or a dynamic program word,
+    # every remaining word is masked to the end of the command (mask-to-end).
     pending, header = False, False
     target = False  # the next word is a redirection target (a file)
-    split_secret = False  # a credential header's value continues in the next words
 
     def show(rendered: str) -> None:
         if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
             shown.append(rendered)
 
     for index, word in enumerate(words):
+        rest = index + 1 < len(words)
         if not operators and _command_operator(word):
             show(COMMAND_PLACEHOLDER)
             pending = header = False
@@ -407,6 +409,12 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
                 show(_command_word(word, False, header, pending))
             program = False
             continue
+        if program and _may_vanish(word) and not _COMMAND_ASSIGNMENT_RE.match(word):
+            # A dynamic program word: what runs, and its arguments, are unknown.
+            show(_command_word(word, True, False))
+            if rest:
+                show(COMMAND_PLACEHOLDER)
+            break
         if not word.strip() or _may_vanish(word):
             show(
                 _command_word(word, program, header, pending)
@@ -414,24 +422,24 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
                 else COMMAND_PLACEHOLDER
             )
             continue
-        if split_secret and not (word.startswith("-") and len(word) > 1):
-            show(COMMAND_PLACEHOLDER)  # the rest of a split credential header's value
-            continue
-        split_secret = header and _split_secret_header(word)
         show(_command_word(word, program, header, pending))
+        if _credential_option(word) or _secret_header(word, header):
+            if rest:
+                show(COMMAND_PLACEHOLDER)
+            break
         header = word in _COMMAND_HEADER_FLAGS or (
             word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
         )
-        pending = (word.startswith("-") and len(word) > 1) or _credential_word(word)
+        pending = word.startswith("-") and len(word) > 1
         if word in _COMMAND_SEGMENT_STARTS:
-            program, pending, header, split_secret = True, False, False, False
+            program, pending, header = True, False, False
         elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
             program = False
     # Backstop: a credential form spread over several words is masked whole.
     return redact_secrets(" ".join(shown))
 
 
-# A bare word naming a credential (``token``, ``api-key``): its next word is a value.
+# A word naming a credential (``token``, ``--api-key``, ``Bearer``): mask-to-end.
 _CREDENTIAL_WORD_RE = re.compile(
     r"(?:[A-Za-z0-9]+[-_])*"
     r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
@@ -440,38 +448,45 @@ _CREDENTIAL_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 # Headers whose whole value is a credential, whatever its scheme (#6444).
 _SECRET_HEADER_NAME_RE = re.compile(
     r"(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|.*-token|.*-key|.*secret.*",
     re.IGNORECASE,
 )
+_NAMED_FD_RE = re.compile(r"\{[A-Za-z_]\w*\}")
 
 
-def _split_secret_header(word: str) -> bool:
-    """A header whose value may continue in the next words (``-H Authorization: Bearer t``).
+def _credential_option(word: str) -> bool:
+    """A bare credential word or an option naming one (``--token``, ``-Token=x``).
 
-    Any header with nothing after its colon; a credential header holding only
-    a scheme word (letters alone, such as ``Bearer``).
+    A ``NAME=value`` assignment holds its whole value in its own word.
     """
-    name = _COMMAND_HEADER_NAME_RE.match(word)
-    if name is None:
+    if not word.startswith("-") and _COMMAND_ASSIGNMENT_RE.match(word):
         return False
-    value = word[name.end() :].split()
-    return not value or (
-        _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)) is not None
-        and len(value) == 1
-        and value[0].isalpha()
-    )
+    return _CREDENTIAL_WORD_RE.fullmatch(word.lstrip("-").split("=", 1)[0]) is not None
 
 
-def _credential_word(word: str) -> bool:
-    return _CREDENTIAL_WORD_RE.fullmatch(word) is not None
+def _secret_header(word: str, header: bool) -> bool:
+    """A credential header (any value), or a header value split from its name.
+
+    The header may be its own word or glued to its flag (``--header=...``, ``-H...``).
+    """
+    flag, equals, value = word.partition("=")
+    if equals and flag in _COMMAND_HEADER_FLAGS:
+        word, header = value, True
+    elif word.startswith("-H") and len(word) > 2:
+        word, header = word[2:], True
+    name = _COMMAND_HEADER_NAME_RE.match(word)
+    if name is None or word[name.end() :].startswith("//"):
+        return False
+    if _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)):
+        return True
+    return header and not word[name.end() :].strip()
 
 
 def _may_vanish(word: str) -> bool:
-    """A word an expansion may remove: a masked substitution or any ``$`` expansion."""
-    return _COMMAND_SUBSTITUTION in word or "$" in word
+    """A word an expansion may remove or split: a substitution, ``$``, a brace or a glob."""
+    return _COMMAND_SUBSTITUTION in word or any(char in word for char in "${}*?[")
 
 
 def _redirection(words: list[str], index: int, operators: bool) -> bool:
@@ -482,7 +497,8 @@ def _redirection(words: list[str], index: int, operators: bool) -> bool:
     if _command_operator(word):
         return word not in _COMMAND_SEGMENT_STARTS
     following = words[index + 1] if index + 1 < len(words) else ""
-    return word.isdigit() and _command_operator(following) and following[0] in "<>"
+    fd = word.isdigit() or _NAMED_FD_RE.fullmatch(word) is not None
+    return fd and _command_operator(following) and following[0] in "<>"
 
 
 def shape_command_line(text: str) -> str:
@@ -506,7 +522,11 @@ def shape_command_line(text: str) -> str:
     text = _literal_operators(_mask_substitutions(text[:COMMAND_DISPLAY_CAP]))
     windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
     try:
-        lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
+        if windows:
+            # Non-POSIX words keep their quotes and split differently: fail closed
+            # to the program word (Windows-aware lexing is #6482).
+            raise ValueError("non-POSIX command line")
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=_COMMAND_OPERATORS)
         lexer.whitespace_split = True
         lexer.commenters = ""  # a shell keeps '#' inside a word: judge the whole word
         words = list(lexer)

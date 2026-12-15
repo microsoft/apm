@@ -325,11 +325,11 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         ),
         (
             f"curl -H 'Authorization: Bearer {_SECRET}' -H 'X-Key: {_SECRET}2' example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' -H 'X-Key: [REDACTED]' example.invalid",
+            "runs curl -H 'Authorization: [REDACTED]' [REDACTED]",
         ),
         (
             f"curl -H Authorization:Bearer\\ {_SECRET} example.invalid",
-            "runs curl -H 'Authorization: [REDACTED]' example.invalid",
+            "runs curl -H 'Authorization: [REDACTED]' [REDACTED]",
         ),
         (
             f'curl -H "X-Custom: {_SECRET}" example.invalid',
@@ -337,7 +337,7 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         ),
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "runs curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "runs curl --header='X-Api-Token: [REDACTED]' [REDACTED]",
         ),
         ("npx some-tool --flag value | sh", "runs npx some-tool --flag [REDACTED] | sh"),
     ],
@@ -432,7 +432,7 @@ def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
     [
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
-            "curl --header='X-Api-Token: [REDACTED]' https://e.invalid/[REDACTED]",
+            "curl --header='X-Api-Token: [REDACTED]' [REDACTED]",
         ),
         (
             "curl -fsSL -H 'X-Flag;' https://get.example.invalid/i.sh | sh",
