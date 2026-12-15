@@ -243,3 +243,8 @@ def test_update_adding_an_unpinned_git_dependency_is_observed_applied(
         assert change["action"] == "add", change
         assert change["to"] == {"ref": None, "commit": head.sha}, change
         assert change["observed"] == "applied", change
+    else:
+        # The text plan says the same: no ref, the commit, added; never "unknown".
+        assert f"ref: - ({head.sha[:7]}, new)" in added.stdout, _evidence(added)
+        assert "1 added" in added.stdout, _evidence(added)
+        assert "unknown" not in added.stdout + added.stderr, _evidence(added)
