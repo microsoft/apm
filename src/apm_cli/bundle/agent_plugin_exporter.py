@@ -46,6 +46,7 @@ from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_warning
 from ..utils.path_security import ensure_path_within, filesystem_containment, safe_rmtree
 from ..utils.realpath import resolve_path
+from ..utils.yaml_io import load_yaml
 from .credential_files import refuse_credential_files
 from .export_common import (
     _cache_would_contribute_primitives,
@@ -165,26 +166,58 @@ def _copy_optional_root_file(project_root: Path, bundle_dir: Path, name: str) ->
     return name
 
 
-def _refuse_archive_cleanup_overlapping_sources(
+def _archive_cleanup_is_disjoint_from_sources(
     bundle_dir: Path,
     project_root: Path,
     collected_sources: Iterable[Path],
-) -> None:
-    """Refuse archive cleanup when its target contains the project or a collected source."""
-    resolved_bundle = resolve_path(bundle_dir)
-    resolved_project = resolve_path(project_root)
-    if filesystem_containment(resolved_project, resolved_bundle) is not False:
-        raise ValueError(
-            "Cannot create Agent Plugin archive: the existing bundle directory "
-            f"overlaps the source project: {resolved_bundle}"
-        )
-    for source in collected_sources:
-        resolved_source = resolve_path(source)
-        if filesystem_containment(resolved_source, resolved_bundle) is not False:
-            raise ValueError(
-                "Cannot create Agent Plugin archive: the existing bundle directory "
-                f"contains a collected source file: {source}"
-            )
+) -> bool:
+    """Whether archive cleanup avoids the project and its collected source files."""
+    try:
+        resolved_bundle = resolve_path(bundle_dir)
+        resolved_project = resolve_path(project_root)
+        if filesystem_containment(resolved_project, resolved_bundle) is not False:
+            return False
+        for source in collected_sources:
+            resolved_source = resolve_path(source)
+            if filesystem_containment(resolved_source, resolved_bundle) is not False:
+                return False
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
+def _is_unchanged_agent_plugin_bundle(bundle_dir: Path) -> bool:
+    """Verify the directory is an unchanged Agent Plugin export before cleanup."""
+    lockfile_path = bundle_dir / "apm.lock.yaml"
+    if lockfile_path.is_symlink() or not lockfile_path.is_file():
+        return False
+    try:
+        lockfile = load_yaml(lockfile_path)
+    except Exception:
+        return False
+    if not isinstance(lockfile, dict):
+        return False
+    pack = lockfile.get("pack")
+    if not isinstance(pack, dict) or pack.get("format") != BundleFormat.AGENT_PLUGIN.lock_value:
+        return False
+    expected_files = pack.get("bundle_files")
+    if not isinstance(expected_files, dict):
+        return False
+
+    actual_files: dict[str, str] = {}
+    for path in bundle_dir.rglob("*"):
+        if path.is_symlink():
+            return False
+        if not path.is_file():
+            continue
+        relative = path.relative_to(bundle_dir).as_posix()
+        if relative == "apm.lock.yaml":
+            continue
+        try:
+            actual_files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return False
+    return actual_files == expected_files
 
 
 def _agent_mcp_document(package: APMPackage, lockfile: LockFile) -> dict:
@@ -557,15 +590,21 @@ def export_agent_plugin_bundle(
             archive_path = projected_archive_path(output_dir, bundle_dir.name, archive_format)
             staged_archive = staging_root / archive_path.name
             write_reproducible_archive(staged_bundle, staged_archive, archive_format)
+            os.replace(staged_archive, archive_path)
             if bundle_dir.exists():
-                _refuse_archive_cleanup_overlapping_sources(
+                if _is_unchanged_agent_plugin_bundle(
+                    bundle_dir
+                ) and _archive_cleanup_is_disjoint_from_sources(
                     bundle_dir,
                     project_root,
                     (source for source, _owner in file_map.values()),
-                )
-            os.replace(staged_archive, archive_path)
-            if bundle_dir.exists():
-                safe_rmtree(bundle_dir, output_dir)
+                ):
+                    safe_rmtree(bundle_dir, output_dir)
+                else:
+                    warnings.append(
+                        f"Keeping existing directory {bundle_dir}: it is not an unchanged "
+                        "Agent Plugin bundle."
+                    )
             committed_path = archive_path
         else:
             if bundle_dir.exists():

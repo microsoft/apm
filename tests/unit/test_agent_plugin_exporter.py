@@ -702,11 +702,48 @@ def test_agent_bundle_archive_retires_previous_directory_output(tmp_path: Path) 
     directory = export_agent_plugin_bundle(project, output).bundle_path
     assert directory.is_dir()
 
-    archive = export_agent_plugin_bundle(project, output, archive=True).bundle_path
+    result = export_agent_plugin_bundle(project, output, archive=True)
+    archive = result.bundle_path
 
     assert archive.is_file()
     assert not directory.exists()
     assert sorted(path.name for path in output.iterdir()) == [archive.name]
+    assert result.warnings == []
+
+
+def test_agent_bundle_archive_keeps_same_name_directory_without_lockfile(tmp_path: Path) -> None:
+    """Archive mode preserves unrelated same-name user directories."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = output / "agent-pack-1.2.3"
+    directory.mkdir(parents=True)
+    sentinel = directory / "sentinel"
+    sentinel.write_text("user data", encoding="utf-8")
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert sentinel.read_text(encoding="utf-8") == "user data"
+    assert len(result.warnings) == 1
+    assert str(directory) in result.warnings[0]
+
+
+def test_agent_bundle_archive_keeps_edited_previous_directory_output(tmp_path: Path) -> None:
+    """Archive mode preserves an exported directory if any bundled file was edited."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    edited_file = next(
+        path for path in directory.rglob("*") if path.is_file() and path.name != "apm.lock.yaml"
+    )
+    edited_file.write_text("user edit", encoding="utf-8")
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert edited_file.read_text(encoding="utf-8") == "user edit"
+    assert len(result.warnings) == 1
+    assert str(directory) in result.warnings[0]
 
 
 def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
@@ -734,21 +771,22 @@ def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
     assert archive.read_bytes() == b"previous archive"
 
 
-def test_agent_bundle_archive_refuses_cleanup_of_source_project(tmp_path: Path) -> None:
+def test_agent_bundle_archive_preserves_source_project(tmp_path: Path) -> None:
     """Archive cleanup must not remove a checkout named like its bundle."""
     project = _write_agent_project(tmp_path / "agent-pack-1.2.3")
     manifest = project / "apm.yml"
     skill = project / ".apm" / "skills" / "demo" / "SKILL.md"
 
-    with pytest.raises(ValueError, match="overlaps the source project"):
-        export_agent_plugin_bundle(project, tmp_path, archive=True)
+    result = export_agent_plugin_bundle(project, tmp_path, archive=True)
 
     assert manifest.is_file()
     assert skill.is_file()
-    assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
+    assert result.bundle_path.is_file()
+    assert len(result.warnings) == 1
+    assert str(project) in result.warnings[0]
 
 
-def test_agent_bundle_archive_refuses_mixed_case_source_checkout_cleanup(
+def test_agent_bundle_archive_preserves_mixed_case_source_checkout(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Case-equivalent source and cleanup paths are treated as overlapping on macOS."""
@@ -775,16 +813,17 @@ def test_agent_bundle_archive_refuses_mixed_case_source_checkout_cleanup(
 
     monkeypatch.setattr("apm_cli.utils.path_security.os.path.samefile", samefile_with_casefold)
 
-    with pytest.raises(ValueError, match="overlaps the source project"):
-        export_agent_plugin_bundle(project, tmp_path, archive=True)
+    result = export_agent_plugin_bundle(project, tmp_path, archive=True)
 
     assert manifest.is_file()
     assert skill.is_file()
     assert bundle_dir.is_dir()
-    assert not (tmp_path / "agent-pack-1.2.3.zip").exists()
+    assert result.bundle_path.is_file()
+    assert len(result.warnings) == 1
+    assert str(bundle_dir) in result.warnings[0]
 
 
-def test_agent_bundle_archive_refuses_cleanup_of_collected_skill_source(tmp_path: Path) -> None:
+def test_agent_bundle_archive_preserves_collected_skill_source(tmp_path: Path) -> None:
     """Archive cleanup cannot retire a source skill nested under the output path."""
     project = _write_agent_project(tmp_path / "project")
     source_skill = project / ".apm" / "skills" / "agent-pack-1.2.3"
@@ -796,11 +835,12 @@ def test_agent_bundle_archive_refuses_cleanup_of_collected_skill_source(tmp_path
     )
     output = project / ".apm" / "skills"
 
-    with pytest.raises(ValueError, match="contains a collected source file"):
-        export_agent_plugin_bundle(project, output, archive=True)
+    result = export_agent_plugin_bundle(project, output, archive=True)
 
     assert source_file.read_text(encoding="utf-8").endswith("Keep this source.\n")
-    assert not (output / "agent-pack-1.2.3.zip").exists()
+    assert result.bundle_path.is_file()
+    assert len(result.warnings) == 1
+    assert str(source_skill) in result.warnings[0]
 
 
 _DECLARED_DEPS = {
