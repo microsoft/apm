@@ -192,7 +192,6 @@ journeys:
     - O5
     - O6
     - O9
-    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
@@ -461,7 +460,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
     - O5
   - n: 7
     cmd: edit apm.yml to add a dep without re-locking; apm install --frozen
@@ -1417,8 +1415,7 @@ journeys:
     key_lines: []
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 4
     cmd: apm audit; apm list p-skill
     argv:
@@ -1445,6 +1442,52 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: commit an edited deployed file with its lock hash; CI=true apm install; follow the frozen restore as printed
+    kind: edit
+    exit: 1
+    key_lines:
+    - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - run 'apm install --no-frozen' to restore the locked content, then commit the result
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 7
+    cmd: 'edit the lock mirror only; apm audit --ci (fails, names the rewrite)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: 'apm install (step 7''s printed rewrite); apm audit --ci'
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)

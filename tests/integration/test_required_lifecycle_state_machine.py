@@ -3808,9 +3808,10 @@ def test_required_global_audit_rule_matrix_for_external_roots(
     lock["deployments"][0]["active_owner"] = "missing-owner"
     dump_yaml(lock, lock_path)
     ledger_before_audit = LifecycleStateSnapshot.capture(cwd, external_roots=capture_roots)
+    # The mirror projected from the edited ledger disagrees too (#6609, QL rule (e)).
     ledger_audit = audit_row(
         "global-audit-ledger-owner-fault",
-        failed={"deployment-ledger-owners"},
+        failed={"deployment-ledger-owners", "lockfile-mirror-consistent"},
     )
     ledger_after_audit = LifecycleStateSnapshot.capture(cwd, external_roots=capture_roots)
     assert _check(ledger_audit, "deployed-files-present")["passed"] is True
