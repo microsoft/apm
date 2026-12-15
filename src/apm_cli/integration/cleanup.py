@@ -67,6 +67,7 @@ from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
 from .cleanup_kept_links import keep_rejected_path
+from .disproved_claims import DisprovedClaims, drop_disproved_claim
 from .skill_layout import proves_untracked_skill_member
 
 if TYPE_CHECKING:
@@ -108,7 +109,7 @@ REJECTED_DIRECTORY = "it is a directory entry, and APM only deletes individual f
 REJECTED_REPLACED = "it was replaced or moved since APM checked it"
 
 
-class DeploymentEvidence:
+class DeploymentEvidence(DisprovedClaims):
     """Proof that APM deployed the bytes a lockfile-driven deletion removes (#3701).
 
     Deletion is authorized by a local deployment receipt whose hash matches
@@ -870,6 +871,9 @@ class CleanupResult:
     unproven: list[str] = field(default_factory=list)
     """Files kept because no deployment evidence proves APM wrote them (#3701);
     also listed in ``skipped_unmanaged``. Callers name them to the user."""
+
+    disproved: list[str] = field(default_factory=list)
+    """Files kept on disk whose lock claim the evidence disproves: not retained (#5865)."""
 
     linked_out: list[str] = field(default_factory=list)
     """Deployed directories the user replaced with a link -g follows (B-LS2); also in
@@ -1810,6 +1814,8 @@ def _stale_content_outcome(
         verdict = UNREADABLE
     if verdict == AUTHORIZED:
         return None
+    if verdict == UNPROVEN and evidence.drops(stale_path, stale_target):
+        return lambda: drop_disproved_claim(result, diagnostics, stale_path, dep_key)
     return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
 
 

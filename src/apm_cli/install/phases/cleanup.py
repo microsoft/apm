@@ -281,7 +281,8 @@ def _run_cleanup(
                 # cleaner equivalent.
                 targets=None,
                 diagnostics=diagnostics,
-                evidence=deployment_evidence(ctx),
+                # Install's carry-forward drops a claim the evidence disproves (#5865).
+                evidence=deployment_evidence(ctx).dropping_disproved_claims(),
                 recorded_hashes=dict(_orphan_dep.deployed_file_hashes),
                 failed_path_retained=False,
                 user_scope=user_scope,
@@ -392,7 +393,8 @@ def _run_cleanup(
                 # path-safety gates regardless of which target set is used.
                 targets=_targets or None,
                 diagnostics=diagnostics,
-                evidence=deployment_evidence(ctx),
+                # Install's carry-forward drops a claim the evidence disproves (#5865).
+                evidence=deployment_evidence(ctx).dropping_disproved_claims(),
                 recorded_hashes=dict(prev_dep.deployed_file_hashes),
                 user_scope=user_scope,
                 receipt_retirements=receipt_retirements,

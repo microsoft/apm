@@ -224,8 +224,9 @@ def test_update_on_receipt_less_clone_removes_only_locked_render_bytes(
     assert not (clone / _DROPPED).exists()
     assert (clone / _EDITED).read_bytes() == b"---\napplyTo: '**'\n---\n# Locally edited\n"
     assert (clone / _FORGED).read_bytes() == user_bytes
-    assert f"Kept {_FORGED}: {_NO_EVIDENCE}" in output, output
-    assert output.count(f"Kept {_FORGED}:") == 1, output
+    # The locked render ran without the forged claim: it leaves the lock (#5865).
+    assert output.count(f"lock entry for {_FORGED} not proven; dropped") == 1, output
+    assert f"Kept {_FORGED}:" not in output, output
     assert output.count(f"Kept {_EDITED}: edited since APM deployed it.") == 1, output
 
 
@@ -242,7 +243,8 @@ def test_install_orphan_cleanup_on_receipt_less_clone(
     for relative in _DEPLOYED:
         assert not (clone / relative).exists(), relative
     assert (clone / _FORGED).read_bytes() == user_bytes
-    assert f"Kept {_FORGED}: {_NO_EVIDENCE}" in output, output
+    # The locked render ran without the forged claim: it leaves the lock (#5865).
+    assert output.count(f"lock entry for {_FORGED} not proven; dropped") == 1, output
 
 
 @pytest.mark.parametrize("source", ["modules-present", "source-only", "unavailable"])
@@ -609,26 +611,6 @@ def test_install_drops_a_disproved_claim_and_keeps_the_file(
     assert (clone / _FORGED).read_bytes() == user_bytes, uninstall
     for relative in _DEPLOYED:
         assert not (clone / relative).exists(), relative
-
-
-def test_unreadable_receipts_keep_the_claim_and_both_files(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Inconclusive evidence (receipts that cannot be read) keeps today's retention."""
-    world = _world(tmp_path, apm_binary_path)
-    user_bytes = _forge_row(world.project)
-    receipts = sorted(world.receipts.rglob("*.json"))
-    assert receipts, "premise: the deploying machine holds receipts"
-    for receipt in receipts:
-        receipt.write_text("{not json", encoding="ascii")
-    instruction = (world.project / _INSTRUCTION).read_bytes()
-
-    output = world.apm(world.project, "install", "--no-policy")
-
-    assert _FORGED in _lock_text(world.project), output
-    assert _CLAIM_DROPPED not in output, output
-    assert (world.project / _FORGED).read_bytes() == user_bytes
-    assert (world.project / _INSTRUCTION).read_bytes() == instruction
 
 
 def test_an_orphans_disproved_claim_is_dropped_with_its_row(

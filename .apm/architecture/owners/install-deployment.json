@@ -348,6 +348,7 @@
         "src/apm_cli/integration/skill_bytecode.py",
         "src/apm_cli/integration/cleanup_support.py",
         "src/apm_cli/integration/cleanup_kept_links.py",
+        "src/apm_cli/integration/disproved_claims.py",
         "src/apm_cli/integration/cleanup_verdict.py",
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
