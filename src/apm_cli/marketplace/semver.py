@@ -192,6 +192,17 @@ def prerelease_allowed(version: SemVer, range_spec: str) -> bool:
     return (version.major, version.minor, version.patch) in named
 
 
+def compared_with_pin(version: SemVer, pin: SemVer | None) -> bool:
+    """Whether a tag at *version* is compared against an installed tag *pin* (#6646).
+
+    A stable pin compares against releases only, so a newer pre-release never
+    hides a newer release; a pre-release pin compares against every version in
+    SemVer order. A pin that is not SemVer (``None``) keeps every tag. The
+    pre-release eligibility owner for ``apm outdated`` tag pins.
+    """
+    return not version.is_prerelease or pin is None or pin.is_prerelease
+
+
 # Comparison operators -- longest prefix first so ">=" is tested before ">".
 _CMP_OPS: list[tuple[str, object]] = [
     (">=", lambda v, b: v >= b),

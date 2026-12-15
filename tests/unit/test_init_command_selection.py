@@ -162,7 +162,10 @@ class TestResolveInitTargets:
                 apm_yml_exists=False,
                 logger=logger,
             )
-        assert "copilot" in (result or [])
+        # T11: unattended init never guesses the team set; it names what it found.
+        assert result is None
+        named = [str(call.args[0]) for call in logger.progress.call_args_list]
+        assert any("Found harness folders: .github." in m for m in named), named
 
     def test_yes_flag_no_signals_returns_none(self, tmp_path):
         from apm_cli.commands.init import _resolve_init_targets

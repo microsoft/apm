@@ -45,16 +45,14 @@ pytestmark = [
     pytest.mark.promise("P-LAW-team.upgrade_is_seamless", "P-INV-I2", "P-INV-I5"),
 ]
 
-# Today the first install after an upgrade from the latest release writes an
-# untracked .gitattributes and adds an [i] line about it (#6355 marking, not
-# released yet): T13 allows one new line, about the team set. Behind it, Ben's
-# untracked .cursor/ stops install as an ambiguous second harness.
+# #6621 retired the .gitattributes write on upgrade. Today Ben's untracked
+# .cursor/ beside the team's committed .claude/ stops install as an ambiguous
+# second harness (T3); #6607 fixes it, and #6616/#6637 follow (QL walk).
 _SEAMLESS = KnownFailure(
     "#5955",
-    "the first install after an upgrade adds a .gitattributes marking line",
-    # Anywhere among the added lines: an allowed team-set notice may come first.
-    r"alice: the first install after the upgrade added lines beyond one \[i\] team-set "
-    r"line: \[.*[\"']\[i\] Marked deployed files as generated in \.gitattributes\.",
+    "an untracked harness folder after an upgrade stops install as ambiguous",
+    r"ben's install with an untracked \.cursor/ exited 2: "
+    r"\['Error: Multiple harnesses detected: claude, cursor'\]",
     kind="deferred-design",
 )
 # The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.

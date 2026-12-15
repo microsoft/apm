@@ -1,6 +1,6 @@
 {
   "id": "team-j-migrate",
-  "summary": "A team project installed by the latest release gets an untracked .gitattributes and an extra [i] line on this build's first install, and an untracked .cursor/ added later stops install with a multiple-harness error instead of deploying Cursor as the developer's own harness.",
+  "summary": "A team project installed by the latest release: on this build's first install, Ben's untracked .cursor/ beside the team's committed .claude/ stops install with a multiple-harness error instead of deploying Cursor as his own harness (the .gitattributes write was retired by #6621).",
   "properties": [
     "team.upgrade_is_seamless"
   ],

@@ -21,7 +21,7 @@ import hashlib
 import os
 import shutil
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -74,6 +74,16 @@ def _git_config(path: Path, name: str, base_config: str | None) -> None:
     )
 
 
+def without_ci(env: Mapping[str, str], *, ci: bool = False) -> dict[str, str]:
+    """*env* with every CI marker removed: a developer is never CI, whatever the runner
+    exports. Only the CI clone (*ci*) sets ``CI=true``."""
+    markers = {*CI_ENV_MARKERS, *ci_scope._CI_PROVIDER_MARKERS}
+    clean = {key: value for key, value in env.items() if key not in markers}
+    if ci:
+        clean["CI"] = "true"
+    return clean
+
+
 class Dev:
     """One developer (or the CI runner): a clone of the shared project."""
 
@@ -92,8 +102,7 @@ class Dev:
         for harness in harnesses:
             (self.home / harness_home_dir(harness)).mkdir(parents=True, exist_ok=True)
         self.env = world._env_for(self, root)
-        if ci:
-            self.env["CI"] = "true"
+        self.env = without_ci(self.env, ci=ci)
         self.git_in(root, "clone", "--quiet", "--template=", str(world.remote), str(self.project))
 
     def git_in(self, cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -132,22 +141,19 @@ class Dev:
     def snapshot(self) -> dict[str, str]:
         """``{relative path: sha256}`` of every file in the checkout but .git and apm_modules.
 
-        A symlink (to a file or a folder, or dangling) is recorded as
-        ``symlink:<target>`` and never followed, so a linked deployment shows.
+        A symlink (to a file or a folder, or broken) is recorded as ``symlink:<target>``
+        and never followed, so a link into another harness's folder is a write too.
         """
         files: dict[str, str] = {}
-        for folder, dirs, names in os.walk(self.project):
-            here = Path(folder)
-            if here == self.project:
-                dirs[:] = [d for d in dirs if d not in _SKIPPED_TREES]
-            for name in [*dirs, *names]:
-                path = here / name
-                relative = path.relative_to(self.project).as_posix()
-                if path.is_symlink():
-                    files[relative] = f"symlink:{os.readlink(path)}"
-                elif name in names and path.is_file():
-                    files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return dict(sorted(files.items()))
+        for path in sorted(self.project.rglob("*")):
+            relative = path.relative_to(self.project)
+            if relative.parts[0] in _SKIPPED_TREES:
+                continue
+            if path.is_symlink():
+                files[relative.as_posix()] = f"symlink:{os.readlink(path)}"
+            elif path.is_file():
+                files[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return files
 
     def write(self, relative: str, text: str) -> Path:
         """Write a project file (an author editing the shared project)."""
@@ -238,7 +244,4 @@ class TeamWorld:
             env.pop(variable, None)
             if harness in dev.harnesses:
                 env[variable] = str(dev.home / harness_home_dir(harness))
-        # A developer is never CI, whatever the runner exports; only ci() sets CI=true.
-        for marker in {*CI_ENV_MARKERS, *ci_scope._CI_PROVIDER_MARKERS}:
-            env.pop(marker, None)
-        return env
+        return without_ci(env)
