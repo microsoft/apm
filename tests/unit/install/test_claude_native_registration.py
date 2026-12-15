@@ -399,6 +399,7 @@ def test_the_replay_judges_owner_only_modes_only_where_posix_reports_them(
     deployed = tmp_path / "plugin.json"
     deployed.write_text("{}", encoding="utf-8")
     deployed.chmod(0o666)
+    monkeypatch.setattr(registrar.os, "name", "posix")  # the mode Windows also reports
     assert registrar._wider_than_owner(tmp_path)
     monkeypatch.setattr(registrar.os, "name", "nt")
     assert not registrar._wider_than_owner(tmp_path)
