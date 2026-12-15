@@ -1,0 +1,18 @@
+{
+  "issue": 6393,
+  "pr": 6407,
+  "fixed_in": "Unreleased",
+  "summary": "A Codex config whose mcp_servers is not a table was read as empty, so APM discarded its write receipt and lost ownership of its entry.",
+  "why_missed": "The receipt cells used only well-formed or absent server tables.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_codex_config_whose_server_table_is_not_a_table_keeps_its_receipt",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_usable_codex_config_without_the_entry_forgets_its_receipt"
+  ],
+  "negative_control": "tests/unit/install/test_mcp_write_receipts.py::test_a_codex_config_whose_server_table_is_not_a_table_keeps_its_receipt"
+}

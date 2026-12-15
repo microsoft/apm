@@ -1,0 +1,18 @@
+{
+  "issue": 6287,
+  "pr": 6287,
+  "fixed_in": "0.40.3",
+  "summary": "preview printed a run hint with parameter values that did not run as printed.",
+  "why_missed": "No cell executed the printed hint.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_preview_run_hint.py::test_the_printed_run_hint_runs_once_its_placeholder_is_replaced",
+    "tests/unit/commands/test_preview_run_hint.py::test_a_preview_without_params_hints_the_bare_run"
+  ],
+  "negative_control": "tests/unit/commands/test_preview_run_hint.py::test_the_printed_run_hint_runs_once_its_placeholder_is_replaced"
+}
