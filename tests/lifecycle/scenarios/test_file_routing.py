@@ -22,6 +22,7 @@ one exists only under ``apm_modules`` until ``apm compile`` renders it.
 from __future__ import annotations
 
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -31,7 +32,7 @@ import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.scenarios._kit import Scenario, credits, skill_package
-from tests.lifecycle.world import use_policy
+from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.builder import _pack_bundle
 from tests.utils.local_package import LocalPackageFactory
 
@@ -47,6 +48,7 @@ pytestmark = [
         "P-OWN-native-instruction-projection",
         "P-OWN-local-bundle-compile-staging",
         "P-OWN-compiled-output-writes",
+        "P-OWN-apply-to-hidden-tool-placement",
         "P-OWN-claude-agents-md-instruction-routing",
         "P-OWN-neutral-hook-contract",
         "P-LAW-routing.authorized_targets_only",
@@ -80,6 +82,56 @@ HISTORIES = {
     },
 }
 _FILE_PRIMS = ("skill", "other-file")
+
+
+def test_compile_routes_directory_globs_without_changing_bare_patterns(
+    lifecycle_world: World,
+) -> None:
+    """#6304: only directory globs change placement; native filename rules still apply."""
+    use_policy(lifecycle_world, "allow")
+    scenario = Scenario(lifecycle_world, targets=("codex",), policy="allow")
+    project = lifecycle_world.project
+    files = ["src/api/b.py", "lib/a.py", r"app\pkg/c.py"]
+    if os.sep == "/":
+        files.append(r"literal/lib\a.py")
+    for name in files:
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="ascii")
+    instructions = project / ".apm" / "instructions"
+    instructions.mkdir(parents=True, exist_ok=True)
+    rules = {
+        "direct": ("src/*.py", "src"),
+        "recursive": ("src/**/*.py", "src/api"),
+        "basename": ("*.py", "."),
+        "slashless": ("src*.py", "src/api"),
+        "backslash": (r"lib\*.py", "lib" if os.sep == "\\" else "literal"),
+        "mixed": (r"app\pkg/*.py", Path(r"app\pkg").as_posix()),
+    }
+    for name, (pattern, _) in rules.items():
+        (instructions / f"{name}.instructions.md").write_text(
+            f"---\ndescription: {name}\napplyTo: '{pattern}'\n---\n\nRULE-{name}-6304\n",
+            encoding="ascii",
+        )
+
+    step = scenario.run("compile")
+    assert step.result.returncode == 0, step.output
+    outputs = {
+        path.parent.relative_to(project).as_posix(): path.read_text(encoding="utf-8")
+        for path in project.rglob("AGENTS.md")
+    }
+    placed = {
+        name: sorted(folder for folder, body in outputs.items() if f"RULE-{name}-6304" in body)
+        for name in rules
+    }
+    assert placed == {name: [folder] for name, (_, folder) in rules.items()}
+    assert set(outputs) == {folder for _, folder in rules.values()}
+    assert {path for path in step.changed if path.startswith("project:")} == {
+        f"project:{(Path(folder) / 'AGENTS.md').as_posix()}" for folder in outputs
+    }
+    again = scenario.run("compile")
+    assert not again.changed, again.changed
+    scenario.finish()
 
 
 def _route_of(targets) -> str:

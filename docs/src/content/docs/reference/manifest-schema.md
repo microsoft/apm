@@ -249,7 +249,8 @@ are kept.
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
 
 :::tip[Deterministic committed output]
-Teams that commit the files `apm compile` generates face a consistency problem:
+The files `apm compile` generates are committed
+([what to commit](../../concepts/how-apm-works/#what-to-commit)), which raises a consistency problem:
 without `target:` or `targets:` set, auto-detection decides which files to produce
 based on which tool folders exist on the local machine. The committed set silently tracks
 whoever last ran `apm compile`. Setting `targets:` makes the output deterministic

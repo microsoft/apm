@@ -8,12 +8,16 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
 from ..utils.yaml_io import load_yaml_str
 from .schema import ApmPolicy
+
+if TYPE_CHECKING:
+    from .attribution import RuleOrigins
 
 
 @dataclass
@@ -82,6 +86,9 @@ class PolicyFetchResult:
     # Explicit --policy composition (#1925): see policy/explicit_source.py.
     unavailable_sources: list[PolicyFetchResult] = field(default_factory=list)
     explicit: bool = False
+    # Attribution evidence for this exact composition (#6000); ``None`` when
+    # unproven (legacy cache entry, merged without evidence).
+    rule_origins: RuleOrigins | None = field(default=None, repr=False)
 
     @property
     def found(self) -> bool:
@@ -160,6 +167,7 @@ class _CacheEntry:
     warnings: list[str] = field(default_factory=list)
     fingerprint: str = ""
     raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
+    rule_origins: RuleOrigins | None = None  # bound attribution evidence (#6000)
 
 
 def _github_candidate_refs(

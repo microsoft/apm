@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.legacy_lock import record_as_pre_037_lock
@@ -180,3 +183,82 @@ def test_a_nested_file_from_an_earlier_apm_is_rewritten_flat_unless_edited(
 
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert generated.read_bytes() == flat_bytes
+
+
+def _record_as_039_render(env: dict[str, str], root: Path, generated: Path) -> None:
+    """Seed the nested Copilot file a 0.39.x install wrote, as its lock and receipt recorded it."""
+    _write_earlier(generated, _EARLIER_NESTED)
+    earlier = compute_file_hash(generated)
+    lock_path = root / "apm.lock.yaml"
+    record_as_pre_037_lock(lock_path, root, version="0.39.4")
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for deployment in lock.get("deployments") or []:
+        if deployment.get("value") == _COPILOT:
+            deployment["content_hash"] = earlier
+    dump_yaml(lock, lock_path)
+    apm_home = Path(env.get("APM_HOME") or Path(env["HOME"]) / ".apm")
+    receipts = list((apm_home / "deployment-receipts").rglob("*.json"))
+    assert receipts, apm_home
+    for receipt in receipts:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        for row in data.get("records") or []:
+            if row.get("value") == _COPILOT:
+                row["content_hash"] = earlier
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377: the drift hint for an unedited earlier render names `apm install`, then commit."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-audit-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    before = runner.run(("audit", "--ci"), scenario_id="audit-earlier-render", cwd=root, env=env)
+
+    assert before.returncode == 1, before.stdout + before.stderr
+    said = " ".join((before.stdout + before.stderr).split())
+    assert _COPILOT in said, said
+    assert (
+        "1 file(s) still match apm.lock.yaml but this APM version renders them differently; "
+        "run 'apm install' to adopt the new rendering, then commit the result"
+    ) in said, said
+    assert "aside" not in said, said
+
+    upgrade = _install(apm_binary_path, env, root, "copilot-flat-hooks-audit-install")
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    assert generated.read_bytes() == flat_bytes
+
+    after = runner.run(("audit", "--ci"), scenario_id="audit-after-install", cwd=root, env=env)
+    assert after.returncode == 0, after.stdout + after.stderr
+
+
+def test_audit_keeps_edit_guidance_for_an_edited_earlier_render(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377 control: an edited 0.39.x render still gets the modified-file guidance."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-edited-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    _record_as_039_render(env, root, generated)
+    user_edit = json.loads(json.dumps(_EARLIER_NESTED))
+    user_edit["hooks"]["sessionStart"][0]["hooks"][0]["command"] = "echo edited-by-user"
+    edited = _write_earlier(generated, user_edit)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    audit = runner.run(("audit", "--ci"), scenario_id="audit-edited-render", cwd=root, env=env)
+
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    said = " ".join((audit.stdout + audit.stderr).split())
+    assert f"hash-drift: {_COPILOT}" in said, said
+    assert "Move the edited files aside, then run 'apm install' to restore the locked content" in (
+        said
+    ), said
+    assert "renders them differently" not in said, said
+    assert generated.read_bytes() == edited

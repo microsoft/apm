@@ -179,6 +179,10 @@ Claude Code.
   - commands: `.claude/commands/<name>.md`
   - skills: `.claude/skills/<name>/SKILL.md`
   - hooks: merged into `.claude/settings.json`. Only events the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) documents are written; an unknown PascalCase event (for example `PreToolUseX`) is left out for Claude Code with one warning naming the package and event, and entries the package already deployed under that name stay.
+- **Native plugins (project scope).** Declared in `.claude/settings.json`,
+  which Claude Code reads only from the directory a session starts in: start
+  Claude Code at the project root (or `/cd` there). See
+  [Start Claude Code at the project root](../../consumer/install-plugins/#start-claude-code-at-the-project-root).
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
   beside each that imports `@AGENTS.md`. A Claude-only compile omits
   instructions already under `.claude/rules/`. A hand-authored root
@@ -519,7 +523,8 @@ harness's own docs):
 
 When a selected harness reads the same skill from two folders install wrote
 (for example Cursor with `claude` and `copilot` selected), install prints one
-`[i]` line per run naming each such harness and its folders.
+`[i]` line per run naming each such harness and its folders. A local bundle
+install (`apm install -g <bundle>`) prints the same line.
 
 ## MCP servers
 

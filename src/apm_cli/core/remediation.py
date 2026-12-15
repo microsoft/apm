@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 
@@ -38,10 +38,13 @@ class Remediation:
     fixes_promise: str
     before: str | None = None
     then: str | None = None
+    # Set by bind(): every placeholder was filled, so a "{" left in the text is a
+    # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
+    _bound: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
         """Return this remediation run through *command* (e.g. its ``-g`` scope form)."""
-        return replace(self, command=command)
+        return replace(self, command=command, _bound=self._bound and "{" not in command)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -52,9 +55,12 @@ class Remediation:
             fixes_promise=self.fixes_promise.format(**text),
             before=self.before.format(**text) if self.before else None,
             then=self.then.format(**text) if self.then else None,
+            _bound=True,
         )
 
     def _require_bound(self) -> None:
+        if self._bound:
+            return
         for field_text in (self.command, self.fixes_promise, self.before, self.then):
             if field_text and "{" in field_text:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")
@@ -157,6 +163,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A legacy skill folder reached through a link: APM never deletes through it (#6254).
+KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
@@ -234,6 +242,12 @@ CLAUDE_MARKETPLACE_TRUST = _entry(
     "apm install",
     "list the project's marketplace for Claude Code",
     before="open the folder in Claude and accept the trust prompt",
+)
+CLAUDE_SHARED_MARKETPLACE = _entry(
+    "claude-shared-marketplace",
+    "apm install",
+    "have Claude Code resolve the marketplace from this checkout",
+    before="{remove}",
 )
 RESYNC_UNRECORDED = _entry(
     "drift-unrecorded",
@@ -670,6 +684,13 @@ MARKETPLACE_INVALID_SUBDIR = _entry(
     "marketplace-invalid-subdir",
     "apm uninstall {plugin}",
     "drop it until its catalog entry is fixed",
+)
+MARKETPLACE_SHARED_SOURCE = _entry(
+    "marketplace-shared-source",
+    "apm install",
+    "record the one you keep in apm.lock.yaml",
+    before="keep one of them in apm.yml",
+    then="run 'apm update'",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --
@@ -1537,8 +1558,6 @@ RENDERING_CHANGED = _entry(
     "rendering-changed",
     "apm install",
     "adopt the new rendering",
-    # A lockfile hash does not prove APM wrote the files, so install keeps them (#4360).
-    before="move the files aside",
     then="commit the result",
 )
 CONTENT_HASH_UNVERIFIED = _entry(
@@ -1642,6 +1661,17 @@ NATIVE_MCP_OWNERSHIP_UNRECORDED = _entry(
     "apm install",
     "record the native MCP entries' ownership in apm.lock.yaml",
     before="make each entry match its declaration or remove it",
+)
+SHARED_MCP_ENTRY_MISSING = _entry(
+    "shared-mcp-entry-missing",
+    "apm install",
+    "write each missing MCP entry to the shared user-wide config again",
+)
+SHARED_MCP_CONFIG_UNUSABLE = _entry(
+    "shared-mcp-config-unusable",
+    "apm install",
+    "write this project's MCP entries to the shared user-wide config again",
+    before="fix or remove the unreadable shared MCP config",
 )
 NATIVE_MCP_ENTRY_EDITED = _entry(
     "native-mcp-entry-edited",
@@ -2014,6 +2044,10 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
 )
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
+)
+# A FIFO, socket or device in an installed package copy is never read (#6397).
+PACKAGE_FILE_NOT_REGULAR = _entry(
+    "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
