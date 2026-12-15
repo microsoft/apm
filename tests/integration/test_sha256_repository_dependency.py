@@ -34,7 +34,13 @@ def _git(*args: str, cwd: Path, env: dict) -> None:
 _LAYOUTS = {"subdirectory": ("pkg", "      path: pkg\n"), "whole-repository": ("", "")}
 
 
-def _world(tmp_path: Path, object_format: str, layout: str) -> tuple[Path, dict]:
+# How the dependency names its commit: a branch, no ref (the default branch) or the full id.
+_REFS = ("branch", "default", "full-id")
+
+
+def _world(
+    tmp_path: Path, object_format: str, layout: str, ref: str = "branch"
+) -> tuple[Path, dict]:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -86,9 +92,20 @@ def _world(tmp_path: Path, object_format: str, layout: str) -> tuple[Path, dict]
     consumer = tmp_path / "consumer"
     consumer.mkdir()
     _git("init", "-q", cwd=consumer, env=env)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=source,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    ref_line = {"branch": "      ref: main\n", "default": "", "full-id": f"      ref: {head}\n"}[
+        ref
+    ]
     (consumer / "apm.yml").write_text(
         "name: consumer\nversion: 0.1.0\ntargets: [agent-skills]\ndependencies:\n  apm:\n"
-        f"    - git: {_URL}\n{path_line}      ref: main\n",
+        f"    - git: {_URL}\n{path_line}{ref_line}",
         encoding="utf-8",
     )
     return consumer, env
@@ -145,11 +162,12 @@ def _install(apm: Path, consumer: Path, env: dict) -> subprocess.CompletedProces
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("ref", _REFS)
 @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
 def test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing(
-    tmp_path, apm_binary_path, layout
+    tmp_path, apm_binary_path, layout, ref
 ) -> None:
-    consumer, env = _world(tmp_path, "sha256", layout)
+    consumer, env = _world(tmp_path, "sha256", layout, ref)
     before = _files(consumer)
 
     result = _install(apm_binary_path, consumer, env)
@@ -162,9 +180,12 @@ def test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing(
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("ref", _REFS)
 @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
-def test_a_sha1_repository_dependency_still_installs(tmp_path, apm_binary_path, layout) -> None:
-    consumer, env = _world(tmp_path, "sha1", layout)
+def test_a_sha1_repository_dependency_still_installs(
+    tmp_path, apm_binary_path, layout, ref
+) -> None:
+    consumer, env = _world(tmp_path, "sha1", layout, ref)
 
     result = _install(apm_binary_path, consumer, env)
 

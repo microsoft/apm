@@ -617,11 +617,16 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
 
     Raises:
         CommitNotReachableError: The commit is not admitted.
+        UnsupportedObjectFormatError: The commit is a SHA-256 object id (#6503).
     """
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    refuse_unsupported_object_id(sha)
     if sha and len(sha) in (40, 64) and _COMMIT_RE.match(sha):
         _require_at_origin(downloader, dep_ref, sha.lower())
         return
     commit, fresh_tip = _resolved_commit(downloader, dep_ref, resolved)
+    refuse_unsupported_object_id(commit)
     hex_name = bool(sha) and bool(_COMMIT_RE.match(sha))
     if commit is None:
         if hex_name:
