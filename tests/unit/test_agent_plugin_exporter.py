@@ -728,6 +728,29 @@ def test_agent_bundle_archive_keeps_same_name_directory_without_lockfile(tmp_pat
     assert str(directory) in result.warnings[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_agent_bundle_archive_keeps_a_symlinked_bundle_directory(tmp_path: Path) -> None:
+    """A same-name link to an unchanged export is kept, never removed through.
+
+    The link points inside the output directory, so the up-front containment
+    check admits it and only the cleanup decides.
+    """
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    elsewhere = export_agent_plugin_bundle(project, output / "kept").bundle_path
+    before = sorted(path.name for path in elsewhere.rglob("*"))
+    link = output / elsewhere.name
+    link.symlink_to(elsewhere, target_is_directory=True)
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert result.bundle_path.is_file()
+    assert link.is_symlink()
+    assert sorted(path.name for path in elsewhere.rglob("*")) == before
+    assert len(result.warnings) == 1
+    assert str(link) in result.warnings[0]
+
+
 def test_agent_bundle_archive_keeps_edited_previous_directory_output(tmp_path: Path) -> None:
     """Archive mode preserves an exported directory if any bundled file was edited."""
     project = _write_agent_project(tmp_path / "project")

@@ -599,7 +599,8 @@ def export_agent_plugin_bundle(
             os.replace(staged_archive, archive_path)
             if bundle_dir.exists():
                 if (
-                    bundle_dir.is_dir()
+                    not bundle_dir.is_symlink()
+                    and bundle_dir.is_dir()
                     and _is_unchanged_agent_plugin_bundle(bundle_dir)
                     and _archive_cleanup_is_disjoint_from_sources(
                         bundle_dir,
