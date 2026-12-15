@@ -97,6 +97,11 @@ PACKAGES = (("base", ()), ("widget", (f"acme/base#{VERSION}",)))
 INSTALL = ("install", "--target", "copilot", "--no-policy")
 SENTINEL = ".github/instructions/team.instructions.md"
 SENTINEL_BYTES = b"---\napplyTo: '**'\n---\n# Team rules owned by the consumer\n"
+_MARKETPLACE_CREDENTIAL_PREFIXES = (
+    "APM_MARKETPLACE_TOKEN_",
+    "APM_MARKETPLACE_USER_",
+    "APM_MARKETPLACE_PASS_",
+)
 
 
 def _instruction(name: str, version: str = VERSION) -> str:
@@ -191,6 +196,9 @@ class EnterpriseRegistryWorld:
 
     def env(self, isolated: IsolatedApmEnvironment, proxy: ScriptedHttpsProxy) -> dict[str, str]:
         env = proxy.child_environment(isolated.subprocess_env())
+        # A runner's own catalog credentials must not reach these worlds.
+        for name in [key for key in env if key.startswith(_MARKETPLACE_CREDENTIAL_PREFIXES)]:
+            del env[name]
         env["APM_NON_INTERACTIVE"] = "1"
         # Test mode keeps the CLI's own update check off the producer Git host.
         env["APM_E2E_TESTS"] = "1"
@@ -976,8 +984,9 @@ def test_protected_catalog_routes_registry_entry_with_isolated_credentials(
             result = world.egress_step(
                 proxy, env, project, *args, step=name, allowed=hosts, expect_failure=fail
             )
-            reached = proxy.hosts_receiving(CATALOG_TOKEN)
-            assert reached <= {CATALOG_HOST}, f"step={name} sent the catalog token to {reached}"
+            for secret in {CATALOG_TOKEN, env.get(CATALOG_TOKEN_VAR)} - {None}:
+                reached = proxy.hosts_receiving(secret)
+                assert reached <= {CATALOG_HOST}, f"step={name} sent a catalog token to {reached}"
             leaked = proxy.hosts_receiving(TOKEN)
             assert leaked <= {REGISTRY_HOST}, f"step={name} sent the registry token to {leaked}"
             return " ".join((result.stdout + result.stderr).split())
