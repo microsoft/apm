@@ -148,6 +148,7 @@ def run_policy_preflight(
     apm_deps: Iterable | RequireOnlySubjects | RequiredGraphSubjects,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
+    root_mcp_deps=None,
     no_policy: bool = False,
     logger,
     dry_run: bool = False,
@@ -176,6 +177,9 @@ def run_policy_preflight(
         Transitive MCP server name -> direct apm.yml dependency key that
         brings it in (``CurrentMcpConfigView.brought_in_by``), so removal
         hints name an entry the user can remove.
+    root_mcp_deps:
+        Every MCP declaration of the root manifest (production and dev), which
+        ``mcp.require_pinned_version`` judges instead of the merged set.
     effective_target:
         ``EffectiveTargetDecision.canonical_targets`` of the resolved target
         selection, for compilation-target policy.
@@ -280,6 +284,7 @@ def run_policy_preflight(
             policy,
             mcp_deps=mcp_deps,
             mcp_brought_in_by=mcp_brought_in_by,
+            root_mcp_deps=root_mcp_deps,
             effective_target=effective_target,
             effective_target_source=effective_target_source,
             registries=registries,

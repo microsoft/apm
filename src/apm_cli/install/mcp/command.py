@@ -126,6 +126,7 @@ def run_mcp_policy_preflight(
     logger,
     target_decision: EffectiveTargetDecision,
     registry: tuple[str | None, str | None] = (None, None),
+    mcp_version: str | None = None,
 ) -> None:
     """Judge a direct MCP install through the commit gate before any persistent write.
 
@@ -154,6 +155,7 @@ def run_mcp_policy_preflight(
         transport=resolved_transport,
         registry=False if url or command_argv else None,
         url=url,
+        version=mcp_version,
     )
     manifest_path = manifest_file(policy_root)
     manifest = APMPackage.from_apm_yml(manifest_path) if manifest_path.is_file() else None

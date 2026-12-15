@@ -154,6 +154,7 @@ def enforce_mcp_policy(
     dry_run: bool = False,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
+    root_mcp_deps: Iterable[Any] | None = None,
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
@@ -179,6 +180,7 @@ def enforce_mcp_policy(
         apm_deps=RequireOnlySubjects(require_deps),
         mcp_deps=subjects,
         mcp_brought_in_by=brought_in_by,
+        root_mcp_deps=None if root_mcp_deps is None else list(root_mcp_deps),
         no_policy=no_policy,
         logger=logger,
         dry_run=dry_run,
@@ -299,6 +301,7 @@ def _prepare_merged_mcp(
 def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
     """Collect the merged MCP set from acquired packages and enforce policy."""
     from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_inputs
 
     user_scope = is_user_scope(ctx.scope)
     prepared = _prepare_merged_mcp(ctx, prospective)
@@ -325,6 +328,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
         no_policy=ctx.no_policy,
         logger=_AnnouncedPolicyLogger(ctx.logger),
         dry_run=ctx.dry_run,
+        root_mcp_deps=direct_mcp_policy_inputs(ctx),
     )
     ctx.mcp_policy_enforced = True
 

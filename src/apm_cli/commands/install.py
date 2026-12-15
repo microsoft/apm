@@ -712,8 +712,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     """Resolve and execute the direct ``--mcp`` install path."""
     from ..core.scope import get_apm_dir, get_deploy_root, get_manifest_path, is_user_scope
 
-    # Apply CLI > env > apm config > default precedence. Only dry runs announce
-    # here; real installs announce the endpoint they query in the integrator.
+    # CLI > env > apm config > default; dry runs announce here, real installs in the integrator.
     resolved_registry_url, registry_source = _resolve_registry_url(
         validated_registry_url,
         logger=logger,
@@ -780,6 +779,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         logger=logger,
         target_decision=target_decision,
         registry=(resolved_registry_url, registry_source),
+        mcp_version=mcp_version,
     )
     from ..install.commit_gate import judge_mcp_install_files
 

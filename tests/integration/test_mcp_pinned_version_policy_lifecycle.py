@@ -105,11 +105,15 @@ class _Project:
             body["mcp"] = leaf_mcp
         dump_yaml(body, leaf)
 
-    def write_manifest(self, mcp: list[dict[str, object]] | None = None) -> bytes:
+    def write_manifest(
+        self, mcp: list[dict[str, object]] | None = None, dev_mcp: list | None = None
+    ) -> bytes:
         manifest: dict[str, object] = {"name": "consumer", "version": "1.0.0"}
         manifest["targets"] = ["copilot"]
         if mcp:
             manifest["dependencies"] = {"mcp": mcp}
+        if dev_mcp:
+            manifest["devDependencies"] = {"mcp": dev_mcp}
         dump_yaml(manifest, self.root / "apm.yml")
         return (self.root / "apm.yml").read_bytes()
 
@@ -214,6 +218,49 @@ def test_install_and_update_refuse_a_moving_version_and_admit_an_exact_pin(
         assert check["passed"] is True, seeded.stdout
         admitted = project.run("install", scenario=f"pinned-version-install-{form}")
         assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+
+
+def test_install_judges_every_root_declaration_of_a_server_as_audit_does(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """A pinned production entry must not hide a dev `latest` of the same server: install
+    under block refuses it and audit agrees; the pinned-only control installs (#6590)."""
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    manifest = project.write_manifest(
+        [_entry(_SERVER, "1.2.3")], dev_mcp=[_entry(_SERVER, "latest")]
+    )
+    audited, check = project.audit("pinned-version-duplicate-audit")
+    assert check["details"] == [f"{_SERVER}: 'latest' moves ({_FIX})"], audited.stdout
+
+    refused = project.run("install", scenario="pinned-version-duplicate-install")
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode != 0, output
+    assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
+    assert (project.root / "apm.yml").read_bytes() == manifest
+    assert _HOST not in project.mcp_config_text()
+
+    project.write_manifest([_entry(_SERVER, "1.2.3")], dev_mcp=[_entry(_SERVER, "1.2.3")])
+    project.audit("pinned-version-duplicate-control-seed")
+    admitted = project.run("install", scenario="pinned-version-duplicate-control")
+    assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+
+
+def test_install_mcp_with_an_exact_mcp_version_passes_the_pin_rule(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """`apm install --mcp NAME --mcp-version 1.2.3` declares an exact version, so the
+    pre-write policy check must judge that version, not an empty one (#6590)."""
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    project.write_manifest()
+    project.audit("pinned-version-mcp-flag-seed")
+
+    pinned = project.run(
+        "install", "--mcp", _SERVER, "--mcp-version", "1.2.3", scenario="pinned-version-mcp-flag"
+    )
+    assert pinned.returncode == 0, pinned.stdout + pinned.stderr
+    assert _HOST in project.mcp_config_text()
 
 
 def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(

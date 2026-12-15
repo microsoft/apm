@@ -569,6 +569,7 @@ def run_mcp_integration(  # noqa: PLR0913
         enforce_mcp_policy(
             mcp_deps,
             require_deps=lambda: mcp_gate_apm_deps(manifest=apm_package, lock=previous_lock),
+            root_mcp_deps=apm_package.get_all_mcp_dependencies(),
             brought_in_by=current_view.brought_in_by if current_view is not None else None,
             runtime=runtime,
             target_decision=target_decision,
