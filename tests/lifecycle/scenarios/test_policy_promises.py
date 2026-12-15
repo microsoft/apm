@@ -913,6 +913,150 @@ def test_require_explicit_includes_in_audit(lifecycle_world, includes, fails) ->
         assert "Manifest declares explicit includes paths" in text, text
 
 
+# -- G9b: manifest.require_explicit_targets (#1882) --------------------------------
+
+# apm.yml target declarations: (fields, satisfies the requirement).
+_TARGET_DECLARATIONS = {
+    "plural": ({"targets": ["copilot"]}, True),
+    "singular": ({"target": "copilot"}, True),
+    "singular-csv": ({"target": "copilot,claude"}, True),
+    "singular-list": ({"target": ["copilot"]}, True),
+    "absent": ({}, False),
+    "empty-plural": ({"targets": []}, False),
+    "empty-singular": ({"target": ""}, False),
+    "legacy-all": ({"targets": ["all"]}, False),
+    "invalid": ({"targets": ["not-a-harness"]}, False),
+    "conflicting": ({"targets": ["copilot"], "target": "claude"}, False),
+}
+
+
+def _declare_targets(world, fields: dict) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("targets", None)
+    data.pop("target", None)
+    data.update(fields)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _explicit_targets_policy(world, org: str, *, enforcement: str = "block", **manifest) -> None:
+    _serve_policy(
+        world,
+        org,
+        {
+            "name": "g9b",
+            "version": "1.0",
+            "enforcement": enforcement,
+            # mcp.self_defined keeps a policy without the rule non-empty, so it is enforced.
+            "mcp": {"self_defined": "allow"},
+            **({"manifest": manifest} if manifest else {}),
+        },
+    )
+
+
+def _ambient_target_signals(world) -> None:
+    """Signals that must never stand in for a declared target: a marker and a saved default."""
+    (world.project / ".claude").mkdir(exist_ok=True)
+    saved = driver.run(world, ["config", "set", "target", "copilot"])
+    assert saved.returncode == 0, _text(saved)
+
+
+def _project_bytes(world) -> dict[str, bytes]:
+    root = world.project
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    }
+
+
+def _audit_check(world, *args: str) -> tuple[object, dict | None]:
+    audit = driver.run(world, ["audit", "--ci", "-f", "json", *args])
+    checks = {c["name"]: c for c in json.loads(audit.stdout)["checks"]}
+    return audit, checks.get("explicit-targets")
+
+
+@pytest.mark.parametrize("shape", sorted(_TARGET_DECLARATIONS))
+def test_require_explicit_targets_in_audit(lifecycle_world, shape) -> None:
+    """manifest.require_explicit_targets -- audit --ci fails unless apm.yml declares targets.
+
+    A harness marker and a saved default target never satisfy it, and audit
+    changes no project byte.
+    """
+    fields, satisfied = _TARGET_DECLARATIONS[shape]
+    _explicit_targets_policy(lifecycle_world, f"policy-g9b-{shape}", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, fields)
+    _ambient_target_signals(lifecycle_world)
+    before = _project_bytes(lifecycle_world)
+    audit, check = _audit_check(lifecycle_world)
+    assert _project_bytes(lifecycle_world) == before
+    if satisfied:
+        assert check is not None and check["passed"], (shape, audit.stdout)
+        return
+    assert audit.returncode == 1, _text(audit)
+    assert check is not None and not check["passed"], (shape, audit.stdout)
+    assert "targets:" in check["message"] and "apm.yml" in check["message"], check
+
+
+def test_recorded_targets_do_not_satisfy_require_explicit_targets(lifecycle_world) -> None:
+    """Targets an earlier install recorded in the lockfile never stand in for apm.yml."""
+    installed = driver.run(
+        lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
+    )
+    assert installed.returncode == 0, _text(installed)
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-recorded", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    before = _project_bytes(lifecycle_world)
+    audit, check = _audit_check(lifecycle_world)
+    assert audit.returncode == 1, _text(audit)
+    assert check is not None and not check["passed"], audit.stdout
+    assert _project_bytes(lifecycle_world) == before
+
+
+@pytest.mark.parametrize("rule", ["absent", "false"])
+def test_require_explicit_targets_is_off_by_default(lifecycle_world, rule) -> None:
+    """Without the opt-in, an apm.yml with no targets raises no explicit-targets violation."""
+    manifest = {} if rule == "absent" else {"require_explicit_targets": False}
+    _explicit_targets_policy(lifecycle_world, f"policy-g9b-off-{rule}", **manifest)
+    _declare_targets(lifecycle_world, {})
+    _audit, check = _audit_check(lifecycle_world)
+    assert check is None or check["passed"], check
+
+
+def test_require_explicit_targets_under_warn_enforcement(lifecycle_world) -> None:
+    """enforcement: warn reports the missing declaration without failing the audit."""
+    _explicit_targets_policy(
+        lifecycle_world, "policy-g9b-warn", enforcement="warn", require_explicit_targets=True
+    )
+    _declare_targets(lifecycle_world, {})
+    audit, check = _audit_check(lifecycle_world)
+    assert check is not None and check.get("warned"), audit.stdout
+    assert "explicit-targets" not in [
+        c["name"] for c in json.loads(audit.stdout)["checks"] if not c["passed"]
+    ], audit.stdout
+
+
+def test_require_explicit_targets_sarif_names_the_manifest(lifecycle_world) -> None:
+    """A blocking violation is one SARIF error on apm.yml with the manifest remedy."""
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-sarif", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "-f", "sarif"])
+    assert audit.returncode == 1, _text(audit)
+    results = [
+        r
+        for r in json.loads(audit.stdout)["runs"][0]["results"]
+        if r["ruleId"] == "explicit-targets"
+    ]
+    assert results, audit.stdout
+    assert {r["level"] for r in results} == {"error"}, results
+    uris = {
+        loc["physicalLocation"]["artifactLocation"]["uri"]
+        for r in results
+        for loc in r["locations"]
+    }
+    assert uris == {"apm.yml"}, results
+
+
 # -- G4: registry_source (policy-schema.md, registry_source section) ---------------
 
 

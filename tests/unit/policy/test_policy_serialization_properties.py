@@ -123,6 +123,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
                 "allow": draw(_non_empty_unique(CONTENT_TYPE_VALUES)),
             },
             "require_explicit_includes": True,
+            "require_explicit_targets": True,
         },
         "unmanaged_files": {
             "action": draw(st.sampled_from(("deny", "warn"))),
@@ -193,6 +194,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "manifest.scripts": policy.manifest.scripts,
         "manifest.content_types": policy.manifest.content_types,
         "manifest.require_explicit_includes": policy.manifest.require_explicit_includes,
+        "manifest.require_explicit_targets": policy.manifest.require_explicit_targets,
         "unmanaged_files.action": policy.unmanaged_files.action,
         "unmanaged_files.directories": policy.unmanaged_files.directories,
         "unmanaged_files.exclude": policy.unmanaged_files.exclude,
