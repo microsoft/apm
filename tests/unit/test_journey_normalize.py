@@ -1,5 +1,7 @@
 """Golden normalisation rules shared by the lifecycle journeys (N5, N7)."""
 
+from pathlib import PurePosixPath, PureWindowsPath
+
 import pytest
 
 from tests.lifecycle.journeys import normalize as norm
@@ -50,3 +52,47 @@ def test_the_volatile_masks_keep_a_real_content_change_visible() -> None:
     assert golden("| Version | 1.0.0 |\n") != golden("| Version | 2.0.0 |\n")
     assert golden("(cached, fetched 6s ago)") == golden("(cached, fetched 40s ago)")
     assert golden("(cached, fetched 6s ago)") != golden("(fresh, fetched 6s ago)")
+
+
+@pytest.mark.parametrize("length", [10, 40, 70])
+def test_a_wrap_several_words_after_a_masked_path_is_canonical(length: int) -> None:
+    """N4: the break can land later than beside the path (``... and ~`` / ``(user scope)``)."""
+    root = "/t/" + "w" * length
+    paths = {"<PROJECT>": root}
+    words = f"Agent config for {root} (project scope) and ~ (user scope)".split()
+    wrapped, line = [], ""
+    for word in words:  # the list renderer's wrap at 80 columns (lens/render.py wrap)
+        if line and len(line) + 1 + len(word) > 80:
+            wrapped.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    text = "\n".join([*wrapped, line, "Harnesses: claude", "", "  NAME  KIND", ""])
+
+    got = norm.unwrap_at_paths(norm.normalize_text(text, paths), paths)
+
+    assert got.split("\n")[0] == (
+        "Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude"
+    )
+    assert got.split("\n")[2] == "  NAME  KIND"
+
+
+def test_a_path_uri_reads_the_same_on_windows_and_posix() -> None:
+    """N4: git prints a remote as a file:// URI (file:///C:/a%20b on Windows)."""
+    windows = {"<TWINS>": PureWindowsPath("C:/Users/a b/twins")}
+    posix = {"<TWINS>": PurePosixPath("/tmp/a b/twins")}
+    assert norm.normalize_text("To file:///C:/Users/a%20b/twins/r.git", windows) == (
+        "To file://<TWINS>/r.git"
+    )
+    assert norm.normalize_text("To file:///tmp/a%20b/twins/r.git", posix) == (
+        "To file://<TWINS>/r.git"
+    )
+
+
+def test_only_a_commit_the_journey_made_is_masked() -> None:
+    """N2: the journey's own commit reads <COMMIT>; another repository's hash stays literal."""
+    own = "a0f1fbdd" + "0" * 32
+    text = "[main (root-commit) a0f1fbd] Add\n| v1.0.0 | tag | a0f1fbdd |\n| main | 5888c172 |"
+    assert norm.mask_commits(text, [own]) == (
+        "[main (root-commit) <COMMIT>] Add\n| v1.0.0 | tag | <COMMIT> |\n| main | 5888c172 |"
+    )

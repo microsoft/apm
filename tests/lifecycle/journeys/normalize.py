@@ -16,7 +16,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
 
 GOLDEN_SCHEMA = 1
 GOLDEN_HEADER = f"# apm journey golden v{GOLDEN_SCHEMA}"
@@ -77,26 +77,55 @@ def strip_ansi(text: str) -> str:
 
 
 def unwrap_at_paths(text: str, placeholders: Iterable[str]) -> str:
-    """N4: rejoin a line break that falls just before or after a masked path.
+    """N4: canonicalize prose wrapped around a masked path.
 
-    Prose wrapped to the terminal width breaks around a long path, so where it
-    breaks depends on the temporary directory's length (xdist workers, the
-    pytest run number). On one command's normalized stream, a path starting a
-    line joins the previous line, and a path ending a line joins the next line
-    unless that one is a status line (``[``) or indented.
+    APM wraps prose at a fixed width, so where a line breaks depends on the
+    temporary directory's length (xdist workers, the pytest run number, short
+    Windows world roots): the break can fall beside the path or several words
+    later (``... and ~`` / ``(user scope)``). On one command's normalized
+    stream, a path starting a line joins the previous line, a path ending a
+    line joins the next prose line, and every block of prose lines (not
+    indented, not a status, table or rule line) that holds a path is joined
+    into one line. Block boundaries do not move with the path, so the result
+    does not either, and every word keeps its order.
     """
-    names = "|".join(re.escape(name) for name in placeholders)
+    names = [re.escape(name) for name in placeholders]
     if not names:
         return text
-    token = rf"(?:{names})\S*"
+    token = rf"(?:{'|'.join(names)})\S*"
     text = re.sub(rf"[ \t]*\n({token})", r" \1", text)
-    return re.sub(rf"({token})[ \t]*\n(?=[^\s\[|])", r"\1 ", text)
+    text = re.sub(rf"({token})[ \t]*\n(?=[^\s\[|])", r"\1 ", text)
+    found = re.compile("|".join(names))
+    lines = text.split("\n")
+    out: list[str] = []
+    block: list[str] = []
+    for line in [*lines, ""]:
+        if _is_prose(line):
+            block.append(line)
+            continue
+        if block:
+            joined = any(found.search(part) for part in block)
+            out.extend([" ".join(part.strip() for part in block)] if joined else block)
+            block = []
+        out.append(line)
+    return "\n".join(out[:-1])
+
+
+def _is_prose(line: str) -> bool:
+    """A line wrapped prose can continue: not blank, not indented, not a status or table line."""
+    return bool(line) and not line[0].isspace() and line[0] not in "[|+-=#*>$"
 
 
 def normalize_text(text: str, paths: Mapping[str, Path | str]) -> str:
     """Apply N1-N4: strip ANSI, mask paths (longest first), hex ids, durations, dates."""
     text = strip_ansi(text).replace("\r\n", "\n")
-    for placeholder, path in sorted(paths.items(), key=lambda item: -len(str(item[1]))):
+    ordered = sorted(paths.items(), key=lambda item: -len(str(item[1])))
+    for placeholder, path in ordered:
+        # A file:// URI of the path (git remotes): file:///C:/a%20b on Windows, file:///tmp/x
+        # elsewhere. Masked first, so both read file://<PLACEHOLDER> as on POSIX.
+        if isinstance(path, PurePath) and path.is_absolute():
+            text = text.replace(path.as_uri(), f"file://{placeholder}")
+    for placeholder, path in ordered:
         raw = str(path)
         for form in {raw, raw.replace("\\", "/")}:
             text = text.replace(form, placeholder)
@@ -107,6 +136,18 @@ def normalize_text(text: str, paths: Mapping[str, Path | str]) -> str:
     for pattern, replacement in _SUBSTITUTIONS:
         text = pattern.sub(replacement, text)
     return "\n".join(line.rstrip() for line in text.split("\n"))
+
+
+def mask_commits(text: str, commits: Iterable[str]) -> str:
+    """N2: a commit the journey made itself reads ``<COMMIT>`` in any abbreviation (7+ hex).
+
+    Its hash follows generated content (a lockfile stamped with the running APM
+    version, platform newlines), so it changes on a release bump or on Windows
+    without any change in behavior. Other hashes stay literal.
+    """
+    for full in commits:
+        text = re.sub(rf"\b{re.escape(full[:7])}[0-9a-f]{{0,33}}\b", "<COMMIT>", text)
+    return text
 
 
 def is_block_line(line: str) -> bool:

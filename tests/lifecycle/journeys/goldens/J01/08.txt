@@ -2,8 +2,7 @@
 $ apm list -t claude
 [exit 0]
 --- stdout
-Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for
-claude, in <PROJECT> (project scope) and ~ (user scope)
+Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for claude, in <PROJECT> (project scope) and ~ (user scope)
 
 ./.claude/agents (2 copies)
   NAME                KIND   SCOPE    STATUS                         PACKAGE@PIN

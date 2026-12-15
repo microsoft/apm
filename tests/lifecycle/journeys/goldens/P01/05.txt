@@ -6,7 +6,7 @@ $ git add apm.yml apm.lock.yaml .gitignore .apm/
 $ git commit -m "Add review skill"
 [exit 0]
 --- stdout
-[main (root-commit) a0f1fbd] Add review skill
+[main (root-commit) <COMMIT>] Add review skill
  4 files changed, 76 insertions(+)
  create mode 100644 .apm/skills/review/SKILL.md
  create mode 100644 .gitignore
