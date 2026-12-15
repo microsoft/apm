@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import shlex
 import sys
 from dataclasses import dataclass
@@ -125,6 +126,7 @@ class _UpdateRunState:
     proceeded: bool = False
     revision_pins_applied: bool = False
     cache_rehydration_requested: bool = False
+    pre_update_fired: bool = False
     gate_retirement: bool = False
     pin_repairs: tuple[Any, ...] = ()
 
@@ -1334,9 +1336,25 @@ def _run_dep_update_locked(
         clear_apm_yml_cache()
         plan_state.revision_pins_applied = True
 
+    from apm_cli.core.lifecycle_scripts import DeferredPreInstall, deferring_pre_install
+
+    pre_install_gate = DeferredPreInstall()
+    _fire_pre_update = functools.partial(
+        _fire_pre_update_once,
+        plan_state,
+        pre_install_gate,
+        apm_package=staged_apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        # A preview executes nothing.
+        enabled=bool(all_declared_deps) and not dry_run,
+    )
+
     def _confirm_plan_application() -> bool:
         """Run the single update consent gate."""
         if assume_yes:
+            _fire_pre_update()
             _apply_revision_pin_manifest_updates()
             plan_state.proceeded = True
             return True
@@ -1353,6 +1371,7 @@ def _run_dep_update_locked(
         if not proceed:
             _rich_info("No changes applied.", symbol="info")
             return False
+        _fire_pre_update()
         _apply_revision_pin_manifest_updates()
         return True
 
@@ -1391,6 +1410,8 @@ def _run_dep_update_locked(
             elif (
                 not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
             ):
+                # No changes to apply: pre-update runs as it always has.
+                _fire_pre_update()
                 return _handle_unchanged_plan_no_op(
                     len(revision_pin_resolution.skips),
                     apm_package,
@@ -1423,6 +1444,8 @@ def _run_dep_update_locked(
             return False
 
         if plan_state.cache_rehydration_requested:
+            # Unchanged refs need no consent; restoring copies is not a dependency change.
+            _fire_pre_update()
             plan_state.proceeded = True
             return True
 
@@ -1475,35 +1498,31 @@ def _run_dep_update_locked(
 
     with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
-            _fire_update_scripts(
-                "pre-update",
-                apm_package=staged_apm_package,
-                scope=scope,
-                logger=logger,
-                verbose=verbose,
-                # A preview executes nothing.
-                enabled=bool(all_declared_deps) and not dry_run,
-            )
-
-            result = _install_apm_dependencies(
-                staged_apm_package,
-                update_refs=True,
-                verbose=verbose,
-                scope=scope,
-                only_packages=only_packages,
-                force=force,
-                parallel_downloads=parallel_downloads,
-                logger=logger,
-                plan_callback=_plan_callback,
-                marketplace_provenance=_restored_provenance or None,
-                retired_dep_keys=_retired_roots,
-                target=target,
-                legacy_skill_paths=legacy_skill_paths,
-                lsp_preflight=LspPreflight(),
-                trust_transitive_mcp=trust_transitive_mcp,
-                post_install_after_services=True,
-                preview_plan=dry_run,
-            )
+            # pre-update, then pre-install, fire at the consent gate in
+            # _plan_callback, never before it (#6410, #6425).
+            with deferring_pre_install(pre_install_gate):
+                result = _install_apm_dependencies(
+                    staged_apm_package,
+                    update_refs=True,
+                    verbose=verbose,
+                    scope=scope,
+                    only_packages=only_packages,
+                    force=force,
+                    parallel_downloads=parallel_downloads,
+                    logger=logger,
+                    plan_callback=_plan_callback,
+                    marketplace_provenance=_restored_provenance or None,
+                    retired_dep_keys=_retired_roots,
+                    target=target,
+                    legacy_skill_paths=legacy_skill_paths,
+                    lsp_preflight=LspPreflight(),
+                    trust_transitive_mcp=trust_transitive_mcp,
+                    post_install_after_services=True,
+                    preview_plan=dry_run,
+                )
+                # Nothing reached the plan gate (nothing to resolve): no change
+                # was proposed, so the pre scripts run as they always have.
+                _fire_pre_update(unplanned_only=True)
         except FrozenInstallError as e:
             _rich_error(str(e))
             for reason in e.reasons:
@@ -1640,6 +1659,27 @@ def _run_dep_update_locked(
             verbose=verbose,
             enabled=bool(all_declared_deps),
         )
+
+
+def _fire_pre_update_once(
+    state: _UpdateRunState,
+    pre_install: Any,
+    *,
+    unplanned_only: bool = False,
+    **script_options: Any,
+) -> None:
+    """Run ``pre-update`` then the held ``pre-install`` once the update may apply.
+
+    The consent gate calls this after approval, and a run with no change to
+    apply calls it as before; a run refused or declined at the gate never does
+    (#6410, #6425). ``pre_install`` is the update's ``DeferredPreInstall``.
+    ``unplanned_only`` fires only when the plan gate was never reached.
+    """
+    if state.pre_update_fired or (unplanned_only and state.plan is not None):
+        return
+    state.pre_update_fired = True
+    _fire_update_scripts("pre-update", **script_options)
+    pre_install.fire()
 
 
 def _fire_update_scripts(
