@@ -234,7 +234,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             display_signal=".cursor/",
         ),
         "gemini": TargetDetection(
-            outputs_summary="GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+            outputs_summary="GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
             detect_root=("dir", ".gemini"),
             detection_signals=(
                 ("dir", ".gemini"),

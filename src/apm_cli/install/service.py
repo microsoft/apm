@@ -967,7 +967,7 @@ class InstallService:
         if deployed:
             from apm_cli.install.local_edits import frozen_deployed_tip
 
-            tip = frozen_deployed_tip(drifted, unresolved, repair=_FROZEN_REPAIR_TIP)
+            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=_FROZEN_REPAIR_TIP)
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)

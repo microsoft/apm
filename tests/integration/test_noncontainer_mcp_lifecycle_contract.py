@@ -33,6 +33,8 @@ _GENERIC_SERVER = "com.example.lifecycle/generic-server"
 _GENERIC_PACKAGE = "Example.NonContainer"
 _CONFIG_VARIABLE = "MCP_LIFECYCLE_CONFIG"
 _CONFIG_VALUE = "/fixture/noncontainer.json"
+# A project file holds the reference for a value read from the environment.
+_CONFIG_REFERENCE = "${" + _CONFIG_VARIABLE + "}"
 _SECRET_VARIABLE = "MCP_LIFECYCLE_SECRET"
 _SECRET_VALUE = "must-not-be-written"
 
@@ -247,7 +249,7 @@ def _expected_args(case: _TargetCase) -> dict[str, list[str]]:
             _NPM_PACKAGE,
             "--stdio",
             "--config",
-            _CONFIG_VALUE,
+            _CONFIG_REFERENCE,
             "--port",
             "8080",
             "--transport",
@@ -256,7 +258,7 @@ def _expected_args(case: _TargetCase) -> dict[str, list[str]]:
         _PYPI_SERVER: [
             _PYPI_PACKAGE,
             "--legacy-mode",
-            _CONFIG_VALUE,
+            _CONFIG_REFERENCE,
         ],
         _GENERIC_SERVER: [
             _GENERIC_PACKAGE,
@@ -296,6 +298,7 @@ def _assert_launcher_document(
         assert server["command"] == command
         assert server["args"].count(package_names[server_name]) == 1
     assert _SECRET_VALUE not in json.dumps(document, sort_keys=True)
+    assert _CONFIG_VALUE not in json.dumps(document, sort_keys=True)
 
 
 @pytest.mark.parametrize("case", _TARGET_CASES, ids=lambda case: case.runtime)
