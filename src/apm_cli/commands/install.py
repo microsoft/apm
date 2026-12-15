@@ -1564,7 +1564,7 @@ def install(  # noqa: PLR0913
                 )
             sys.exit(1)
 
-        reject_manifest_file_before_write(manifest_path, scope)  # before marketplaces (#5455)
+        reject_manifest_file_before_write(manifest_path, scope, target, logger, dry_run)
         reconcile_user_marketplaces_or_exit(manifest_path, scope, logger=logger, dry_run=dry_run)
         outcome = None
         if packages:

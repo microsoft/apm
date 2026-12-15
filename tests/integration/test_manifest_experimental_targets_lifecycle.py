@@ -236,7 +236,11 @@ def _flag_only_world(tmp_path: Path, apm_binary_path: Path, target: str, scope: 
 
 # Every user-scope command takes the lifecycle lock and may stamp the version
 # check; neither is install state.
-_COMMAND_INFRA = (".apm-local", ".apm/.apm-lifecycle.lock", ".cache/apm/last_version_check")
+_COMMAND_INFRA = (
+    ".apm-local/.apm-lifecycle.lock",
+    ".apm/.apm-lifecycle.lock",
+    ".cache/apm/last_version_check",
+)
 
 
 def _tree(root: Path, ignore: tuple[str, ...] = ()) -> dict[str, bytes | None]:
@@ -308,6 +312,21 @@ def test_only_disabled_experimental_target_keeps_an_earlier_install(
 
     assert result.returncode == 0, _evidence(result)
     _assert_hint(result, "openclaw")
+    assert _tree(world.project) == before, _evidence(result)
+
+
+def test_only_disabled_experimental_target_refuses_before_probing_a_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6328: ``install <pkg> --target openclaw`` refuses before probing or adding the package."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    before = _tree(world.project)
+
+    result = world.apm("install", "owner/missing", "--target", "openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_only_hint(result, "openclaw")
+    assert "owner/missing" not in result.stdout + result.stderr, _evidence(result)
     assert _tree(world.project) == before, _evidence(result)
 
 

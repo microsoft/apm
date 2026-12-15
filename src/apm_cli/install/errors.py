@@ -122,17 +122,48 @@ def _declared_local_refs(data: Any) -> list[Any]:
     return refs
 
 
-def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
-    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+def _reject_disabled_targets_before_probe(
+    manifest_path: Path, cli_target: Any, logger: Any
+) -> None:
+    """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
 
-    ``apm install -g`` reconciles marketplaces before it parses its install
-    plan, so the user manifest's dependency entries are checked first. The read
-    is quiet: a manifest or entry that does not parse falls through to the
-    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    Runs before marketplace reconcile and positional package probes, so the
+    refusal needs no network and the manifest checks keep their precedence
+    (#6328). Any other ``--target`` costs no manifest read.
+    """
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if not only_disabled_experimental_targets(cli_target, None):
+        return
+    try:
+        apm_package = APMPackage.from_apm_yml(manifest_path)
+    except Exception:  # the normal flow reports a manifest that does not parse
+        return
+    reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
+
+
+def reject_manifest_file_before_write(
+    manifest_path: Path,
+    scope: Any,
+    cli_target: Any = None,
+    logger: Any = None,
+    dry_run: bool = False,
+) -> None:
+    """Manifest checks of ``apm install`` before marketplace reconcile and package probes.
+
+    A ``--target`` (*cli_target*) naming only disabled experimental targets
+    refuses here unless *dry_run* (#6328). ``apm install -g`` reconciles
+    marketplaces before it parses its install plan, so the user manifest's
+    dependency entries are checked first (#5455). The read is quiet: a manifest
+    or entry that does not parse falls through to the normal flow, which
+    reports it. Cost: one YAML read, in user scope only.
     """
     from apm_cli.core.scope import InstallScope
     from apm_cli.utils.yaml_io import load_yaml
 
+    if cli_target and not dry_run:
+        _reject_disabled_targets_before_probe(manifest_path, cli_target, logger)
     if scope is not InstallScope.USER:
         return
     try:
