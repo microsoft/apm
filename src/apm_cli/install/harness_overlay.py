@@ -893,3 +893,8 @@ def policy_decision(ctx, decision):
     team = [] if value is None else ([value] if isinstance(value, str) else list(value))
     names = [*team, *(name for name in personal if name not in team)]
     return EffectiveTargetDecision(names, decision.source if decision else "personal")
+
+
+def is_personal_target(ctx, name: str) -> bool:
+    """Whether *name* is a personal (non-team) target of this install run."""
+    return name in (getattr(ctx, "personal_targets", ()) or ())

@@ -24,8 +24,15 @@ _REGISTRATION_ATTR = "_copilot_registration_token"
 
 
 def activate(ctx: InstallContext) -> None:
-    """Resolve and publish the native registration capability for this install."""
-    capability = resolve_native_registration_capability(getattr(ctx, "targets", None))
+    """Resolve and publish the native registration capability for this install.
+
+    The verdict is the team's: a personal target (#6608) never admits a native
+    plugin, so it can neither change the verdict nor receive the plugin.
+    """
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    team = [t for t in getattr(ctx, "targets", None) or () if not is_personal_target(ctx, t.name)]
+    capability = resolve_native_registration_capability(team)
     ctx.copilot_registration = capability
     _log_capability_decision(ctx, capability)
     setattr(ctx, _REGISTRATION_ATTR, activate_native_registration(capability))
