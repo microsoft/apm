@@ -480,14 +480,18 @@ undeclared local content at install / audit time.
 level. To block on one critical dependency while the org policy warns, run a
 second, standalone policy (no `extends:`, no `--policy-add`, which both merge
 it into one policy): `apm audit --ci --policy ./critical-policy.yml`, with
-`enforcement: block` and a `require` or `deny` entry naming the package. A
+`enforcement: block` and a `require` or `deny` entry naming the package. It runs
+every policy check with its defaults: set `mcp.trust_transitive: true` in it, or
+an unset value rejects every transitive MCP server not in `mcp.allow`. A
 `policy.hash` pin in `apm.yml` is checked against that file too.
 
 Policy has no freshness rule, and freshness should be reported, not gated:
 tags can be moved or deleted by their publisher, so the verdict can change
-for the same commit. Run `apm outdated --format json > outdated.json` and turn
-`.data.packages[] | select(.status == "outdated")` into CI warnings or keep
-the file as a report artifact. Unreachable sources are `unknown` (not
+for the same commit. Run `apm outdated --format json > outdated.json` as a
+non-fatal step (it exits 1 on a missing lockfile, an unparsable `apm.yml` or a
+refused marketplace check) and turn
+`(.data.packages // [])[] | select(.status == "outdated")` into CI warnings or
+keep the file as a report artifact. Unreachable sources are `unknown` (not
 outdated) and set `.data.coverage.complete` to `false` (#6646: a SemVer
 pre-release highest tag reports `up-to-date`).
 
