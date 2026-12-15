@@ -1479,3 +1479,21 @@ def test_the_next_install_clears_a_marker_a_crash_left_and_readers_ignore_it(
     assert rerun.returncode == 0, evidence(rerun)
     assert not _marker(world.project).exists()
     assert _state(world) == before
+
+
+def test_a_recovered_bootstrap_ending_without_an_apm_yml_leaves_no_marker(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 review: the bare ``apm install`` that replays a killed bootstrap ends with
+    "No apm.yml found" before any transaction; its replay still unmarks the project, so
+    readers go back to reading the project only."""
+    world, _ = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    marked = _marker(world.project).is_file()
+
+    recovered = world.apm("install")
+
+    output = " ".join(f"{recovered.stdout} {recovered.stderr}".split())
+    assert marked
+    assert recovered.returncode == 1 and "No apm.yml found" in output, evidence(recovered)
+    assert not _records(world)
+    assert not _marker(world.project).exists()
