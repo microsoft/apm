@@ -694,6 +694,46 @@ def test_agent_bundle_archives_are_reproducible(
     assert first.bundle_path.read_bytes() == second.bundle_path.read_bytes()
 
 
+def test_agent_bundle_archive_retires_previous_directory_output(tmp_path: Path) -> None:
+    """Archive mode leaves only the requested archive after a prior directory export."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    assert directory.is_dir()
+
+    archive = export_agent_plugin_bundle(project, output, archive=True).bundle_path
+
+    assert archive.is_file()
+    assert not directory.exists()
+    assert sorted(path.name for path in output.iterdir()) == [archive.name]
+
+
+def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A failed archive write does not retire prior output or replace its archive."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    (directory / "sentinel").write_text("preserved", encoding="utf-8")
+    archive = output / "agent-pack-1.2.3.zip"
+    archive.write_bytes(b"previous archive")
+
+    def fail_archive(*_args, **_kwargs):
+        raise OSError("injected archive write failure")
+
+    monkeypatch.setattr(
+        "apm_cli.bundle.agent_plugin_exporter.write_reproducible_archive", fail_archive
+    )
+
+    with pytest.raises(OSError, match="injected archive write failure"):
+        export_agent_plugin_bundle(project, output, archive=True)
+
+    assert (directory / "sentinel").read_text(encoding="utf-8") == "preserved"
+    assert archive.read_bytes() == b"previous archive"
+
+
 _DECLARED_DEPS = {
     "apm": "  apm:\n    - acme/tools\n",
     "mcp": "  mcp:\n    - name: srv\n      registry: false\n      transport: stdio\n      command: srv\n",

@@ -534,6 +534,8 @@ def export_agent_plugin_bundle(
             staged_archive = staging_root / archive_path.name
             write_reproducible_archive(staged_bundle, staged_archive, archive_format)
             os.replace(staged_archive, archive_path)
+            if bundle_dir.exists():
+                safe_rmtree(bundle_dir, output_dir)
             committed_path = archive_path
         else:
             if bundle_dir.exists():
