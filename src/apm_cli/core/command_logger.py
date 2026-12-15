@@ -446,6 +446,7 @@ class InstallLogger(CommandLogger):
         self._writes_reported = False
         self._withheld: list[tuple[str, str, str, int]] = []
         self._exclude_notice = False
+        self._hints: dict[str, None] = {}
 
     # --- Team transcript (locked replay, S7) ---
 
@@ -465,6 +466,10 @@ class InstallLogger(CommandLogger):
     def record_withheld(self, harness: str, path: str, kind: str, count: int) -> None:
         """A personal harness's *kind* ("mcp"/"hooks") was kept out of team file *path*."""
         self._withheld.append((harness, path, kind, count))
+
+    def record_hint(self, text: str) -> None:
+        """An actionable hint (a harness found later); printed once, compact or not."""
+        self._hints[text] = None
 
     def record_exclude_notice(self) -> None:
         """This run added personal files to the clone's .git/info/exclude block."""
@@ -492,7 +497,9 @@ class InstallLogger(CommandLogger):
                 "Personal files are ignored only in this clone (.git/info/exclude)",
                 symbol="info",
             )
-        self._withheld, self._exclude_notice = [], False
+        for hint in self._hints:
+            _rich_info(hint, symbol="info")
+        self._withheld, self._exclude_notice, self._hints = [], False, {}
 
     def record_lock_unchanged(self, dependencies) -> None:
         """The run left apm.lock.yaml as it was, locking these *dependencies*."""
@@ -536,7 +543,7 @@ class InstallLogger(CommandLogger):
         self._hold = None
         hold.stop()
         # A converged run restates nothing: the withheld notice was said when it first applied.
-        quiet = not (hold.has_warnings or self._exclude_notice)
+        quiet = not (hold.has_warnings or self._exclude_notice or self._hints)
         if quiet and not (diagnostics is not None and diagnostics.has_diagnostics):
             if not any(row.written for row in self._harness_rows):
                 hold.replay_warnings()

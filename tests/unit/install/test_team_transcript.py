@@ -151,3 +151,20 @@ def test_a_user_scope_up_to_date_line_never_says_team(capsys, tmp_path: Path) ->
     out = capsys.readouterr().out
     assert "[+] Up to date: 1 package -> claude (user)  0.4s" in out
     assert "team" not in out
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["compact", "full"])
+def test_a_recorded_hint_prints_exactly_once(capsys, held: bool) -> None:
+    """A harness found later is named once, whether the transcript compacts or not."""
+    hint = "Found gemini (~/.gemini); to deploy to it too, run: apm targets add gemini --local"
+    logger = InstallLogger()
+    if held:
+        logger.begin_locked_replay()
+    logger.record_hint(hint)
+    logger.record_hint(hint)
+    logger.record_harness_rows([], reported_only=True)
+    logger.record_lock_unchanged({"pkg": object()})
+    logger.settle_transcript(succeeded=True, diagnostics=None, elapsed_seconds=0.1)
+    out = capsys.readouterr().out
+    assert out.count(hint) == 1
+    assert "Up to date" not in out
