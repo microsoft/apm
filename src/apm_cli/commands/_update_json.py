@@ -17,7 +17,7 @@ from pathlib import Path
 
 import click
 
-from ..core.json_envelope import emit, reserved_stdout, safe_text, source_free_message
+from ..core.json_envelope import emit, reserved_stdout, source_free_message
 from ._update_report import (
     MANIFEST_NOT_FOUND,
     PROJECT_SCOPE_REQUIRED,
@@ -132,8 +132,9 @@ def _json_outcome(command: Callable[..., None], ctx: click.Context, *args, **kwa
         code = exc.code if isinstance(exc.code, int) and exc.code else 1
         return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update failed."), code)
     except Exception as exc:
-        print(f"[x] {safe_text(exc)}", file=sys.stderr)
-        return JsonOutcome(refusal_report(UPDATE_FAILED, source_free_message(_FAILED, exc)), 1)
+        failure = source_free_message(_FAILED, exc)
+        print(f"[x] {failure}", file=sys.stderr)
+        return JsonOutcome(refusal_report(UPDATE_FAILED, failure), 1)
     return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update produced no report."), 1)
 
 
@@ -178,8 +179,8 @@ def run_update_json(
                 print(f"[x] {observer.refusal[1]}", file=sys.stderr)
                 exit_code = exc.exit_code
             except Exception as exc:
-                # An unexpected failure still yields one document; details stay on stderr.
-                print(f"[x] apm update failed: {safe_text(exc)}", file=sys.stderr)
+                # An unexpected failure still yields one document, named by its class.
+                print(f"[x] {source_free_message(_FAILED, exc)}", file=sys.stderr)
                 exit_code = 1
     finally:
         release(token)

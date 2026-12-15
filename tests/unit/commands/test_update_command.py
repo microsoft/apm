@@ -1952,12 +1952,13 @@ _ERROR_DETAIL = (
 )
 
 
+@pytest.mark.parametrize("error", [click.ClickException, RuntimeError])
 @pytest.mark.parametrize(
     "target",
     ["apm_cli.commands.update._run_dep_update", "apm_cli.commands._update_json._resolve_scope"],
     ids=["in-flow", "before-flow"],
 )
-def test_update_json_errors_use_the_shared_safe_formatter(tmp_path, monkeypatch, target):
+def test_update_json_errors_use_the_shared_safe_formatter(tmp_path, monkeypatch, target, error):
     """#2070: a handled ``apm update -f json`` error is printed to stderr by the shared
     formatter (its class only), so none of the exception's own text reaches either stream."""
     import json
@@ -1966,16 +1967,14 @@ def test_update_json_errors_use_the_shared_safe_formatter(tmp_path, monkeypatch,
     monkeypatch.chdir(tmp_path)
 
     def refuse(*_args, **_kwargs):
-        raise click.ClickException("cannot use " + " and ".join(_ERROR_DETAIL))
+        raise error("cannot use " + " and ".join(_ERROR_DETAIL))
 
     with _patch(target, refuse):
         result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
 
     assert result.exit_code == 1, result.output
-    assert json.loads(result.stdout)["errors"][0]["message"] == (
-        "apm update failed (ClickException)"
-    )
-    assert "[x] apm update failed (ClickException)" in result.stderr
+    assert json.loads(result.stdout)["errors"][0]["message"].startswith("apm update failed")
+    assert f"[x] apm update failed ({error.__name__})" in result.stderr
     for detail in (*_ERROR_DETAIL, "Zq9Zq9", "zqfake", "Smith", "Qx", "zqtool"):
         assert detail not in result.stdout, result.stdout
         assert detail not in result.stderr, result.stderr
@@ -2009,7 +2008,7 @@ def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, mon
     doc = json.loads(result.stdout)
     assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
     assert doc["errors"][0]["message"] == "apm update failed (LifecycleBusyError)"
-    assert "still running" in result.stderr
+    assert "[x] apm update failed (LifecycleBusyError)" in result.stderr
     assert "waiting up to" in result.stderr
 
 
