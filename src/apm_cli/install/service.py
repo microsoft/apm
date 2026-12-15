@@ -337,7 +337,7 @@ class InstallService:
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)
-            runner.fire("pre-install", event)
+            runner.fire_pre_install(event, deferrable=request.plan_callback is not None)
             if request.frozen:
                 # req-lk-006: the lockfile is never written in frozen mode.
                 # Suppress at the chokepoint, then decide from what was
