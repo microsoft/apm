@@ -11,6 +11,10 @@ the row; they do not decide.
 A value a dependency declares that starts with the prefix some harnesses run
 as a command (``!``) is refused for every harness, so nothing is written.
 
+At project scope a registry argument variable whose value comes from the
+environment renders as a declared secret does: the harness's reference, or the
+server is skipped where the harness holds none (:func:`project_argument_view`).
+
 Values authored in the root ``apm.yml`` keep their bytes.
 """
 
@@ -22,6 +26,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from .utils.console import _rich_warning
@@ -59,6 +64,9 @@ class EnvReference:
     skips_argument_references: bool = False
     """A server whose launcher argument references the environment is skipped: the
     file must never hold a resolved value (a project file, often committed)."""
+    refuses_argument_variables: bool = False
+    """At project scope, a server with a secret registry argument variable (or one read
+    from the environment) is skipped: the harness expands no reference in args."""
     warns_unexpanded_arguments: bool = False
     """A reference left in a launcher argument is written unchanged with one warning:
     the harness may not expand references in args."""
@@ -136,6 +144,7 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
                 literal_dollar="$$",
                 name_pattern=r"[A-Za-z0-9_-]+",
                 warns_unexpanded_arguments=True,
+                refuses_argument_variables=True,
             )
         ),
         "intellij": _both(
@@ -149,7 +158,10 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         # resolved value; the project file, often committed, never does (#5881).
         "codex": {
             "project": EnvReference(
-                EnvKind.FORWARD_BY_NAME, fields=("env", "headers"), skips_argument_references=True
+                EnvKind.FORWARD_BY_NAME,
+                fields=("env", "headers"),
+                skips_argument_references=True,
+                refuses_argument_variables=True,
             ),
             "user": EnvReference(
                 EnvKind.FORWARD_BY_NAME,
@@ -522,6 +534,8 @@ _PROBED_FIELDS = ("command", "args", "env", "url", "headers")
 _NO_REFERENCES_PROBE = "_no_references_probe"
 _NO_REFERENCE_REASON = "its {field} value comes from the environment"
 _NO_REFERENCE_RE = re.compile(r"its (\w+) value comes from the environment")
+_ARGUMENT_REASON = "its argument variable {names} is secret or read from the environment"
+_ARGUMENT_RE = re.compile(r"its argument variable (.+) is secret or read from the environment")
 
 
 def _field_of(key: str) -> str | None:
@@ -605,6 +619,75 @@ def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
     return fields
 
 
+_ARGUMENT_KEYS = ("runtime_arguments", "runtimeArguments", "package_arguments", "packageArguments")
+
+
+def _secret(metadata: Mapping[str, Any]) -> bool:
+    return bool(metadata.get("isSecret")) or bool(metadata.get("is_secret"))
+
+
+def _argument_variables(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Mapping]]:
+    """``(name, metadata)`` for each variable a registry package argument declares."""
+    for package in server_info.get("packages") or ():
+        for key in _ARGUMENT_KEYS if isinstance(package, Mapping) else ():
+            for argument in package.get(key) or ():
+                variables = argument.get("variables") if isinstance(argument, Mapping) else None
+                for name, metadata in (variables if isinstance(variables, Mapping) else {}).items():
+                    if isinstance(name, str) and isinstance(metadata, Mapping):
+                        yield name, metadata
+
+
+def _marked_argument(argument: Any) -> Any:
+    variables = argument.get("variables") if isinstance(argument, Mapping) else None
+    if not isinstance(variables, Mapping):
+        return argument
+    marks = {
+        name: {**metadata, "isSecret": True}
+        for name, metadata in variables.items()
+        if isinstance(name, str)
+        and isinstance(metadata, Mapping)
+        and not _secret(metadata)
+        and os.environ.get(name)
+    }
+    return {**argument, "variables": {**variables, **marks}} if marks else argument
+
+
+def project_argument_view(adapter: Any, server_info: Any) -> Any:
+    """*server_info* with each argument variable read from the environment marked secret.
+
+    The registry collector fills an argument variable from the environment variable
+    of the same name before any default or prompt. A project file, often committed,
+    holds the harness's reference for such a value, never the value: at project scope
+    the variable renders as a declared secret does (a reference, or the server is
+    skipped where the harness has none). User scope, and rows that resolve values at
+    install, are returned unchanged.
+    """
+    if (
+        not isinstance(server_info, Mapping)
+        or _is_user_scope(adapter)
+        or adapter_env_reference(adapter).kind is EnvKind.RESOLVES_AT_INSTALL
+        or not any(
+            not _secret(metadata) and os.environ.get(name)
+            for name, metadata in _argument_variables(server_info)
+        )
+    ):
+        return server_info
+    packages = [
+        {
+            **package,
+            **{
+                key: [_marked_argument(argument) for argument in package.get(key) or ()]
+                for key in _ARGUMENT_KEYS
+                if isinstance(package.get(key), list)
+            },
+        }
+        if isinstance(package, Mapping)
+        else package
+        for package in server_info.get("packages") or ()
+    ]
+    return {**server_info, "packages": packages}
+
+
 def _strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
@@ -631,6 +714,24 @@ def no_reference_notice(adapter: Any, name: object, field: str) -> str:
 
 
 _MASK_PLACEHOLDER = "<value>"
+
+
+def argument_variable_notice(adapter: Any, name: object, names: str) -> str:
+    """The one line naming a server skipped because an argument variable has no reference."""
+    from .adapters.client._remote_shapes import harness_label
+    from .utils.diagnostics import printable_ascii_text
+    from .utils.paths import portable_relpath
+
+    target = _safe(getattr(adapter, "target_name", ""))
+    config = portable_relpath(Path(adapter.get_config_path()), adapter.project_root)
+    return (
+        f"Skipping MCP server '{printable_ascii_text(str(name))}' for {target}: its argument "
+        f"variable {names} is secret or read from the environment, and {harness_label(target)} "
+        f"expands no reference in a project file's args; nothing was written for it, and any "
+        f"entry APM wrote for it in {_safe(config)} is removed. Declare the server in apm.yml "
+        "with 'registry: false' and the argument as a literal, or install it at user scope "
+        "with 'apm install -g'."
+    )
 
 
 def masks_resolved_values(adapter: Any) -> bool:
@@ -711,6 +812,7 @@ def _input_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
 def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     if not isinstance(server_info, Mapping):
         return None
+    server_info = project_argument_view(adapter, server_info)
     row = adapter_env_reference(adapter)
     exec_refusal = _exec_refusal(row, server_info)
     if exec_refusal is not None:
@@ -723,6 +825,11 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         for key, value in _declared_values(server_info)
     ):
         return _NO_REFERENCE_REASON.format(field="args"), False
+    # Marked secret above when read from the environment: no spelling the harness
+    # can hold in this file's args.
+    secrets = sorted({name for name, data in _argument_variables(server_info) if _secret(data)})
+    if row.refuses_argument_variables and secrets and not _is_user_scope(adapter):
+        return _ARGUMENT_REASON.format(names=_safe(", ".join(secrets))), False
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
         reason = _forward_refusal(adapter, server_info)
@@ -756,7 +863,11 @@ def refuses_render(
         return False
     reason, every_target = refusal
     no_reference = _NO_REFERENCE_RE.fullmatch(reason)
-    if not getattr(adapter, "_comparison_render_depth", 0) and no_reference:
+    argument = _ARGUMENT_RE.fullmatch(reason)
+    if not getattr(adapter, "_comparison_render_depth", 0) and argument:
+        name = server_info.get("name", "")
+        _warn_once(argument_variable_notice(adapter, name, argument.group(1)), warn)
+    elif not getattr(adapter, "_comparison_render_depth", 0) and no_reference:
         name = server_info.get("name", "")
         _warn_once(no_reference_notice(adapter, name, no_reference.group(1)), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0):
@@ -791,6 +902,12 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
     comparison render, which writes nothing, reports nothing.
     """
     server_info = args[0] if args else kwargs.get("server_info")
+    view = project_argument_view(adapter, server_info)
+    if view is not server_info:
+        server_info = view
+        args, kwargs = (
+            ((view, *args[1:]), kwargs) if args else ((), {**kwargs, "server_info": view})
+        )
     comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
     name = _safe(server_info.get("name", "")) if isinstance(server_info, Mapping) else ""
     target = _safe(getattr(adapter, "target_name", ""))

@@ -107,6 +107,19 @@ harness: some harnesses run such a value as a command. `apm install` names the
 server and field once. The same value in your own `apm.yml` is written as
 before.
 
+## Registry argument variables
+
+A registry server's argument variable (`{FOO}` in `packageArguments` or
+`runtimeArguments`) that is marked secret, or whose value `apm install` reads
+from the environment variable of the same name, is written at project scope as
+the harness's reference (`${FOO}`, `${env:FOO}` or `{env:FOO}`), never as the
+value. Codex CLI and Pi expand no reference in a project file's `args`, so the
+server is skipped for them with one warning that names the config file (an
+entry an earlier release wrote there is removed). Declare the server in
+`apm.yml` with `registry: false` and the argument as a literal, or install it
+with `apm install -g`. User scope, Hermes Agent and Windsurf write the value as
+before.
+
 ## How this was checked
 
 - APM's output: the same declarations were installed for every harness and
