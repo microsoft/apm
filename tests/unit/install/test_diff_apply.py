@@ -702,17 +702,20 @@ def _locked_project(tmp_path: Path, row: str = "") -> list[str]:
     return sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
 
 
-def _after_stamps_of(path: Path) -> None:
-    """Return once the clock is past *path*'s stamps, as a real install starts after its lock.
+def _after_racy_window_of(workspace: Path) -> None:
+    """Return once a journal opened now would trust *workspace*'s lockfile (#6383).
 
-    A journal opened in the lockfile's own clock tick (about 15.6 ms on Windows) is
-    racy (#6383): replay then keeps the journal instead of trusting the lockfile.
+    A real install starts well after its lockfile was written; a journal opened in
+    the lockfile's own clock tick (about 15.6 ms on Windows), or within two seconds
+    of a whole-second stamp, is racy and replay keeps it. Waits on the owner's rule.
     """
-    stamps = path.stat()
-    stamp = max(stamps.st_mtime_ns, stamps.st_ctime_ns)
-    deadline = time.monotonic() + 2
-    while time.time_ns() <= stamp:
-        assert time.monotonic() < deadline, f"{path} is stamped ahead of the clock: {stamp}"
+    from apm_cli.install.deploy_replay_state import _racy, lock_stat
+
+    stamp = lock_stat(workspace)
+    assert stamp is not None, f"{workspace} has no lockfile"
+    deadline = time.monotonic() + 5
+    while _racy(stamp, time.time_ns()):
+        assert time.monotonic() < deadline, f"{workspace}'s lockfile stays racy: {stamp}"
         time.sleep(0.001)
 
 
@@ -878,7 +881,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
     project = tmp_path / "project"
     project.mkdir()
     _locked_project(project)
-    _after_stamps_of(project / "apm.lock.yaml")
+    _after_racy_window_of(project)
     killed = project / ".github" / "prompts" / "killed.prompt.md"
     journal = DeployJournal(tmp_path / "home" / "install-snapshots", root=project)
     journal.record(killed)
