@@ -114,3 +114,55 @@ def test_each_file_type_rule_is_headed_and_placed_in_its_narrowest_folder(
     for name, (pattern, folder) in RULES.items():
         compiled = (project / folder / "AGENTS.md").read_text(encoding="utf-8")
         assert _section_carries_block(compiled, pattern, _sentinel(name)), (name, compiled)
+
+
+def test_a_single_star_rule_is_not_placed_in_a_subfolder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6304: ``src/*.py`` covers files directly in ``src``, never ``src/api/b.py``.
+
+    With only ``src/api/b.py`` present, ``src/*.py`` matches no file and goes to
+    the folder it names (``src``); ``src/**/*.py`` still covers ``src/api/b.py``
+    and goes to ``src/api``. Nothing else gets an AGENTS.md rule.
+    """
+    project = tmp_path / "project"
+    (project / "src" / "api").mkdir(parents=True)
+    (project / "src" / "api" / "b.py").write_text("x\n", encoding="utf-8")
+    instructions = project / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    rules = {"SINGLE-STAR-RULE": "src/*.py", "DOUBLE-STAR-RULE": "src/**/*.py"}
+    for sentinel, pattern in rules.items():
+        (instructions / f"{sentinel.lower()}.instructions.md").write_text(
+            f'---\ndescription: {sentinel}\napplyTo: "{pattern}"\n---\n\n{sentinel}\n',
+            encoding="utf-8",
+        )
+    (project / "apm.yml").write_text(
+        "name: placement\nversion: 1.0.0\ntargets: [codex]\n", encoding="utf-8"
+    )
+    home = tmp_path / "home"
+    env = {
+        "HOME": str(home),
+        "APM_HOME": str(home / ".apm"),
+        "PATH": "/usr/bin:/bin",
+        "APM_DISABLE_UPDATE_CHECK": "1",
+    }
+
+    result = subprocess.run(
+        [str(apm_binary_path), "compile"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    placed = {
+        sentinel: sorted(
+            path.parent.relative_to(project).as_posix()
+            for path in project.rglob("AGENTS.md")
+            if sentinel in path.read_text(encoding="utf-8")
+        )
+        for sentinel in rules
+    }
+    assert placed == {"SINGLE-STAR-RULE": ["src"], "DOUBLE-STAR-RULE": ["src/api"]}, placed
