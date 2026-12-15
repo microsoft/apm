@@ -150,7 +150,13 @@ def mask_commits(text: str, commits: Iterable[str]) -> str:
     without any change in behavior. Other hashes stay literal.
     """
     for full in commits:
-        text = re.sub(rf"\b{re.escape(full[:7])}[0-9a-f]{{0,33}}\b", "<COMMIT>", text)
+        # Only a true prefix of the commit is its abbreviation; a hash that shares
+        # just the first seven digits is another revision and stays literal.
+        text = re.sub(
+            rf"\b{re.escape(full[:7])}[0-9a-f]{{0,33}}\b",
+            lambda match, full=full: "<COMMIT>" if full.startswith(match[0]) else match[0],
+            text,
+        )
     return text
 
 

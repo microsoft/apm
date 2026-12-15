@@ -104,3 +104,5 @@ def test_only_a_commit_the_journey_made_is_masked() -> None:
     assert norm.mask_commits(text, [own]) == (
         "[main (root-commit) <COMMIT>] Add\n| v1.0.0 | tag | <COMMIT> |\n| main | 5888c172 |"
     )
+    # A hash sharing only the first seven digits is another revision, not an abbreviation.
+    assert norm.mask_commits("| v1.0.0 | tag | a0f1fbde |", [own]) == "| v1.0.0 | tag | a0f1fbde |"
