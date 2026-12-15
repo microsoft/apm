@@ -105,6 +105,9 @@ _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("unmanaged_files", "action"), frozenset(_VALID_UNMANAGED_ACTION)),
     (("security", "audit", "on_install"), frozenset(_VALID_AUDIT_ON_INSTALL)),
 )
+_MCP_KEYS = frozenset(
+    {"allow", "deny", "transport", "self_defined", "trust_transitive", "require_pinned_version"}
+)
 _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("dependencies", "require_pinned_constraint"),
     ("mcp", "trust_transitive"),
@@ -269,6 +272,9 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
 
     mcp = data.get("mcp")
     if isinstance(mcp, dict):
+        # A misspelled mcp key would silently leave its rule off (#6590).
+        for key in sorted(str(k) for k in mcp if not is_extension_key(k) and k not in _MCP_KEYS):
+            warnings.append(_unknown_mcp_key(key))
         _warn_unknown_mcp_transports(mcp.get("transport"), warnings)
     audit = _field(data, ("security", "audit"))
     if isinstance(audit, dict):
@@ -586,6 +592,14 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     if allow is None:
         return None
     return canonical_transport_names(str(item) for item in allow)
+
+
+def _unknown_mcp_key(key: str) -> str:
+    import difflib
+
+    close = difflib.get_close_matches(key, sorted(_MCP_KEYS), n=1)
+    hint = f" (did you mean 'mcp.{close[0]}'?)" if close else ""
+    return f"Unknown policy key: 'mcp.{key}'{hint}; it is ignored"
 
 
 def _warn_unknown_mcp_transports(transport: Any, warnings: list[str]) -> None:

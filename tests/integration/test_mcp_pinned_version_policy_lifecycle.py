@@ -235,6 +235,30 @@ def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
     assert sorted(check["details"]) == sorted(_EXPECTED)
 
 
+def test_a_misspelled_mcp_key_warns_and_names_the_intended_key(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A typo under mcp: would leave the pin rule off silently; the installed CLI warns,
+    names the key it most likely meant, and the run goes on (#6590)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    policy = isolated.work_root / "apm-policy.yml"
+    dump_yaml(_policy(deny=["io.example/denied"], require_pined_version=True), policy)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=60)
+
+    result = runner.run(
+        ("policy", "status", "--check", "--policy-source", str(policy), "--json"),
+        cwd=isolated.work_root,
+        env=isolated.subprocess_env(),
+        scenario_id="pinned-version-typo",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["warnings"] == [
+        "Unknown policy key: 'mcp.require_pined_version' "
+        "(did you mean 'mcp.require_pinned_version'?); it is ignored"
+    ]
+
+
 def test_the_docs_say_the_key_judges_the_declared_string_and_is_not_a_fetch_pin() -> None:
     """Install fetches a registry server by name, so the reference page and the spec row
     must not let a reader take the key for a fetch pin (#6590, spec-guardian oci-blk-r1-1)."""

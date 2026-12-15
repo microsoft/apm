@@ -6,6 +6,7 @@ import pytest
 
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.mcp_version_pinning import check_mcp_pinned_version, unpinned_reason
+from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import McpPolicy
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-policy-mcp-require-pinned-version")]
@@ -58,3 +59,16 @@ def test_the_default_policy_judges_nothing() -> None:
 
     assert result.passed is True
     assert result.details == []
+
+
+def test_a_misspelled_key_under_mcp_warns() -> None:
+    """A nested typo would leave the pin rule off; the parser names it (#6590)."""
+    _policy, warnings = load_policy(
+        "name: org\nversion: '1'\nenforcement: block\n"
+        "mcp:\n  require_pined_version: true\n  x-note: kept\n"
+    )
+
+    assert warnings == [
+        "Unknown policy key: 'mcp.require_pined_version' "
+        "(did you mean 'mcp.require_pinned_version'?); it is ignored"
+    ]
