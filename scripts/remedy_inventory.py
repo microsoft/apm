@@ -107,10 +107,15 @@ def commands_in(template: str, names: frozenset[str]) -> list[str]:
     # A closing tag ends a styled command: "[bold]apm install[/bold] refused".
     text = _RICH_TAG.sub(lambda tag: "\n" if tag.group(0)[1] == "/" else "", template)
     found = []
-    for match in _COMMAND.finditer(text):
+    position = 0
+    # Resume after each command, never after its greedy tail: "apm init, then
+    # add lifecycle: with apm lifecycle init" prints two commands.
+    while match := _COMMAND.search(text, position):
+        position = match.end("name")
         if match.group("name") not in names or _PROSE.match(match.group("rest")):
             continue
         rest = _TRAILING.sub("", _STOP.split(match.group("rest"), maxsplit=1)[0])
+        position = match.start("rest") + len(rest)
         found.append(f"apm {match.group('name')}{rest}")
     return found
 
@@ -187,19 +192,32 @@ def _is_string_statement(node: ast.stmt) -> bool:
     )
 
 
-def _catalog(tree: ast.Module) -> dict[str, tuple[str, str]]:
-    """Module constant name -> (catalog id, command) of each ``_entry(...)``."""
-    entries = {}
+def _catalog(tree: ast.Module) -> dict[str, list[tuple[str, str]]]:
+    """Module constant name -> (catalog id, command) of every ``_entry(...)`` it holds.
+
+    A constant may hold one entry or several (a dict of entries keyed by
+    command, as ``HOME_MANIFEST_USER_SCOPE``); a site that renders the
+    constant renders any of them.
+    """
+    entries: dict[str, list[tuple[str, str]]] = {}
     for node in tree.body:
-        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)):
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        value = getattr(node, "value", None)
+        if not targets or value is None:
             continue
-        call = node.value
-        if not (isinstance(call.func, ast.Name) and call.func.id == "_entry"):
-            continue
-        ident, command = (_template(arg) for arg in call.args[:2])
-        for target in node.targets:
-            if isinstance(target, ast.Name) and ident and command:
-                entries[target.id] = (ident, command)
+        held = []
+        for call in ast.walk(value):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+                continue
+            if call.func.id == "_entry" and len(call.args) >= 2:
+                ident, command = (_template(arg) for arg in call.args[:2])
+                if ident and command:
+                    held.append((ident, command))
+        for target in targets:
+            if isinstance(target, ast.Name) and held:
+                entries[target.id] = held
     return entries
 
 
@@ -232,14 +250,14 @@ def scan(src: Path = SRC, names: frozenset[str] | None = None) -> tuple[list[dic
         for qualname, name in walker.names:
             if name not in catalog or (path == catalog_path and qualname == "<module>"):
                 continue  # the catalog's own definitions are not render sites
-            ident, command = catalog[name]
-            rendered.add(ident)
-            _add(rows, f"{path}::{qualname}", command)["catalog"].add(ident)
+            for ident, command in catalog[name]:
+                rendered.add(ident)
+                _add(rows, f"{path}::{qualname}", command)["catalog"].add(ident)
     for row in rows.values():
         row["catalog"] = sorted(row["catalog"])
         if not row["catalog"]:
             del row["catalog"]
-    unrendered = sorted({ident for ident, _ in catalog.values()} - rendered)
+    unrendered = sorted({ident for held in catalog.values() for ident, _ in held} - rendered)
     return [rows[key] for key in sorted(rows)], unrendered
 
 
@@ -313,7 +331,7 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
     durable root and asserts the advice writes nothing).
     """
     advice = [
-        (str(a["advice"]), bool(a.get("outcome")))
+        (str(a["advice"]), asserts_outcome(a.get("outcome")))
         for a in step.get("remediate") or ()
         if "advice" in a
     ]
@@ -321,9 +339,22 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
         advice.append((str(step["diagnose"]["advice"]), True))
     if step.get("hint"):
         hint = step["hint"]
-        durable = bool(step.get("file_lines") or step.get("files") or hint.get("outcome"))
+        file_lines = any(lines for lines in (step.get("file_lines") or {}).values())
+        durable = bool(file_lines or step.get("files") or asserts_outcome(hint.get("outcome")))
         advice.append((str(hint["advice"]), durable))
     return advice
+
+
+def asserts_outcome(outcome: Mapping | None) -> bool:
+    """Whether an ``outcome`` checks anything: ``{lacks: {}}`` asserts nothing."""
+    outcome = outcome or {}
+    lines = [
+        line
+        for key in ("has", "lacks")
+        for values in (outcome.get(key) or {}).values()
+        for line in values or ()
+    ]
+    return bool(lines or outcome.get("absent"))
 
 
 def _pattern(command: str) -> re.Pattern[str]:

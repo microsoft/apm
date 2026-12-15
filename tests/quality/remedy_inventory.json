@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 841,
+  "unmapped_ceiling": 848,
   "unrendered_catalog": [],
   "rows": [
     {
@@ -399,6 +399,40 @@
       "placeholders": [],
       "catalog": [
         "home-manifest-new-project"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm install -g <org/repo>",
+      "command": "apm install -g <org/repo>",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-user-scope-lock",
+        "home-manifest-user-scope-lock-export",
+        "home-manifest-user-scope-update"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm lock",
+      "command": "apm lock",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-from-its-directory-lock"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm lock export",
+      "command": "apm lock export",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-from-its-directory-lock-export"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-from-its-directory-update"
       ]
     },
     {
@@ -1224,6 +1258,11 @@
     {
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm install",
       "command": "apm install",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle init",
+      "command": "apm lifecycle init",
       "placeholders": []
     },
     {
@@ -4855,6 +4894,13 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/lens/render.py::_modified_hint | apm view --file <path>",
+      "command": "apm view --file <path>",
+      "placeholders": [
+        "<path>"
+      ]
+    },
+    {
       "id": "src/apm_cli/lens/render.py::_modified_hint | apm view --file {path}",
       "command": "apm view --file {path}",
       "placeholders": [
@@ -5842,6 +5888,11 @@
     {
       "id": "src/apm_cli/security/executables.py::canonicalize_store_keys | apm approve",
       "command": "apm approve",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/security/executables.py::canonicalize_store_keys | apm deny rewrites it under that identity",
+      "command": "apm deny rewrites it under that identity",
       "placeholders": []
     },
     {

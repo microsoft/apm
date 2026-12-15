@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+RATCHET_TEST_SCOPE = "repository"
+
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-remediation-advice")]
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +27,7 @@ inventory = importlib.util.module_from_spec(_SPEC)
 sys.modules.setdefault("remedy_inventory", inventory)
 _SPEC.loader.exec_module(inventory)
 
-_NAMES = frozenset({"approve", "install", "run"})
+_NAMES = frozenset({"approve", "init", "install", "run"})
 _RUN_HINT = "src/apm_cli/commands/run.py::preview | apm run {script_name} {*...}"
 
 
@@ -62,6 +64,7 @@ def test_rows_come_from_every_emit_shape_whatever_the_lead(tmp_path: Path) -> No
         '    _rich_echo(f"    Review: apm approve --pending  |  Approve them: apm approve {names}")\n'
         '    logger.warning("[bold]apm install --frozen[/bold] refused")\n'
         '    logger.info("apm install does not follow links")\n'
+        '    _rich_echo("Create one with: apm init, then add it with apm run --list")\n'
         "def hint(script):\n"
         '    return shlex.join(["apm", "run", script, "--param", "x=<value>"])\n',
     )
@@ -69,7 +72,9 @@ def test_rows_come_from_every_emit_shape_whatever_the_lead(tmp_path: Path) -> No
     assert sorted(rows) == [
         "src/apm_cli/commands/fixture.py::approve | apm approve --pending",
         "src/apm_cli/commands/fixture.py::approve | apm approve {names}",
+        "src/apm_cli/commands/fixture.py::approve | apm init",
         "src/apm_cli/commands/fixture.py::approve | apm install --frozen",
+        "src/apm_cli/commands/fixture.py::approve | apm run --list",
         "src/apm_cli/commands/fixture.py::hint | apm run {script} --param x=<value>",
     ]
     assert rows["src/apm_cli/commands/fixture.py::hint | apm run {script} --param x=<value>"][
@@ -112,17 +117,23 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
         "def refuse(kind):\n"
         "    return (r.HOOKS if kind else r.MCP).clause()\n"
         "def other():\n"
-        "    return r.HOOKS.clause()\n",
+        "    return r.HOOKS.clause()\n"
+        "def by_op(op):\n"
+        "    return r.BY_OP[op].clause()\n",
     )
     (src / "core").mkdir()
     (src / "core" / "remediation.py").write_text(
         'HOOKS = _entry("hooks-refused", "apm install", "retry")\n'
         'MCP = _entry("mcp-refused", "apm install", "retry")\n'
-        'UNUSED = _entry("unused", "apm install", "retry")\n',
+        'UNUSED = _entry("unused", "apm install", "retry")\n'
+        'BY_OP = {"lock": _entry("by-op-lock", "apm run --list", "x"), '
+        '"add": _entry("by-op-add", "apm approve", "y")}\n',
         encoding="utf-8",
     )
     rows, unrendered = inventory.scan(src, _NAMES)
     assert [(row["id"], row["catalog"]) for row in rows] == [
+        ("src/apm_cli/commands/fixture.py::by_op | apm approve", ["by-op-add"]),
+        ("src/apm_cli/commands/fixture.py::by_op | apm run --list", ["by-op-lock"]),
         ("src/apm_cli/commands/fixture.py::other | apm install", ["hooks-refused"]),
         ("src/apm_cli/commands/fixture.py::refuse | apm install", ["hooks-refused", "mcp-refused"]),
     ]
@@ -135,5 +146,10 @@ def test_a_mapped_remedy_needs_a_durable_outcome() -> None:
     assert inventory._mapping_problems(row, bare) == [
         "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
     ]
-    held = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": {"lacks": {}}}]}}
+    empty = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": {"lacks": {}}}]}}
+    assert inventory._mapping_problems(row, empty) == [
+        "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
+    ]
+    outcome = {"lacks": {"apm.yml": ["a/b"]}}
+    held = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": outcome}]}}
     assert inventory._mapping_problems(row, held) == []

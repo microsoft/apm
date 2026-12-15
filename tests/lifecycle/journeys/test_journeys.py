@@ -1226,9 +1226,11 @@ class JourneyRun:
         slots = "|".join(re.escape(name) for name in values)
         parts = re.split(f"({slots})", advice) if slots else [advice]
         regex = "".join(r"[^\s']+" if part in values else re.escape(part) for part in parts)
-        # The whole printed command: 'apm install' is not the head of 'apm install --no-frozen'.
-        regex = rf"(?<![\w./-]){regex}(?![^\s'\"`.,);]|\s+-)"
-        found = re.search(regex, self._text(hint["from"]))
+        # The whole printed command: it ends at a closing quote, or at the end of the
+        # line or a " (" aside, so 'apm install' is not the head of 'apm install
+        # --no-frozen' and no trailing argument is dropped.
+        regex = rf"(?<![\w./-]){regex}(?=['\"`]|[.,;)]?(?:[ \t]*$|[ \t]+\())"
+        found = re.search(regex, self._text(hint["from"]), re.M)
         if found is None:
             return None, f"step {hint['from']} does not print the advice {advice!r}"
         return _hint_filled(found.group(0), hint), ""
@@ -1608,7 +1610,13 @@ def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
 
     Paths are project-relative; ``$APM_HOME/<path>`` names user configuration.
     """
-    outcome = outcome or {}
+    if outcome is None:
+        return []
+    lines = [
+        line for key in ("has", "lacks") for v in (outcome.get(key) or {}).values() for line in v
+    ]
+    if not lines and not outcome.get("absent"):
+        return [f"the outcome of {advice!r} asserts nothing"]
 
     def resolve(path: str) -> Path:
         if path.startswith("$APM_HOME/"):
