@@ -645,6 +645,8 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
             f"Not marking generated files: {GITATTRIBUTES_FILENAME} is not a regular UTF-8 file",
         )
         return
+    if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
+        return  # GA15: an opted-out repository is never walked, warned about or written
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
     paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
     for claim in unlisted:
