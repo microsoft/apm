@@ -1,0 +1,22 @@
+{
+  "issue": 6678,
+  "pr": 6678,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci --policy org replaced a set APM_POLICY_SOURCE with git-remote discovery and, when discovery resolved no org policy, passed with no policy applied, also when a --policy-add addition was composed on top. It now fails closed with one [x] line naming the replaced selection and the discovery cause, whatever policy.fetch_failure_default says; plain --policy org and user scope (which ignores APM_POLICY_SOURCE) keep their routing.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "policy-source cells never combined an env source with --policy org and no remote",
+  "negative_control": "revert src/apm_cli/policy/explicit_source.py audit_policy_is_required to is_explicit_policy_source -> test_org_replacing_a_selection_without_a_remote_fails_closed[None] fails with rc 0 and 'All 2 check(s) passed'",
+  "regression_tests": [
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_org_replacing_a_selection_without_a_remote_fails_closed",
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_org_replacing_a_selection_fails_closed_in_json",
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_plain_policy_org_without_a_selection_keeps_its_routing",
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_org_replacing_a_selection_enforces_a_resolvable_org_policy",
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_an_addition_never_stands_in_for_the_unresolved_org_base",
+    "tests/lifecycle/security/test_audit_policy_org_fails_closed.py::test_a_user_scope_audit_ignores_the_selection"
+  ]
+}

@@ -72,4 +72,24 @@ steps:
       - "[i] 1 file(s) would be modified"
       - "[+]   Cleaned: .agents/skills/p-skill/SKILL.md"
       - "check(s) passed"
+  - n: 6
+    note: a teammate commits an edited deployed file with its lock hash (RA-020); under CI a frozen install refuses and prints the restore for the frozen context
+    edit:
+      - {append: .agents/skills/p-skill/SKILL.md, text: "\nA committed note.\n"}
+      - {record: .agents/skills/p-skill/SKILL.md}
+    env: {CI: "true"}
+    run: [apm install]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
+      - "run 'apm install --no-frozen' to restore the locked content, then commit the result"
+    remediate:
+      - {delete: '^\s*- (\S+): expected '}
+      - advice: apm install --no-frozen
+        outcome:
+          lacks: {.agents/skills/p-skill/SKILL.md: [A committed note.]}
+          has: {.agents/skills/p-skill/SKILL.md: [Use p-skill.]}
+    rerun: [apm install --frozen]
 known_cells:
