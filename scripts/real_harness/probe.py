@@ -79,6 +79,8 @@ HARNESSES = ("claude", "copilot", "pi", "codex")
 # Lane 1 (#6277): one world per (target, scope) that yields a cell per primitive
 # (scripts/real_harness/deploy.py). Codex runs only these cells.
 DEPLOY_ENV = "deploy"
+# #5750: managed-policy worlds (scripts/real_harness/strict.py), Claude and Copilot only.
+STRICT_ENV = "strict"
 # Pi (#2908): the oracle is Pi's own RPC `get_commands` listing; no model, no network.
 PI_ENVS = ("normal", "worktree")
 PI_PROMPT = "rh-pi-prompt"
@@ -1375,7 +1377,9 @@ def main() -> int:
     run = sub.add_parser("run")
     run.add_argument("--harness", choices=HARNESSES, required=True)
     run.add_argument(
-        "--env", choices=(*ENVS, *DIAG_ENVS, *COLLISION_ENVS, DEPLOY_ENV), action="append"
+        "--env",
+        choices=(*ENVS, *DIAG_ENVS, *COLLISION_ENVS, DEPLOY_ENV, STRICT_ENV),
+        action="append",
     )
     run.add_argument("--scope", choices=SCOPES, action="append")
     run.add_argument("--out", type=Path, required=True)
@@ -1438,6 +1442,18 @@ def main() -> int:
     defaults = {"pi": PI_ENVS, "codex": (DEPLOY_ENV,)}.get(args.harness, ENVS)
     for env in args.env or defaults:
         for scope in args.scope or SCOPES:
+            if env == STRICT_ENV:
+                from scripts.real_harness.strict import POLICIES, StrictRun
+
+                if args.harness not in ("claude", "copilot"):
+                    parser.error("--env strict supports --harness claude or copilot")
+                for policy in POLICIES:
+                    for result in StrictRun(args.out, args.harness, policy, scope).execute():
+                        print(
+                            f"{result['cell']}: {result['verdict']} ({result['reason']})",
+                            flush=True,
+                        )
+                continue
             if env == DEPLOY_ENV:
                 from scripts.real_harness.deploy import DeployRun
 

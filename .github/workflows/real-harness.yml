@@ -13,6 +13,11 @@
 # load-tested floor; the `plan` job turns it into the matrix. Every pin is
 # required: a missing CLI fails the run.
 #
+# Strict-mode cells (#5750, scripts/real_harness/strict.py; Claude and Copilot):
+# each world writes a root-owned managed-settings file under /etc through
+# `sudo -n install`, after asserting it is absent, and removes it at the end;
+# an always-run step removes both files again so no policy outlives the job.
+#
 # Candidate: `main` (the APM built from this SHA) everywhere. A dispatch on
 # main may name a microsoft/apm release tag vX.Y.Z instead; candidate.py checks
 # the input against a strict pattern before any download, fetches that
@@ -108,7 +113,7 @@ jobs:
     needs: plan
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -189,6 +194,15 @@ jobs:
           "$PIN_DIR/node_modules/.bin/$HARNESS" --version
           command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
 
+      - name: Require no managed-settings files before the probe
+        run: |
+          for path in /etc/claude-code/managed-settings.json /etc/github-copilot/managed-settings.json; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+              echo "::error::$path exists before the probe; a managed policy would leak into every cell"
+              exit 1
+            fi
+          done
+
       - name: Probe every cell
         env:
           HARNESS: ${{ matrix.harness }}
@@ -207,6 +221,8 @@ jobs:
           if [ "$HARNESS" != pi ]; then
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --env collision-distinct --env collision-same
+            python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --env strict
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
@@ -214,6 +230,10 @@ jobs:
               --env headless-untrusted --env headless-native --env headless-wt-branch \
               --env headless-wt-after-main
           fi
+
+      - name: Remove managed-settings files (always)
+        if: always()
+        run: sudo -n rm -f /etc/claude-code/managed-settings.json /etc/github-copilot/managed-settings.json
 
       # Log-only, never gating (#2908): re-verify the get_commands contract on Pi's
       # npm `latest` before a pin bump is decided. It holds no secret; its verdicts
@@ -303,7 +323,7 @@ jobs:
     if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy: &copilot-pins
       fail-fast: false
       matrix:
@@ -320,7 +340,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
     permissions:
       contents: read
