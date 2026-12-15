@@ -406,6 +406,33 @@ def _display_marketplace_plugin(
         click.echo(f"  {install_hint}")
 
 
+def _manifest_failure(exc: Exception) -> str:
+    """Why the project apm.yml could not be used, without repeating its contents.
+
+    A disabled registries feature is named as such (the file is valid). A YAML
+    syntax error gives its line, column and parser reason only: the parser's
+    source excerpt can quote any value in the file.
+    """
+    from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
+    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
+
+    if isinstance(exc, PackageRegistryFeatureDisabledError):
+        return redact_secrets(redact_embedded_urls(str(exc)))
+    seen: BaseException | None = exc
+    while seen is not None:
+        mark = getattr(seen, "context_mark", None) or getattr(seen, "problem_mark", None)
+        if mark is not None:
+            reason = ", ".join(
+                part
+                for part in (getattr(seen, "context", None), getattr(seen, "problem", None))
+                if part
+            )
+            where = f"line {mark.line + 1}, column {mark.column + 1}"
+            return f"Failed to parse apm.yml: invalid YAML at {where}: {reason or 'malformed YAML'}"
+        seen = seen.__cause__ or seen.__context__
+    return f"Failed to parse apm.yml: {redact_secrets(redact_embedded_urls(str(exc)))}"
+
+
 def _display_registry_versions(
     package: str,
     dep_ref: DependencyReference,
@@ -457,10 +484,8 @@ def _display_registry_versions(
     if explicit:
         registry_url = registries.get(explicit)
         if not registry_url and manifest_error is not None:
-            # The project's apm.yml could not be read: name that, never "not configured".
-            from ..utils.credential_rendering import redact_embedded_urls
-
-            logger.error(f"Failed to parse apm.yml: {redact_embedded_urls(str(manifest_error))}")
+            # The project's apm.yml could not be used: name why, never "not configured".
+            logger.error(_manifest_failure(manifest_error))
             sys.exit(1)
         if not registry_url:
             known = ", ".join(sorted(registries)) or "none configured"
