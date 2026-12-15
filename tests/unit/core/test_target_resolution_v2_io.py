@@ -202,8 +202,8 @@ def test_resolve_targets_never_raises_an_ambiguity_error():
     assert _ambiguity_in_resolve_targets(mutant) == ["AmbiguousHarnessError"]
 
 
-def test_resolution_autodetect_home_harnesses_never_add_a_target(tmp_path, monkeypatch):
-    """#5955: only root markers select; a harness installed in HOME adds nothing."""
+def test_resolution_autodetect_home_harnesses_never_add_a_team_target(tmp_path, monkeypatch):
+    """#5955: only root markers select; a harness installed in HOME is never a team target."""
     home = tmp_path / "home"
     for folder in (".cursor", ".codex", ".copilot"):
         (home / folder).mkdir(parents=True)
