@@ -518,6 +518,8 @@ def test_a_failed_root_catalog_read_never_runs_pre_install(
     assert result.returncode == 1
     assert "Failed to resolve marketplace dependency 'review'" in _one_line(result)
     assert "pre-install" not in _events(log), _one_line(result)
+    # The valid root (review@acme) is never fetched before the refusal (#6546 review).
+    assert "fetch" not in _events(log), _one_line(result)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")

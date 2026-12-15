@@ -26,16 +26,16 @@ def root_declarations_refused(
 ) -> bool:
     """Record nesting roots (#3699) and stop on a shared source (#6406); else release.
 
-    Returns whether the install refuses. Otherwise, unless a root declaration
-    already failed, a ``pre-install`` held by ``apm install`` runs now.
+    Returns whether the install refuses: also when a root declaration already
+    failed to resolve (a root catalog), so no package is fetched before that
+    error is reported. Otherwise a ``pre-install`` held by ``apm install`` runs now.
     """
     nested = nested_materialization_pairs(root_refs, modules_dir)
     for outer, inner in nested:
         tree.add_declaration_error(nested_root_declaration_message(outer, inner))
-    if nested or tree.shared_marketplace_source:
-        return True
-    if not tree.resolution_errors:
-        from ..core.lifecycle_scripts import release_pre_install_after_root_checks
+    if nested or tree.shared_marketplace_source or tree.resolution_errors:
+        return True  # the held pre-install stays held
+    from ..core.lifecycle_scripts import release_pre_install_after_root_checks
 
-        release_pre_install_after_root_checks()
+    release_pre_install_after_root_checks()
     return False
