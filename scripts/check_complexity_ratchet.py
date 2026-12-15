@@ -12,6 +12,11 @@ and function qualname (never line numbers). The check fails when:
 
 Stale entries are pruned with ``--update-baseline``, which never adds entries.
 ``noqa`` comments do not exempt a function from the ratchet.
+
+A grandfathered function that moves or is renamed keeps its entry only through
+a declared move in ``tests/quality/complexity_moves.json`` that this script
+proves against ``--base-ref`` (see ``ratchet_moves``); ``--apply-moves`` is the
+only way the baseline keys are rewritten.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from ratchet_baseline import (
     validate_provisional,
     write_baseline,
 )
+from ratchet_moves import Move, declared_moves, prove_moves, remap
 
 LABEL = "complexity"
 LIMITS = {
@@ -178,17 +184,42 @@ def _limits_text() -> str:
     return f"Stage 2 limits are {json.dumps(LIMITS, sort_keys=True)}."
 
 
-def _check_base_growth(root: Path, baseline: Path, ref: str, current: set[Entry]) -> bool:
-    """Return True when the working baseline adds entries absent at ``ref``."""
+def _base_entries(root: Path, baseline: Path, ref: str) -> set[Entry] | None:
+    """The baseline entries committed at ``ref``, or None when it holds no baseline."""
     base_payload = load_baseline_at_ref(root, baseline, ref, label=LABEL)
     if base_payload is None:
-        print(f"[i] no {LABEL} baseline at {ref}; skipping baseline growth check")
-        return False
+        return None
     # The base copy must carry the same LIMITS, RULES and SCOPE as this script,
     # so a change cannot loosen the constants and re-baseline in one step. A
     # deliberate limit change therefore fails here (exit 2) and needs its own
     # reviewed baseline regeneration.
-    added = current - _validated_entries(base_payload, f" at {ref}")
+    return _validated_entries(base_payload, f" at {ref}")
+
+
+def _proven_moves(
+    root: Path, ref: str, base: set[Entry]
+) -> tuple[list[Move], list[tuple[Move, str]], bool]:
+    """Prove this change's declared moves; return (proven, rejected, any_declared)."""
+    moves = declared_moves(root, ref)
+    if not moves:
+        return [], [], False
+    proven, rejected = prove_moves(root, ref, moves, base, RULES, _RUFF_SETTINGS)
+    for move, reason in rejected:
+        _report(f"declared move rejected: {move}: {reason}")
+    return proven, rejected, True
+
+
+def _check_base_growth(
+    ref: str, base: set[Entry] | None, current: set[Entry], moves: list[Move]
+) -> bool:
+    """Return True when the working baseline adds entries absent at ``ref``.
+
+    Only proven declared moves rename a base entry; every other new key is growth.
+    """
+    if base is None:
+        print(f"[i] no {LABEL} baseline at {ref}; skipping baseline growth check")
+        return False
+    added = current - remap(base, moves)
     if added:
         _report(
             f"{LABEL} baseline grew against {ref}. Bring these functions within the "
@@ -208,6 +239,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--base-ref",
         help="Git ref whose committed baseline the working baseline may not exceed.",
+    )
+    parser.add_argument(
+        "--apply-moves",
+        action="store_true",
+        help="Rewrite baseline keys for the declared moves proven against --base-ref.",
     )
     parser.add_argument(
         "--allow-provisional",
@@ -231,7 +267,14 @@ def _run(args: argparse.Namespace) -> int:
     if missing:
         raise BaselineError(f"{LABEL} scope path(s) missing: {', '.join(missing)}")
 
-    grew = args.base_ref is not None and _check_base_growth(root, baseline, args.base_ref, allowed)
+    if args.apply_moves:
+        return _apply_moves(root, baseline, payload, args.base_ref, allowed)
+    rejected: list[tuple[Move, str]] = []
+    grew = False
+    if args.base_ref is not None:
+        base = _base_entries(root, baseline, args.base_ref)
+        proven, rejected, _declared = _proven_moves(root, args.base_ref, base or set())
+        grew = _check_base_growth(args.base_ref, base, allowed, proven)
     observed = observe(root)
     new = observed - allowed
     stale = allowed - observed
@@ -242,7 +285,7 @@ def _run(args: argparse.Namespace) -> int:
         if args.update_baseline:
             _report(f"refusing to update {LABEL} baseline with new violations")
         return 1
-    if grew:
+    if grew or rejected:
         return 1
     if stale and not args.update_baseline:
         _report(f"{LABEL} baseline is stale; these violations are fixed:", stale)
@@ -266,6 +309,27 @@ def _run(args: argparse.Namespace) -> int:
     elif args.update_baseline:
         print(f"[i] {LABEL} baseline already current; no update written")
     print(f"[+] complexity ratchet clean: {len(observed)} grandfathered violation(s)")
+    return 0
+
+
+def _apply_moves(
+    root: Path, baseline: Path, payload: dict[str, object], ref: str | None, allowed: set[Entry]
+) -> int:
+    """Rewrite the baseline keys of every proven declared move; refuse if any is rejected."""
+    if ref is None:
+        raise BaselineError("--apply-moves needs --base-ref to prove the declared moves")
+    base = _base_entries(root, baseline, ref) or set()
+    proven, rejected, declared = _proven_moves(root, ref, base)
+    if not declared:
+        print("[i] no declared moves in this change")
+        return 0
+    if rejected:
+        _report(f"no move applied; the {LABEL} baseline is unchanged")
+        return 1
+    updated = dict(payload)
+    updated["violations"] = _serialize(remap(allowed, proven))
+    write_baseline(baseline, updated, label=LABEL)
+    print(f"[+] applied {len(proven)} declared move(s)")
     return 0
 
 

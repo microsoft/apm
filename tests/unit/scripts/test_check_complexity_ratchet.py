@@ -414,6 +414,19 @@ def test_a_declared_pure_move_keeps_its_entry_under_the_new_key(tmp_path: Path) 
             "src/service.py::wide_a -> src/moved.py::wider: the body differs",
             id="renamed-and-edited",
         ),
+        pytest.param(
+            "import functools\n\n\n@functools.cache\n" + _WIDE_A + "\n\n" + _WIDE_B,
+            _BOTH_MOVED,
+            "src/service.py::wide_a -> src/moved.py::wide_a: the body differs",
+            id="decorator-added",
+        ),
+        pytest.param(
+            _WIDE_A.replace("):\n", '):\n    """Edited."""\n', 1) + "\n\n" + _WIDE_B,
+            _BOTH_MOVED,
+            # A docstring is a statement too, so the metrics change first.
+            "src/service.py::wide_a -> src/moved.py::wide_a: the metrics differ",
+            id="docstring-added",
+        ),
     ],
 )
 def test_a_declared_move_that_is_not_verbatim_is_rejected(
@@ -505,3 +518,66 @@ def test_rewriting_an_earlier_declaration_is_rejected(tmp_path: Path) -> None:
 
     assert checked.returncode == 2
     assert "complexity move manifest is append-only" in checked.stderr
+
+
+def test_a_move_onto_a_grandfathered_key_is_rejected(tmp_path: Path) -> None:
+    """RED (collision): a move may not overwrite another function's grandfathered entry."""
+    _moved_world(
+        tmp_path,
+        CLEAN_MODULE,
+        [("src/service.py::wide_a", "src/service.py::wide_b")],
+        kept=_WIDE_A.replace("wide_a", "wide_b"),
+    )
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert (
+        "declared move rejected: src/service.py::wide_a -> src/service.py::wide_b: "
+        "the new key is already grandfathered at HEAD"
+    ) in applied.stderr
+    assert _baseline(tmp_path) == _BASE_BASELINE
+
+
+def test_a_move_from_a_key_an_undeclared_move_minted_is_rejected(tmp_path: Path) -> None:
+    """RED (chain launder): a key this change renamed by hand cannot be moved on by declaration."""
+    _moved_world(
+        tmp_path,
+        CLEAN_MODULE,
+        [("src/moved.py::wider", "src/other.py::wide_a")],
+        kept=_WIDE_B,
+    )
+    (tmp_path / "src" / "other.py").write_text(_WIDE_A, encoding="utf-8")
+    _write_baseline(
+        tmp_path,
+        {"src/other.py": {"wide_a": ["PLR0913"]}, "src/service.py": {"wide_b": ["PLR0913"]}},
+    )
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 1
+    assert (
+        "declared move rejected: src/moved.py::wider -> src/other.py::wide_a: "
+        "the old key is not grandfathered at HEAD"
+    ) in checked.stderr
+    assert "src/other.py::wide_a PLR0913" in checked.stderr
+
+
+def test_a_chain_of_declared_moves_in_one_change_is_rejected(tmp_path: Path) -> None:
+    """RED: A -> B and B -> C in one change never prove A -> C; each key moves once."""
+    _moved_world(
+        tmp_path,
+        _WIDE_B,
+        [
+            ("src/service.py::wide_a", "src/moved.py::wide_x"),
+            ("src/moved.py::wide_x", "src/other.py::wide_a"),
+            _BOTH_MOVED[1],
+        ],
+    )
+    (tmp_path / "src" / "other.py").write_text(_WIDE_A, encoding="utf-8")
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert "the key is declared by another move in this change" in applied.stderr
+    assert _baseline(tmp_path) == _BASE_BASELINE
