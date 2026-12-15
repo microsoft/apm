@@ -83,7 +83,15 @@ def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
 # the entry must go.
 # Matrix cells that fail on a filed product bug. The 0.39.4 primitives cell
 # (#6377) left with 0.39.x at 0.41.0; its dedicated cell below keeps the evidence.
-KNOWN_RED: dict[tuple[str, str], KnownFailure] = {}
+KNOWN_RED: dict[tuple[str, str], KnownFailure] = {
+    # The 0.39.4 Copilot hook render is stale under #6382 (#6504's stale-render
+    # rule); until that lands, audit --ci still reports it as drift (exit 1).
+    ("0.39.4", "primitives"): KnownFailure(
+        "#6382",
+        "a file 0.39.x rendered is reported as drift, not stale",
+        r"adopt the new rendering",
+    ),
+}
 
 
 def _matrix() -> list:
@@ -157,6 +165,7 @@ def test_the_0_40_2_skills_change_is_red_and_its_fix_is_green(tmp_path: Path) ->
 
 
 @pytest.mark.slow
+@KNOWN_RED[("0.39.4", "primitives")].mark()
 def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
     tmp_path: Path,
 ) -> None:
@@ -168,10 +177,14 @@ def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
     with serve(world) as env:
         assert run_command(world, producer, ("install",), env).returncode == 0
         stale = run_command(world, candidate, ("audit", "--ci"), env)
-        assert stale.returncode == 1, stale.output
-        assert (
-            "run 'apm install' to adopt the new rendering, then commit the result" in stale.output
+        # #6382: the file 0.39.4 rendered is stale, not drift; the outcome of #6504's
+        # red-first cell test_a_retired_copilot_hook_render_is_stale_not_drift.
+        stale_line = (
+            f"{hook.relative_to(world.cwd).as_posix()}: rendered by an older apm; "
+            "run 'apm install' to render it in the current shape"
         )
+        assert stale.returncode == 0, stale.output
+        assert stale.output.count(stale_line) == 1, stale.output
         assert "aside" not in stale.output, stale.output
         assert run_command(world, candidate, ("install",), env).returncode == 0
         assert run_command(world, candidate, ("audit", "--ci"), env).returncode == 0
