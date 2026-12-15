@@ -83,11 +83,15 @@ def test_every_i4_journey_cell_has_a_control() -> None:
 
 
 def test_a_project_with_no_executable_observes_an_empty_set(tmp_path: Path) -> None:
-    (tmp_path / "apm.yml").write_text("name: p\nexecutables: {allow: {}}\n", encoding="utf-8")
-    assert gate.observe(tmp_path, tmp_path / "home", tmp_path / "cache") == (
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: p\nexecutables: {allow: {}}\n", encoding="utf-8")
+    assert gate.observe(project, tmp_path / "home", tmp_path / "cache") == (
         frozenset(),
         frozenset(),
     )
+    # Observing writes nothing: no adapter creates its config folder (VS Code's .vscode/).
+    assert sorted(p.name for p in project.iterdir()) == ["apm.yml"]
 
 
 _HOOK = "hook:.github/hooks/kit-kit.json@acme/kit"

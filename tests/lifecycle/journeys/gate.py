@@ -333,19 +333,25 @@ def _hook_marker_owners(project: Path, lock: LockFile | None) -> dict[str, str]:
     return owners
 
 
-def _mcp_clients(project: Path) -> list[Any]:
-    """Every registered MCP adapter whose project config lives under *project*."""
+def _mcp_clients(project: Path) -> list[tuple[Any, Path]]:
+    """``(adapter, config path)`` for every registered MCP adapter whose project config
+    exists under *project*.
+
+    Observation never writes: ``peek_config_path`` resolves the path without creating
+    its folder (VS Code's ``get_config_path`` creates ``.vscode/``, which would also
+    flip VS Code detection), and an absent config is never read.
+    """
     from apm_cli.factory import ClientFactory, _mcp_registry
 
     clients = []
     for name in sorted(_mcp_registry()):
         try:
             client = ClientFactory.create_client(name, project, user_scope=False)
-            path = Path(client.get_config_path())
+            path = Path(client.peek_config_path())
         except (ValueError, OSError, NotImplementedError):
             continue
-        if path.is_relative_to(project):
-            clients.append(client)
+        if path.is_relative_to(project) and path.is_file():
+            clients.append((client, path))
     return clients
 
 
@@ -467,8 +473,8 @@ def deployed_surfaces(project: Path) -> tuple[Surface, ...]:
             owner = next(iter(rows)) if len(rows) == 1 else None
         items = _hook_items(project, lock, owner, target, where) if owner else frozenset()
         surfaces.append(Surface("hooks", where, frozenset({owner}) if owner else unowned, items))
-    for client in _mcp_clients(project):
-        relative = Path(client.get_config_path()).relative_to(project).as_posix()
+    for client, path in _mcp_clients(project):
+        relative = path.relative_to(project).as_posix()
         try:
             servers = _mapping(_mapping(client.get_current_config()).get(client.mcp_servers_key))
         except (ValueError, OSError):
