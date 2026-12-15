@@ -3,8 +3,8 @@
 PROMISE: P-DOC-policy-schema-pin -- ``apm-policy.yml`` may carry ``$schema``
 naming the published policy schema it targets. With no ``$schema``, or a known
 one, a policy enforces exactly as before; a later minor of the supported major
-enforces under this APM's rules with one notice naming the newer minor; an
-unknown major blocks every policy-reading command, whatever
+enforces under this APM's rules and ``apm policy status`` warns once naming the
+newer minor; an unknown major blocks every policy-reading command, whatever
 ``policy.fetch_failure_default`` says, with a message naming the supported
 major; ``apm policy status`` shows the pin
 (source: docs/src/content/docs/reference/policy-schema.md).
@@ -30,6 +30,7 @@ from tests.lifecycle import driver
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-DOC-policy-schema-pin", "P-INV-I4", "P-INV-I7"),
@@ -131,6 +132,23 @@ def _urls(text: str) -> list[str]:
     return [token.strip("()'\".,;") for token in text.split() if "://" in token]
 
 
+def _table_value(output: str, field: str) -> str:
+    """The Value cell of *field* in a rendered status table, folded lines joined."""
+    value, inside = [], False
+    for line in output.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2:
+            inside = False if inside and line.strip().startswith("+") else inside
+            continue
+        if cells[0] == field:
+            inside = True
+        elif cells[0]:
+            inside = False
+        if inside:
+            value.append(cells[1])
+    return "".join(value)
+
+
 def _assert_ascii(result) -> None:
     for stream in (result.stdout, result.stderr):
         assert all(" " <= ch <= "~" or ch in "\n\r\t" for ch in stream), stream
@@ -142,6 +160,13 @@ def _install(world, org: str, document: dict, spec: str):
     result = driver.run(world, ["install", spec])
     _assert_ascii(result)
     return result, before
+
+
+def _status_json(world) -> dict:
+    result = driver.run(world, ["policy", "status", "--json"])
+    assert result.returncode == 0, _text(result)
+    _assert_ascii(result)
+    return json.loads(result.stdout)
 
 
 # -- no $schema and a known $schema: verdicts identical ---------------------------
@@ -179,19 +204,19 @@ def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> 
 
 
 def test_a_later_minor_pin_is_enforced_with_one_notice(lifecycle_world) -> None:
-    """A policy pinned to v0.9 is enforced under this APM's v0.1 rules, and says so once."""
+    """A policy pinned to v0.9 is enforced under this APM's v0.1 rules; status says so once."""
     world = lifecycle_world
     spec = _package(world)
     result, before = _install(world, "policy-pin-minor", _pinned(_RESTRICTIVE, LATER_MINOR), spec)
     assert result.returncode == 1, _text(result)
     assert _deployed(world) == [], _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
-    text = _text(result)
-    assert "content_types" in text, text
-    notices = [line for line in _lines(result, "policy-pin-minor") if "0.9" in line]
-    assert len(notices) == 1, notices
-    assert "0.1" in notices[0], notices
-    assert "Unknown top-level policy key" not in text, text
+    assert "content_types" in _text(result), _text(result)
+    report = _status_json(world)
+    assert report["outcome"] == "found", report
+    assert report["schema_pin"] == LATER_MINOR, report
+    assert len(report["warnings"]) == 1, report
+    assert "0.9" in report["warnings"][0] and "0.1" in report["warnings"][0], report
 
 
 def test_a_later_minor_pin_still_deploys_what_it_allows(lifecycle_world) -> None:
@@ -237,13 +262,6 @@ def test_an_unknown_major_pin_is_skipped_by_no_policy(lifecycle_world) -> None:
 # -- apm policy status shows the pin -----------------------------------------------
 
 
-def _status_json(world) -> dict:
-    result = driver.run(world, ["policy", "status", "--json"])
-    assert result.returncode == 0, _text(result)
-    _assert_ascii(result)
-    return json.loads(result.stdout)
-
-
 def test_policy_status_shows_the_pinned_contract(lifecycle_world) -> None:
     """Table and JSON name the pin, fresh and again when served from the policy cache."""
     world = lifecycle_world
@@ -253,7 +271,8 @@ def test_policy_status_shows_the_pinned_contract(lifecycle_world) -> None:
     _assert_ascii(table)
     rows = [line for line in table.stdout.splitlines() if "Schema pin" in line]
     assert len(rows) == 1, table.stdout
-    assert [urlparse(url).path for url in _urls(rows[0])] == [urlparse(KNOWN).path], rows
+    shown = urlparse(_table_value(table.stdout, "Schema pin"))
+    assert (shown.hostname, shown.path) == (urlparse(KNOWN).hostname, urlparse(KNOWN).path)
     for report in (_status_json(world), _status_json(world)):
         assert report["outcome"] == "found", report
         assert report["schema_pin"] == KNOWN, report

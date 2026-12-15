@@ -67,6 +67,7 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
         "incomplete_chain",
         "ambiguous_git_remote",
         "remote_unreadable",
+        "unsupported_schema",
     }
 )
 
@@ -78,6 +79,9 @@ AMBIGUOUS_GIT_REMOTE_OUTCOME = "ambiguous_git_remote"
 # Git could not read the project's remote (timeout, refused repository, no git):
 # org policy may exist, so this is a resolution failure, not "no remote".
 REMOTE_UNREADABLE_OUTCOME = "remote_unreadable"
+# The policy's ``$schema`` names a contract this APM cannot read (#6626): the
+# document is refused and every reader fails closed, whatever the knob says.
+UNSUPPORTED_SCHEMA_OUTCOME = "unsupported_schema"
 POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
     {
         "cache_miss_fetch_fail",
@@ -86,6 +90,7 @@ POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
         POLICY_HASH_MISMATCH_OUTCOME,
         "incomplete_chain",
         "malformed",
+        UNSUPPORTED_SCHEMA_OUTCOME,
     }
 )
 
@@ -120,6 +125,7 @@ _OUTCOME_ROUTES: dict[str, str] = {
     "hash_mismatch": _ALWAYS_BLOCK,
     "incomplete_chain": _ALWAYS_BLOCK,
     "ambiguous_git_remote": _ALWAYS_BLOCK,
+    "unsupported_schema": _ALWAYS_BLOCK,
 }
 
 if set(_OUTCOME_ROUTES) != POLICY_DISCOVERY_OUTCOMES:  # pragma: no cover - import-time guard
@@ -261,6 +267,9 @@ def _classify_one(fetch_result: PolicyFetchResult, *, fetch_failure_default: str
         )
     elif outcome == AMBIGUOUS_GIT_REMOTE_OUTCOME:
         reason = getattr(fetch_result, "error", None) or "several git remotes and no 'origin'"
+    elif outcome == UNSUPPORTED_SCHEMA_OUTCOME:
+        error = getattr(fetch_result, "error", None) or "unsupported policy $schema"
+        reason = f"{error.rstrip('.')} (source={source})."
     else:
         reason = f"unrecognized policy discovery outcome {outcome!r} (source={source})"
     return DiscoveryRoute(outcome, _ALWAYS_BLOCK, None, block_reason=reason, unresolved=True)

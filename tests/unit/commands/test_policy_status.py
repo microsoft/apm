@@ -73,6 +73,23 @@ def _rich_policy() -> ApmPolicy:
     )
 
 
+def _table_value(output: str, field: str) -> str:
+    """The Value cell of *field* in a rendered status table, folded lines joined."""
+    value, inside = [], False
+    for line in output.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2:
+            inside = False if inside and line.strip().startswith("+") else inside
+            continue
+        if cells[0] == field:
+            inside = True
+        elif cells[0]:
+            inside = False
+        if inside:
+            value.append(cells[1])
+    return "".join(value)
+
+
 def _ascii_only(text: str) -> bool:
     """Return True iff every codepoint is printable ASCII (U+0020-U+007E)."""
     for ch in text:
@@ -430,8 +447,8 @@ class TestStatusPolicySourceOverride:
         else:
             rows = [line for line in result.output.splitlines() if "Schema pin" in line]
             assert len(rows) == 1, result.output
-            urls = [tok for tok in rows[0].split() if "://" in tok]
-            assert [urlparse(url).path for url in urls] == [urlparse(pin).path], rows
+            shown = urlparse(_table_value(result.output, "Schema pin"))
+            assert (shown.hostname, shown.path) == (urlparse(pin).hostname, urlparse(pin).path)
 
     def test_an_unpinned_policy_has_no_schema_pin(self, runner, tmp_path):
         """Control: an unpinned policy's report is the one main renders."""

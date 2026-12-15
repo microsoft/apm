@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import yaml
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import POLICY_TRANSPORTS, canonical_transport_names
 from ..models.extension_keys import is_extension_key
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.yaml_io import load_yaml_str
 from .schema import (
     ApmPolicy,
@@ -46,6 +48,7 @@ _VALID_AUDIT_ON_INSTALL = {"off", "warn", "block"}
 _YAML_BOOL_COERCE = {False: "off", True: "on"}
 
 _KNOWN_TOP_LEVEL_KEYS = {
+    "$schema",
     "name",
     "version",
     "extends",
@@ -72,6 +75,71 @@ class PolicyValidationError(Exception):
         self.errors = errors
         self.warnings = warnings or []
         super().__init__(f"Policy validation failed: {'; '.join(errors)}")
+
+
+class UnsupportedPolicySchemaError(PolicyValidationError):
+    """``$schema`` names a policy contract this APM cannot read (#6626).
+
+    Discovery reports it as the ``unsupported_schema`` outcome, which blocks
+    whatever ``policy.fetch_failure_default`` says.
+    """
+
+    def __init__(self, error: str):
+        super().__init__([error])
+        self.args = (error,)
+
+
+# The policy contract pin (#6626). The newest published policy schema this
+# APM reads; a later minor of its major loads under these rules plus the
+# forward-compatibility rules (req-pl-009), and any other major is refused.
+_POLICY_SCHEMA_BASE = "https://microsoft.github.io/apm/specs/schemas/"
+POLICY_SCHEMA_URI = f"{_POLICY_SCHEMA_BASE}policy-v0.1.schema.json"
+_READER_SCHEMA_VERSION = (0, 1)
+_POLICY_SCHEMA_RE = re.compile(
+    re.escape(_POLICY_SCHEMA_BASE) + r"policy-v?(\d+)\.(\d+)(?:\.\d+)?\.schema\.json"
+)
+_SCHEMA_ATTR = "_apm_policy_schema"
+
+
+def _check_schema_pin(data: dict, warnings: list[str]) -> None:
+    """Validate the ``$schema`` pin; raise when this APM cannot read the contract."""
+    pin = data.get("$schema")
+    if pin is None:
+        return
+    supported = _READER_SCHEMA_VERSION[0]
+    remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
+    match = _POLICY_SCHEMA_RE.fullmatch(pin) if isinstance(pin, str) else None
+    if match is None:
+        shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
+        raise UnsupportedPolicySchemaError(
+            f"apm-policy.yml $schema {shown!r} is not a published OpenAPM policy "
+            f"schema; this APM supports policy major {supported}. {remedy}"
+        )
+    major, minor = int(match.group(1)), int(match.group(2))
+    if major != supported:
+        raise UnsupportedPolicySchemaError(
+            f"apm-policy.yml $schema {pin} targets OpenAPM policy major {major}; "
+            f"this APM supports policy major {supported}. {remedy}"
+        )
+    if (major, minor) > _READER_SCHEMA_VERSION:
+        reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
+        warnings.append(
+            f"apm-policy.yml $schema targets OpenAPM policy {major}.{minor}, newer than "
+            f"the {reader} this APM reads; enforcing it under {reader} rules "
+            "(unknown keys are ignored with a warning)"
+        )
+
+
+def policy_schema_pin(policy: ApmPolicy | None) -> str | None:
+    """The ``$schema`` the policy's leaf document pinned, or ``None`` when unpinned."""
+    return getattr(policy, _SCHEMA_ATTR, None)
+
+
+def with_schema_pin(policy: ApmPolicy, pin: str | None) -> ApmPolicy:
+    """Record *pin* on *policy*; never seen by merge, serialization or equality."""
+    if pin is not None:
+        object.__setattr__(policy, _SCHEMA_ATTR, pin)
+    return policy
 
 
 # Every typed policy field, by path. A value of the wrong type is a
@@ -486,7 +554,8 @@ def _authored_paths(data: dict, prefix: str = "") -> frozenset[str]:
     for key, value in data.items():
         # A literal dotted key (``mcp.self_defined: deny`` at top level) is an
         # ignored field; it must never impersonate the nested schema path.
-        if value is None or not isinstance(key, str) or "." in key:
+        # ``$schema`` names the contract, never a rule (#6626).
+        if value is None or not isinstance(key, str) or "." in key or key == "$schema":
             continue
         path = f"{prefix}{key}"
         paths.add(path)
@@ -550,12 +619,15 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
     if not isinstance(data, dict):
         raise PolicyValidationError(["Policy must be a YAML mapping"])
 
+    pin_warnings: list[str] = []
+    _check_schema_pin(data, pin_warnings)
     errors, warnings = validate_policy(data)
+    warnings.extend(pin_warnings)
     if errors:
         raise PolicyValidationError(errors, warnings)
 
     try:
-        return _build_policy(data), warnings
+        return with_schema_pin(_build_policy(data), data.get("$schema")), warnings
     except (TypeError, AttributeError, ValueError) as exc:
         # A shape validate_policy did not foresee is still a malformed policy.
         raise PolicyValidationError([f"Policy has an invalid field: {exc}"], warnings) from exc

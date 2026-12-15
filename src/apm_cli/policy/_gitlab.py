@@ -556,7 +556,7 @@ def _gitlab_content_result(
         policy, warnings = load_policy(content)
     except PolicyValidationError as exc:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {exc}", source_label, exc.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {exc}", source_label, exc
         )
 
     actual_hash = _compute_hash_normalized(content, expected_hash)

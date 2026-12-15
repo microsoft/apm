@@ -458,6 +458,8 @@ _MANIFEST_SCHEMA_OWNERS = (
     "src/apm_cli/agent_plugins/loader.py",
     "src/apm_cli/agent_plugins/validation.py",
     "src/apm_cli/install/primitive_classification.py",
+    # The org policy contract pin (#6626): apm-policy.yml's own schema boundary.
+    "src/apm_cli/policy/parser.py",
 )
 
 
@@ -1120,8 +1122,9 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
 
     The legacy shell expression was accidentally over-escaped and could not
     match a real ``.get("$schema")`` call.  The semantic rule applies the
-    intended expression while allowing the manifest-contract owner and the two
-    Agent Plugin contract readers that own their distinct schema boundary.
+    intended expression while allowing the manifest-contract owner, the Agent
+    Plugin contract readers and the policy parser, each owning a distinct
+    schema boundary.
     """
     rule_id = "registry_delegation.manifest_schema_negotiation"
     return line_pattern_violations(

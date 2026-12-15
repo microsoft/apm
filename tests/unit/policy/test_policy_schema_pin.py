@@ -113,7 +113,7 @@ def test_an_unknown_major_refuses_to_load_naming_the_supported_major(
         load_policy(_doc(schema))
     message = str(caught.value)
     assert f"major {major}" in message and "major 0" in message, message
-    assert "upgrade APM" in message, message
+    assert "upgrade apm" in message.lower(), message
     assert isinstance(caught.value, PolicyValidationError)
 
 
