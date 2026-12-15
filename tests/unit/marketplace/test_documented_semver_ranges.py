@@ -50,7 +50,9 @@ def _range_of(example: str) -> str:
 
 @pytest.mark.parametrize(("page", "example"), DOCUMENTED_RANGES)
 def test_documented_range_parses_on_every_path(page, example):
-    assert f"`{example}`" in (_DOCS / page).read_text(encoding="utf-8"), (page, example)
+    text = (_DOCS / page).read_text(encoding="utf-8")
+    # Inline code, or a YAML list item in a worked example.
+    assert f"`{example}`" in text or f"- {example}\n" in text, (page, example)
     spec = _range_of(example)
     assert is_semver_range(spec), spec
     git_dep = DependencyReference.parse_from_dict(

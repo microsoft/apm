@@ -17,7 +17,7 @@ from apm_cli.deps.registry.semver import is_semver_range, pick_best
 from apm_cli.marketplace.errors import NoMatchingVersionError
 from apm_cli.marketplace.ref_resolver import RemoteRef
 from apm_cli.marketplace.semver import parse_semver, satisfies_range
-from apm_cli.marketplace.version_resolver import resolve_version_constraint
+from apm_cli.marketplace.version_resolver import is_version_constraint, resolve_version_constraint
 from apm_cli.models.dependency.identity import InvalidSemverRangeError
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.policy._constraint_pinning import UnboundedReason, _classify_range
@@ -72,7 +72,9 @@ def test_malformed_range_stays_refused(spec):
 
 @pytest.mark.parametrize("spec", ["1.4", "2"])
 def test_bare_partial_version_stays_a_literal_git_ref(spec):
-    dep = DependencyReference.parse_from_dict({"git": "https://github.com/acme/repo.git", "ref": spec})
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
     assert dep.ref_kind == "literal"
 
 
@@ -84,13 +86,17 @@ def test_partial_ranges_keep_prerelease_exclusion():
 
 @pytest.mark.parametrize("spec", ["~1.4", ">=2.0 <3", "^2.0", ">=1.4"])
 def test_git_ref_partial_range_routes_to_semver(spec):
-    dep = DependencyReference.parse_from_dict({"git": "https://github.com/acme/repo.git", "ref": spec})
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
     assert dep.ref_kind == "semver"
 
 
 @pytest.mark.parametrize("spec", ["^", "~a.b"])
 def test_git_ref_malformed_range_names_the_accepted_forms(spec):
-    dep = DependencyReference.parse_from_dict({"git": "https://github.com/acme/repo.git", "ref": spec})
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
     with pytest.raises(InvalidSemverRangeError) as excinfo:
         dep.ref_kind  # noqa: B018
     message = str(excinfo.value)
@@ -142,7 +148,19 @@ def test_marketplace_unreadable_range_is_refused_when_the_manifest_is_read(spec)
     assert "^2.0" in message
 
 
-@pytest.mark.parametrize("spec", ["^2.0", ">=1.4", "~2.1", "v2.0.0", "main"])
+@pytest.mark.parametrize(("spec", "exact"), [("1.4", "=1.4.0"), ("2", "=2.0.0")])
+def test_marketplace_bare_partial_version_is_refused_naming_its_ranges(spec, exact):
+    with pytest.raises(ValueError, match="Invalid semver range") as excinfo:
+        DependencyReference.parse_from_dict(
+            {"name": "secrets-vault", "marketplace": "acme", "version": spec}
+        )
+    message = str(excinfo.value)
+    assert repr(spec) in message
+    for form in (exact, f"~{spec}", f"^{spec}"):
+        assert form in message, form
+
+
+@pytest.mark.parametrize("spec", ["^2.0", ">=1.4", "~2.1", "1.5.x", "*", "v2.0.0", "main"])
 def test_marketplace_readable_version_is_accepted(spec):
     dep = DependencyReference.parse_from_dict(
         {"name": "secrets-vault", "marketplace": "acme", "version": spec}
@@ -162,3 +180,8 @@ def test_marketplace_readable_version_is_accepted(spec):
 )
 def test_pinned_constraint_judges_every_alternative(spec, reason):
     assert _classify_range(spec) is reason
+
+
+@pytest.mark.parametrize("spec", ["^2.0", "~1.4", "1.5.x", "*", "^1 || ^2", "1.2 - 2.3"])
+def test_marketplace_range_routes_to_tag_resolution(spec):
+    assert is_version_constraint(spec)
