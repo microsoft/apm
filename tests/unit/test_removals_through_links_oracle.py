@@ -57,3 +57,47 @@ def test_i10_flags_only_removal_through_a_link(tmp_path: Path, remove: str, flag
 
     assert bool(found) is flagged, found
     assert (root / "real" / "skill" / "SKILL.md").exists() is (remove != "real/skill/SKILL.md")
+
+
+def _user_root_world(tmp_path: Path) -> tuple[Path, Path]:
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    (dotfiles / "claude" / "skills" / "x").mkdir(parents=True)
+    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").write_text("apm\n")
+    (dotfiles / "claude" / "notes.md").write_text("mine\n")
+    home.mkdir()
+    (home / ".claude").symlink_to(dotfiles / "claude", target_is_directory=True)
+    return home, dotfiles
+
+
+@pytest.mark.parametrize(
+    ("user_scope", "remove", "flagged"),
+    [
+        pytest.param(True, "skills/x/SKILL.md", False, id="user-scope-proven-file"),
+        pytest.param(False, "skills/x/SKILL.md", True, id="project-scope-proven-file"),
+        pytest.param(True, "notes.md", True, id="user-scope-unrecorded-file"),
+    ],
+)
+def test_i10_allows_a_user_scope_removal_of_a_lock_recorded_file_through_a_user_link(
+    tmp_path: Path, user_scope: bool, remove: str, flagged: bool
+) -> None:
+    """I10-X1 (links.scope_policy, #5578): only a proven file, only at user scope."""
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    home, dotfiles = _user_root_world(tmp_path)
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {".claude/skills/x/SKILL.md": "recorded"}
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=user_scope)
+
+    before = observe()
+    (dotfiles / "claude" / remove).unlink()
+    after = observe()
+
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert bool(found) is flagged, found
+    assert (dotfiles / "claude" / remove).exists() is False
+    assert (home / ".claude").is_symlink()

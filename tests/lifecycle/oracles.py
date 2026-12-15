@@ -98,10 +98,12 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "I8": OracleLaw(
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)
     ),
-    "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
     "I10": OracleLaw(
         "no removal through a link: a path present before and absent after never lies "
-        "below a link or below a link's target; removing a link itself is allowed (#6453)",
+        "below a link or below a link's target; removing a link itself is allowed (#6453) "
+        "(I10-X1, links.scope_policy #5578: at user scope, removing a file the lock records "
+        "through a user-owned link in the deploy root is allowed)",
         ("links.scope_policy",),
     ),
     "R": OracleLaw(
@@ -596,14 +598,8 @@ def _evidence(result: CommandResult | None) -> str:
 _Check = Callable[..., "list[Violation] | None"]
 
 
-def _i1_lock_deployed(
-    before: Observation, after: Observation, result, model, op: Operation
-) -> list[Violation] | None:
-    del before, result, model, op
-    lock = after.lock
-    found, user = _user_write_violations(after)
-    if lock is None and not after.managed_paths and not after.services:
-        return found or None
+def _lock_recorded(lock: LockFile | None) -> dict[str, str | None]:
+    """Deploy-root-relative path -> hash of every file or directory *lock* records."""
     recorded: dict[str, str | None] = {}
     if lock is not None:
         for record in lock.deployment_ledger.records.values():
@@ -612,6 +608,18 @@ def _i1_lock_deployed(
         for dependency in lock.get_package_dependencies():
             recorded.update(dependency.deployed_file_hashes)
         recorded.update(lock.local_deployed_file_hashes)
+    return recorded
+
+
+def _i1_lock_deployed(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    del before, result, model, op
+    lock = after.lock
+    found, user = _user_write_violations(after)
+    if lock is None and not after.managed_paths and not after.services:
+        return found or None
+    recorded = _lock_recorded(lock)
     for relative, digest in sorted(recorded.items()):
         path = after.deploy_root / relative
         # A record without a hash may be a directory (a deployed skill); it must exist.
@@ -1279,11 +1287,19 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
     return targets
 
 
-def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:
+def removals_through_links(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    *,
+    proven: tuple[str, frozenset[str]] | None = None,
+) -> list[str]:
     """I10: each path present in *before* and absent in *after* that lies below a link
     or below a captured link's target (links.scope_policy, #6453).
 
     Removing a link itself (unlinking it) deletes nothing through it and is allowed.
+    I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` at user scope; a
+    removal through a user-owned link in that root, of a recorded path or a path
+    below one, is the authorized #5578 cleanup and is allowed.
 
     O(links) to map targets plus O(removed paths x depth); no filesystem call.
     """
@@ -1303,12 +1319,34 @@ def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotS
                 continue
             if path in links:
                 continue  # unlinking, even a link another link targets, deletes nothing
-            via = next(
-                (targets[(root_id, p)] for p in ("", *chain) if (root_id, p) in targets), None
-            )
-            if via is not None:
-                found.append(f"removed {root_id}:{path} through link {via}")
+            hit = next((p for p in ("", *chain) if (root_id, p) in targets), None)
+            if hit is None:
+                continue
+            via = targets[(root_id, hit)]
+            if proven is not None and _proven_through(via, path[len(hit) :], proven):
+                continue
+            found.append(f"removed {root_id}:{path} through link {via}")
     return found
+
+
+def _proven_through(via: str, tail: str, proven: tuple[str, frozenset[str]]) -> bool:
+    """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path."""
+    link_root, _, link = via.partition(":")
+    deploy_root, recorded = proven
+    if link_root != deploy_root or link in recorded:
+        return False  # only a user-owned link in the deploy root carries the exemption
+    parts = f"{link}/{tail.lstrip('/')}".rstrip("/").split("/")
+    return any("/".join(parts[: n + 1]) in recorded for n in range(len(parts)))
+
+
+def _deploy_root_id(observation: Observation) -> str | None:
+    import os
+
+    target = os.path.normpath(observation.deploy_root)
+    for root_id, snapshot in observation.artifacts.snapshots:
+        if os.path.normpath(snapshot.root) == target:
+            return root_id
+    return None
 
 
 def _i10_no_removal_through_a_link(
@@ -1318,7 +1356,11 @@ def _i10_no_removal_through_a_link(
     # A command's law: a scenario's own edit (it may remove its own link) is not judged.
     if before is None or after is None or op.edit_only:
         return None
-    found = removals_through_links(before.artifacts, after.artifacts)
+    proven = None
+    deploy_root = _deploy_root_id(before) if before.user_scope else None
+    if deploy_root is not None:
+        proven = (deploy_root, frozenset(_lock_recorded(before.lock)))
+    found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
 
