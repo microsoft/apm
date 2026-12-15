@@ -7,7 +7,7 @@ import pytest
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.policy.lock_mirror_check import CHECK_NAME, check_lock_mirror
 
-pytestmark = pytest.mark.promise("P-LAW-audit.lock_integrity_detects_tamper")
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-audit.lock_integrity_detects_tamper")]
 
 _RULE = ".github/instructions/house.instructions.md"
 _LEDGER = "sha256:" + "a" * 64
