@@ -519,7 +519,8 @@ harness's own docs):
 
 When a selected harness reads the same skill from two folders install wrote
 (for example Cursor with `claude` and `copilot` selected), install prints one
-`[i]` line per run naming each such harness and its folders.
+`[i]` line per run naming each such harness and its folders. A local bundle
+install (`apm install -g <bundle>`) prints the same line.
 
 ## MCP servers
 

@@ -1,0 +1,18 @@
+{
+  "issue": 6254,
+  "fixed_in": "Unreleased",
+  "summary": "Follow-ups from #5831. apm install -g <bundle> printed no skill read-overlap line, a HOME path holding a skills component suppressed that line, and a user-scope bundle reinstall kept an identical earlier ~/.config/opencode/skills copy. A bundle install now reports through the same reporter, overlap grouping matches the resolved skill roots, and the bundle's legacy-skill migration takes the scope's legacy roots, so it retires an identical copy and keeps and names an edited one.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_names_a_harness_reading_a_skill_twice",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_keeps_and_names_an_edited_earlier_opencode_copy",
+    "tests/unit/install/test_skill_read_overlap.py::test_a_harness_reading_a_skill_twice_is_named_under_any_home"
+  ]
+}

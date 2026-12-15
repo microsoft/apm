@@ -33,6 +33,7 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
+from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -398,7 +399,12 @@ def install_local_bundle(  # noqa: PLR0913
                 []
                 if legacy_skill_paths
                 else _migrate_legacy_skills(
-                    lockfile, project_root, migration_evidence, migration_diagnostics, logger
+                    lockfile,
+                    project_root,
+                    migration_evidence,
+                    migration_diagnostics,
+                    logger,
+                    user_scope=global_,
                 )
             )
 
@@ -417,6 +423,7 @@ def install_local_bundle(  # noqa: PLR0913
         if skipped:
             msg += f" ({skipped} skipped)"
         log_bundle_deployed(logger, msg, deployed, targets)
+        report_skill_read_overlap(logger, deployed, (t.name for t in targets), root=project_root)
         # Policy warnings this entry collected render as the pipeline's do (#4957).
         logger.render_summary()
         from apm_cli.install.mcp.write_receipts import announce_kept_mcp_writes
@@ -449,14 +456,22 @@ def install_local_bundle(  # noqa: PLR0913
 
 
 def _migrate_legacy_skills(
-    lockfile, project_root: Path, migration_evidence, migration_diagnostics, logger
+    lockfile,
+    project_root: Path,
+    migration_evidence,
+    migration_diagnostics,
+    logger,
+    *,
+    user_scope: bool,
 ) -> list[str]:
     """Auto-migrate legacy per-client skill paths (#737); return the kept ones (#4360).
 
     After deploying new .agents/skills/ files, detect and clean up any legacy
-    paths (e.g. .github/skills/) still recorded in the lockfile from a
-    previous --legacy-skill-paths install.
+    paths (e.g. .github/skills/, or ~/.config/opencode/skills/ at user scope,
+    #6254) still recorded in the lockfile from a previous --legacy-skill-paths
+    install, through the scope's legacy roots.
     """
+    from ..integration.skill_layout import legacy_skill_roots
     from ..utils.console import _rich_error, _rich_info
     from .skill_path_migration import (
         COLLISION_DETAIL_TEMPLATE,
@@ -474,7 +489,7 @@ def _migrate_legacy_skills(
         execute_migration as _exec_mig,
     )
 
-    _plans = _detect_legacy(lockfile, project_root)
+    _plans = _detect_legacy(lockfile, project_root, legacy_skill_roots(user_scope=user_scope))
     if _plans:
         _colls = _check_coll(_plans, project_root)
         if _colls:
