@@ -458,3 +458,49 @@ def test_a_source_the_lock_drops_survives_a_flushed_write_before_cleanup(
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_a_cached_first_read_still_anchors_the_run_start_view(tmp_path: Path) -> None:
+    """A second in-process command whose first lockfile read is a cache hit (an earlier
+    command read the same bytes) still starts from that lock: after a flushed removal,
+    its receipt-orphan sweep keeps the source."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        flush_lockfile_writes,
+        lockfile_write_scope,
+    )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    declared.save(lock_path)
+    with invocation_scope():
+        LockFile.read(lock_path)  # an earlier command caches these bytes
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.PRUNE):
+        assert LockFile.read(lock_path).get_package_dependencies()  # a cache hit
+        LockFile().write(lock_path)
+        flush_lockfile_writes()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
