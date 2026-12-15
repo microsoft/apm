@@ -256,7 +256,8 @@ class ManifestJournal:
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
         from apm_cli.install.unfinished_marker import mark
 
-        mark(self.workspace)  # before the record: a reader stats it first (#6383)
+        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent]):
+            mark(marked)  # before the record: a reader stats it first (#6383)
         _write(self.path, self._record, own=True)
         _ACTIVE = self
 
@@ -322,7 +323,8 @@ class ManifestJournal:
             self.staged = None
             _forget_manifest_reads()
         _remove(self.path)
-        _unmark(self.workspace)
+        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent]):
+            _unmark(marked)
 
 
 def _unmark(workspace: Path) -> None:

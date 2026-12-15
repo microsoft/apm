@@ -81,6 +81,16 @@ def unfinished_install_advice(
     return None
 
 
+def workspace_marked(scope: Any, workspace: Path | None) -> bool:
+    """Whether an install left its marker in *workspace* (else *scope*'s): one stat."""
+    from apm_cli.core.scope import get_modules_dir
+    from apm_cli.install.unfinished_marker import marked
+
+    if workspace is None:
+        workspace = Path(os.path.abspath(get_modules_dir(scope))).parent
+    return marked(workspace)
+
+
 def scope_and_root(params: Mapping[str, Any]) -> tuple[bool, str | None]:
     """``(-g/--global set, --root value)`` from a command's parameters, as Click parsed them."""
     root = params.get("root")

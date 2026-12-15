@@ -618,25 +618,6 @@ _PROJECT_STATE_READERS = frozenset(
 )
 
 
-def _journal_present(snapshots) -> bool:
-    """Whether an install record or deploy journal exists: one scandir (#6383).
-
-    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
-    owner lock file (``*.owner``) nor the copies a failed restore retained.
-    """
-    try:
-        with os.scandir(snapshots) as entries:
-            return any(_is_journal(e.name) for e in entries)
-    except OSError:
-        return False
-
-
-def _is_journal(name: str) -> bool:
-    if name.startswith("manifest-"):
-        return name.endswith(".json")
-    return name.startswith("deploy-") and not name.endswith(".owner")
-
-
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
     """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
 
@@ -668,10 +649,6 @@ class _Invocation(NamedTuple):
 
 
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
-    from apm_cli.core.scope import get_apm_home
-
-    if not _journal_present(get_apm_home() / "install-snapshots"):
-        return  # no journal anywhere: parse, import and read nothing (imports.list budget)
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
     if stops is None or (locked and not stops):
@@ -711,6 +688,7 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
     from apm_cli.install.unfinished_install import (
         candidate_workspaces,
         unfinished_install_advice,
+        workspace_marked,
     )
 
     candidates = candidate_workspaces(
@@ -719,6 +697,8 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
         Path(cwd),
         _discovered_project(invocation.path[0], Path(cwd)),
     )
+    # One stat per workspace: APM home is read only where an install left its marker.
+    candidates = [c for c in candidates if workspace_marked(c[0], c[1])]
     return next(
         (
             found
@@ -733,10 +713,12 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
 def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | None:
     """The command *raw_args* runs, its parameters and whether it asks for help (#6383).
 
-    Click itself parses them: each group's options with its own parser, then the
-    subcommand it resolves, down to the command whose parameters it reads. Values
-    an option consumes, short-option clusters, a repeated option and ``--`` behave
-    as for the command. ``None`` when Click cannot parse them.
+    Click's own parser reads them: each group's options, then the subcommand it
+    resolves, down to the command whose parameters it reads. Values an option
+    consumes, short-option clusters, a repeated option and ``--`` behave as for the
+    command. Values stay as given: no option callback runs and no path is resolved,
+    so ``--root`` is joined to the directory the command started in. ``None`` when
+    Click cannot parse them.
     """
     command: click.Command = ctx.command
     args, parent, name, path = list(raw_args), None, ctx.info_name, []
@@ -750,17 +732,13 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
                 resilient_parsing=True,
                 **command.context_settings,
             )
-            opts, _, _ = command.make_parser(local).parse_args(args=list(args))
+            opts, rest, _ = command.make_parser(local).parse_args(args=list(args))
             if opts.get("help"):
                 return _Invocation(tuple(path), {}, help=True)
-            if not isinstance(command, click.Group):
-                params.update(
-                    command.make_context(name, args, parent=parent, resilient_parsing=True).params
-                )
-                break
-            rest = click.Command.parse_args(command, local, list(args))  # the group's options
-            params.update(local.params)  # a group running its own callback (``lock -g``)
-            if not rest:
+            exposed = {param.name for param in command.get_params(local) if param.expose_value}
+            # The values as given: no option callback runs, no path is resolved here.
+            params.update({key: value for key, value in opts.items() if key in exposed})
+            if not isinstance(command, click.Group) or not rest:
                 break
             name, sub, args = command.resolve_command(local, rest)
             if sub is None:
@@ -770,10 +748,6 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
             parent = local
     except click.ClickException:
         return None
-    if isinstance(params.get("root"), str) and isinstance(opts.get("root"), str):
-        # As given: the gate joins it to the directory the command started in, which
-        # ``compile --root`` leaves before it takes the lock and checks again.
-        params["root"] = opts["root"]
     return _Invocation(tuple(path), params)
 
 
