@@ -64,7 +64,6 @@ def _evidence(who: str, result) -> tuple:
 
 
 @pytest.mark.req("req-mf-030")
-@_EMPTY_TEAM.mark()
 def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> None:
     """req-mf-030 (a)(b): no team target is selected, and the lockfile records the
     dependencies with no deployed harness output field."""
@@ -82,7 +81,6 @@ def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> 
 
 
 @pytest.mark.req("req-mf-030")
-@_EMPTY_TEAM.mark()
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
     """req-mf-030 (c), negative control for the migration: editing apm.yml to []
     keeps every deployed file and the records the lockfile already holds."""
@@ -134,7 +132,6 @@ def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Pa
 
 
 @pytest.mark.req("req-mf-030")
-@_EMPTY_TEAM.mark()
 def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_path: Path) -> None:
     """#6615 scope: CI and --frozen verify the locked graph, deploy no harness file,
     and say so in one line."""
@@ -169,7 +166,6 @@ def test_an_absent_target_list_is_not_an_empty_team(tmp_path: Path) -> None:
 
 
 @pytest.mark.req("req-tg-008")
-@_EMPTY_TEAM.mark()
 def test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one(tmp_path: Path) -> None:
     """req-tg-008: a dependency whose own team declares targets: [] adds no
     package-side restriction, so the consumer's claude team receives its skill."""
@@ -181,3 +177,50 @@ def test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one(tmp_pat
     args = _evidence("ana", result)
     assert result.returncode == 0, f"empty team set refused in a dependency: {args}"
     assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
+def _native_plugin_team(world: TeamWorld, targets: str) -> Dev:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write(
+        "packages/p-native/.claude-plugin/plugin.json",
+        '{"name": "p-native", "version": "1.0.0", "description": "Native plugin."}\n',
+    )
+    ana.write("packages/p-native/skills/p-native/SKILL.md", _skill("p-native"))
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: {targets}\n"
+        "dependencies:\n  apm:\n    - path: ./packages/p-native\n",
+    )
+    return ana
+
+
+@pytest.mark.req("req-mf-030")
+def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
+    """req-mf-030 (f): with no local root-digest record, an empty team activates no
+    native plugin: no plugin root, no harness settings, no native_plugin record."""
+    ana = _native_plugin_team(TeamWorld(tmp_path), "[]")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not (ana.project / ".agents" / "plugins").exists(), args
+    assert not (ana.project / ".claude").exists(), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "packages/p-native" in lock and "native_plugin:" not in lock, args
+
+
+@pytest.mark.req("req-mf-030")
+def test_a_claude_team_natively_activates_the_same_plugin(tmp_path: Path) -> None:
+    """Negative control for (f): the same plugin under targets: [claude] is natively
+    activated and recorded, so the empty-team cell above is not vacuous."""
+    ana = _native_plugin_team(TeamWorld(tmp_path), "[claude]")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert (ana.project / ".agents" / "plugins" / "p-native" / ".claude-plugin").is_dir(), args
+    assert "native_plugin:" in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8"), args

@@ -100,7 +100,16 @@ def test_manifest_target_enum_is_pinned():
 
 @pytest.mark.req("req-mf-030")
 def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
-    """0.1.89: the new resource admits `targets: []`; null and "" stay invalid."""
+    """0.1.89: the new resource admits `targets: []`; null and "" stay invalid.
+
+    Behavioral trace for req-mf-030: clauses (a)-(d) and (f) run through the real CLI in
+    tests/lifecycle/scenarios/test_team_empty.py. Clause (e), personal output, runs in
+    the S4 overlay cells (#6608) of tests/lifecycle/scenarios/test_team_overlay.py:
+    test_two_personal_harnesses_both_deploy_beside_an_empty_team_set,
+    test_personal_outputs_are_kept_out_of_git_by_one_managed_block,
+    test_a_personal_output_never_overwrites_a_tracked_file and
+    test_a_tracked_shared_config_withholds_only_that_output.
+    """
     empty_team = load_yaml_fixture("manifest", "valid-empty-targets.yml")
     assert empty_team["targets"] == []
     validate_against("manifest-v0.1.89.schema.json", empty_team)

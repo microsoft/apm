@@ -1465,21 +1465,25 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_dependency_schema_reqs.py::test_the_0_1_89_resource_negotiates_the_openapm_contract",
         "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-030",
       "keyword": "MUST",
-      "partial": "an empty project targets: list is still refused as EmptyTargetsListError, so clauses (a) to (f) (declared empty team, no harness output in the lockfile, preserved prior records, the remove-last migration, personal output, native activation) are pending; tracked in #6615",
+      "partial": "clause (d), the migration that removes the last team harness, is not implemented yet; tracked in #6615",
       "section": "4.2.1",
       "status": "partial",
-      "test_count": 7,
+      "test_count": 10,
       "tests": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_claude_team_natively_activates_the_same_plugin",
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk",
         "tests/lifecycle/scenarios/test_team_empty.py::test_an_absent_target_list_is_not_an_empty_team",
         "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_locks_the_graph_and_no_harness_output",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_natively_activates_nothing",
         "tests/lifecycle/scenarios/test_team_empty.py::test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness",
         "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_unchanged_files",
+        "tests/spec_conformance/test_dependency_schema_reqs.py::test_the_0_1_89_resource_negotiates_the_openapm_contract",
         "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema",
         "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ]
@@ -3388,9 +3392,8 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
-      "partial": "a dependency's targets: [] is still refused instead of adding no package-side restriction; tracked in #6615",
       "section": "8.5.3",
-      "status": "partial",
+      "status": "active",
       "test_count": 9,
       "tests": [
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one",
@@ -3627,8 +3630,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 109,
-      "partial": 5,
+      "active": 110,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

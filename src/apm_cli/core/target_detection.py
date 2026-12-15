@@ -1038,7 +1038,15 @@ def resolve_effective_target_decision(
     if explicit_target is not None:
         return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
 
-    if manifest_target:
+    if manifest_target == [] and user_scope:
+        from apm_cli.core.errors import TargetResolutionError
+
+        raise TargetResolutionError(
+            "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
+            "which has no meaning at user scope.\n"
+            "Name the harnesses to install into, or remove 'targets:' to detect them."
+        )
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
 
     from apm_cli.config import get_install_target
@@ -1052,6 +1060,11 @@ def resolve_effective_target_decision(
 
     resolved = resolve_targets(project_root)
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
+
+
+def declares_empty_team(decision: EffectiveTargetDecision) -> bool:
+    """Whether *decision* is apm.yml ``targets: []``: the team commits no harness files."""
+    return decision.value == [] and decision.source == MANIFEST_TARGET_SOURCE
 
 
 def resolve_package_target_decision(
@@ -1091,7 +1104,7 @@ def resolve_deployment_target_decision(
     deployment; *fallback* (default: unrestricted ``auto-detect``) runs only
     when nothing is declared or recorded.
     """
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
     if recorded_targets:
         return EffectiveTargetDecision(list(recorded_targets), "deployment ledger")

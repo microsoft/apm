@@ -90,14 +90,8 @@ PARTIAL_CONFORMANCE = {
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
     "req-mf-030": (
-        "an empty project targets: list is still refused as EmptyTargetsListError, so clauses "
-        "(a) to (f) (declared empty team, no harness output in the lockfile, preserved prior "
-        "records, the remove-last migration, personal output, native activation) are pending; "
-        "tracked in #6615"
-    ),
-    "req-tg-008": (
-        "a dependency's targets: [] is still refused instead of adding no package-side "
-        "restriction; tracked in #6615"
+        "clause (d), the migration that removes the last team harness, is not implemented "
+        "yet; tracked in #6615"
     ),
 }
 

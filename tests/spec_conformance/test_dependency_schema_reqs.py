@@ -120,6 +120,24 @@ def test_new_resource_selects_existing_contract_without_changing_working_draft()
     assert negotiate_manifest_contract({"$schema": None}) is ManifestContract.WORKING_DRAFT
 
 
+@pytest.mark.req("req-mf-030")
+def test_the_0_1_89_resource_negotiates_the_openapm_contract(tmp_path: Path) -> None:
+    """A manifest pinning the 0.1.89 resource loads as OpenAPM v0.1 with `targets: []`."""
+    schema = load_schema("manifest-v0.1.89.schema.json")
+    Draft202012Validator.check_schema(schema)
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(
+        f"$schema: {schema['$id']}\nname: team\nversion: 1.0.0\ntargets: []\n",
+        encoding="ascii",
+    )
+
+    package = APMPackage.from_apm_yml(manifest)
+
+    assert negotiate_manifest_contract({"$schema": schema["$id"]}) is ManifestContract.OPENAPM_V01
+    assert package.target_declaration.empty_team
+    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
+
+
 def test_schema_less_registry_shape_remains_working_draft(
     tmp_path: Path, registry_opt_in: None
 ) -> None:
