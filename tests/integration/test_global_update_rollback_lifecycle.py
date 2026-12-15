@@ -25,6 +25,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-transaction.previous_user_state_kept"),
 ]
 
 _URL = "https://github.com/test/user-dep.git"
