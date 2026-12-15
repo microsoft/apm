@@ -292,6 +292,7 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
 
 
 def test_atomic_failure_cannot_publish_new_receipt(
@@ -928,12 +929,19 @@ def _root_stat(dev: int, ino: int, birth_time: float | None) -> SimpleNamespace:
 
 
 @pytest.fixture
-def simulated_root_stat(monkeypatch: pytest.MonkeyPatch) -> dict[str, SimpleNamespace]:
-    """Drive the root's reported stat; every other path keeps the real filesystem."""
+def simulated_root_stat(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> dict[str, SimpleNamespace]:
+    """Drive the root's reported stat; every other path keeps the real filesystem.
+
+    The platform's device-rebind flag is on unless the test passes ``False``
+    indirectly (the Windows value, #6332).
+    """
     from apm_cli.core import deployment_ledger
 
     current: dict[str, SimpleNamespace] = {}
-    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", True)
+    flag = getattr(request, "param", True)
+    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", flag)
     monkeypatch.setattr(
         DeploymentMaterializationSession, "_root_stat", lambda self: current["stat"]
     )
@@ -1194,6 +1202,7 @@ def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
         receipt.write_text(json.dumps(data), encoding="utf-8")
 
 
+@pytest.mark.parametrize("simulated_root_stat", [False], indirect=True, ids=["win32-flag"])
 @pytest.mark.parametrize("edited", [False, True], ids=["identical", "edited"])
 def test_a_recreated_root_with_crlf_files_is_proven_on_every_os(
     tmp_path: Path,
@@ -1202,9 +1211,6 @@ def test_a_recreated_root_with_crlf_files_is_proven_on_every_os(
     edited: bool,
 ) -> None:
     """#6332: with the Windows platform flag, byte-identical CRLF files rebind; an edit refuses."""
-    from apm_cli.core import deployment_ledger
-
-    monkeypatch.setattr(deployment_ledger, "_ROOT_DEVICE_REBIND_SUPPORTED", False)
     simulated_root_stat["stat"] = _root_stat(56, 257, None)
     root, path, lock = _fixture(tmp_path, monkeypatch)
     path.write_bytes(b"---\r\nname: alpha\r\n---\r\n# alpha\r\n")

@@ -131,12 +131,16 @@ def _matrix() -> list:
 
 
 def _assert_accepted(cell) -> None:
-    """The producer and the candidate both install, and no U1 to U4 finding remains."""
-    assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
+    """The producer and the candidate both install, and no U1 to U4 finding remains.
+
+    The candidate and the fresh control are checked first, so a producer refusal
+    known on Windows (#6332) never hides a candidate failure behind its xfail.
+    """
     upgraded = cell.upgraded.step("install")
     assert upgraded.returncode == 0, upgraded.output
     control = cell.control.step("install")
     assert control.returncode == 0, f"the fresh-install control failed:\n{control.output}"
+    assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
     _assert_no_findings(cell)
 
 
