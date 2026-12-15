@@ -188,6 +188,26 @@ _PRUNE = "src/apm_cli/commands/prune.py"
             "    return _later\n",
             id="returned-closure",
         ),
+        pytest.param(
+            "\n\ndef _copier(a, b):\n    import shutil\n\n    release_held(b)\n"
+            "    return lambda: shutil.copytree(a, b, symlinks=True)\n",
+            id="returned-lambda",
+        ),
+        pytest.param(
+            "\n\ndef _copier(a, b, names):\n    import shutil\n\n    release_held(b)\n"
+            "    return (shutil.copytree(a, b / n, symlinks=True) for n in names)\n",
+            id="returned-generator",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n    release_held(b)\n"
+            '    shutil.copytree(a, b / ".." / "other", symlinks=True)\n',
+            id="dotdot-sibling",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n    release_held(b)\n"
+            '    shutil.copytree(a, b / "/elsewhere", symlinks=True)\n',
+            id="absolute-suffix",
+        ),
     ],
 )
 def test_link_copy_rule_rejects_an_undominated_release(extra: str) -> None:
@@ -212,6 +232,11 @@ def test_link_copy_rule_rejects_an_undominated_release(extra: str) -> None:
             "\n\ndef _copy(a, b):\n    import shutil\n\n"
             "    release_held()\n    shutil.copytree(a, dst=b, symlinks=True)\n",
             id="release-every-hold",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n    release_held(b)\n"
+            "    return list(x for x in [shutil.copytree(a, b, symlinks=True)])\n",
+            id="generator-outermost-iterable-is-eager",
         ),
         pytest.param(
             "\n\ndef _copy(a, b):\n    import shutil\n\n    shutil.copytree(a, b, False)\n",

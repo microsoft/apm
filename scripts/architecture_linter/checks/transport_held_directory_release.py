@@ -380,9 +380,49 @@ def _releases_destination(release: ast.Call, destination: ast.AST | None) -> boo
     while True:
         if ast.dump(current) == wanted:
             return True
-        if not (isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div)):
+        if not (
+            isinstance(current, ast.BinOp)
+            and isinstance(current.op, ast.Div)
+            and _descends(current.right)
+        ):
             return False
         current = current.left
+
+
+def _descends(suffix: ast.AST) -> bool:
+    """A ``/`` suffix provably stays below its base: a relative literal with no ``..``."""
+    if not (isinstance(suffix, ast.Constant) and isinstance(suffix.value, str)):
+        return False
+    text = suffix.value.replace("\\", "/")
+    if not text or text.startswith("/") or (len(text) > 1 and text[1] == ":"):
+        return False
+    return ".." not in text.split("/")
+
+
+def _deferred(index: TreeIndex, call: ast.Call, function: ast.AST) -> bool:
+    """Whether *call* runs later than its enclosing statement (a lambda or generator body).
+
+    Lambda defaults and a generator expression's outermost iterable are eager;
+    the lambda body, the generator element and every later clause are deferred.
+    """
+    child: ast.AST = call
+    parent = index.parent(child)
+    while parent is not None and parent is not function:
+        if isinstance(parent, ast.Lambda) and child is parent.body:
+            return True
+        if isinstance(parent, ast.GeneratorExp) and child is not parent.generators[0]:
+            return True
+        if isinstance(parent, ast.comprehension):
+            owner = index.parent(parent)
+            eager_iterable = (
+                isinstance(owner, ast.GeneratorExp)
+                and parent is owner.generators[0]
+                and child is parent.iter
+            )
+            if isinstance(owner, ast.GeneratorExp) and not eager_iterable:
+                return True
+        child, parent = parent, index.parent(parent)
+    return False
 
 
 def _release_dominates(index: TreeIndex, function: ast.AST, call: ast.Call) -> bool:
@@ -390,10 +430,13 @@ def _release_dominates(index: TreeIndex, function: ast.AST, call: ast.Call) -> b
 
     Only a standalone ``release_held(...)`` statement counts, never one inside an
     expression such as ``cond and release_held(b)``. It must release the copy's
-    destination (or a ``/`` ancestor of it, or every hold) and sit earlier in a
-    block that also encloses the call: a release in a sibling ``if``/``else``/
-    ``try`` branch, or one nested under a condition, never counts.
+    destination (or a ``/`` ancestor of it through relative literal suffixes, or
+    every hold) and sit earlier in a block that also encloses the call: a release
+    in a sibling ``if``/``else``/``try`` branch, one nested under a condition, or
+    one before a deferred lambda or generator body never counts.
     """
+    if _deferred(index, call, function):
+        return False
     call_chain = set(_statement_chain(index, call, function))
     destination = _copy_destination(call)
     for node in index.own_scope(function):
