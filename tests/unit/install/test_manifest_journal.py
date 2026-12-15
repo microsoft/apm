@@ -667,3 +667,30 @@ def test_a_migrating_update_refused_over_a_user_edit_keeps_the_edit(workspace: P
 
     assert manifest.read_bytes() == edited
     assert restored is False
+
+
+def test_a_replayed_record_leaves_no_staged_apm_yml_for_a_later_commit(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """#6467 review: an install staged apm.yml and died in this process (a simulated
+    crash); replay removes its record. A later lockfile commit in the same process
+    never publishes that stale overlay."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    manifest = workspace / "apm.yml"
+    crashed = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    crashed.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    replay_abandoned_manifest(workspace, MagicMock(), manifest)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(other / "apm.lock.yaml", "lockfile_version: '1'\n")
+
+    assert (other / "apm.lock.yaml").is_file()
+    assert manifest.read_bytes() == _PRIOR
+    assert sealed_bytes(manifest) is None
