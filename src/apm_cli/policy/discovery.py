@@ -597,6 +597,42 @@ def _resolve_ado_parent_ref(
     return resolved if all(resolved[:3]) else None
 
 
+def _chain_parent_file(parent_ref: str) -> bool:
+    """An ``extends:`` ref the chain loads as a local file (any other is remote)."""
+    return not parent_ref.startswith(("http://", "https://")) and Path(parent_ref).is_file()
+
+
+def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
+    """Raw-byte identity of a local policy's local ``extends:`` ancestors, in chain
+    order, for the install replay record (#5547). Follows the chain the loader
+    walks: the same parser, file decision, cycle check and depth limit. A remote
+    ancestor is not keyed (as for a discovered remote policy); a missing or
+    unreadable one is its own state."""
+    from . import inheritance as _inheritance_mod
+
+    parts: list[bytes] = []
+    visited, data = [leaf_ref], leaf_bytes
+    while True:
+        try:
+            parent = load_policy(data.decode("utf-8"))[0].extends
+        except Exception:  # the loader refuses it; its bytes are already keyed
+            return parts
+        if not parent or parent == "org" or parent.startswith(("http://", "https://")):
+            return parts
+        if _inheritance_mod.detect_cycle(visited, parent):
+            return [*parts, b"\x00cycle"]
+        if len(visited) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
+            return [*parts, b"\x00depth"]
+        visited.append(parent)
+        try:
+            data = Path(parent).read_bytes() if _chain_parent_file(parent) else None
+        except OSError:
+            data = None
+        if data is None:
+            return [*parts, b"\x00absent"]
+        parts.append(b"\x01" + hashlib.sha256(data).hexdigest().encode())
+
+
 def _fetch_chain_parent(
     parent_ref: str,
     *,
@@ -616,7 +652,7 @@ def _fetch_chain_parent(
             outcome="cache_miss_fetch_fail",
         )
     cache_kwargs = {"cache_only": True} if cache_only else {}
-    if parent_ref.startswith(("http://", "https://")) or Path(parent_ref).is_file():
+    if parent_ref.startswith(("http://", "https://")) or _chain_parent_file(parent_ref):
         return discover_policy(
             project_root,
             policy_override=parent_ref,

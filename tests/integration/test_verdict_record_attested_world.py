@@ -150,27 +150,42 @@ def test_a_root_agents_md_after_a_replay_record_misses_and_the_full_run_decides(
     assert _tree_bytes(project) == before
 
 
-@pytest.mark.parametrize("change", ["none", "edit", "delete"])
-def test_a_selected_policy_file_is_a_live_input_of_the_record(world_install, change) -> None:
-    """#5547: the bytes of a local APM_POLICY_SOURCE file key the record, not only its
-    path. An edited policy misses and the new policy blocks; a deleted one misses and
-    fails closed; an unchanged one still answers from the record."""
+_ALLOW_POLICY = "name: {name}\nversion: '1.0'\nenforcement: block\n"
+_DENY_ALL = "dependencies:\n  deny: ['**']\n"
+
+
+def _policy_chain(root: Path) -> dict[str, Path]:
+    """A selected leaf extending a local parent that extends a local grandparent."""
+    chain = {name: root / f"{name}-policy.yml" for name in ("leaf", "parent", "grandparent")}
+    for name, parent in (("leaf", "parent"), ("parent", "grandparent"), ("grandparent", None)):
+        extends = f"extends: {chain[parent]}\n" if parent else ""
+        chain[name].write_text(_ALLOW_POLICY.format(name=name) + extends, encoding="utf-8")
+    return chain
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "edit", "delete", "edit-parent", "delete-parent", "edit-grandparent"],
+)
+def test_a_selected_policy_chain_is_a_live_input_of_the_record(world_install, change) -> None:
+    """#5547: the bytes of a local APM_POLICY_SOURCE file and of every local
+    ``extends:`` ancestor key the record, not only the selected path. An edited
+    policy at any level misses and the new policy blocks; a deleted one misses and
+    fails closed; an unchanged chain still answers from the record."""
     install, project, _world = world_install
-    policy = project.parent / "selected-policy.yml"
-    policy.write_text("name: allow\nversion: '1.0'\nenforcement: block\n", encoding="utf-8")
-    selected = {"APM_POLICY_SOURCE": str(policy)}
+    chain = _policy_chain(project.parent)
+    selected = {"APM_POLICY_SOURCE": str(chain["leaf"])}
     for _ in range(2):  # the full run, then the run that records its output
         done = install(extra=selected)
         assert done[0] == 0, done[1] + done[2]
     warm = install(extra=selected)
     assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
-    if change == "edit":
-        policy.write_text(
-            "name: deny\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['**']\n",
-            encoding="utf-8",
-        )
-    elif change == "delete":
-        policy.unlink()
+    action, _, level = change.partition("-")
+    target = chain[level or "leaf"]
+    if action == "edit":
+        target.write_text(target.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    elif action == "delete":
+        target.unlink()
     before = _tree_bytes(project)
     lock = (project / "apm.lock.yaml").read_bytes()
 
@@ -183,10 +198,32 @@ def test_a_selected_policy_file_is_a_live_input_of_the_record(world_install, cha
     assert code == 1, stdout + stderr
     assert hits == [], stderr
     assert "up to date" not in stdout, stdout
-    expected = "denied by pattern" if change == "edit" else "APM_POLICY_SOURCE"
-    assert expected in stdout + stderr, stdout + stderr
+    if action == "edit":
+        assert "denied by pattern" in stdout + stderr, stdout + stderr
     assert (project / "apm.lock.yaml").read_bytes() == lock
     assert _tree_bytes(project) == before
+
+
+def test_a_selected_policy_cycle_fails_every_install(world_install) -> None:
+    """#5547 control: a local ``extends:`` cycle bounds the record's walk and the
+    loader refuses it on every install; a failure is never replayed."""
+    install, project, _world = world_install
+    chain = _policy_chain(project.parent)
+    grandparent = chain["grandparent"]
+    grandparent.write_text(
+        grandparent.read_text(encoding="utf-8") + f"extends: {chain['leaf']}\n", encoding="utf-8"
+    )
+    selected = {"APM_POLICY_SOURCE": str(chain["leaf"])}
+    lock_path = project / "apm.lock.yaml"
+    lock = lock_path.read_bytes() if lock_path.exists() else None
+
+    runs = [install(extra=selected) for _ in range(3)]
+
+    for code, stdout, stderr in runs:
+        assert code == 1, stdout + stderr
+        assert "Cycle detected" in stdout + stderr, stdout + stderr
+        assert not [t for t in _traces(stderr) if t.endswith("hit")], stderr
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == lock
 
 
 def _assert_full_pipeline_ran(result: tuple[int, str, str]) -> None:

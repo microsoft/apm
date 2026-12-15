@@ -66,11 +66,13 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
 
 
 def selected_file_fingerprint(ref: str) -> bytes | None:
-    """The selected local file's content identity, for the install replay record.
+    """The selected local policy's content identity, for the install replay record.
 
     ``None`` for a URL, which the record keys through the policy cache like a
-    discovered policy. A missing or unreadable file is its own state, so an edit
-    or a deletion never replays a past success.
+    discovered policy. The bytes of every local ``extends:`` ancestor follow, as
+    discovery resolves the chain; a leaf without ``extends`` costs no parse. A
+    missing or unreadable file is its own state, so an edit or a deletion never
+    replays a past success.
     """
     if "://" in ref:
         return None
@@ -78,7 +80,12 @@ def selected_file_fingerprint(ref: str) -> bytes | None:
         data = _expand_policy_path(ref).read_bytes()
     except OSError:
         return b"\x00absent"
-    return b"\x01" + hashlib.sha256(data).hexdigest().encode()
+    parts = [b"\x01" + hashlib.sha256(data).hexdigest().encode()]
+    if b"extends" in data:
+        from .discovery import local_ancestor_identity
+
+        parts.extend(local_ancestor_identity(ref, data))
+    return b"\n".join(parts)
 
 
 def selected_source_label(ref: str) -> str:
