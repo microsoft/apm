@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -370,36 +371,134 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     assert labels["example-plugin"].endswith("plugins/moved-plugin"), rows
 
 
-def _with_pre_install_marker(world: _World, marker: Path) -> None:
-    """Add a trusted project ``pre-install`` script that writes *marker*."""
+_FETCH_VERBS = ("clone", "fetch")
+
+
+def _log_events(world: _World, log: Path, *commands: str) -> None:
+    """Log each git call and a trusted ``pre-install`` script (running *commands*) to *log*.
+
+    A ``git`` shim ahead of the real one on PATH appends ``git <args>``; the
+    script appends ``pre-install``, so the log orders both.
+    """
+    real_git = shutil.which("git")
+    shim = world.work / "git-shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        f"#!/bin/sh\necho \"git $*\" >> '{log.as_posix()}'\nexec '{real_git}' \"$@\"\n"
+    )
+    (shim / "git").chmod(0o755)
+    world.env = {**world.env, "PATH": f"{shim}{os.pathsep}{world.env.get('PATH', '')}"}
     manifest = load_yaml(world.root / "apm.yml")
-    manifest["lifecycle"] = {
-        "pre-install": [{"type": "command", "bash": f"echo ran > '{marker.as_posix()}'"}]
-    }
+    script = " && ".join((*commands, f"echo pre-install >> '{log.as_posix()}'"))
+    manifest["lifecycle"] = {"pre-install": [{"type": "command", "bash": script}]}
     dump_yaml(manifest, world.root / "apm.yml")
     world.run("lifecycle", "trust", expected=0)
+    log.unlink(missing_ok=True)
 
 
+def _events(log: Path) -> list[str]:
+    """``pre-install`` and package ``fetch`` (git clone or fetch), in order.
+
+    A ``git ls-remote`` ref lookup is the root catalog resolution matching a
+    version range; it is not a package fetch.
+    """
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [
+        "pre-install" if line == "pre-install" else "fetch"
+        for line in lines
+        if line == "pre-install" or any(f" {verb} " in f" {line} " for verb in _FETCH_VERBS)
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
 @pytest.mark.parametrize(
-    ("mirror_subdir", "code"),
+    ("mirror_subdir", "code", "expected"),
     [
-        pytest.param("packages/review", 1, id="refused"),
-        pytest.param("packages/other", 0, id="valid-control"),
+        pytest.param("packages/review", 1, [], id="refused-no-script-no-fetch"),
+        pytest.param("packages/other", 0, ["pre-install", "fetch"], id="valid-once-before-fetch"),
     ],
 )
 def test_shared_source_refusal_fires_before_any_pre_install_script(
-    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int
+    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int, expected: list[str]
 ) -> None:
-    """#6448: the #6406 refusal fires before the project's pre-install script runs."""
+    """#6448: present catalogs are checked first; a refusal runs no script and fetches nothing.
+
+    A valid install runs ``pre-install`` exactly once, before the first fetch.
+    A fetch is a package ``git clone`` or ``git fetch``. ``git ls-remote`` is
+    read-only root catalog resolution (the version-range tag lookup), which
+    still runs before the refusal, as on main.
+    """
     world = _World(tmp_path, apm_binary_path)
     world.catalog("acme", "packages/review")
     world.catalog("mirror", mirror_subdir)
     world.declare("acme", "mirror")
-    marker = tmp_path / "pre-install.ran"
-    _with_pre_install_marker(world, marker)
+    log = tmp_path / "events.log"
+    _log_events(world, log)
 
     result = world.run(*_INSTALL, expected=code)
 
     output = _one_line(result)
+    assert result.returncode == code
     assert (_NAMED[0] in output) is (code == 1), output
-    assert marker.exists() is (code == 0), output
+    events = _events(log)
+    assert events[: len(expected)] == expected, events
+    assert events.count("pre-install") == (code == 0), events
+    assert ("fetch" in events) is (code == 0), events
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+def test_a_failed_root_catalog_read_never_runs_pre_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6448: a present but unreadable root catalog fails the install before any script."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", "packages/other")
+    world.declare("acme", "mirror")
+    log = tmp_path / "events.log"
+    _log_events(world, log)
+    (world.work / "catalog-mirror" / "marketplace.json").write_text("{ not json")
+
+    result = world.run(*_INSTALL, expected=1)
+
+    assert result.returncode == 1
+    assert "Failed to resolve marketplace dependency 'review'" in _one_line(result)
+    assert "pre-install" not in _events(log), _one_line(result)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+@pytest.mark.parametrize(
+    ("mirror_subdir", "code"),
+    [
+        pytest.param("packages/other", 0, id="generated-catalog-resolves"),
+        pytest.param("packages/review", 1, id="generated-duplicate-refused-after-script"),
+    ],
+)
+def test_pre_install_that_generates_a_root_catalog_still_runs_first(
+    tmp_path: Path, apm_binary_path: Path, mirror_subdir: str, code: int
+) -> None:
+    """#6448: an absent local catalog is not checked early; the script runs first, as before.
+
+    The install then resolves from the catalog the script wrote; a duplicate
+    source it introduces is refused after the script, as on main.
+    """
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", mirror_subdir)
+    world.declare("acme", "mirror")
+    catalog = world.work / "catalog-mirror" / "marketplace.json"
+    saved = world.work / "mirror-catalog.json"
+    shutil.move(catalog, saved)
+    log = tmp_path / "events.log"
+    _log_events(world, log, f"cp '{saved.as_posix()}' '{catalog.as_posix()}'")
+
+    result = world.run(*_INSTALL, expected=code)
+
+    output = _one_line(result)
+    events = _events(log)
+    assert result.returncode == code
+    assert events[0] == "pre-install" and events.count("pre-install") == 1, events
+    assert (_NAMED[0] in output) is (code == 1), output
+    if code == 0:
+        lock = load_yaml(world.root / "apm.lock.yaml")
+        assert sorted(dep["discovered_via"] for dep in lock["dependencies"]) == ["acme", "mirror"]

@@ -732,6 +732,7 @@ install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing

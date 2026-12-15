@@ -85,6 +85,10 @@ from scripts.architecture_linter.checks.install_policy_violation_subjects import
     RULE_POLICY_VIOLATION_SUBJECTS,
     check_policy_violation_subjects,
 )
+from scripts.architecture_linter.checks.install_pre_install_deferral import (
+    RULE_PRE_INSTALL_DEFERRAL,
+    check_pre_install_deferral,
+)
 from scripts.architecture_linter.models import Rule
 
 EXTRA_RULES: tuple[Rule, ...] = (
@@ -159,6 +163,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "::emit_check_violations."
         ),
         check=check_policy_violation_subjects,
+    ),
+    Rule(
+        id=RULE_PRE_INSTALL_DEFERRAL,
+        group=GROUP,
+        guard_ids=(RULE_PRE_INSTALL_DEFERRAL,),
+        description=(
+            "pre-install fires through core/lifecycle_scripts.py's deferral owner "
+            "(update consent, install root checks)."
+        ),
+        check=check_pre_install_deferral,
     ),
     Rule(
         id=RULE_POLICY_VIOLATION_ATTRIBUTION,

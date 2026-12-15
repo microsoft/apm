@@ -3698,6 +3698,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The enforcement: warn downgrade drops the rule hits, so warned checks lose attribution.",
     ),
     MutationCase(
+        guard_id="install-deployment-pre-install-deferral",
+        rule_id="install-deployment-pre-install-deferral",
+        path="src/apm_cli/deps/root_declarations.py",
+        old="        release_pre_install_after_root_checks()\n",
+        new="        pass\n",
+        intent="Install holds pre-install but the root checks never release it (#6448).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-pre-install-deferral",
+        rule_id="install-deployment-pre-install-deferral",
+        path="src/apm_cli/install/service.py",
+        old="        with marketplace_scope, runner.hold_pre_install(request):\n",
+        new="        with marketplace_scope:\n",
+        intent="apm install fires pre-install before the root declaration checks again (#6448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-violation-subjects",
         rule_id="install-deployment-policy-violation-subjects",
         path="src/apm_cli/install/phases/policy_target_check.py",
