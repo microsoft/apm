@@ -611,14 +611,14 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     if verb == "deps" and "update" in raw_args:
         return
-    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
+    from apm_cli.core.scope import InstallScope, get_apm_home
 
     if not (get_apm_home() / "install-snapshots").is_dir():
         return  # no journal anywhere: import and read nothing (imports.list budget)
-    from apm_cli.install.manifest_journal import unfinished_manifest_advice
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
-    advice = unfinished_manifest_advice(get_modules_dir(scope).parent)
+    advice = unfinished_install_advice(scope)
     if advice is not None:
         from apm_cli.utils.console import _rich_error
 

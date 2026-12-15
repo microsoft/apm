@@ -229,3 +229,86 @@ def test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was(
     rerun = world.install(delta)
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
+
+
+# Every non-replaying reader of project state (QL R-O18-1), with any argument it takes.
+_ALL_READERS = (
+    ("audit", "--ci", "--no-policy"),
+    ("audit",),
+    ("compile",),
+    ("list",),
+    ("deps", "list"),
+    ("outdated",),
+    ("pack",),
+    ("view", "alpha"),
+    ("run", "start"),
+    ("lock",),
+    ("prune",),
+    ("uninstall", "./packages/alpha"),
+    ("install", "--dry-run", "--no-policy"),
+)
+_FAILED_LOCK_WRITE = "apm_cli.deps.lockfile_write_authority:_commit"
+_INTERRUPTED = "An interrupted install"
+
+
+@pytest.mark.parametrize("rerun", [("install", "--no-policy"), ("update", "--yes")])
+def test_a_kill_before_the_rollback_of_a_failed_lock_write_is_detected_then_replayed(
+    tmp_path: Path, apm_binary_path: Path, rerun: tuple[str, ...]
+) -> None:
+    """Not atomic (#6403): the lockfile write failed, every file is deployed, rollback not begun.
+
+    Every non-replaying reader stops (exit 1, tree unchanged, names ``apm
+    install``); one install or update entry replays the journal, rolls the
+    deploy back and converges to the uninterrupted install.
+    """
+    control = _world(tmp_path / "control", apm_binary_path)
+    finished = control.install()
+    assert finished.returncode == 0, evidence(finished)
+    converged = _state(control)
+
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before = _state(world)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    half = _state(world)
+    assert half not in (before, converged), "the kill did not leave the half-applied window"
+
+    for reader in _ALL_READERS:
+        stopped = world.apm(*reader)
+        output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+        assert stopped.returncode == 1, evidence(stopped)
+        assert _INTERRUPTED in output and "Run 'apm install'" in output, evidence(stopped)
+        assert _state(world) == half, f"{reader} changed the half-applied project"
+
+    replayed = world.apm(*rerun)
+    output = " ".join(f"{replayed.stdout} {replayed.stderr}".split())
+    assert replayed.returncode == 0, evidence(replayed)
+    assert "left by an interrupted install" in output, evidence(replayed)
+    assert _state(world) == converged
+
+
+def test_readers_stay_quiet_after_a_successful_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: a committed install leaves no journal, so no reader stops."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    for reader in (("audit", "--ci", "--no-policy"), ("list",), ("compile",)):
+        result = world.apm(*reader)
+        assert result.returncode == 0, evidence(result)
+        assert _INTERRUPTED not in result.stdout + result.stderr, evidence(result)
+
+
+def test_a_journal_whose_lockfile_reached_disk_is_not_an_unfinished_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: killed after the lockfile write, before its mark: readers go on."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
+    assert list((world.isolated.config_root / "install-snapshots").glob("deploy-*"))
+    audit = world.apm("audit", "--ci", "--no-policy")
+    assert audit.returncode == 0, evidence(audit)
+    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)

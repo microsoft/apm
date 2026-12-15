@@ -399,3 +399,43 @@ def committed_unmarked(
             return False
         vouched = True
     return vouched
+
+
+def unfinished_deploy(
+    store_parent: Path,
+    root: Path,
+    workspace: Path,
+    ledger: Callable[[], Mapping[str, str | None]],
+    committed: Callable[[], str | None],
+) -> bool:
+    """Whether a killed install left a deploy journal for *root* its lockfile never committed.
+
+    The journal replay would roll back (#6383): no commit mark naming the
+    lockfile on disk, and no new lockfile that vouches for what is deployed. A
+    journal that cannot be read counts too: only an install entry handles it.
+    """
+    from apm_cli.install import deploy_snapshot as journal
+
+    try:
+        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
+    except OSError:
+        return False
+    ours = (os.path.realpath(root), os.path.realpath(workspace))
+    for store in stores:
+        if store.is_symlink() or not store.is_dir():
+            continue
+        if os.path.lexists(store / journal._RETAINED_MARKER):
+            continue
+        if not os.path.lexists(store / journal._MANIFEST) or journal._store_identity(store) != ours:
+            continue
+        try:
+            header, body = journal._read_manifest(store, allow_group_home=True)
+            lines, _seals, commit = journal._parse(body)
+            if commit is not None and commit == committed():
+                continue
+            if commit is None and committed_unmarked(header, lines, root, ledger(), committed):
+                continue
+        except Exception:  # unreadable or unprovable: an install entry reports it
+            return True
+        return True
+    return False
