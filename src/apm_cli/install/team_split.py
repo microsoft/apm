@@ -8,10 +8,11 @@ with ``targets:`` declared nothing is read from git.
 
 from __future__ import annotations
 
-from apm_cli.core.target_detection import EffectiveTargetDecision, TargetSplit
-
-# resolve_effective_target_decision's provenance for a saved ``apm config target``.
-_CONFIG_SOURCE = "apm config target"
+from apm_cli.core.target_detection import (
+    CONFIG_TARGET_SOURCE,
+    EffectiveTargetDecision,
+    TargetSplit,
+)
 
 
 def team_split(ctx) -> TargetSplit | None:
@@ -31,6 +32,8 @@ def team_split(ctx) -> TargetSplit | None:
 
     manifest_target = package_target_selection(package)
     decision = getattr(ctx, "target_decision", None)
+    # Before the targets phase resolves a decision, target_override holds only the
+    # CLI --target value, so a missing decision means the override is the flag.
     from_flag = not isinstance(decision, EffectiveTargetDecision) or decision.from_flag
     explicit = getattr(ctx, "target_override", None) if from_flag else None
     project_root = getattr(ctx, "project_root", None)
@@ -54,7 +57,7 @@ def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDeci
     so does a run with no inferred team, an empty one, or a default that already
     names exactly the team (today's selection and output).
     """
-    if decision.source != _CONFIG_SOURCE or decision.value is None:
+    if decision.source != CONFIG_TARGET_SOURCE or decision.value is None:
         return decision
     split = team_split(ctx)
     if split is None or split.mode != "inferred" or not split.team:

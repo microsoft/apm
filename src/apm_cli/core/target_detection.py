@@ -830,6 +830,8 @@ def canonical_policy_target_name(value: str | None) -> str | None:
 MANIFEST_TARGET_SOURCE = "apm.yml"
 # Provenance label of a decision the user passed on the command line.
 FLAG_TARGET_SOURCE = "--target flag"
+# Provenance label of a decision taken from the saved ``apm config target``.
+CONFIG_TARGET_SOURCE = "apm config target"
 
 
 @dataclass(frozen=True)
@@ -1050,7 +1052,7 @@ def resolve_effective_target_decision(
 
     configured_target = get_install_target(create_config=create_config)
     if configured_target is not None:
-        return EffectiveTargetDecision(configured_target, "apm config target")
+        return EffectiveTargetDecision(configured_target, CONFIG_TARGET_SOURCE)
 
     if user_scope or not auto_detect:
         return EffectiveTargetDecision(None, "auto-detect")
