@@ -547,15 +547,15 @@ def _loop(tmp_path, shape: str):
     a = root / "a"
     try:
         if shape == "self":
-            a.symlink_to(a)
+            a.symlink_to(a, target_is_directory=True)
         elif shape == "two-cycle":
-            a.symlink_to(root / "b")
-            (root / "b").symlink_to(a)
+            a.symlink_to(root / "b", target_is_directory=True)
+            (root / "b").symlink_to(a, target_is_directory=True)
         else:
             outside = tmp_path / "outside"
             outside.mkdir()
-            a.symlink_to(outside / "x")
-            (outside / "x").symlink_to(a)
+            a.symlink_to(outside / "x", target_is_directory=True)
+            (outside / "x").symlink_to(a, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not available")
     return Path(a) / "f", root
@@ -582,7 +582,7 @@ def test_a_looping_base_is_refused_as_a_symlink_loop(tmp_path) -> None:
     path below it is refused with the existing refusal type, naming the base."""
     base = tmp_path / "apm_modules"
     try:
-        base.symlink_to(base)
+        base.symlink_to(base, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not available")
 
@@ -597,16 +597,18 @@ def test_containment_of_ordinary_paths_keeps_its_result_and_syscall_cost(
 ) -> None:
     """Control (#6472): an in-root, a missing in-root, an out-of-root path and an
     in-root link keep their verdict and their os-level stat, lstat, readlink, open
-    and realpath count (the Linux kernel resolve form)."""
-    from apm_cli.utils.realpath import kernel_resolves
+    and realpath count (the Linux kernel resolve form, measured warm)."""
+    from apm_cli.utils import realpath
 
-    if not kernel_resolves():
-        pytest.skip("syscall counts are pinned for the Linux kernel resolve form")
     root = tmp_path / "root"
     (root / "d").mkdir(parents=True)
     (root / "d" / "f").write_text("x", encoding="utf-8")
-    (root / "link").symlink_to(root / "d")
+    (root / "link").symlink_to(root / "d", target_is_directory=True)
     (tmp_path / "out").mkdir()
+    if not realpath.kernel_resolves() or realpath._link_free(str(root / "d" / "f")) is not True:
+        pytest.skip("counts are pinned for the openat2 link-free form (Linux 5.6+, no seccomp)")
+    # Warm the once-per-process /proc proof, so the counts are steady-state on any order.
+    ensure_path_within(root / "link" / "f", root)
     counts: dict[str, int] = {}
 
     def counted(name, real):
@@ -639,6 +641,6 @@ def test_containment_of_ordinary_paths_keeps_its_result_and_syscall_cost(
         "in": (True, {}),
         "missing": (True, {}),
         "out": ("refused", {}),
-        "link": (True, {"open": 1, "readlink": 1, "stat": 1}),
+        "link": (True, {"open": 1, "readlink": 1}),
     }
     assert (root / "link").is_symlink()

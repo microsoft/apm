@@ -286,6 +286,19 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return config_spelling(self._session.root, self.project_root, path)
 
     def _config(self, runtime: str) -> str | None:
+        """The config *runtime* selects now; None when there is none to look up.
+
+        A lookup containment refuses (a looping config folder, #6472) selects no
+        config, so no record is judged against it and no command stops on it.
+        """
+        from apm_cli.utils.path_security import PathTraversalError
+
+        try:
+            return self._lookup_config(runtime)
+        except PathTraversalError:
+            return None
+
+    def _lookup_config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.peek_config_path() if client is not None else None  # never mkdirs
         return self._spelled(Path(path).absolute().as_posix()) if path else None
@@ -459,17 +472,28 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 self.writes[ident] = replace(write, kept=False, untargeted=False)
                 self._dirty = True
 
-    def written_to_selected(self) -> dict[str, set[str]]:
-        """Servers recorded written to the config each runtime selects now, by runtime.
+    def written_to_selected(self) -> dict[str, dict[str, str]]:
+        """Servers recorded written to the config each runtime selects now, by runtime,
+        each with its recorded config path.
 
         A record without a config path, or naming another profile's config
         (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
-        about the selected file (#4864).
+        about the selected file (#4864). A record whose selected config cannot be
+        looked up (containment refuses a looping folder, #6472) stays: its config
+        is unverifiable, which the caller reports, never a silent drop.
         """
-        written: dict[str, set[str]] = {}
+        from apm_cli.utils.path_security import PathTraversalError
+
+        written: dict[str, dict[str, str]] = {}
         for write in self.writes.values():
-            if write.config is not None and self._selected(write):
-                written.setdefault(write.runtime, set()).add(write.name)
+            if write.config is None:
+                continue
+            try:
+                selected = write.config == self._lookup_config(write.runtime)
+            except PathTraversalError:
+                selected = True
+            if selected:
+                written.setdefault(write.runtime, {})[write.name] = write.config
         return written
 
     def forget(self, write: McpWrite) -> None:

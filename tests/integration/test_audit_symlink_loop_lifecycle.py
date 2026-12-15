@@ -89,15 +89,15 @@ def _make_loop(isolated: IsolatedApmEnvironment, project: Path, shape: str) -> P
     shutil.rmtree(looping)
     try:
         if shape in ("modules", "entry-self"):
-            looping.symlink_to(looping)
+            looping.symlink_to(looping, target_is_directory=True)
         elif shape == "entry-two-cycle":
-            looping.symlink_to(modules / "_local" / "b")
-            (modules / "_local" / "b").symlink_to(looping)
+            looping.symlink_to(modules / "_local" / "b", target_is_directory=True)
+            (modules / "_local" / "b").symlink_to(looping, target_is_directory=True)
         else:
             outside = isolated.root / "outside"
             outside.mkdir()
-            looping.symlink_to(outside / "x")
-            (outside / "x").symlink_to(looping)
+            looping.symlink_to(outside / "x", target_is_directory=True)
+            (outside / "x").symlink_to(looping, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not available")
     return looping
