@@ -1,7 +1,0 @@
-{
-  "id": "team.no_cross_dev_deletes",
-  "phase": 0,
-  "oracle_tier": "open-world",
-  "law": "A developer's command never deletes a file the team committed.",
-  "forward": "#5955"
-}

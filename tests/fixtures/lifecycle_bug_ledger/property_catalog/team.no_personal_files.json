@@ -1,7 +1,0 @@
-{
-  "id": "team.no_personal_files",
-  "phase": 0,
-  "oracle_tier": "open-world",
-  "law": "A developer's personal harness outputs never surface in git status of the shared project.",
-  "forward": "#5955"
-}

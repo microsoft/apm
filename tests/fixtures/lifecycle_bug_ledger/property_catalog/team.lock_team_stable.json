@@ -1,7 +1,0 @@
-{
-  "id": "team.lock_team_stable",
-  "phase": 0,
-  "oracle_tier": "open-world",
-  "law": "A developer's command never changes the team lockfile bytes for personal reasons; teammates converge on byte-identical lockfiles.",
-  "forward": "#5955"
-}

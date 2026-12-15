@@ -1,10 +1,10 @@
 """Oracles of the team world: what several developers sharing a project rely on (Refs #5955).
 
-Each oracle is a ``team.*`` law of the property catalog
-(``tests/fixtures/lifecycle_bug_ledger/property_catalog/team.*.json``) and raises
-one ``AssertionError`` in the lifecycle shape (a ``"<law id>:"`` header, one line per violation, then ``args=`` evidence),
+Each oracle carries a ``team.*`` id and raises one ``AssertionError`` in the
+lifecycle shape (a ``"<id>:"`` header, one line per violation, then ``args=`` evidence),
 so ``tests/lifecycle/known.py`` signatures match every violation line. Each has
-a negative control in ``tests/lifecycle/test_team_world.py``.
+a negative control in ``tests/lifecycle/test_team_world.py``. A law broken on main
+is a forward property row bounded by a strict known cell (``team.harness_receives``).
 
 Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 """
