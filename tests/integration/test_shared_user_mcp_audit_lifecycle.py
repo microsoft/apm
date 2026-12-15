@@ -764,6 +764,8 @@ def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_pa
     assert audit.returncode == 0, output
     assert "shared-mcp-entries" not in output, output
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+
+
 # -- adopted entries (#6408) ----------------------------------------------------------
 #
 # beta installs after alpha and finds alpha's identical ``notes`` entry in the shared
@@ -908,3 +910,46 @@ def test_an_adopted_entry_is_never_removed_by_the_project_that_adopted_it(
 
     assert again.returncode == 0, again.stdout + again.stderr
     assert projects.servers().get("notes") == before
+
+
+@pytest.mark.parametrize("runtime", sorted(_RUNTIMES))
+def test_each_shared_runtime_warns_once_on_an_adopted_entry_removed(
+    tmp_path: Path, apm_binary_path: Path, runtime: str
+) -> None:
+    """alpha writes ``notes`` to the runtime's shared config and beta, installing the
+    same way, adopts it. Once the entry is removed, beta's audit warns once for that
+    runtime and keeps exit 0, also for IntelliJ, which no beta lock row claims."""
+    targets, flags, key, _ = _RUNTIMES[runtime]
+    isolated = IsolatedApmEnvironment.create(tmp_path / runtime, base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def run(name: str, *args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=isolated.work_root / name,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id=f"shared-mcp-adopted-{runtime}",
+        )
+
+    for name in ("alpha", "beta"):
+        (isolated.work_root / name).mkdir()
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": targets,
+                "dependencies": {"mcp": [_SERVER]},
+            },
+            isolated.work_root / name / "apm.yml",
+        )
+        installed = run(name, "install", *flags, "--no-policy")
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = _shared_config(isolated, runtime)
+    _drop_entry(config, key, "notes")
+
+    audit = run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert len(_detail_lines(output, runtime)) == 1, output
+    assert _SERVER["url"] not in output, output

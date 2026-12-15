@@ -44,7 +44,7 @@ first failure to skip expensive I/O.
 | `native-mcp-ownership` | block | `ci_checks.py` | yes |
 | `native-mcp-drift` | block | `ci_checks.py` | only when a recorded self-defined native MCP entry was edited |
 | `kept-mcp-entries` | block | `ci_checks.py` | only when install kept an MCP entry it no longer deploys |
-| `shared-mcp-entries` | warn | `shared_mcp_audit.py` | only when an entry this project's install wrote on this machine to a shared user-wide MCP config is missing there, or that config cannot be read |
+| `shared-mcp-entries` | warn | `shared_mcp_audit.py` | only when an entry this project's install wrote or adopted on this machine in a shared user-wide MCP config is missing there, or that config cannot be read |
 | `content-integrity` | block | `ci_checks.py` | yes |
 | `local-bundle-hooks` | block | `ci_checks.py` | yes |
 | `hook-approval-pins` | block | `ci_checks.py` | yes |

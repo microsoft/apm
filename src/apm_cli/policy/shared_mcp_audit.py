@@ -42,11 +42,12 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     return None if inside else config
 
 
-def _written_here(project_root: Path) -> dict[str, set[str]]:
+def _written_here(project_root: Path) -> tuple[dict[str, set[str]], set[str]]:
     """Servers this machine's install of the project recorded writing, or adopting, in the
-    config each runtime selects now, by runtime; a record of another profile's config
-    proves nothing. An adopted entry is the identical one another project wrote, found
-    already there (#6408): this project relies on it, so its removal is reported too.
+    config each runtime selects now, by runtime, and the runtimes with an adoption only.
+    A record of another profile's config proves nothing. An adopted entry is the
+    identical one another project wrote, found already there (#6408): this project
+    relies on it, so its removal is reported too, though no lock row claims it.
 
     Unusable evidence proves nothing here; ``kept-mcp-entries`` reports it.
     """
@@ -55,8 +56,11 @@ def _written_here(project_root: Path) -> dict[str, set[str]]:
     try:
         store = McpWriteReceipts.open(project_root, user_scope=False)
     except (OSError, ValueError):
-        return {}
-    return store.written_to_selected(adopted=True)
+        return {}, set()
+    relied = store.written_to_selected(adopted=True)
+    written = store.written_to_selected()
+    adopted = {runtime for runtime, names in relied.items() if names - written.get(runtime, set())}
+    return relied, adopted
 
 
 def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
@@ -97,18 +101,19 @@ def _shared_entry_findings(
 
     stored = lock.mcp_configs or {}
     omitted = set(lock.mcp_omissions or {})
-    written = _written_here(project_root)
+    written, adopted = _written_here(project_root)
     missing: list[tuple[str, str]] = []
     unusable: list[tuple[str, str]] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so a lock
-    # claim discovers it alongside the profiles. A claim never re-adds an ordinary
-    # runtime the current targets dropped. Only runtimes this machine recorded writing
-    # to are resolved at all.
+    # claim, or an entry this project only adopted there (no lock claim, #6408),
+    # discovers it alongside the profiles. Neither re-adds an ordinary runtime the
+    # current targets dropped. Only runtimes this machine recorded writing to or
+    # adopting on are resolved at all.
     claimed = {
         runtime
         for runtime, servers in (lock.mcp_target_servers or {}).items()
         if servers and runtime in MCP_ONLY_TARGETS
-    }
+    } | (adopted & MCP_ONLY_TARGETS)
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
