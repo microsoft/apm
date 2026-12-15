@@ -804,7 +804,9 @@ def try_apply(
             project_root, lock, fetch, frozen_disposition
         ):
             if decide_only:
-                _trace("no-op (attested record)")
+                from apm_cli.install.helpers.gitattributes import fast_decision as decision
+
+                _trace(decision(project_root, lock, frozen_disposition, attested=True))
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
@@ -837,11 +839,9 @@ def try_apply(
             _verify_staged(project_root, lock, stage_root, targets, fetch, bool(packages))
             if decide_only:
                 # Test seam (APM_INSTALL_FAST_PATH=decide): report the decision, write nothing.
-                _trace(
-                    f"applied a verified diff ({len(files)} files)"
-                    if files or packages
-                    else "no-op (desired state already deployed)"
-                )
+                from apm_cli.install.helpers.gitattributes import fast_decision as decision
+
+                _trace(decision(project_root, lock, frozen_disposition, len(files), bool(packages)))
                 return True
 
             def render() -> None:

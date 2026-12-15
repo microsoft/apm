@@ -306,6 +306,43 @@ class _Target:
             plan(text, key=self.key, prefix=self.prefix, paths=[], path=self.path)
 
 
+def block_is_current(project_root: Path, lockfile: Any) -> bool:
+    """Whether a normal install would leave the block as it is (fast-path decide seam)."""
+    target = _Target(project_root)
+    text = target.read()
+    if target.path is None or text is None:
+        return True
+    try:
+        outcome = plan(
+            text,
+            key=target.key,
+            prefix=target.prefix,
+            paths=deployed_paths(lockfile),
+            path=target.path,
+        )
+    except GeneratedMarkingRefused:
+        return True  # a damaged file is refused or warned about, never rewritten
+    return outcome is None or outcome.text == text
+
+
+def fast_decision(
+    project_root: Path,
+    lockfile: Any,
+    frozen_disposition: Any,
+    files: int = 0,
+    packages: bool = False,
+    *,
+    attested: bool = False,
+) -> str:
+    """The fast path's decide-seam verdict; a no-op only when the block is current (#6415)."""
+    if files or packages:
+        return f"applied a verified diff ({files} files)"
+    noop = "no-op (attested record)" if attested else "no-op (desired state already deployed)"
+    if frozen_disposition.replay or block_is_current(project_root, lockfile):
+        return noop
+    return "applied a verified diff (.gitattributes block)"
+
+
 def marking_drift(project_root: Path) -> str | None:
     """Why the block does not match the recorded lock, or None (audit, GA14)."""
     from ...deps.lockfile import LockFile, get_lockfile_path
