@@ -2,7 +2,7 @@
   "issue": 6489,
   "pr": 6509,
   "fixed_in": "Unreleased",
-  "summary": "A lockfile entry that names only a directory was marked as the directory itself in .gitattributes, which git never applies to the files inside, so they stayed unmarked and apm audit reported a correct block as stale. A directory-only claim now stands for its real files inside the project; merge targets, the project root, .git and paths outside the project are never marked.",
+  "summary": "A lockfile entry that names only a directory was marked as the directory itself in .gitattributes, which git never applies to the files inside, so they stayed unmarked and apm audit reported a correct block as stale. A directory-only claim now stands for its real files inside the project; merge targets, the project root, .git and paths outside the project are never marked. Another spelling of a merge target on a case-insensitive volume is not marked, an entry that cannot be inspected keeps its lines and makes audit report the marking as not fully evaluated, and the verdict record keys an in-project MCP config linked outside the project by its target.",
   "failure_modes": [
     "outcome"
   ],
@@ -17,6 +17,9 @@
     "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_project_root_claim_never_marks_the_whole_project",
     "tests/unit/install/test_gitattributes_block_plan.py::test_a_directory_only_claim_stands_for_its_real_files",
     "tests/unit/install/test_gitattributes_block_plan.py::test_anchored_or_escaping_claims_mark_and_walk_nothing",
-    "tests/unit/install/test_gitattributes_block_plan.py::test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are"
+    "tests/unit/install/test_gitattributes_block_plan.py::test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_another_spelling_of_a_merge_target_is_never_marked",
+    "tests/unit/install/test_gitattributes_block_plan.py::test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so",
+    "tests/integration/test_verdict_record.py::test_an_in_project_mcp_config_linked_outside_is_keyed_by_its_target"
   ]
 }

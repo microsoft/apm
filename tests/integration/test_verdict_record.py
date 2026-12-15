@@ -448,6 +448,26 @@ def test_every_target_root_and_mcp_config_path_is_a_verdict_input(
             path.write_bytes(before)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs privilege on Windows")
+def test_an_in_project_mcp_config_linked_outside_is_keyed_by_its_target(
+    project: Path, capsys
+) -> None:
+    """#6489: editing the file behind a linked in-project MCP config misses the replay."""
+    external = project.parent / "shared-mcp.json"
+    external.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+    link = project / ".kiro" / "settings" / "mcp.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(external)
+    _record()
+    capsys.readouterr()
+
+    external.write_text('{"mcpServers": {"x": {"command": "x"}}}\n', encoding="utf-8")
+    verdict_record.replay(["install"])
+
+    assert capsys.readouterr().out == "", "an edit behind the link replayed a stale install"
+    assert link.is_symlink()
+
+
 def test_a_variable_the_run_read_by_name_misses_and_never_leaves_its_value(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

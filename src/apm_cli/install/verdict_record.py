@@ -384,7 +384,9 @@ def _owner_surfaces(root: Path) -> list[str]:
         if paths is None:
             found.add(f"\x00unnamed:{runtime}")
             continue
-        found.update(p for p in paths if p != inside and not p.startswith(inside + os.sep))
+        # Resolved here: an in-project config linked outside is keyed by its target.
+        real = {os.path.realpath(path) for path in paths}
+        found.update(p for p in real if p != inside and not p.startswith(inside + os.sep))
     from apm_cli.install.helpers.gitattributes import outside_attributes_file
 
     # A subdirectory project's generated-marking block lives at the repository root (#3207).

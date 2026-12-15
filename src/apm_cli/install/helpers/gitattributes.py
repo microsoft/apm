@@ -223,13 +223,20 @@ def _marked_paths(
             expanded.extend((leaf,) if below is None else below)
         leaves = expanded
     directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
-    merged = merged_surfaces(project_root if project_root is not None else Path.cwd())
+    from ...utils.paths import SpellingAliasIndex
+
+    root = project_root if project_root is not None else Path.cwd()
+    merged = merged_surfaces(root)
+    # Another spelling of a merge target is the same file on a case- or
+    # normalization-insensitive volume (.claude/Settings.json, #6489).
+    spellings = SpellingAliasIndex(merged)
     marked = sorted(
         {
             p
             for p in leaves
             if p not in directories
             and p not in merged
+            and spellings.alias(p, root) is None
             and posixpath.basename(p).lower() != GITATTRIBUTES_FILENAME
             and p.lower() not in _PROJECT_FILES
         }
@@ -337,15 +344,20 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     One ``lstat`` decides an ordinary file claim. Only a real directory has its
     ancestors checked, its containment asserted and is walked; no link (a
     symlink or a Windows junction) is ever followed, so every file found lies
-    inside *project_root* (#6489). A directory that cannot be listed raises
-    :class:`_UnlistedClaim`.
+    inside *project_root* (#6489). A directory that cannot be listed, or an
+    entry below it that cannot be inspected, raises :class:`_UnlistedClaim`;
+    a claim whose own type cannot be inspected stays a file claim.
     """
     from ...utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 
-    def plain(path: str) -> os.stat_result | None:
+    def plain(path: str, *, walked: bool = False) -> os.stat_result | None:
         try:
             info = os.lstat(path)
-        except OSError:
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            if walked:  # an entry that exists but cannot be inspected is not absent
+                raise _UnlistedClaim(f"could not inspect '{path}'") from error
             return None
         return None if is_link_stat(info) else info
 
@@ -372,7 +384,7 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
         for name in names:
             if name.lower() == ".git":
                 continue  # a nested repository's internals are never marked
-            info = plain(os.path.join(folder, name))
+            info = plain(os.path.join(folder, name), walked=True)
             if info is None:
                 continue
             if stat.S_ISDIR(info.st_mode):

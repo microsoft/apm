@@ -378,6 +378,19 @@ def test_every_registered_merge_owner_is_covered(tmp_path: Path) -> None:
     assert list(root.iterdir()) == []  # naming the files never creates one
 
 
+def test_another_spelling_of_a_merge_target_is_never_marked(tmp_path: Path) -> None:
+    """#6489: on a case-insensitive volume .claude/Settings.json IS the merged settings file."""
+    (tmp_path / "probe").touch()
+    insensitive = (tmp_path / "PROBE").exists()
+    _files(tmp_path, ".claude/Settings.json", ".claude/rules/r.md")
+
+    marked = deployed_paths(_lock(".claude/"), tmp_path)
+
+    # A case-sensitive volume holds two files; only there is Settings.json APM's own.
+    assert ".claude/rules/r.md" in marked
+    assert (".claude/Settings.json" in marked) is not insensitive
+
+
 def test_merge_targets_from_the_hook_registry_are_never_marked(tmp_path: Path) -> None:
     """#6489: .cursor/hooks.json and .gemini/settings.json are user files APM merges into."""
     _files(tmp_path, ".cursor/hooks.json", ".cursor/rules/r.mdc", ".gemini/settings.json")
@@ -434,28 +447,43 @@ deployments:
 """
 
 
+@pytest.mark.parametrize("failing", ["scandir", "child-lstat"])
 def test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """#6489: a read error is not an empty directory; its marking survives."""
+    """#6489: a read error is not an empty directory; its marking survives.
+
+    ``child-lstat``: the directory lists, but an entry in it cannot be inspected
+    (POSIX mode 0400), which must not read as an empty directory either.
+    """
     from apm_cli.install.helpers.gitattributes import marking_drift, sync_generated_marking
 
+    # One claim name per case: a warning is printed once per claim per process.
+    skill = f".claude/skills/{failing}"
     (tmp_path / ".git").mkdir()  # the repository root, found by its .git entry
-    _files(tmp_path, ".claude/rules/x.md", ".claude/skills/a/SKILL.md", ".claude/skills/a/r/r.md")
-    (tmp_path / "apm.lock.yaml").write_text(_LOCK, encoding="utf-8")
+    _files(tmp_path, ".claude/rules/x.md", f"{skill}/SKILL.md", f"{skill}/r/r.md")
+    lock = _LOCK.replace(".claude/skills/a", skill)
+    (tmp_path / "apm.lock.yaml").write_text(lock, encoding="utf-8")
     sync_generated_marking(tmp_path)
     block = (tmp_path / ".gitattributes").read_bytes()
-    assert b"/.claude/skills/a/r/r.md linguist-generated" in block
+    assert f"/{skill}/r/r.md linguist-generated".encode() in block
 
-    unreadable = os.path.join(os.fspath(tmp_path.resolve()), ".claude", "skills", "a")
-    real_scandir = os.scandir
+    unreadable = os.path.join(os.fspath(tmp_path.resolve()), *skill.split("/"))
+    child = os.path.join(unreadable, "SKILL.md")
+    real_scandir, real_lstat = os.scandir, os.lstat
 
     def scandir(path=".", *args, **kwargs):
-        if os.fspath(path) == unreadable:
+        if failing == "scandir" and os.fspath(path) == unreadable:
             raise PermissionError(13, "Permission denied", unreadable)
         return real_scandir(path, *args, **kwargs)
 
+    def lstat(path, *args, **kwargs):
+        if failing == "child-lstat" and os.fspath(path) == child:
+            raise PermissionError(13, "Permission denied", child)
+        return real_lstat(path, *args, **kwargs)
+
     monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "lstat", lstat)
     from apm_cli.utils.console import EMITTED
 
     start = len(EMITTED)
@@ -464,11 +492,11 @@ def test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so(
 
     assert (tmp_path / ".gitattributes").read_bytes() == block
     assert [m for m in EMITTED[start:] if "could not be listed" in m] == [
-        "Kept the generated marking under '.claude/skills/a': the directory could not be"
+        f"Kept the generated marking under '{skill}': the directory could not be"
         " listed. Fix its read permissions, then run the command again."
     ]
     drift = marking_drift(tmp_path)
-    assert drift == ".gitattributes not fully evaluated: could not list '.claude/skills/a'"
+    assert drift == f".gitattributes not fully evaluated: could not list '{skill}'"
 
 
 @pytest.mark.parametrize(
