@@ -1,0 +1,21 @@
+{
+  "issue": 6607,
+  "pr": 6607,
+  "fixed_in": "Unreleased",
+  "summary": "With root markers for two or more harnesses and no targets: or --target, install stopped with 'Multiple harnesses detected' (exit 2); it now deploys to their union and names each harness's markers.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "team.many_harnesses_never_block"
+  ],
+  "why_missed": "no lifecycle world had two developers on different harnesses sharing one repository, so the ambiguity stop was pinned as intended behaviour by unit and CLI contract cells",
+  "note": "PR-keyed; Refs #5955 team-adoption T3",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t3_several_harnesses_never_cause_an_ambiguity_error",
+    "tests/unit/core/test_target_resolution_v2_io.py::test_resolution_autodetect_multi_signals_select_their_union",
+    "tests/unit/core/test_target_resolution_v2_io.py::test_resolve_targets_never_raises_an_ambiguity_error"
+  ],
+  "negative_control": "mutation: src/apm_cli/core/target_detection.py resolve_targets restores 'if len(target_set) >= 2: raise AmbiguousHarnessError(...)' -> tests/unit/core/test_target_resolution_v2_io.py::test_resolution_autodetect_multi_signals_select_their_union fails on 'AmbiguousHarnessError: Multiple harnesses detected: claude, cursor'; one marker still gives one target (test_resolution_autodetect_single_signal)"
+}

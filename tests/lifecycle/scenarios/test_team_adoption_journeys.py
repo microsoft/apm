@@ -1,5 +1,8 @@
 """Team adoption journeys T1-T5, T8 and T10 through the real CLI (Refs #5955).
 
+T3 (several harnesses never cause an ambiguity error) ships and holds; the
+others stay strict known failures until their slices land.
+
 Developers on different harnesses share one remote through the team world
 (tests/lifecycle/team_world.py): Ana sets the team project up and pushes it, a
 teammate clones it and runs ``apm``. Main breaks each promise today, so each
@@ -111,7 +114,6 @@ def test_t2_a_fresh_clone_deploys_into_your_own_harness(tmp_path: Path) -> None:
     assert {path: after.get(path) for path in shared} == shared, evidence
 
 
-@_breaks("T3", r"Multiple harnesses detected")
 def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> None:
     """T3: a clone holding several harnesses' folders installs to each, never stops."""
     world = TeamWorld(tmp_path)
@@ -126,6 +128,33 @@ def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> 
     assert result.returncode == 0, f"T3: install stopped: {output}"
     for harness in ("claude", "cursor", "copilot"):
         oracles.harness_receives(chen, harness, ["review"], args=(output[-1500:],))
+
+
+_UNTRACKED_IS_PERSONAL = KnownFailure(
+    "#5955",
+    "team inference (seat M): with a committed lock only git-tracked root folders are team",
+    r"T3: an untracked root harness entered the team lock",
+    kind="deferred-design",
+)
+
+
+@_UNTRACKED_IS_PERSONAL.mark()
+def test_t3_an_untracked_root_harness_stays_out_of_the_team_lock(tmp_path: Path) -> None:
+    """T3 under the team record: the union deploys to an untracked .cursor/, but with a
+    committed lock that folder is personal and never recorded in apm.lock.yaml."""
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    team = _recorded_targets(world.lock_bytes(ana))
+    ben = world.dev("ben", harness="cursor")
+    (ben.project / ".cursor").mkdir()
+
+    _installed(ben, "install")
+
+    assert ".cursor" not in ben.git("ls-files").stdout
+    mine = _recorded_targets(world.lock_bytes(ben))
+    assert "cursor" not in mine, (
+        f"T3: an untracked root harness entered the team lock {sorted(team)} -> {sorted(mine)}"
+    )
 
 
 @_breaks("T4", r"T4: recorded team targets moved")

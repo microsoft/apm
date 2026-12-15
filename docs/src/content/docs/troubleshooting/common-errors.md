@@ -321,14 +321,6 @@ Fix: pass `--target <harness>` on the command, or declare `targets:` in `apm.yml
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
 
-### `Multiple harnesses detected: <a>, <b>`
-
-Cause: APM found markers for more than one harness and cannot pick.
-
-Fix: deploy to every detected harness with `apm install --target <a>,<b>`, or declare them once under `targets:` in `apm.yml` so plain `apm install` works. Add `--dry-run` to preview.
-
-See also: [`apm targets` reference](../../reference/cli/targets/)
-
 ### `Unknown target '<value>'`
 
 ```
