@@ -331,3 +331,58 @@ def test_a_looping_workspace_config_is_unusable_not_skipped(home: Path, tmp_path
         "this project declares there cannot be verified"
     ]
     assert config.is_symlink()
+
+
+def _shared_results() -> list:
+    """The two advisory shared-mcp-entries results one audit can report together."""
+    from apm_cli.policy.models import CheckResult
+
+    unusable = CheckResult(
+        name=CHECK_NAME,
+        passed=True,
+        warned=True,
+        advisory=True,
+        message="1 shared MCP config(s) cannot be read",
+        details=["hermes MCP config /h/config.yaml cannot be read, so the 1 MCP server(s)"],
+    )
+    missing = CheckResult(
+        name=CHECK_NAME,
+        passed=True,
+        warned=True,
+        advisory=True,
+        message="1 MCP entr(ies) this project declares are missing",
+        details=["MCP server 'notes' (windsurf): this project declares it, but it is missing"],
+    )
+    return [unusable, missing]
+
+
+@pytest.mark.parametrize("include_warned", [False, True])
+def test_shared_entry_sarif_keeps_details_and_one_rule_per_id(
+    tmp_path: Path, include_warned: bool
+) -> None:
+    """An unreadable shared config and a missing entry are two advisory results of one
+    check (#6472): SARIF keeps each result's details (runtime, file, server) and
+    declares the rule once, so the document stays valid."""
+    from apm_cli.policy.models import CIAuditResult
+
+    sarif = CIAuditResult(checks=_shared_results()).to_sarif(include_warned=include_warned)
+    (run,) = sarif["runs"]
+    out = tmp_path / "audit.sarif"
+    out.write_text(json.dumps(sarif), encoding="utf-8")
+
+    assert [rule["id"] for rule in run["tool"]["driver"]["rules"]] == [CHECK_NAME]
+    assert [(r["ruleId"], r["level"], r["message"]["text"]) for r in run["results"]] == [
+        (
+            CHECK_NAME,
+            "warning",
+            "1 shared MCP config(s) cannot be read: hermes MCP config /h/config.yaml cannot "
+            "be read, so the 1 MCP server(s)",
+        ),
+        (
+            CHECK_NAME,
+            "warning",
+            "1 MCP entr(ies) this project declares are missing: MCP server 'notes' "
+            "(windsurf): this project declares it, but it is missing",
+        ),
+    ]
+    assert json.loads(out.read_text(encoding="utf-8")) == sarif

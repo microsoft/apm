@@ -26,7 +26,8 @@
     "tests/unit/install/test_local_content_symlink_deref.py::test_a_looping_link_in_a_local_package_is_refused_on_every_python",
     "tests/unit/install/test_local_content_symlink_deref.py::test_a_looping_link_in_an_uninstall_source_is_refused_on_every_python",
     "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_looping_intellij_config_folder_is_unverifiable_not_an_abort",
-    "tests/unit/install/test_mcp_write_receipts.py::test_a_looping_intellij_folder_keeps_only_the_selected_profile_s_receipt"
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_looping_intellij_folder_keeps_only_the_selected_profile_s_receipt",
+    "tests/unit/policy/test_shared_mcp_audit.py::test_shared_entry_sarif_keeps_details_and_one_rule_per_id"
   ],
   "why_missed": "The I9 output oracle failed a Python traceback but not a top-level 'Error: Symlink loop from' line, no lifecycle scenario composed a looping path, and CI runs only Python 3.12, where pathlib still raised on a loop that 3.13+ resolves silently.",
   "negative_control": "tests/integration/test_apm_lifecycle_runner_contract.py::test_the_output_oracle_fails_an_uncaught_symlink_loop_error"

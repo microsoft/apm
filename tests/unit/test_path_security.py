@@ -603,10 +603,10 @@ def test_containment_of_ordinary_paths_keeps_its_result_and_syscall_cost(
     root = tmp_path / "root"
     (root / "d").mkdir(parents=True)
     (root / "d" / "f").write_text("x", encoding="utf-8")
-    (root / "link").symlink_to(root / "d", target_is_directory=True)
     (tmp_path / "out").mkdir()
     if not realpath.kernel_resolves() or realpath._link_free(str(root / "d" / "f")) is not True:
         pytest.skip("counts are pinned for the openat2 link-free form (Linux 5.6+, no seccomp)")
+    (root / "link").symlink_to(root / "d", target_is_directory=True)
     # Warm the once-per-process /proc proof, so the counts are steady-state on any order.
     ensure_path_within(root / "link" / "f", root)
     counts: dict[str, int] = {}
