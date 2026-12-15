@@ -359,6 +359,7 @@
         "src/apm_cli/integration/cleanup_link_outcomes.py",
         "src/apm_cli/integration/disproved_claims.py",
         "src/apm_cli/integration/cleanup_verdict.py",
+        "src/apm_cli/integration/protected_sources.py",
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
         "src/apm_cli/install/phases/cleanup.py",

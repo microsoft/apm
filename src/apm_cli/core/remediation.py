@@ -209,6 +209,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
+LOCKFILE_LOCAL_UNRESOLVED = _entry(
+    "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
+)
 # A file an older apm rendered in a shape this release retired (#6382).
 STALE_RENDER_REFRESH = _entry(
     "stale-render-refresh", "apm install", "render it in the current shape"
