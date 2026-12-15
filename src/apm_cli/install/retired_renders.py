@@ -232,7 +232,10 @@ def keeps_stale_render(path: Path, rendered: str) -> bool:
     scope = _FROZEN[-1]
     path = path.resolve()  # the scope root is resolved; so is the captured key
     inputs = _CAPTURES.get(str(scope.deploy_root), {}).get(str(path))
-    deployed = path.read_bytes()
+    try:
+        deployed = path.read_bytes()
+    except OSError:
+        return False  # unreadable: the install's own checks report it
     if inputs is None or _normalize_line_endings(deployed) == _normalize_line_endings(
         rendered.encode("utf-8")
     ):
@@ -240,7 +243,10 @@ def keeps_stale_render(path: Path, rendered: str) -> bool:
     rel = portable_relpath(path, scope.deploy_root)
     if scope.hashes is None:
         scope.hashes = _locked_hashes(scope.lock)
-    if not _locked_hash_matches(scope.hashes.get(rel, []), path):
+    try:
+        if not _locked_hash_matches(scope.hashes.get(rel, []), path):
+            return False
+    except OSError:
         return False
     entry = _retired_entry(inputs, deployed)
     if entry is None:
@@ -285,6 +291,17 @@ def retired_render_owned(
     return False
 
 
+def _proves_stale(inputs: RenderInputs, expected: list[str], file_path: Path) -> bool:
+    """Both proofs; an unreadable file proves nothing and keeps its drift finding."""
+    try:
+        return (
+            _locked_hash_matches(expected, file_path)
+            and _retired_entry(inputs, file_path.read_bytes()) is not None
+        )
+    except OSError:
+        return False
+
+
 def mark_stale(
     findings: Iterable[DriftFinding],
     scratch_root: Path,
@@ -303,10 +320,8 @@ def mark_stale(
         )
         if inputs is not None and locked is None:
             locked = _locked_hashes(lock)  # once per audit, only when a capture applies
-        if (
-            inputs is not None
-            and _locked_hash_matches(locked.get(finding.path, []), deployment_root / finding.path)
-            and _retired_entry(inputs, (deployment_root / finding.path).read_bytes()) is not None
+        if inputs is not None and _proves_stale(
+            inputs, locked.get(finding.path, []), deployment_root / finding.path
         ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)

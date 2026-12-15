@@ -20,7 +20,9 @@
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_keeps_a_retired_render_and_writes_nothing",
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_still_fails_every_other_mismatch",
     "tests/integration/test_audit_stale_renderer_lifecycle.py::test_the_advertised_no_frozen_adoption_rerenders_on_a_fresh_clone",
-    "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition"
+    "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition",
+    "tests/unit/install/test_retired_renders.py::test_an_unreadable_drifted_file_stays_drift_in_audit",
+    "tests/unit/install/test_retired_renders.py::test_an_unreadable_file_is_not_kept_by_a_frozen_install"
   ],
   "why_missed": "the drift oracle compares deployed bytes only with the current renderer's replay, so a file an older APM rendered from the same locked inputs, with a matching lock hash, had no oracle that could tell it from a user edit and failed as drift",
   "negative_control": "mutation: src/apm_cli/install/retired_renders.py:172 deployed = _normalize_line_endings(deployed) -> deployed = b'' (no retired render can match) -> tests/integration/test_audit_stale_renderer_lifecycle.py::test_a_retired_copilot_hook_render_is_stale_not_drift red at world.run(*_AUDIT, expected=0): audit --ci exit 1, drift detected"

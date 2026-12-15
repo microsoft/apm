@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import pytest
 
+from apm_cli.deps.lockfile import LockFile
 from apm_cli.install import retired_renders
 from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs, RetiredRender
 
@@ -133,3 +134,92 @@ def test_a_passing_run_names_advisory_stale_and_policy_warnings_on_separate_line
         "warn:3 check(s) passed; 1 reports violations under 'enforcement: warn' and fail "
         "once the policy switches to block.",
     ]
+
+
+# One package deploying one Copilot hook file with one locked hash.
+_LOCK = """\
+lockfile_version: '4'
+dependencies:
+- repo_url: _local/kit
+  name: kit
+  source: local
+  local_path: ../kit
+  deployed_files:
+  - {rel}
+  deployed_file_hashes:
+    {rel}: sha256:{digest}
+deployments:
+- kind: project-relative
+  target: copilot
+  value: {rel}
+  scope: project
+  owners:
+  - ../kit
+  active_owner: ../kit
+  content_hash: sha256:{digest}
+""".replace("{digest}", "0" * 64)
+
+
+def _unreadable(monkeypatch, target) -> None:
+    """Every read of *target* fails as an unreadable file does."""
+    from pathlib import Path
+
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self == target:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(
+        "apm_cli.utils.content_hash.compute_file_hash",
+        lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(path))),
+    )
+
+
+def test_an_unreadable_drifted_file_stays_drift_in_audit(tmp_path, monkeypatch) -> None:
+    """The optional stale proof never aborts the report (#6504 review)."""
+    from apm_cli.install.drift import DriftFinding
+
+    scratch, live = tmp_path / "scratch", tmp_path / "live"
+    rel = ".github/hooks/kit-events.json"
+    (live / rel).parent.mkdir(parents=True)
+    (live / rel).write_text("{}\n")
+    retired_renders.begin_capture(scratch.resolve())
+    retired_renders._CAPTURES[str(scratch.resolve())][str(scratch.resolve() / rel)] = RenderInputs(
+        "copilot", "hooks", _SAMPLES[("copilot", "hooks")]
+    )
+    lock = LockFile.from_yaml(_LOCK.format(rel=rel))
+    _unreadable(monkeypatch, live / rel)
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="(read error: denied)")
+
+    try:
+        marked = retired_renders.mark_stale([finding], scratch, live, lock=lock)
+    finally:
+        retired_renders._CAPTURES.pop(str(scratch.resolve()), None)
+
+    assert marked == [finding]
+
+
+def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatch) -> None:
+    """The frozen keep declines; the install's own checks then report the file."""
+    root = tmp_path.resolve()
+    target = root / ".github" / "hooks" / "kit-events.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("{}\n")
+    scope = retired_renders._FrozenScope(root, lock=object(), hashes={})
+    retired_renders._FROZEN.append(scope)
+    retired_renders._CAPTURES[str(root)] = {
+        str(target): RenderInputs("copilot", "hooks", _SAMPLES[("copilot", "hooks")])
+    }
+    _unreadable(monkeypatch, target)
+
+    try:
+        kept = retired_renders.keeps_stale_render(target, "rendered\n")
+    finally:
+        retired_renders._FROZEN.remove(scope)
+        retired_renders._CAPTURES.pop(str(root), None)
+
+    assert kept is False
+    assert scope.kept == []
