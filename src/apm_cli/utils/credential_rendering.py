@@ -374,46 +374,74 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
     *program* is False for an argument list with no program word.
     """
     shown: list[str] = []
-    header, after_flag = False, False
     words = list(words)
+    # The pending value slot of an option or header (#6444). Only a word the
+    # shell definitely passes as that value clears it; an ambiguous word (empty,
+    # an expansion that may vanish, a redirection, its fd or target) keeps it.
+    pending, header = False, False
     target = False  # the next word is a redirection target (a file)
-    for index, word in enumerate(words):
-        if not operators and _command_operator(word):
-            rendered = COMMAND_PLACEHOLDER
-            if not (shown and shown[-1] == rendered):
-                shown.append(rendered)
-            header = after_flag = False
-            continue
-        if operators and word.startswith("#"):
-            shown.append(COMMAND_PLACEHOLDER)  # a comment: nothing after it is judged
-            break
-        if not word.strip():
-            # An empty or blank word never takes the pending option's place (#6444).
-            if not (shown and shown[-1] == COMMAND_PLACEHOLDER):
-                shown.append(COMMAND_PLACEHOLDER)
-            continue
-        redirection = _redirection(words, index, operators)
-        if redirection or target:
-            # A redirection, its fd and its target sit between an option and its
-            # value: the shell still passes the next word to the option (#6444).
-            rendered = word if redirection else _command_word(word, False, False)
-            if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
-                shown.append(rendered)
-            target = redirection and _command_operator(word)
-            program = False
-            continue
-        rendered = _command_word(word, program, header, after_flag)
+
+    def show(rendered: str) -> None:
         if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
             shown.append(rendered)
+
+    for index, word in enumerate(words):
+        if not operators and _command_operator(word):
+            show(COMMAND_PLACEHOLDER)
+            pending = header = False
+            continue
+        if operators and word.startswith("#"):
+            show(COMMAND_PLACEHOLDER)  # a comment: nothing after it is judged
+            break
+        if target or _redirection(words, index, operators):
+            # A redirection, its fd and its target sit between an option and its
+            # value: the shell still passes the next word to the option.
+            if _command_operator(word):
+                shown.append(word)
+                target = True
+            elif target:
+                show(_command_word(word, False, False) if word.strip() else COMMAND_PLACEHOLDER)
+                target = False
+            else:  # an fd candidate may be the option's own value: judged as one
+                show(_command_word(word, False, header, pending))
+            program = False
+            continue
+        if not word.strip() or _may_vanish(word):
+            show(
+                _command_word(word, program, header, pending)
+                if word.strip()
+                else COMMAND_PLACEHOLDER
+            )
+            continue
+        show(_command_word(word, program, header, pending))
         header = word in _COMMAND_HEADER_FLAGS or (
             word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
         )
-        after_flag = word.startswith("-") and len(word) > 1
+        pending = (word.startswith("-") and len(word) > 1) or _credential_word(word)
         if word in _COMMAND_SEGMENT_STARTS:
-            program = True
+            program, pending, header = True, False, False
         elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
             program = False
-    return " ".join(shown)
+    # Backstop: a credential form spread over several words is masked whole.
+    return redact_secrets(" ".join(shown))
+
+
+# A bare word naming a credential (``token``, ``api-key``): its next word is a value.
+_CREDENTIAL_WORD_RE = re.compile(
+    r"(?:[A-Za-z0-9]+[-_])*"
+    r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
+    r"(?:[-_][A-Za-z0-9]+)*",
+    re.IGNORECASE,
+)
+
+
+def _credential_word(word: str) -> bool:
+    return _CREDENTIAL_WORD_RE.fullmatch(word) is not None
+
+
+def _may_vanish(word: str) -> bool:
+    """A word an expansion may remove: a masked substitution or any ``$`` expansion."""
+    return _COMMAND_SUBSTITUTION in word or "$" in word
 
 
 def _redirection(words: list[str], index: int, operators: bool) -> bool:

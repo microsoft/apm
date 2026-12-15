@@ -32,7 +32,8 @@ LEAK_FORMS = [
         f"curl --proxy-header 'X-Key: {S}' https://e/x",
         f"curl --proxy-header 'X-Key: {R}' https://e/{R}",
     ),
-    (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R} https://e/{R}"),
+    # $'...' may vanish, so the header slot stays open for the next word (#6444).
+    (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R} 'https: {R}'"),
     (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl -H 'X-Key: {R}' https://e/{R}"),
     (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl -H 'X-Key: {R}' https://e/{R}"),
     (f'curl -H X-Key:"a {S}" https://e/x', f"curl -H 'X-Key: {R}' https://e/{R}"),
@@ -576,3 +577,68 @@ def test_a_deny_matched_secret_with_a_trailing_newline_stays_masked(secret: str)
     assert secret not in shape_argv(["tool", f"{secret}\n"])
     assert secret not in redact_secrets(f"tool {secret}\n")
     assert secret not in redact_secrets(f"--token={secret}\n")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["srv", "token", "abcdefghijklmnopqrstuvwxyz"],
+        ["srv", "token", "hunter2pass"],
+        ["srv", "--api-key", "", "hunter2pass"],
+        ["srv", "password", "hunter2pass"],
+    ],
+    ids=["bare-token-long", "bare-token-short", "empty-between", "bare-password"],
+)
+def test_a_credential_word_masks_its_value_across_argv_elements(argv: list[str]) -> None:
+    """#6444: context spans argv elements; the joined line also passes redact_secrets."""
+    printed = shape_argv(argv)
+    assert argv[-1] not in printed
+
+
+@pytest.mark.parametrize(
+    ("command", "value"),
+    [
+        ("tool --token $(:) lowersecret123", "lowersecret123"),
+        ("tool --token `:` lowersecret123", "lowersecret123"),
+        ("tool --token $UNSET lowersecret123", "lowersecret123"),
+        ("tool --token ${UNSET} lowersecret123", "lowersecret123"),
+        ("tool --token <<< '' lowersecret123", "lowersecret123"),
+        ("tool --token < '' lowersecret123", "lowersecret123"),
+        ("tool -t 87365421 >/dev/null", "87365421"),
+        ("tool -t '87365421' >/dev/null", "87365421"),
+        ("tool --token 87365421 2>&1", "87365421"),
+    ],
+    ids=[
+        "empty-substitution",
+        "empty-backticks",
+        "unset-var",
+        "unset-braced-var",
+        "empty-herestring-target",
+        "empty-input-target",
+        "numeric-value-before-redirect",
+        "quoted-numeric-value",
+        "numeric-value-before-fd-dup",
+    ],
+)
+def test_an_ambiguous_word_never_clears_a_pending_option(command: str, value: str) -> None:
+    """#6444: only a word the shell definitely passes as the value clears the slot."""
+    from apm_cli.utils.credential_rendering import shape_command_line
+
+    assert value not in display_hook_command(command)
+    assert value not in shape_command_line(command)
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("cat review.prompt.md", "cat review.prompt.md"),
+        ("cat docs/guide.md", "cat docs/guide.md"),
+        ("cat docs/guide.md > out.txt", "cat docs/guide.md > out.txt"),
+        ("cat ../x.md", "cat ../x.md"),
+    ],
+)
+def test_plain_file_operands_still_show(command: str, shown: str) -> None:
+    """#6280 controls: the structural masking keeps plain operands readable."""
+    from apm_cli.utils.credential_rendering import shape_command_line
+
+    assert shape_command_line(command) == shown
