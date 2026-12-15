@@ -67,6 +67,15 @@ class SettingsDeclaration:
         return f"{plugin}@{self.marketplace}"
 
 
+def entry_plugin(entry: str) -> str | None:
+    """The plugin a :class:`SettingsChange` entry enables or retires, or ``None``.
+
+    ``None`` is the marketplace binding entry, which every declared plugin shares.
+    """
+    section, _dot, key = entry.partition(".")
+    return (key.rpartition("@")[0] or None) if section == ENABLED_KEY else None
+
+
 @dataclass
 class SettingsChange:
     added: list[str] = field(default_factory=list)

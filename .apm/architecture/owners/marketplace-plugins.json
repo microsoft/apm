@@ -214,7 +214,7 @@
     {
       "id": "claude-native-plugin-registration",
       "decision": "Intact native plugin admission, lockfile-derived native ownership (native_plugin records), deployment to .agents/plugins (user home or committed project), and settings-only declaration to Claude Code and GitHub Copilot through the shared native settings writer without any vendor CLI",
-      "owner": "claude_plugins/admission.py (plan_native_claude_plugin); claude_plugins/registrar.py (reconcile_native_plugins, verify_claude_native_cache) for Claude Code and GitHub Copilot at both scopes; native_plugins/ (record, layout, settings, scopes, uninstall, carry, claude_managed_policy: read-only Claude managed marketplace allowlist, #6411)",
+      "owner": "claude_plugins/admission.py (plan_native_claude_plugin); claude_plugins/registrar.py (reconcile_native_plugins, verify_claude_native_cache) for Claude Code and GitHub Copilot at both scopes; native_plugins/ (record, layout, settings, scopes, uninstall, carry, claude_managed_policy: read-only Claude managed marketplace allowlist, #6411; registration_writes: what one registration run wrote per plugin, the one answer the install summary reads, #6706)",
       "selectors": [
         "src/apm_cli/claude_plugins/admission.py",
         "src/apm_cli/claude_plugins/registrar.py",
@@ -222,6 +222,7 @@
         "src/apm_cli/native_plugins/claude_managed_policy.py",
         "src/apm_cli/native_plugins/claude_marketplaces.py",
         "src/apm_cli/native_plugins/layout.py",
+        "src/apm_cli/native_plugins/registration_writes.py",
         "src/apm_cli/native_plugins/record.py",
         "src/apm_cli/native_plugins/scopes.py",
         "src/apm_cli/native_plugins/settings.py",

@@ -43,11 +43,13 @@ class RegistrationWrites:
         else:
             self.every()
 
-    def settings(self, keys: Iterable[str]) -> None:
-        """Settings entries this run added or removed (``enabledPlugins.<plugin>@<market>``)."""
-        for key in keys:
-            plugin = key.partition(".")[2].rpartition("@")[0] if "@" in key else ""
-            if plugin:
+    def settings(self, entries: Iterable[str]) -> None:
+        """Settings entries this run added or removed (``SettingsChange``)."""
+        from apm_cli.native_plugins.settings import entry_plugin
+
+        for entry in entries:
+            plugin = entry_plugin(entry)
+            if plugin is not None:
                 self.written.add(plugin)
             else:
                 self.every()
