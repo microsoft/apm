@@ -21,6 +21,12 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.integration._install_audit_replay_kit import (
+    NO_POLICY,
+    ReplayWorld,
+    apm_package,
+    write,
+)
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -592,3 +598,54 @@ def test_a_file_with_any_other_content_is_never_deleted(
     world.ok("uninstall", "../alpha")
 
     assert world.attributes.read_bytes() == user_bytes
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_refused_package_install_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """GA10: `apm install <pkg>` can never be frozen, so it refuses before any write."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(damaged)
+    manifest = world.project.manifest_path
+    mtime = manifest.stat().st_mtime_ns
+    before = _tree(world.root)
+
+    for env in (world.env, {**world.env, "CI": "true"}):
+        refused = world.runner.run(("install", "../beta"), cwd=world.root, env=env)
+        assert refused.returncode == 1, _evidence(refused)
+        assert named in (refused.stdout + refused.stderr).lower(), _evidence(refused)
+        assert _tree(world.root) == before  # apm.yml, apm.lock.yaml and deployed files
+        assert manifest.stat().st_mtime_ns == mtime
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_refused_bundle_install_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """GA10: `apm install ./bundle` refuses a damaged .gitattributes before it deploys."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    producer = world.sources / "bundler"
+    apm_package(producer, "bundler")
+    write(
+        producer / "apm.yml",
+        "name: bundler\nversion: 1.0.0\ndescription: b\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    world.apm("pack", "-o", str(tmp_path / "out"), cwd=producer)
+    artifact = tmp_path / "out" / "bundler-1.0.0"
+    project = world.project
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude]\n")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / ".gitattributes").write_bytes(damaged)
+    mtime = (project / "apm.yml").stat().st_mtime_ns
+    before = _tree(project)
+
+    refused = world.apm("install", str(artifact), NO_POLICY, expect=1)
+
+    assert named in (refused.stdout + refused.stderr).lower(), _evidence(refused)
+    assert _tree(project) == before
+    assert not (project / "apm.lock.yaml").exists()
+    assert (project / "apm.yml").stat().st_mtime_ns == mtime

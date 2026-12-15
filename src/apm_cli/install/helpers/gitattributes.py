@@ -480,9 +480,25 @@ def keeps_generated_marking(
             target = _Target(project_root() if project_root else Path.cwd())
         if target.path is None:  # not in a git work tree: nothing to mark
             return run(*args, **kwargs)
-        return _run_marked(run, args, kwargs, target, locked=locked, defer=defer_to_frozen)
+        defer = defer_to_frozen and _may_be_frozen(arguments)
+        return _run_marked(run, args, kwargs, target, locked=locked, defer=defer)
 
     return wrapped
+
+
+# Install arguments that ask to resolve: such a run adds or moves dependencies.
+_RESOLVE_ARGUMENTS = ("packages", "update", "refresh", "mcp_name")
+
+
+def _may_be_frozen(arguments: dict[str, Any]) -> bool:
+    """Whether a damaged-file refusal may wait for the frozen disposition.
+
+    Only a plain install can be a frozen replay. One that adds packages or a
+    local bundle, or resolves, refuses before any write (GA10), so it never
+    touches apm.yml, the lock or a deployed file; the frozen disposition stays
+    the only reader of the frozen flag.
+    """
+    return not any(arguments.get(name) for name in _RESOLVE_ARGUMENTS)
 
 
 def _serialized(locked: bool) -> Any:
