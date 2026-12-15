@@ -105,6 +105,8 @@ STRICT_ENVS = (
     "strict-remote-only-vendor",
     "strict-disabled-apm",
 )
+# #5749 (J29): plugin upgrade and rollback at project scope; upgrade_cells.py owns it.
+UPGRADE_ENVS = ("upgrade",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
 # The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
@@ -643,6 +645,11 @@ class Cell:
     def plugin_paths(init: dict | None) -> list[str]:
         plugins = (init or {}).get("plugins") or []
         return [str(entry.get("path")) for entry in plugins if PLUGIN in str(entry)]
+
+    def drop_harness_cache(self, *homes: Path) -> None:
+        """Delete Copilot's unpacked package (about 180 MB per HOME); evidence never needs it."""
+        for home in homes or (self.home,):
+            shutil.rmtree(home / ".cache" / "copilot", ignore_errors=True)
 
     def reset_markers(self) -> None:
         self.hook_marker.unlink(missing_ok=True)
@@ -1547,7 +1554,7 @@ def main() -> int:
     run.add_argument("--harness", choices=HARNESSES, required=True)
     run.add_argument(
         "--env",
-        choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS + STRICT_ENVS,
+        choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS + STRICT_ENVS + UPGRADE_ENVS,
         action="append",
     )
     run.add_argument("--scope", choices=SCOPES, action="append")
@@ -1600,6 +1607,10 @@ def main() -> int:
         parser.error("--env hooks runs only with --harness copilot --scope project")
     if set(args.env or ()) & set(STRICT_ENVS) and args.harness == "pi":
         parser.error("--env strict-* runs only with --harness claude or copilot")
+    if set(args.env or ()) & set(UPGRADE_ENVS) and (
+        args.harness == "pi" or set(args.scope or ()) != {"project"}
+    ):
+        parser.error("--env upgrade runs only with --harness claude|copilot --scope project")
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":
@@ -1608,6 +1619,10 @@ def main() -> int:
                 from strict_cells import StrictCell
 
                 kind = StrictCell
+            elif env in UPGRADE_ENVS:
+                from upgrade_cells import UpgradeCell
+
+                kind = UpgradeCell
             else:
                 kind = (
                     HooksCell

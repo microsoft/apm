@@ -6,7 +6,8 @@
 # Pi: its RPC `get_commands` lists the skill and prompt template from its
 # standard dirs, with PI_CODING_AGENT_DIR as the user-scope sandbox, #2908).
 # Strict-mode cells (#5750, scripts/real_harness/strict_cells.py) repeat the
-# load check under a root-owned managed-settings policy, cold and warm.
+# load check under a root-owned managed-settings policy, cold and warm; upgrade
+# cells (#5749, upgrade_cells.py, journey J29) follow a plugin v1 -> v2 -> rollback.
 # See scripts/real_harness/probe.py.
 #
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
@@ -177,6 +178,9 @@ jobs:
               --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --env strict-permissive-apm --env strict-remote-only-apm \
               --env strict-remote-only-vendor --env strict-disabled-apm
+            # #5749 (journey J29): v1 -> update v2 -> edit -> rollback, a session per step.
+            python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --scope project --env upgrade
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
@@ -256,8 +260,10 @@ jobs:
         run: |
           # A session run holds the token, so a BLOCKED cell fails instead of passing.
           if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
-          # A strict-mode cell (#5750) that never ran fails as missing.
-          if [ "$HARNESS" != pi ]; then set -- "$@" --require "$HARNESS-strict-"; fi
+          # A strict-mode (#5750) or upgrade (#5749) cell that never ran fails as missing.
+          if [ "$HARNESS" != pi ]; then
+            set -- "$@" --require "$HARNESS-strict-" --require "$HARNESS-upgrade-"
+          fi
           python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
 
   # Copilot pins without a token (pull requests, other branches): listing cells

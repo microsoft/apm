@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.real_harness import probe, strict_cells
+from scripts.real_harness import probe, strict_cells, upgrade_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -105,6 +105,11 @@ def test_committed_expectations_name_only_known_cells() -> None:
         for scope in probe.SCOPES
     }
     known |= _strict_cells()
+    known |= {
+        f"{harness}-upgrade-{step}-project"
+        for harness in strict_cells.POLICY_FILES
+        for step in upgrade_cells.STEPS
+    }
     assert set(expected) <= known
     assert {row["verdict"] for row in expected.values()} <= {
         "LOADS",
@@ -216,6 +221,34 @@ def test_strict_cell_never_replaces_a_managed_file_it_did_not_write(
     assert cell.evidence["policy_error"].endswith("already exists and this cell did not write it")
     cell.remove_policy()
     assert policy_file.read_bytes() == b'{"org": "policy"}'
+
+
+@pytest.mark.parametrize(
+    ("want", "seen", "verdict"),
+    [
+        ("v1", {"started": True, "hook": ["RH_UP_V1"], "versions": ["1.0.0"]}, "LOADS"),
+        ("v2", {"started": True, "hook": ["RH_UP_V1"], "versions": ["1.0.0"]}, "DOES NOT LOAD"),
+        ("v1", {"started": True, "hook": ["RH_UP_V1", "RH_UP_V2"]}, "PARTIAL"),
+        ("v1", {"started": True, "hook": ["RH_UP_V1"], "versions": ["1.1.0"]}, "PARTIAL"),
+        ("v2", {"started": True, "hook": [], "versions": ["1.1.0"]}, "PARTIAL"),
+        ("v1", {"started": False, "hook": []}, "ERROR"),
+        ("v1", {"blocked": "no COPILOT_GITHUB_TOKEN", "versions": ["1.0.0"]}, "BLOCKED"),
+    ],
+    ids=[
+        "v1-only",
+        "wrong-release",
+        "both-hooks",
+        "other-listed",
+        "listed-only",
+        "no-session",
+        "no-token",
+    ],
+)
+def test_upgrade_verdict_needs_the_session_hook_of_exactly_one_release(
+    want: str, seen: dict, verdict: str
+) -> None:
+    """#5749: a listed version or exit 0 is never a load; only the session hook proves one."""
+    assert upgrade_cells.version_verdict(want, seen)[0] == verdict
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"

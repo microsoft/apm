@@ -101,8 +101,8 @@ def strict_verdict(harness: str, sig: dict, evidence: dict, *, hook: bool) -> tu
     if harness == "claude":
         runtime["init_plugin"] = bool(sig.get("init_plugin"))
         runtime["init_skill"] = bool(sig.get("init_skill"))
-    else:
-        runtime["skill_listed"] = sig["skill_listed"]
+    # Copilot: `copilot skill list` lists a plugin skill that did not load (1.0.122, a
+    # skipped or disabled plugin), so only session evidence counts; never a listing.
     if all(runtime.values()):
         return "LOADS", ", ".join(k for k, v in sig.items() if v)
     output = evidence.get("headless_tail", "")
@@ -311,6 +311,7 @@ class StrictCell(probe.Cell):
             return self._execute()
         finally:
             self.remove_policy()
+            self.drop_harness_cache()
 
     def _execute(self) -> list[dict]:
         plugin = self.write_fixture()
