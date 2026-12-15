@@ -28,7 +28,8 @@ def _project(tmp_path: Path, text: str = _MANIFEST) -> Path:
 
 
 def test_add_then_remove_keeps_every_comment_and_key_in_order(tmp_path: Path) -> None:
-    """The edit is comment-preserving: only the spacing before an inline comment may move."""
+    """A flow list keeps every comment and key; only the spacing before an inline comment
+    may move (known gap targets-flow-list-comment-column)."""
     root = _project(tmp_path)
     original = (root / "apm.yml").read_text(encoding="utf-8")
 
