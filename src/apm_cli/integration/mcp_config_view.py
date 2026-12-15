@@ -1301,10 +1301,18 @@ def _collect_locked_dependencies(
         _log_skipped_dev_mcp(package, declarer, logger)
         # Only collect prod MCP from transitive packages; devDependencies.mcp
         # are scoped to the package author's own environment (#2340).
-        plugin = dependency.package_type in _SYNTHESIZED_MANIFEST_TYPES
+        # Provenance is the selected manifest's own: plugin files beside it or at
+        # the local source, never the lock row's package type (#6297).
+        plugin_dirs = [manifest_path.parent]
+        if dependency.source == "local" and dependency.local_path:
+            plugin_dirs.append(project_root / dependency.local_path)
         for mcp_dependency in package.get_mcp_dependencies():
-            if not plugin and _hold_back_removed_placeholder(
-                mcp_dependency, declarer, diagnostics=diagnostics, logger=logger
+            if _hold_back_removed_placeholder(
+                authored_declarations.get(mcp_dependency.name, mcp_dependency),
+                declarer,
+                plugin_dirs,
+                diagnostics=diagnostics,
+                logger=logger,
             ):
                 continue
             fingerprint = _declaration_fingerprint(
@@ -1388,16 +1396,10 @@ def _collect_locked_dependencies(
     return result
 
 
-# Packages whose apm.yml APM synthesizes from a plugin manifest: their MCP values
-# are the plugin's, not apm.yml syntax, so the <VAR> removal does not judge them.
-_SYNTHESIZED_MANIFEST_TYPES = frozenset(
-    {PackageType.MARKETPLACE_PLUGIN.value, PackageType.AGENT_PLUGIN.value}
-)
-
-
 def _hold_back_removed_placeholder(
     dependency: MCPDependency,
     package: str,
+    plugin_dirs: list[Path],
     *,
     diagnostics: DiagnosticCollector | None,
     logger: _McpViewLogger | None,
@@ -1406,10 +1408,16 @@ def _hold_back_removed_placeholder(
 
     The consumer cannot edit the package, so the rest of the install proceeds.
     Nothing reaches ``mcp_omissions``: every pass of this view, ``--frozen``
-    included, holds the same server back by the same detector.
+    included, holds the same server back by the same detector. A declaration
+    the package's own plugin files produce (*plugin_dirs*) is the plugin's
+    syntax, not apm.yml's, and is never judged.
     """
     message = dependency.removed_placeholder_hold_back(package)
     if message is None:
+        return False
+    from apm_cli.deps.plugin_parser import plugin_mcp_declarations
+
+    if any(dependency in plugin_mcp_declarations(directory) for directory in plugin_dirs):
         return False
     if diagnostics is not None:
         diagnostics.warn(message)
@@ -1514,7 +1522,7 @@ def _collect_unlocked_compat(
         # the package author's own environment (#2340).
         for dependency in package.get_mcp_dependencies():
             if _hold_back_removed_placeholder(
-                dependency, declarer, diagnostics=diagnostics, logger=logger
+                dependency, declarer, [manifest_path.parent], diagnostics=diagnostics, logger=logger
             ):
                 continue
             if dependency.requires_transitive_trust and not admission.one_off:

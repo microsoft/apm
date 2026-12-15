@@ -7,6 +7,7 @@ back (``integration/mcp_config_view.py``), since the consumer cannot edit it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 
@@ -16,19 +17,35 @@ def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
     A manifest that does not parse is left to the command's own parse error.
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
-    from apm_cli.models.apm_package import APMPackage
 
     manifest = get_manifest_path(scope)
+    servers = _authored_mcp_servers(manifest)
+    where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
+    refuse_removed_placeholder_servers(servers, where=where, logger=logger)
+
+
+def declares_removed_placeholders(project_root: Path) -> bool:
+    """True when the project manifest still uses ``<VAR>``: the install fast path then
+    declines, so the full run renders the one refusal above (#6297)."""
+    from apm_cli.core.scope import manifest_file
+
+    return any(
+        server.removed_placeholders()
+        for server in _authored_mcp_servers(manifest_file(project_root))
+    )
+
+
+def _authored_mcp_servers(manifest: Path) -> list[Any]:
+    """The manifest's prod and dev MCP servers; none when it is absent or does not parse."""
+    from apm_cli.models.apm_package import APMPackage
+
     if not manifest.is_file():
-        return
+        return []
     try:
         package = APMPackage.from_apm_yml(manifest, create_config=False)
     except Exception:
-        return
-    where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
-    refuse_removed_placeholder_servers(
-        package.get_all_mcp_dependencies(), where=where, logger=logger
-    )
+        return []
+    return package.get_all_mcp_dependencies()
 
 
 def refuse_removed_placeholder_servers(dependencies: Any, *, where: str, logger: Any) -> None:

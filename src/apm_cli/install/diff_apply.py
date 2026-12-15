@@ -749,6 +749,10 @@ def try_apply(
 
     started = time.perf_counter()
     try:
+        from apm_cli.install.removed_placeholders import declares_removed_placeholders
+
+        if declares_removed_placeholders(project_root):
+            raise Decline("removed <VAR> MCP placeholder")  # the full run refuses it (#6297)
         from apm_cli.deps.egress_route import EgressSurface, is_proxy_only
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path, installed_apm_version
         from apm_cli.deps.registry_proxy import RegistryConfig
