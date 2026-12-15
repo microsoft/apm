@@ -219,6 +219,7 @@ def test_a_disproved_member_does_not_hold_its_stale_skill_directory(tmp_path: Pa
     user = root / _MEMBER
     user.parent.mkdir(parents=True)
     user.write_text("# My own skill\n", encoding="utf-8")
+    before = user.read_bytes()
     render_dir = tmp_path / "render"
     render_dir.mkdir()
     evidence = DeploymentEvidence(
@@ -243,10 +244,15 @@ def test_a_disproved_member_does_not_hold_its_stale_skill_directory(tmp_path: Pa
     )
 
     messages = [d.message for d in diagnostics._diagnostics]
-    assert user.read_text(encoding="utf-8") == "# My own skill\n"
+    # ownership.preserve_unowned: only APM's lock claims leave; the directory and
+    # the user's bytes stay exactly as they were.
+    assert (root / skill).is_dir()
+    assert user.read_bytes() == before
+    assert result.deleted == [] and result.deleted_directories == []
     assert result.disproved == [_MEMBER]
     assert skill in result.released, (result.released, result.skipped_unmanaged)
     assert skill not in result.skipped_unmanaged
+    assert skill not in result.retained and _MEMBER not in result.retained
     assert sum(_MEMBER in message for message in messages) == 1, messages
 
 
