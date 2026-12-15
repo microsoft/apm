@@ -956,9 +956,9 @@ _HOST_TOKEN = "sk-proj-abcdefghijklmnopqrstuvwxyz0123"
 @pytest.mark.parametrize(
     ("url", "shown"),
     [
-        (f"https://{_HOST_TOKEN}.hooks.example/notify", f"https://{R}.hooks.example/{R}"),
-        (f"https://api.{_HOST_TOKEN}.hooks.example", f"https://api.{R}.hooks.example"),
-        ("https://a1b2c3d4e5f6g7h8i9j0k.example:8443", f"https://{R}.example:8443"),
+        (f"https://{_HOST_TOKEN}.hooks.example/notify", R),
+        (f"https://api.{_HOST_TOKEN}.hooks.example", R),
+        ("https://a1b2c3d4e5f6g7h8i9j0k.example:8443", R),
         ("https://hooks.example.com/notify", f"https://hooks.example.com/{R}"),
         ("https://raw.githubusercontent.com/o/r", f"https://raw.githubusercontent.com/{R}"),
     ],
@@ -966,7 +966,7 @@ _HOST_TOKEN = "sk-proj-abcdefghijklmnopqrstuvwxyz0123"
 )
 def test_a_token_shaped_host_label_is_masked_and_a_plain_host_stays(url: str, shown: str) -> None:
     """#6444 review: each DNS label is judged by the token-shape owner, so a token
-    hidden behind dots never shows while a plain host keeps every label."""
+    hidden behind dots masks the host while a plain host keeps every label."""
     from apm_cli.utils.credential_rendering import shape_url
 
     printed = shape_url(url)

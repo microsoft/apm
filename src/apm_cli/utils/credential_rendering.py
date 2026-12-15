@@ -264,7 +264,10 @@ def shape_url(text: str) -> str | None:
     host = url.group(2)
     if url.group(1).lower() not in _SHOWN_URL_SCHEMES:
         return COMMAND_PLACEHOLDER  # a scheme outside the closed list may itself be a secret
-    if not _PLAIN_HOST_RE.fullmatch(host) or _credential_shaped(host.partition(":")[0]):
+    name = host.partition(":")[0]
+    # Each DNS label is judged alone (one match per label), so dots never hide a token.
+    labels = (name, *name.split("."))
+    if not _PLAIN_HOST_RE.fullmatch(host) or any(map(_credential_shaped, labels)):
         return COMMAND_PLACEHOLDER  # a host must be a plain DNS name: nothing else shows
     rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
     return f"{url.group(1)}://{host}{rest}"
