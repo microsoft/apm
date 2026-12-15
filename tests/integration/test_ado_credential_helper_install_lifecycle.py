@@ -248,6 +248,30 @@ def test_ado_noninteractive_credential_fill_disables_helper_ui_in_ci(
         assert event["env"]["GIT_TERMINAL_PROMPT"] == "0", event
 
 
+@pytest.mark.promise("P-LAW-auth.non_interactive_never_prompts")
+def test_ado_apm_non_interactive_disables_helper_ui_on_a_terminal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """APM_NON_INTERACTIVE with a terminal stdin and no CI still asks with interaction off (#6459)."""
+    scenario = AdoAuthScenario(tmp_path, apm_binary_path)
+    helper = scenario.install_helper()
+    project = scenario.project(manifest=manifest(ado_dependency_entry()))
+    with scenario.serve() as proxy:
+        env = scenario.env(proxy)
+        assert env["APM_NON_INTERACTIVE"] == "1"
+        assert "CI" not in env
+        result = scenario.run(
+            INSTALL, cwd=project, env=env, step="tty-install", terminal_stdin=True
+        )
+        assert result.returncode == 0, describe(result)
+    gets = helper.gets()
+    assert gets
+    for event in gets:
+        assert event["env"]["GCM_INTERACTIVE"] == "0", event
+        assert event["env"]["GIT_TERMINAL_PROMPT"] == "0", event
+        assert event["env"]["CI"] is None, event
+
+
 def test_ado_exhausted_chain_names_every_step_in_order(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

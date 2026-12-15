@@ -76,8 +76,39 @@ _SECRET_FLAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Free-text userinfo rule, one owner for every free-text redactor: a ``user:``
+# userinfo runs to the last ``@`` on its line (a later ``@`` on the same line is
+# masked too).
+_FREE_TEXT_USERINFO_SPAN = r"[^/@\s:]*:[^/\n'\"]*@"
+FREE_TEXT_USERINFO = f"(?:{_FREE_TEXT_USERINFO_SPAN})?"
+# scp-like ``user:pass@host:``: once per token, after an optional ``key=``.
+_SCP_USERINFO_RE = re.compile(
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
+    r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
+)
+
 # A URL embedded anywhere in free text, e.g. ``--endpoint=https://...``.
-_EMBEDDED_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_EMBEDDED_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://" + FREE_TEXT_USERINFO + r"[^\s'\"<>]+")
+
+
+# Any ``scheme://`` userinfo in free text: a ``user:`` part by the rule above,
+# otherwise a bare ``name@`` up to the first ``@``.
+_TEXT_URL_USERINFO_RE = re.compile(
+    r"\b([A-Za-z][\w+.-]*://)(?:" + _FREE_TEXT_USERINFO_SPAN + r"|[^/?#\s@:]+@)"
+)
+
+
+def mask_scp_userinfo(text: str, mask: str = "***") -> str:
+    """Mask scp-like ``user:pass@`` userinfo in free *text* as ``<mask>@``."""
+    return _SCP_USERINFO_RE.sub(lambda m: f"{m.group(1) or ''}{m.group(2) or ''}{mask}@", text)
+
+
+def mask_text_userinfo(text: str, mask: str = "***") -> str:
+    """Mask every URL and scp-like userinfo in free *text* as ``<mask>@``, keeping
+    the host (the shared free-text rule for text that is not rendered as URLs)."""
+    shown = _TEXT_URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{mask}@", text)
+    return mask_scp_userinfo(shown, mask)
+
 
 # Last dotted segment of a configuration key that names a stored secret.
 _CREDENTIAL_KEY_SEGMENTS = frozenset({"token", "password", "secret", "pat", "api-key", "apikey"})
@@ -90,11 +121,15 @@ def redact_secrets(text: str) -> str:
     return SECRET_RE.sub(REDACTED, flagged)
 
 
-def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
-    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text*."""
-    return _EMBEDDED_URL_RE.sub(
+def redact_embedded_urls(text: object, *, drop_query: bool = False) -> str:
+    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text* (any value)."""
+    if text is None:
+        return text
+    text = str(text)
+    shown = _EMBEDDED_URL_RE.sub(
         lambda match: redact_url_userinfo(match.group(0), drop_query=drop_query), text
     )
+    return mask_scp_userinfo(shown)
 
 
 # How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
@@ -435,15 +470,154 @@ def _mask_parameters(text: str) -> str:
     )
 
 
-# Scheme-less userinfo: ``user:secret@`` always (a colon before ``@`` is never
-# SCP or ``name@marketplace`` syntax), and a bare ``token@`` before a dotted
-# host with an optional numeric port and then ``/`` or the end.
-_SCHEMELESS_USERINFO_RE = re.compile(
-    r"^(?:[^/@\s:]+:[^/@\s]+@|[^/@\s:]+@(?=[^/:@\s]*\.[^/:@\s]*(?::\d+)?(?:/|$)))"
+# A Windows drive or UNC path is a local path, never userinfo.
+_LOCAL_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+# A scheme-less host after a bare ``token@``: dotted, optional numeric port.
+_SCHEMELESS_HOST_RE = re.compile(r"[^/:@\s]*\.[^/:@\s]*(?::\d+)?")
+
+
+def schemeless_userinfo(source: str) -> str:
+    """The userinfo of a scheme-less *source*, without its ``@``; ``""`` if none.
+
+    The one parse of scheme-less userinfo: it ends at the last ``@`` before the
+    first ``/``, ``?`` or ``#`` after the first ``@``, so a password holding
+    ``@``, ``?`` or ``#`` is never split. ``user:secret@`` always counts (a
+    colon before ``@`` is never SCP or ``name@marketplace`` syntax); a bare
+    ``token@`` counts before a dotted host with an optional numeric port.
+    """
+    first_at = source.find("@")
+    if first_at <= 0 or "/" in source[:first_at] or _LOCAL_PATH_RE.match(source):
+        return ""
+    found = [i for i in (source.find(c, first_at) for c in "/?#") if i != -1]
+    end = min(found) if found else len(source)
+    last_at = source.rfind("@", 0, end)
+    userinfo, host = source[:last_at], source[last_at + 1 : end]
+    # Whitespace or control characters inside userinfo are still credentials.
+    if ":" in userinfo or _SCHEMELESS_HOST_RE.fullmatch(host):
+        return userinfo
+    return ""
+
+
+# ``scheme://``, everything up to the last ``@``, then the rest.
+_LAST_USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^\s]*@([^@]*)$")
+
+
+def _reads_as_host(netloc: str) -> bool:
+    """True when *netloc* is a real ``host[:port]``: a dotted name, an IPv6 literal
+    or ``localhost``, with a numeric port if any (an '@' after it is path, query or
+    fragment, such as an OCI digest); ``u:secret`` or ``u:1234`` is not."""
+    host, sep, port = netloc.rpartition(":")
+    if not sep or netloc.endswith("]"):
+        host, port = netloc, ""
+    if port and not port.isdigit():
+        return False
+    return "." in host or host.startswith("[") or host.lower() == "localhost"
+
+
+def _hidden_userinfo(url: str) -> tuple[str, str] | None:
+    """Return (scheme://, rest) when a '/', '?' or '#' comes before the last '@'
+    and what precedes it is not a real host, where rest follows that '@';
+    otherwise None."""
+    match = _LAST_USERINFO_RE.match(url)
+    if match is None:
+        return None
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        return match.group(1), match.group(2)
+    if "@" in netloc or not netloc or _reads_as_host(netloc):
+        return None
+    return match.group(1), match.group(2)
+
+
+AUTHORITY_REFUSE = "refuse"
+AUTHORITY_WARN = "warn"
+_AUTHORITY_REFUSE_HINT = (
+    "percent-encode '/', '?' or '#' in the URL's user-info part (%2F, %3F, %23)"
 )
+_AUTHORITY_WARN_HINT = "percent-encode '@' in the URL's user-info part as %40"
+_warned_authorities: set[tuple[str, str]] = set()
 
 
-def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
+def authority_verdict(url: object) -> str | None:
+    """How an address's authority reads: ``refuse`` when its port does not parse or a
+    ``/``, ``?`` or ``#`` comes before its last ``@``; ``warn`` when the userinfo holds
+    another ``@``; ``None`` otherwise."""
+    if url is None:
+        return None
+    url = str(url)
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - parsing the port is the check
+    except ValueError:
+        return AUTHORITY_REFUSE
+    if _hidden_userinfo(url) is not None:
+        return AUTHORITY_REFUSE
+    if parts.netloc.count("@") > 1:
+        return AUTHORITY_WARN
+    return None
+
+
+def authority_problem(label: str, url: object) -> str | None:
+    """The refusal message for *label*'s address, or ``None`` when it is accepted.
+
+    An accepted address whose userinfo holds another ``@`` prints the encoding
+    hint once to stderr.
+    """
+    verdict = authority_verdict(url)
+    if verdict == AUTHORITY_REFUSE:
+        return f"{label}: the address has an invalid authority; {_AUTHORITY_REFUSE_HINT}"
+    if verdict == AUTHORITY_WARN and (label, str(url)) not in _warned_authorities:
+        _warned_authorities.add((label, str(url)))
+        sys.stderr.write(f"[!] {label}: {_AUTHORITY_WARN_HINT}\n")
+    return None
+
+
+def strip_url_userinfo_for_storage(url: str) -> str:
+    """*url* with its userinfo REMOVED and every other byte kept: the one parse
+    for a source APM stores or compares (#6507).
+
+    Only RFC 3986 userinfo goes, read by offsets into *url* itself (``urlsplit``
+    drops tabs and newlines, so its netloc is not always a slice of *url*): the
+    authority after ``scheme://`` or a scheme-less ``//`` (a network-path
+    reference) ends at the first ``/``, ``?`` or ``#``. An authority holding
+    ``@`` loses everything up to its last ``@``; one whose port is not numeric
+    (``u:a/b@host``) is no ``host[:port]``, so its userinfo ends at the last
+    ``@`` before the first ``/``, ``?`` or ``#`` after the first ``@``. A valid
+    ``host[:port]`` before a ``/`` and an ``@`` (``https://ghes:8443/o/r@v1``)
+    is kept byte for byte: the display heuristic :func:`_hidden_userinfo` never
+    rewrites a stored or compared value. Scheme-less userinfo is
+    :func:`schemeless_userinfo`'s. Display masking is :func:`redact_url_userinfo`.
+    """
+    if url.startswith("//"):
+        start = 2
+    elif "://" in url:
+        start = url.index("://") + 3
+    else:
+        userinfo = schemeless_userinfo(url)
+        return url[len(userinfo) + 1 :] if userinfo else url
+    end = _first_of(url, "/?#", start)
+    authority = url[start:end]
+    at = authority.rfind("@")
+    if at != -1:
+        return url[:start] + url[start + at + 1 :]
+    _host, colon, port = authority.rpartition(":")
+    if not colon or authority.endswith("]") or port.isdigit() or not port:
+        return url
+    first_at = url.find("@", end)
+    if first_at == -1:
+        return url
+    last_at = url.rfind("@", start, _first_of(url, "/?#", first_at))
+    return url[:start] + url[last_at + 1 :]
+
+
+def _first_of(text: str, chars: str, start: int) -> int:
+    """Index of the first of *chars* in *text* at or after *start*; ``len(text)`` if none."""
+    found = [i for i in (text.find(c, start) for c in chars) if i != -1]
+    return min(found) if found else len(text)
+
+
+def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
     """Return *url* for display without credentials.
 
     Removes ``user:password@`` userinfo and masks every query value (and
@@ -453,13 +627,22 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
     nothing to remove is returned unchanged; a malformed URL that carries
     userinfo renders as a placeholder.
     """
+    if url is None:
+        return url
+    url = str(url)
     if not url:
         return url
     if "://" not in url:
         # Scheme-less userinfo has no netloc for urlsplit; SCP-style
         # ``git@host:path`` is left as written. The query and fragment are
         # still masked below.
-        url = _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
+        userinfo = schemeless_userinfo(url)
+        url = url[len(userinfo) + 1 :] if userinfo else url
+    hidden = _hidden_userinfo(url)
+    if hidden is not None:
+        scheme, rest = hidden
+        shown = redact_url_userinfo(f"{scheme}{rest}", drop_query=drop_query)
+        return f"{scheme}{CREDENTIAL_MASK}@{shown[len(scheme) :]}"
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")
@@ -538,8 +721,8 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
         if "://" in text:
             netloc = text.split("://", 1)[1].split("/", 1)[0]
             userinfo = netloc.rpartition("@")[0]
-        elif match := _SCHEMELESS_USERINFO_RE.match(text):
-            userinfo = match.group(0)[:-1]
+        else:
+            userinfo = schemeless_userinfo(text)
         user, _, password = userinfo.partition(":")
         found += [("", part) for part in (user, password) if part]
         try:
@@ -1029,6 +1212,8 @@ __all__ = [
     "NOT_SET",
     "REDACTED",
     "SECRET_RE",
+    "authority_problem",
+    "authority_verdict",
     "is_credential_key",
     "mask_known_values",
     "redact_secrets",

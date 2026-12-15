@@ -1,0 +1,22 @@
+{
+  "issue": 6377,
+  "pr": [
+    6384,
+    6446
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "After upgrading from 0.39.x, an untouched Copilot hook file that the earlier APM rendered nested made `apm audit` and `apm install --frozen` give edited-file advice (export or move the file aside), and the frozen failure said the files were still deployed when the transaction had restored them. Both now name the command that adopts the new rendering, and an edited file keeps the edit advice.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote",
+    "tests/unit/install/test_frozen.py::TestEnforceFrozenDeployedHashes::test_drifted_deployed_file_names_the_rerender_remedy"
+  ],
+  "why_missed": "outcome.status_matches_state was only checked against files the running APM rendered: no lifecycle cell seeded an untouched file an earlier release (0.39.x) rendered differently, so the audit and frozen diagnostics were never compared with that durable state.",
+  "negative_control": "mutation: src/apm_cli/install/service.py:970 replace frozen_deployed_tip(...) with the edited-file export-patch tip -> tests/integration/test_copilot_flat_hook_lifecycle.py::test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote fails its 'apm install --no-frozen' assertion"
+}

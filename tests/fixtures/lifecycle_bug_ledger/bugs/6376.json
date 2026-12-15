@@ -1,0 +1,22 @@
+{
+  "issue": 6376,
+  "pr": 6376,
+  "fixed_in": "Unreleased",
+  "summary": "The native plugin replay checked registration state only, so a repeat apm install kept a native plugin enabled that the full install now parks (a changed approval pin under the executables gate, a deny, or a blocking org MCP policy) and dropped a warn-mode policy warning; adding a target that cannot load the plugin natively (cursor) also replayed without deploying its loose skills. The replay now re-judges native admission with live trust and policy and takes the full run on any finding; and the replay's summary said 'No changes' where the full run reports the settled native plugin as installed.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_plugin_replay_lifecycle.py::test_a_changed_plugin_approval_takes_the_full_install",
+    "tests/integration/test_native_plugin_replay_lifecycle.py::test_a_target_without_native_support_takes_the_full_install",
+    "tests/lifecycle/scenarios/test_engine_parity_subdirectory.py::test_a_catalog_plugin_folder_replays_until_its_deployed_bytes_change"
+  ],
+  "why_missed": "the replay check covered registration state only; no input-mutation cell changed a native admission input (approval pin, trust, org MCP policy) or added a non-native target on a converged project",
+  "negative_control": "tests/integration/test_native_plugin_replay_lifecycle.py::test_a_repeat_install_with_native_plugins_replays_and_writes_nothing",
+  "known_gaps": [
+    "replay equals a full run for cache states APM wrote; a hand-added empty directory inside apm_modules that changes no hashed content is not re-judged"
+  ]
+}

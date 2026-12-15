@@ -32,8 +32,11 @@ from ..core.invocation_memo import invocation_memo
 _T = TypeVar("_T")
 _MEMO: dict[Path, tuple[tuple, bytes]] = {}
 # The first disk read of each path in this command: the bytes it started with.
-# It lives in the invocation memo, so it never outlives the command.
+# It lives in the invocation memo, so it never outlives the command, and no
+# write, flush or memo reset inside the command replaces it.
 _RUN_START = "lockfile_run_start"
+# Paths APM wrote, removed or restored during this command.
+_WRITTEN = "lockfile_written"
 _MEMO_LOCK = threading.Lock()
 
 
@@ -59,10 +62,12 @@ def recall(path: Path, kind: str, payload: Any):
     if payload is None:
         return None
     version = _version(path, kind, payload)
+    key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
-        held = _MEMO.get(Path(os.path.abspath(path)))
+        held = _MEMO.get(key)
     if held is None or not _same(held[0], version):
         return None
+    _note_run_start(key, kind, held[1])  # a cached first read still starts the command
     return pickle.loads(held[1])  # noqa: S301 -- bytes this process pickled from its own read
 
 
@@ -78,9 +83,14 @@ def remember(path: Path, kind: str, payload: Any, lock: _T) -> _T:
     key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
         _MEMO[key] = (version, snapshot)
+    _note_run_start(key, kind, snapshot)
+    return lock
+
+
+def _note_run_start(key: Path, kind: str, snapshot: bytes) -> None:
+    """Keep the command's first disk read of *key*, whether parsed now or recalled."""
     if kind == "disk" and (run_start := invocation_memo(_RUN_START)) is not None:
         run_start.setdefault(key, snapshot)
-    return lock
 
 
 def run_start_read(path: Path):
@@ -95,17 +105,25 @@ def run_start_read(path: Path):
     return None if held is None else pickle.loads(held)  # noqa: S301 -- this process's own read
 
 
+def written_this_command(path: Path) -> bool:
+    """Whether APM wrote, removed or restored *path* during this command."""
+    written = invocation_memo(_WRITTEN)
+    return written is not None and Path(os.path.abspath(path)) in written
+
+
 def forget_lockfile_read(path: Path) -> None:
-    """Forget the read remembered for *path*: APM just wrote, removed or restored it."""
+    """Forget the read remembered for *path*: APM just wrote, removed or restored it.
+
+    The command's run-start read is kept: it is still the bytes the command began with.
+    """
+    key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
-        _MEMO.pop(Path(os.path.abspath(path)), None)
-    if (run_start := invocation_memo(_RUN_START)) is not None:
-        run_start.pop(Path(os.path.abspath(path)), None)
+        _MEMO.pop(key, None)
+    if (written := invocation_memo(_WRITTEN)) is not None:
+        written[key] = True
 
 
 def clear_lockfile_read_memo() -> None:
-    """Forget every remembered read (a new run starts from disk)."""
+    """Forget every remembered read (a new run starts from disk); run-start reads stay."""
     with _MEMO_LOCK:
         _MEMO.clear()
-    if (run_start := invocation_memo(_RUN_START)) is not None:
-        run_start.clear()

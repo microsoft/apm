@@ -79,6 +79,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "marketplace-root-switch": "needs a catalog that moves the plugin to another repository; "
     "the printed sentence is asserted by "
     "test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy (#5669)",
+    "pack-lock-commit-relock": "needs a remote Git host to re-resolve the edited "
+    "dependency; the printed sentence is asserted by test_pack_lock_commit_check (#5763)",
+    "pack-lock-commit-unverified": "needs a remote Git host to lock the declared "
+    "dependency; the printed sentence is asserted by test_pack_lock_commit_check (#5763)",
     "marketplace-invalid-subdir": "the catalog's fault, not project state; the refusal "
     "sentence is asserted by test_an_invalid_catalog_subdir_is_refused_before_any_write "
     "(#5669)",
