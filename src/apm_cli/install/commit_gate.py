@@ -22,6 +22,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
+# The unmanaged-files gate lives in its sibling; re-exported for existing callers.
+from .unmanaged_files_gate import (
+    judges_unmanaged_files,
+    refuse_unmanaged_files,
+    warn_unmanaged_files,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
@@ -515,7 +522,7 @@ def judge_mcp_install_files(
                 logger, policies[policy_root], found, dry_run=dry_run, source=None
             )
     if unmanaged is not None:
-        _warn_unmanaged_files(logger, files_policy, unmanaged)
+        warn_unmanaged_files(logger, files_policy, unmanaged)
 
 
 def judge_bundle_manifest_scripts(
@@ -900,54 +907,6 @@ def _projected_config_writes(ctx: InstallContext, policy: Any) -> tuple[str, ...
     from apm_cli.install.config_writes import pipeline_config_files
 
     return pipeline_config_files(ctx)
-
-
-def refuse_unmanaged_files(
-    logger: Any,
-    policy: Any,
-    project_root: Path,
-    lockfile: LockFile | None,
-    *,
-    dry_run: bool,
-    source: str | None = None,
-    projected_writes: Sequence[str] = (),
-) -> Any:
-    """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
-
-    Under ``warn`` the same check reports the files without blocking.
-    *projected_writes* are the config files the install is about to write through
-    server ownership; they are judged with the files already on disk (#4956).
-    Returns the check, or ``None`` when the policy does not judge them.
-    """
-    if not judges_unmanaged_files(policy):
-        return
-    from apm_cli.policy.policy_checks import _check_unmanaged_files
-
-    check = _check_unmanaged_files(
-        project_root,
-        lockfile,
-        policy.unmanaged_files,
-        projected_writes=projected_writes,
-    )
-    _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
-    _warn_unmanaged_files(logger, policy, check, source=source)
-    return check
-
-
-def judges_unmanaged_files(policy: Any) -> bool:
-    """Whether *policy* has the install judge ``unmanaged_files`` (``deny`` or ``warn``)."""
-    return policy is not None and policy.unmanaged_files.effective_action in ("deny", "warn")
-
-
-def _warn_unmanaged_files(
-    logger: Any, policy: Any, check: Any, *, source: str | None = None
-) -> None:
-    """Report a passing ``unmanaged_files: warn`` result, which blocks nothing."""
-    if logger is None or policy.unmanaged_files.effective_action != "warn":
-        return
-    from apm_cli.policy.install_preflight import emit_passed_check_warnings
-
-    emit_passed_check_warnings(logger, [check], source=source)
 
 
 def _enforced_install_policy(ctx: InstallContext) -> Any:
