@@ -1617,10 +1617,10 @@
         "pr": "#6383"
       },
       "fs.files_written": {
-        "budget": 120,
-        "measured": 120,
-        "reason": "success path writes no file beyond main's: exact (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 121,
+        "measured": 121,
+        "reason": "success path writes main's files plus the install record's owner lock (manifest-*.json.owner, APM home) for reader liveness, named by the CI written-path trace (Linux)",
+        "pr": "#6467"
       },
       "fs.hash_objects": {
         "budget": 445,

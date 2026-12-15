@@ -663,16 +663,21 @@ def test_journal_journey_stays_within_its_count_budget(journey: str, journal_run
 
 def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
     """QL (#6467): an install that changes nothing writes no project file; the deploy
-    journal's owner lock lives in APM home, never in the project tree."""
+    journal's owner lock lives in APM home, never in the project tree. A local package
+    always takes the full run, which stages its resolution under ``apm_modules`` and
+    removes it; nothing else is written there."""
     result, written, project = journal_runs["noop"]
     assert result.returncode == 0, result.stderr[-3000:]
     root = project.resolve()
     inside = [
-        path
+        (root / path).resolve().relative_to(root)
         for path in written
         if not path.isdigit() and (root / path).resolve().is_relative_to(root)
     ]
-    assert inside == [], inside
+    journal = [p for p in inside if p.name.endswith(".owner") or p.name.startswith("journal.")]
+    assert journal == [], journal
+    stray = [p for p in inside if p.parts[:2] != ("apm_modules", ".apm-resolution-staging")]
+    assert stray == [], stray
 
 
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
