@@ -121,6 +121,7 @@ def test_an_explicit_apm_that_does_not_exist_never_falls_back(tmp_path: Path) ->
 def test_an_explicit_apm_resolves_to_itself(tmp_path: Path) -> None:
     apm = tmp_path / "apm"
     apm.write_text("#!/bin/sh\n", encoding="utf-8")
+    apm.chmod(0o755)  # the shared launcher runs only an executable apm (#6346)
 
     resolved = journeys.resolve_apm(str(apm))
 
