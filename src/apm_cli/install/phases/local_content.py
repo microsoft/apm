@@ -627,10 +627,12 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
 
     A converged install writes nothing (#6704): deleting and recopying the same
     bytes is still a write. The image is kept only when the lock already records
-    the package and *source*, materialized exactly as install copies it, hashes to
-    the image on disk. A plugin image is normalized in place, so it never equals
-    its raw source and stays with :func:`reuse_unchanged_local_plugin`. Integrate
-    reads ``ctx.kept_local_images`` (the image's digests) and skips its copy and hash.
+    the package and the image is exactly what the copier would write from *source*
+    now: the same bytes under the framed digest, no link or repository metadata,
+    and the same copier-normalised modes. A plugin image is normalized in place,
+    so it never equals its raw source and stays with
+    :func:`reuse_unchanged_local_plugin`. Integrate reads ``ctx.kept_local_images``
+    (the image's digests) and skips its copy and hash.
     """
     lockfile = getattr(ctx, "existing_lockfile", None)
     dep_key = dep_ref.get_unique_key()
@@ -639,25 +641,52 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         return False
     if install_path.is_symlink() or not install_path.is_dir():
         return False
-    from apm_cli.deps.lockfile import records_framed_content_hashes
     from apm_cli.install.source_helpers import package_digests
 
-    framed = records_framed_content_hashes(lockfile)
     try:
-        # The image is the copier's own output, so it is hashed in place; a link
-        # in it (the copier dereferences every link) means it is not that output.
-        if any(entry.is_symlink() for entry in install_path.rglob("*")):
+        entries = list(install_path.rglob("*"))
+        # The image is the copier's own output, so it is checked in place. The copier
+        # dereferences every link and never copies repository metadata (remote URLs,
+        # credentials), and the content hashes skip .git: either one in the image
+        # means it is not that output, so it is recopied.
+        if any(_not_copier_output(entry, install_path) for entry in entries):
+            return False
+        if source.is_dir() and not _copier_modes_match(source, install_path, entries):
             return False
         # The digests integrate records for this image, read once and handed over.
+        # The proof is always the framed digest: the legacy stream is ambiguous.
         digests = package_digests(ctx, install_path)
-        unchanged = compute_local_package_hash(source, framed=framed) == digests.select(
-            framed=framed
-        )
+        unchanged = compute_local_package_hash(source, framed=True) == digests.framed
     except (OSError, ValueError, PathTraversalError):
         return False
     if unchanged:
         ctx.kept_local_images[dep_key] = digests
     return unchanged
+
+
+def _not_copier_output(entry: Path, image: Path) -> bool:
+    """Whether *entry* (under *image*) is something the local copier never writes."""
+    rel = entry.relative_to(image)
+    return entry.is_symlink() or any(is_vcs_metadata_name(part) for part in rel.parts)
+
+
+def _copier_modes_match(source: Path, image: Path, entries: list[Path]) -> bool:
+    """Whether every image entry has the mode the copier gives its source entry now.
+
+    The copier keeps the source's mode bits (``copy2`` / ``copystat``) and grants the
+    owner write access (:func:`_copy_owner_writable`); a mode-only source change
+    (``chmod +x``) is a different image even though every byte is the same.
+    """
+    for entry in entries:
+        counterpart = source / entry.relative_to(image)
+        try:
+            source_mode = counterpart.stat().st_mode
+        except OSError:
+            return False
+        wanted = stat.S_IRWXU if stat.S_ISDIR(source_mode) else stat.S_IRUSR | stat.S_IWUSR
+        if stat.S_IMODE(entry.lstat().st_mode) != stat.S_IMODE(source_mode) | wanted:
+            return False
+    return True
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):
