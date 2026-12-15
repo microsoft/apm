@@ -29,8 +29,8 @@ def _org(world: World) -> str:
     return world.packages["p-skill:git"].spec.split("/", 1)[0]
 
 
-def _pinned_row(world: World, repo: str, first: str, later: tuple[str, ...]) -> dict:
-    """Serve *repo* tagged *first*, install it pinned there, add *later* tags; one row."""
+def _outdated_after(world: World, repo: str, first: str, later: tuple[str, ...]):
+    """Serve *repo* tagged *first*, install it pinned there, add *later* tags; run outdated."""
     slug = f"{_org(world)}/{repo}"
     tree = world.root / "published-src" / repo
     tree.mkdir(parents=True)
@@ -45,11 +45,7 @@ def _pinned_row(world: World, repo: str, first: str, later: tuple[str, ...]) -> 
     assert installed.returncode == 0, installed.stdout + installed.stderr
     for tag in later:
         world.services.publish_revision(slug, {"NOTES.md": tag}, tag=tag)
-    result = driver.run(world, ["outdated", "--format", "json"])
-    assert result.returncode == 0, result.stdout + result.stderr
-    rows = [row for row in json.loads(result.stdout)["data"]["packages"] if repo in row["package"]]
-    assert len(rows) == 1, result.stdout
-    return rows[0]
+    return driver.run(world, ["outdated", "--format", "json"])
 
 
 @pytest.mark.parametrize(
@@ -72,5 +68,9 @@ def _pinned_row(world: World, repo: str, first: str, later: tuple[str, ...]) -> 
 def test_outdated_compares_pre_release_tags_by_the_pin_kind(
     lifecycle_world: World, first: str, later: tuple[str, ...], latest: str, status: str
 ) -> None:
-    row = _pinned_row(lifecycle_world, "pre-tags", first, later)
-    assert (row["status"], row["latest"]) == (status, latest), row
+    result = _outdated_after(lifecycle_world, "pre-tags", first, later)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [
+        row for row in json.loads(result.stdout)["data"]["packages"] if "pre-tags" in row["package"]
+    ]
+    assert [(row["status"], row["latest"]) for row in rows] == [(status, latest)], result.stdout
