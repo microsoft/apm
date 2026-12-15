@@ -88,6 +88,7 @@ def _shared_entry_findings(
     claim alone never makes a server a candidate (it can be stale), a deliberate
     omission never counts, and an absent file is never judged."""
     from ..core.receipt_root import profile_mcp_entries
+    from ..core.target_detection import MCP_ONLY_TARGETS
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
 
@@ -96,10 +97,15 @@ def _shared_entry_findings(
     written = _written_here(project_root)
     missing: list[tuple[str, str]] = []
     unusable: list[tuple[str, str]] = []
-    # An MCP-only runtime (IntelliJ) resolves to another target's profile, so the
-    # runtimes the lock claims servers for are judged alongside the profiles; only
-    # runtimes this machine recorded writing to are resolved at all.
-    claimed = {runtime for runtime, servers in (lock.mcp_target_servers or {}).items() if servers}
+    # An MCP-only runtime (IntelliJ) resolves to another target's profile, so a lock
+    # claim discovers it alongside the profiles. A claim never re-adds an ordinary
+    # runtime the current targets dropped. Only runtimes this machine recorded writing
+    # to are resolved at all.
+    claimed = {
+        runtime
+        for runtime, servers in (lock.mcp_target_servers or {}).items()
+        if servers and runtime in MCP_ONLY_TARGETS
+    }
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)

@@ -640,3 +640,38 @@ def test_a_switched_profile_config_is_never_judged_by_another_profile_s_record(
     assert other.read_bytes() == other_before
     assert written.read_bytes() == written_before
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+@pytest.mark.parametrize("reinstalled", [False, True])
+def test_a_deselected_root_target_is_never_judged_through_its_old_claim(
+    tmp_path: Path, apm_binary_path: Path, reinstalled: bool
+) -> None:
+    """alpha wrote ``notes`` (no server ``targets:``) for Windsurf, then its root
+    targets move to Claude. Windsurf is no longer selected, so an old lock claim or
+    write record never makes its shared entry a candidate: removing it adds no shared
+    row and no remedy that would reselect Windsurf."""
+    projects = _windsurf_project(tmp_path, apm_binary_path, {"dependencies": {"mcp": [_SERVER]}})
+    installed = projects.run("alpha", "install", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    root = projects.project("alpha")
+    manifest = load_yaml(root / "apm.yml")
+    manifest["targets"] = ["claude"]
+    dump_yaml(manifest, root / "apm.yml")
+    if reinstalled:
+        again = projects.run("alpha", "install", "--no-policy")
+        assert again.returncode == 0, again.stdout + again.stderr
+    baseline = _wide_audit(projects)
+    if "notes" in projects.servers():
+        data = json.loads(projects.shared.read_text(encoding="utf-8"))
+        del data["mcpServers"]["notes"]
+        projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    assert "notes" not in projects.servers()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == baseline.returncode, output
+    assert "shared-mcp-entries" not in output, output
+    assert "--target windsurf" not in output, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
