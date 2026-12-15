@@ -31,7 +31,7 @@ SELF_DEFINED_STDIO = {
     "registry": False,
     "transport": "stdio",
     "command": "${E2E_CMD:-uvx}",
-    "args": ["refs-server", "--token=${E2E_TOKEN}", "--mode=${E2E_MODE:-safe}", "<E2E_TOKEN>"],
+    "args": ["refs-server", "--token=${E2E_TOKEN}", "--mode=${E2E_MODE:-safe}", "${E2E_TOKEN}"],
     "env": {
         "TOKEN": "${E2E_TOKEN}",
         "PREFIXED": "${env:E2E_TOKEN}",

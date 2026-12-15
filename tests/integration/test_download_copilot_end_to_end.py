@@ -18,7 +18,7 @@ Covers:
   - DownloadDelegate._build_generic_host_auth_headers
   - DownloadDelegate._extract_contents_api_payload  (github, generic JSON, base64)
   - DownloadDelegate._build_unsupported_or_missing_error
-  - CopilotClientAdapter helpers: _translate_env_placeholder, _extract_legacy_angle_vars,
+  - CopilotClientAdapter helpers: _translate_env_placeholder,
     _has_env_placeholder, _stringify_env_literal
   - CopilotClientAdapter.get_config_path / get_current_config / update_config
   - CopilotClientAdapter.configure_mcp_server  (npm, docker, remote, raw-stdio)
@@ -52,7 +52,6 @@ import requests
 
 from apm_cli.adapters.client.copilot import (
     CopilotClientAdapter,
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
@@ -1272,7 +1271,7 @@ class TestBuildUnsupportedOrMissingError:
 
 
 class TestCopilotPureHelpers:
-    """Module-level helpers: _translate_env_placeholder, _extract_legacy_angle_vars, etc."""
+    """Module-level helpers: _translate_env_placeholder, etc."""
 
     def test_translate_legacy_angle_syntax(self) -> None:
         assert _translate_env_placeholder("<MY_TOKEN>") == "${MY_TOKEN}"
@@ -1298,17 +1297,6 @@ class TestCopilotPureHelpers:
         first = _translate_env_placeholder(original)
         second = _translate_env_placeholder(first)
         assert first == second
-
-    def test_extract_legacy_angle_vars_finds_names(self) -> None:
-        result = _extract_legacy_angle_vars("host=<HOST> token=<TOKEN>")
-        assert result == {"HOST", "TOKEN"}
-
-    def test_extract_legacy_angle_vars_empty_for_non_string(self) -> None:
-        assert _extract_legacy_angle_vars(None) == set()
-        assert _extract_legacy_angle_vars(123) == set()
-
-    def test_extract_legacy_angle_vars_none_in_clean_string(self) -> None:
-        assert _extract_legacy_angle_vars("no placeholders here") == set()
 
     def test_has_env_placeholder_detects_angle(self) -> None:
         assert _has_env_placeholder("<MY_VAR>") is True
@@ -1548,13 +1536,6 @@ class TestResolveEnvironmentVariables:
         env_vars = {"FEATURE_FLAG": True}
         result = adapter._resolve_environment_variables(env_vars)
         assert result["FEATURE_FLAG"] == "true"
-
-    def test_legacy_angle_vars_tracked(self) -> None:
-        """Legacy <VAR> syntax is tracked in _last_legacy_angle_vars."""
-        adapter = self._make_adapter()
-        env_vars = {"MY_TOKEN": "<MY_TOKEN>"}
-        adapter._resolve_environment_variables(env_vars)
-        assert "MY_TOKEN" in adapter._last_legacy_angle_vars
 
 
 # ===========================================================================
@@ -2120,12 +2101,10 @@ class TestEmitInstallRunSummary:
 
     def test_reset_clears_all_state(self) -> None:
         """reset_install_run_state clears all class-level state."""
-        CopilotClientAdapter._legacy_angle_offenders_by_server = {"s1": {"VAR"}}
         CopilotClientAdapter._security_upgraded_keys = {"KEY"}
         CopilotClientAdapter._unset_env_keys_by_server = {"s1": ["KEY"]}
         CopilotClientAdapter._install_run_summary_emitted = True
         CopilotClientAdapter.reset_install_run_state()
-        assert CopilotClientAdapter._legacy_angle_offenders_by_server == {}
         assert CopilotClientAdapter._security_upgraded_keys == set()
         assert CopilotClientAdapter._unset_env_keys_by_server == {}
         assert CopilotClientAdapter._install_run_summary_emitted is False
@@ -2141,15 +2120,6 @@ class TestEmitInstallRunSummary:
         call_args = mock_warn.call_args_list
         warning_text = " ".join(str(a) for call in call_args for a in call.args)
         assert "UNSET_VAR_XYZ_9999" in warning_text
-
-    def test_legacy_angle_deprecation_emitted(self, capsys: pytest.CaptureFixture) -> None:
-        """Deprecation warning emitted for legacy <VAR> usage."""
-        CopilotClientAdapter._legacy_angle_offenders_by_server = {"legacy-server": {"OLD_TOKEN"}}
-        with patch("apm_cli.core.null_logger._rich_warning") as mock_warn:
-            CopilotClientAdapter.emit_install_run_summary()
-        mock_warn.assert_called()
-        call_args_str = " ".join(str(c) for c in mock_warn.call_args_list)
-        assert "legacy-server" in call_args_str
 
     def test_security_upgrade_warning_emitted(self) -> None:
         """Security upgrade warning emitted when keys were previously baked."""

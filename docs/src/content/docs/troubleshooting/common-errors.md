@@ -285,6 +285,18 @@ Cause: an entry in `.mcp.json` (or another native MCP config) with the same name
 
 Fix: restore the exact value the message names (keep the `:-.` default), or rename or remove the connection, then re-run the same install. Rotate credentials only when the hint names `apm.yml` environment references.
 
+### `MCP server '<name>' in apm.yml uses '<VAR>'`
+
+```
+[x] MCP server 'srv' in apm.yml uses '<TOKEN>' in env.TOK; <VAR> placeholders were removed in v1.0.0. Write '${TOKEN}' instead.
+```
+
+Cause: an MCP server in your `apm.yml` still uses the `<VAR>` placeholder syntax, which was removed in v1.0.0. `apm install`, `apm update` and `apm install --mcp` stop before writing anything.
+
+Fix: write `${TOKEN}` (or `${env:TOKEN}`) in the field the message names, then re-run the same command.
+
+A dependency's server that uses `<VAR>` prints `[!] Held back MCP server '<name>' from package '<pkg>' ...` instead: that server is not installed or recorded, and the rest of the install proceeds. Ask the package author to switch to `${VAR}`.
+
 ### `LSP server '<name>' conflicts with the existing <runtime> entry`
 
 ```

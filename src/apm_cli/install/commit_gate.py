@@ -418,48 +418,11 @@ def _refuse_denied_scripts_before_fetch(ctx: InstallContext) -> None:
 
 def prepare_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
     """Before an install or update entry writes: refuse ``<VAR>``, then replay (#6297, #4863)."""
+    from apm_cli.install.removed_placeholders import refuse_removed_mcp_placeholders
     from apm_cli.install.transaction import replay_before_install_entry
 
     refuse_removed_mcp_placeholders(scope, logger=logger)
     replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
-
-
-def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
-    """Refuse the scope manifest's ``<VAR>`` MCP servers before any entry writes (#6297).
-
-    A manifest that does not parse is left to the command's own parse error.
-    """
-    from apm_cli.core.scope import InstallScope, get_manifest_path
-    from apm_cli.models.apm_package import APMPackage
-
-    manifest = get_manifest_path(scope)
-    if not manifest.is_file():
-        return
-    try:
-        package = APMPackage.from_apm_yml(manifest, create_config=False)
-    except Exception:
-        return
-    where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
-    refuse_removed_placeholder_servers(
-        package.get_all_mcp_dependencies(), where=where, logger=logger
-    )
-
-
-def refuse_removed_placeholder_servers(dependencies: Any, *, where: str, logger: Any) -> None:
-    """Name every authored MCP server still using ``<VAR>``, then fail before any write."""
-    from apm_cli.install.errors import InstallFailureAlreadyRendered
-
-    refusals = [
-        message
-        for dependency in dependencies
-        if (refusal := getattr(dependency, "removed_placeholder_refusal", None)) is not None
-        and (message := refusal(where)) is not None
-    ]
-    if not refusals:
-        return
-    for message in refusals:
-        logger.error(message)
-    raise InstallFailureAlreadyRendered("apm.yml declares removed <VAR> MCP placeholders")
 
 
 def refuse_denied_install_entry(

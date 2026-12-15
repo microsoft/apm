@@ -55,7 +55,6 @@ class CopilotProjectClientAdapter(ClaudeClientAdapter):
     _runtime_launch_command: ClassVar[str] = "copilot"
 
     # Own post-install aggregation buckets (see ClaudeClientAdapter).
-    _legacy_angle_offenders_by_server: ClassVar[dict] = {}
     _security_upgraded_keys: ClassVar[set] = set()
     _unset_env_keys_by_server: ClassVar[dict] = {}
     _install_run_summary_emitted: ClassVar[bool] = False

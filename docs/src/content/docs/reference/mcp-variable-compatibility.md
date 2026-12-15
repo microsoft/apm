@@ -72,7 +72,7 @@ These existed before #3252 and are recorded here rather than changed by it:
   Windsurf) resolve `env` and `headers`
   but copy references in `command`, `args` and `url` unchanged, including
   spellings such as `${env:VAR}` that the harness may not read. Exception:
-  Antigravity at user scope also resolves `${VAR}`, `${env:VAR}` and `<VAR>`
+  Antigravity at user scope also resolves `${VAR}` and `${env:VAR}`
   in `args`; if the variable is not set, install fails for Antigravity and
   names the variable.
 - **Cursor and OpenCode** copy references in `url` (and Cursor in `command`)

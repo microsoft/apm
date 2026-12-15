@@ -275,7 +275,6 @@ class KiroClientAdapter(CopilotClientAdapter):
             config_key = self.determine_config_key(server_url, server_name, server_info)
             spec = getattr(self, "mcp_json_spec", None)
             self._last_env_placeholder_keys = set()
-            self._last_legacy_angle_vars = set()
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
             if server_config is None:  # refused (mcp_env_reference) or unsupported

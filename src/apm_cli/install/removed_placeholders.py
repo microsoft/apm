@@ -1,0 +1,48 @@
+"""Refuse ``<VAR>`` MCP placeholders an apm.yml author can fix, before any write (#6297).
+
+``MCPDependency.removed_placeholders`` detects; this module is the install and
+update entries' refusal. A dependency's such server is the MCP view's to hold
+back (``integration/mcp_config_view.py``), since the consumer cannot edit it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def refuse_removed_mcp_placeholders(scope: Any, *, logger: Any) -> None:
+    """Refuse the scope manifest's ``<VAR>`` MCP servers before any entry writes (#6297).
+
+    A manifest that does not parse is left to the command's own parse error.
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest = get_manifest_path(scope)
+    if not manifest.is_file():
+        return
+    try:
+        package = APMPackage.from_apm_yml(manifest, create_config=False)
+    except Exception:
+        return
+    where = ascii(manifest.resolve().as_posix())[1:-1] if scope is InstallScope.USER else "apm.yml"
+    refuse_removed_placeholder_servers(
+        package.get_all_mcp_dependencies(), where=where, logger=logger
+    )
+
+
+def refuse_removed_placeholder_servers(dependencies: Any, *, where: str, logger: Any) -> None:
+    """Name every authored MCP server still using ``<VAR>``, then fail before any write."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+    refusals = [
+        message
+        for dependency in dependencies
+        if (refusal := getattr(dependency, "removed_placeholder_refusal", None)) is not None
+        and (message := refusal(where)) is not None
+    ]
+    if not refusals:
+        return
+    for message in refusals:
+        logger.error(message)
+    raise InstallFailureAlreadyRendered("apm.yml declares removed <VAR> MCP placeholders")

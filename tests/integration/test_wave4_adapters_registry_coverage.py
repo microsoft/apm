@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 from apm_cli.adapters.client.codex import CodexClientAdapter
 from apm_cli.adapters.client.copilot import (
     CopilotClientAdapter,
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
@@ -75,22 +74,6 @@ class TestCopilotEnvPlaceholders:
         """_has_env_placeholder returns False for plain strings."""
         assert _has_env_placeholder("plain_string") is False
         assert _has_env_placeholder("") is False
-
-    def test_extract_legacy_angle_vars_single(self) -> None:
-        """_extract_legacy_angle_vars extracts single <VAR>."""
-        result = _extract_legacy_angle_vars("token=<MY_TOKEN>")
-        # Returns a set, not a list
-        assert "MY_TOKEN" in result
-
-    def test_extract_legacy_angle_vars_multiple(self) -> None:
-        """_extract_legacy_angle_vars extracts multiple <VAR> patterns."""
-        result = _extract_legacy_angle_vars("<USER> and <PASS> and <HOST>")
-        assert result == {"USER", "PASS", "HOST"}
-
-    def test_extract_legacy_angle_vars_empty(self) -> None:
-        """_extract_legacy_angle_vars returns empty for no matches."""
-        result = _extract_legacy_angle_vars("no placeholders here")
-        assert len(result) == 0
 
     def test_stringify_env_literal_string_passthrough(self) -> None:
         """_stringify_env_literal passes strings through unchanged."""
@@ -437,11 +420,6 @@ class TestEdgeCases:
         result = validator.validate_package_structure(tmp_path)
         assert result is not None
 
-    def test_extract_legacy_vars_with_nested_brackets(self) -> None:
-        """_extract_legacy_angle_vars handles nested brackets."""
-        result = _extract_legacy_angle_vars("<<VAR>>")
-        assert isinstance(result, set)
-
     def test_json_key_diff_with_null_values(self) -> None:
         """json_key_diff handles null values correctly."""
         diff = json_key_diff({"a": None}, {"a": 1})
@@ -461,11 +439,6 @@ class TestCoveragePaths:
         assert "${VAR3}" in result
         assert "${VAR4}" in result
         assert "plain" in result
-
-    def test_extract_legacy_vars_with_underscores(self) -> None:
-        """Test coverage of variable names with underscores."""
-        result = _extract_legacy_angle_vars("<MY_LONG_VAR_NAME>")
-        assert "MY_LONG_VAR_NAME" in result
 
     def test_package_validator_with_multiple_apm_files(self, tmp_path: Path) -> None:
         """Test coverage of validating packages with multiple files."""

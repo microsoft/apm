@@ -77,7 +77,7 @@ _ROOT_SERVERS = f"""  mcp:
       registry: false
       transport: stdio
       command: node
-      args: ["s.js", "--key=<HOME_VAR>"]
+      args: ["s.js", "--key=${{HOME_VAR}}"]
       env:
         PRICE: "costs $5"
         ROOT_TOKEN: "{ROOT_TOKEN}"

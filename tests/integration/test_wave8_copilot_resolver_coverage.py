@@ -1,7 +1,7 @@
 """Wave 8 integration tests -- Copilot adapter helpers + marketplace resolver.
 
 Targets pure-function helpers in:
-- apm_cli.adapters.client.copilot (_translate_env_placeholder, _extract_legacy_angle_vars,
+- apm_cli.adapters.client.copilot (_translate_env_placeholder,
   _has_env_placeholder, _stringify_env_literal, CopilotClientAdapter config paths)
 - apm_cli.marketplace.resolver (_normalize_owner_repo_slug, _marketplace_project_slug,
   _normalize_repo_field_for_match, _repo_field_matches_marketplace,
@@ -67,37 +67,6 @@ class TestTranslateEnvPlaceholder:
         from apm_cli.adapters.client.copilot import _translate_env_placeholder
 
         assert _translate_env_placeholder("") == ""
-
-
-class TestExtractLegacyAngleVars:
-    """_extract_legacy_angle_vars -- set of legacy <VAR> names."""
-
-    def test_single_var(self) -> None:
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        assert _extract_legacy_angle_vars("<MY_KEY>") == {"MY_KEY"}
-
-    def test_multiple_vars(self) -> None:
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        result = _extract_legacy_angle_vars("use <A> then <B>")
-        assert result == {"A", "B"}
-
-    def test_no_vars(self) -> None:
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        assert _extract_legacy_angle_vars("no placeholders") == set()
-
-    def test_non_string(self) -> None:
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        assert _extract_legacy_angle_vars(123) == set()
-        assert _extract_legacy_angle_vars(None) == set()
-
-    def test_brace_not_angle(self) -> None:
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        assert _extract_legacy_angle_vars("${MY_KEY}") == set()
 
 
 class TestHasEnvPlaceholder:

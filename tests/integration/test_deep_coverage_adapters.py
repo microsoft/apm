@@ -75,11 +75,6 @@ class TestCopilotClientAdapter:
         assert adapter._client_label == "Copilot CLI"
         assert adapter.supports_user_scope is True
 
-    def test_copilot_adapter_legacy_offenders_aggregation(self) -> None:
-        """Legacy angle-var offenders stored at class level."""
-        # _legacy_angle_offenders_by_server is ClassVar
-        assert isinstance(CopilotClientAdapter._legacy_angle_offenders_by_server, dict)
-
     def test_copilot_adapter_unset_env_keys_aggregation(self) -> None:
         """Unset env keys tracked at class level for post-install warnings."""
         assert isinstance(CopilotClientAdapter._unset_env_keys_by_server, dict)
@@ -665,14 +660,6 @@ class TestCopilotAdapterWithRealConfig:
         # Verify adapter has the configuration methods
         assert hasattr(adapter, "target_name")
         assert adapter.target_name == "copilot"
-
-    def test_copilot_adapter_legacy_syntax_detection(self) -> None:
-        """Adapter detects legacy <VAR> placeholders."""
-        from apm_cli.adapters.client.copilot import _extract_legacy_angle_vars
-
-        legacy_vars = _extract_legacy_angle_vars("host=<HOST> token=<TOKEN>")
-        assert "HOST" in legacy_vars
-        assert "TOKEN" in legacy_vars
 
     def test_copilot_adapter_has_env_placeholder_detection(self) -> None:
         """Adapter detects environment placeholders."""

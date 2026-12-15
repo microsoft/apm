@@ -196,19 +196,6 @@ SCENARIOS: dict[str, Scenario] = {
         "'.agents/'. Use '--target copilot' or '--target agent-skills' "
         "(.agents/skills/). Removal in v1.0.",
     ),
-    "mcp-angle-var": Scenario(
-        {
-            "apm.yml": _MANIFEST
-            + "targets: [copilot]\ndependencies:\n  mcp:\n    - name: srv\n"
-            + "      registry: false\n      transport: stdio\n      command: echo\n"
-            + '      env:\n        TOK: "<TOKEN>"\n',
-            ".github/.keep": "",
-        },
-        ("install",),
-        "stdout",
-        "[!] Deprecated: <VAR> placeholder syntax used in 1 server (srv). Migrate to "
-        "${VAR} in apm.yml. <VAR> support will be removed in v1.0.",
-    ),
 }
 
 
