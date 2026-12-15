@@ -242,13 +242,12 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
 def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A half-applied project never passes CI (INT ruling on #6398).
+    """A half-applied add keeps audit's own finding and exit code (QL B).
 
-    A guard, not a red cell: whenever a dead record is left to act on, apm.yml
-    declares what the lock lacks, so audit's own ref check already fails. The
-    gate forces exit 1 should every other check pass (unit-tested at the gate);
-    here audit exits 1, names the retry once and writes neither the project nor
-    the record.
+    A guard: apm.yml declares what the lock lacks, so audit's ref check fails on
+    its own; the gate adds one line naming the retry and writes neither the
+    project nor the record. The bootstrap cell below is where the record is the
+    only problem.
     """
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
@@ -268,6 +267,35 @@ def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
     assert _state(world) == half, "audit changed the half-applied project"
     kept = _records(world)
     assert kept == journal, "audit wrote to the install record"
+
+
+def test_audit_ci_fails_when_an_unfinished_bootstrap_is_the_only_problem(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """INT ruling on #6398: a dead record alone fails ``audit --ci``.
+
+    A bootstrap ``apm install <package>`` (no apm.yml yet) killed after it wrote
+    apm.yml leaves nothing locked, so every audit check passes; the record is
+    the only problem. audit exits 1, names the retry once and writes nothing.
+    """
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    _install_killed(
+        world, "--target", "claude", delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    half = _state(world)
+    journal = _records(world)
+    assert "apm.yml" in half and journal, "the kill left no half-applied bootstrap"
+
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert "check(s) passed" in reported and "failed" not in reported, evidence(audit)
+    assert audit.returncode == 1, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install --target claude {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
+    assert _records(world) == journal, "audit wrote to the install record"
 
 
 def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
