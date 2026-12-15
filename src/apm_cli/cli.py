@@ -602,6 +602,8 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
 
     Install and update entries replay the record themselves; a dry run never does.
+    Only a record whose install is no longer running counts, and ``audit`` keeps
+    reporting what it finds, with the advice as one more line.
     """
     verb = ctx.invoked_subcommand
     if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
@@ -615,15 +617,40 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
 
     if not (get_apm_home() / "install-snapshots").is_dir():
         return  # no journal anywhere: import and read nothing (imports.list budget)
+    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
+    advice = _unfinished_advice(get_modules_dir(scope).parent, stops=verb != "audit")
+    if advice is None:
+        return
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    if verb == "audit":  # audit reports what it finds; the advice is one more line
+        ctx.call_on_close(lambda: _rich_info(advice, symbol="info"))
+        return
+    _rich_error(advice)
+    ctx.exit(1)
+
+
+def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:
+    """The advice of a record an interrupted install left, decided while none runs (#6383).
+
+    ``None`` with no record, or while the install that owns it still runs (it
+    holds the lifecycle locks): readers then wait or read as they always did.
+    """
+    from apm_cli.install.locking import LifecycleBusyError, try_lifecycle_lock
     from apm_cli.install.manifest_journal import unfinished_manifest_advice
 
-    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
-    advice = unfinished_manifest_advice(get_modules_dir(scope).parent)
-    if advice is not None:
-        from apm_cli.utils.console import _rich_error
-
-        _rich_error(advice)
-        ctx.exit(1)
+    if unfinished_manifest_advice(workspace) is None:
+        return None  # no record: no lock is tried
+    try:
+        held = try_lifecycle_lock()
+    except LifecycleBusyError:
+        return None  # the locks cannot be taken here: wait or read as before
+    if held is None:
+        return None  # a running install owns the record
+    try:  # audit reports what it finds, so it is not told it stopped
+        return unfinished_manifest_advice(workspace, stops=stops)
+    finally:
+        held.release()
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).

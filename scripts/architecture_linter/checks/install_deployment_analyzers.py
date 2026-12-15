@@ -298,6 +298,10 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_update_marketplace_provenance,
     check_update_registry_integrity,
 )
+from scripts.architecture_linter.checks.install_unfinished_gate_liveness import (
+    GUARD_UNFINISHED_GATE_LIVENESS,
+    check_unfinished_gate_liveness,
+)
 from scripts.architecture_linter.checks.install_uninstall_absence_proof import (
     GUARD_UNINSTALL_ABSENCE_PROOF,
     check_uninstall_absence_proof,
@@ -394,6 +398,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
         "Every mutating install refuses an unwritable lockfile before it deploys.",
         check_install_lockfile_preflight,
+    ),
+    _rule(
+        GUARD_UNFINISHED_GATE_LIVENESS,
+        "A reader gate on a crash record asks try_lifecycle_lock whether its install still runs.",
+        check_unfinished_gate_liveness,
     ),
     _rule(
         GUARD_LOCKFILE_REQUIRED,

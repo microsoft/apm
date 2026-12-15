@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ import yaml
 
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
+from tests.integration.test_lockfile_commit_point_lifecycle import _held_at_commit
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.skill_selection_world import SkillSelectionWorld
@@ -181,7 +183,7 @@ def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
 
 
 # Commands that read the project without replaying an interrupted install.
-_READERS = (("audit", "--ci", "--no-policy"), ("compile",), ("install", "--dry-run", "--no-policy"))
+_READERS = (("compile",), ("install", "--dry-run", "--no-policy"))
 
 
 @pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
@@ -191,7 +193,8 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
     """These windows cannot be atomic: apm.yml changes before resolve and deploy.
 
     Every command that reads the project without replaying the record stops,
-    changes nothing and names the exact ``apm install <package>``. An install
+    changes nothing and names the exact ``apm install <package>``; ``audit``
+    reports its own findings instead, with that advice as one line. An install
     entry replays it (#5454): apm.yml goes back and the same retry is named.
     That one rerun converges to what an uninterrupted add leaves.
     """
@@ -214,6 +217,14 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
         assert stopped.returncode == 1, evidence(stopped)
         assert f"Run 'apm install {delta}'" in output, evidence(stopped)
         assert _state(world) == half, f"{reader} changed the half-applied project"
+    # audit reports what it finds, with its own exit code, plus one line of advice.
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, evidence(audit)
+    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
 
     # An install entry replays the record instead (#5454): apm.yml back, the retry named.
     restored = world.install()
@@ -477,3 +488,24 @@ def test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml(tmp_path: P
         rerun = world.run(("update", "--yes"), cwd=project, env=env, expect=None)
         assert rerun.returncode == 0, rerun.stdout + rerun.stderr
         assert _tree(project, root) != before
+
+
+def test_a_reader_during_a_running_install_reads_as_it_always_did(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The record of an install still running (held at its commit point) stops no reader."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    delta = world.write_package("delta")
+    held = _held_at_commit(
+        world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
+    )
+    try:
+        assert _stores(world, "manifest-"), "the running install keeps a manifest record"
+        listed = world.apm("deps", "list")
+    finally:
+        os.killpg(held.pid, signal.SIGTERM)
+        held.communicate(timeout=120)
+    output = " ".join(f"{listed.stdout} {listed.stderr}".split())
+    assert listed.returncode == 0, evidence(listed)
+    assert "interrupted" not in output.lower(), evidence(listed)
+    assert "delta" in output, evidence(listed)

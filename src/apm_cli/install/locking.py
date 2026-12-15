@@ -109,6 +109,17 @@ class LifecycleLockHandle:
                 end_discovery_run()
 
 
+def _try_acquire(lock: FileLock, validate: Callable[[Path], None]) -> bool:
+    """Take *lock* if it is free now: one try, never a wait and never a print."""
+    Path(lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
+    validate(Path(lock.lock_file))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return False
+    return True
+
+
 def _acquire_or_wait(
     lock: FileLock,
     timeout: float,
@@ -116,25 +127,46 @@ def _acquire_or_wait(
     *,
     hint: str = "",
 ) -> None:
-    Path(lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
-    validate(Path(lock.lock_file))
-    try:
-        lock.acquire(timeout=0)
-    except Timeout:
-        from apm_cli.utils.console import _rich_info
+    if _try_acquire(lock, validate):
+        return
+    from apm_cli.utils.console import _rich_info
 
-        _rich_info(
-            f"Another APM operation is running; waiting up to {timeout:g}s.",
-            symbol="info",
-        )
-        try:
-            lock.acquire(timeout=timeout)
-        except Timeout as wait_exc:
-            raise LifecycleBusyError(
-                f"Another APM operation is still running; waited {timeout:g}s. "
-                f"Wait for it to finish or stop it, then retry.{hint} "
-                f"Lifecycle lock: {lock.lock_file}"
-            ) from wait_exc
+    _rich_info(
+        f"Another APM operation is running; waiting up to {timeout:g}s.",
+        symbol="info",
+    )
+    try:
+        lock.acquire(timeout=timeout)
+    except Timeout as wait_exc:
+        raise LifecycleBusyError(
+            f"Another APM operation is still running; waited {timeout:g}s. "
+            f"Wait for it to finish or stop it, then retry.{hint} "
+            f"Lifecycle lock: {lock.lock_file}"
+        ) from wait_exc
+
+
+def try_lifecycle_lock() -> LifecycleLockHandle | None:
+    """The locks :func:`acquire_lifecycle_lock` takes, if both are free now (#6383).
+
+    ``None`` while another process holds either: an APM operation is alive.
+    The one answer to whether the install that owns a crash record still
+    runs. Never waits and prints nothing; release the handle when done.
+    """
+    deployment = deployment_root_lock()
+    metadata = lifecycle_lock()
+    home = Path.home().absolute()
+    if not _try_acquire(deployment, lambda path: _reject_symlinked_lock(home, path)):
+        return None
+    try:
+        ensure_apm_home()
+        held = _try_acquire(metadata, _validate_lifecycle_lock_path)
+    except BaseException:
+        deployment.release()
+        raise
+    if not held:
+        deployment.release()
+        return None
+    return LifecycleLockHandle(deployment, metadata)
 
 
 def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> LifecycleLockHandle:
