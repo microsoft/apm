@@ -25,6 +25,8 @@ _ABSOLUTE_PATH_RE = re.compile(
     r"""(?<![\w.:/\\~-])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<>,;]+"""
 )
 LOCAL_PATH_PLACEHOLDER = "[local-path]"
+# A canonical local dependency key holding an absolute path (local:/..., local:C:/...).
+_LOCAL_KEY_RE = re.compile(r"""\blocal:(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<>,;]*""")
 # A file: URI, whatever follows the scheme.
 _FILE_URI_RE = re.compile(r"""\bfile:[^\s'"<>]*""", re.IGNORECASE)
 # A whole quoted absolute path, spaces included (POSIX, home-relative, drive or UNC).
@@ -99,6 +101,7 @@ def _redact(text: str) -> str:
     text = redact_git_diagnostic(text)
     # Reports drop every query string, not only secret-looking ones.
     text = redact_secrets(redact_embedded_urls(text, drop_query=True))
+    text = _LOCAL_KEY_RE.sub(f"local:{LOCAL_PATH_PLACEHOLDER}", text)
     text = _FILE_URI_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
     text = _QUOTED_PATH_RE.sub(lambda m: f"{m.group(1)}{LOCAL_PATH_PLACEHOLDER}{m.group(1)}", text)
     return _ABSOLUTE_PATH_RE.sub(LOCAL_PATH_PLACEHOLDER, text)

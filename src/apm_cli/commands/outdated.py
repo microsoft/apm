@@ -10,6 +10,7 @@ import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import click
 
@@ -484,12 +485,44 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
 
 
 class _OutdatedAbort(Exception):
-    """A handled failure before any dependency could be compared."""
+    """A handled failure before any dependency could be compared.
 
-    def __init__(self, code: str, message: str):
+    ``message`` is the text-mode line; ``public`` is the source-free form the
+    JSON report uses, which never quotes manifest content (#2070).
+    """
+
+    def __init__(self, code: str, message: str, public: str | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.public = public or message
+
+
+def _source_free(prefix: str, exc: BaseException) -> str:
+    """*prefix* with the exception class and, when known, file name and line only.
+
+    Parser errors quote the offending source line, which may hold MCP
+    environment values; the JSON report never repeats it.
+    """
+    where = ""
+    seen: BaseException | None = exc
+    while seen is not None and not where:
+        mark = getattr(seen, "problem_mark", None) or getattr(seen, "context_mark", None)
+        if mark is not None and getattr(mark, "line", None) is not None:
+            raw = str(getattr(mark, "name", "") or "")
+            # A mark from parsed text is named "<unicode string>"; the file is apm.yml.
+            name = "apm.yml" if not raw or raw.startswith("<") else Path(raw).name
+            where = f" at {name}:{mark.line + 1}"
+        seen = seen.__cause__ or seen.__context__
+    return f"{prefix} ({type(exc).__name__}{where})"
+
+
+def _manifest_abort(exc: Exception) -> _OutdatedAbort:
+    return _OutdatedAbort(
+        "manifest-invalid",
+        f"Failed to parse apm.yml: {exc}",
+        public=_source_free("Failed to parse apm.yml", exc),
+    )
 
 
 @dataclass
@@ -511,7 +544,7 @@ def _declared_transports(project_root, scope, lockfile):
     try:
         return project_declared_transports(project_root, get_modules_dir(scope), lockfile)
     except ValueError as exc:
-        raise _OutdatedAbort("manifest-invalid", f"Failed to parse apm.yml: {exc}") from exc
+        raise _manifest_abort(exc) from exc
 
 
 def _attach_tiered_resolver(downloader) -> None:
@@ -617,7 +650,7 @@ def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=
     try:
         declared_marketplaces = read_project_marketplaces(project_root)
     except ValueError as exc:
-        raise _OutdatedAbort("manifest-invalid", f"Failed to parse apm.yml: {exc}") from exc
+        raise _manifest_abort(exc) from exc
 
     # Check deps with progress feedback and optional parallelism
     with bind_project_marketplaces(declared_marketplaces, user_scope=global_):
@@ -722,7 +755,7 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
             doc = report(
                 COMMAND,
                 ok=False,
-                errors=[error_entry(abort.code, abort.message)],
+                errors=[error_entry(abort.code, abort.public)],
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
@@ -731,7 +764,7 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
             doc = report(
                 COMMAND,
                 ok=False,
-                errors=[error_entry("outdated-failed", f"apm outdated failed: {exc}")],
+                errors=[error_entry("outdated-failed", _source_free("apm outdated failed", exc))],
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
