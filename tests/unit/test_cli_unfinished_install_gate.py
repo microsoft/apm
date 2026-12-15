@@ -374,8 +374,9 @@ def test_the_orphaned_store_leaves_no_listener_at_the_write_seam(tmp_path, monke
 
 
 def test_a_root_through_a_link_names_the_folder_the_command_writes(tmp_path) -> None:
-    """#6467 review: ``--root link/..`` with S/link -> T/child is T for the command (Click
-    resolves it), so the gate checks T, not S."""
+    """#6467 review: ``--root link/..`` with S/link -> T/child names the folder a write
+    through that path lands in: T on POSIX (the link is followed), S on Windows (``..``
+    is resolved first). The gate checks that folder, observed through a real write."""
     import os
 
     from apm_cli.install.unfinished_install import candidate_workspaces
@@ -383,12 +384,15 @@ def test_a_root_through_a_link_names_the_folder_the_command_writes(tmp_path) -> 
     source, target = tmp_path / "S", tmp_path / "T"
     (target / "child").mkdir(parents=True)
     source.mkdir()
-    (source / "link").symlink_to(target / "child")
+    (source / "link").symlink_to(target / "child", target_is_directory=True)
+    with open(os.path.join(source, "link", "..", "probe"), "w", encoding="ascii") as handle:
+        handle.write("written through --root\n")  # the OS resolves the path as the command
 
     [(_, workspace, deploys)] = candidate_workspaces(("compile",), {"root": "link/.."}, source)[:1]
 
     assert deploys
-    assert workspace == Path(os.path.realpath(target))
+    assert (workspace / "probe").read_text(encoding="ascii") == "written through --root\n"
+    assert workspace == Path(os.path.realpath(os.path.join(source, "link", "..")))
 
 
 def test_compile_into_another_root_stops_on_its_source_projects_unfinished_deploy(
