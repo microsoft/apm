@@ -1260,6 +1260,7 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
 
     anchors: dict[str, str] = {}
     identity_counts = parent_identity_counts(lockfile)
+    index: _IdentityIndex | None = None  # built on the first promotion only (#6435)
     # A re-keyed survivor's old identity goes too: its children are ranked again,
     # as install ranks them, until no new re-key appears (#5435, a fixpoint).
     rekeyed_gone: dict[str, str] = {}
@@ -1298,9 +1299,12 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
                 if identity in gone or identity in rekeyed_gone:
                     # Another row shares this parent identity: which one a child names is unknown.
                     return anchors, key
-                if declared and row.resolved_by not in gone and holder is None:
+                if declared and holder is None:
+                    index = index or _IdentityIndex.build(lockfile, removed_keys)
                     # A row it draws under it that prune cannot re-parent blocks it (#6435).
-                    if _drawn_rows(lockfile, walk, key, removed_keys, identity_counts) is None:
+                    if row.resolved_by not in index.gone and (
+                        _drawn_rows(lockfile, walk, key, removed_keys, index) is None
+                    ):
                         return anchors, key
                 rekeys[key] = kind
                 rekeyed_gone[identity] = key
@@ -1314,7 +1318,32 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
             return anchors, None
 
 
-def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[str] | None:
+@dataclass(frozen=True)
+class _IdentityIndex:
+    """One removal decision's parent identities, built once (#6435).
+
+    ``gone`` holds an identity only when every row recording it is removed: a
+    row whose recorded parent goes is re-parented by the removal (#4989).
+    """
+
+    keys: dict[str, list[str]]
+    gone: frozenset[str]
+    counts: Counter
+
+    @classmethod
+    def build(cls, lockfile, removed_keys) -> _IdentityIndex:
+        from apm_cli.deps.lockfile import lockfile_parent_identity
+
+        keys: dict[str, list[str]] = {}
+        for key, row in lockfile.dependencies.items():
+            identity = lockfile_parent_identity(row, lockfile.replacements)
+            keys.setdefault(identity, []).append(key)
+        removed = set(removed_keys)
+        gone = frozenset(identity for identity, rows in keys.items() if removed.issuperset(rows))
+        return cls(keys, gone, Counter({identity: len(rows) for identity, rows in keys.items()}))
+
+
+def _drawn_rows(lockfile, walk, promoted, removed_keys, index: _IdentityIndex) -> set[str] | None:
     """Rows install re-parents beneath *promoted* once apm.yml declares it (#6435).
 
     Promoting a survivor to depth 1 shortens the walk below it; install records
@@ -1322,15 +1351,7 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[
     recorded parent is not that one is drawn. ``None`` when prune cannot re-parent
     one exactly as install would: the promotion is then blocked (fail closed).
     """
-    from apm_cli.deps.lockfile import lockfile_parent_identity
-
-    keys_by_identity: dict[str, list[str]] = {}
-    for key, row in lockfile.dependencies.items():
-        identity = lockfile_parent_identity(row, lockfile.replacements)
-        keys_by_identity.setdefault(identity, []).append(key)
-    # A row whose recorded parent goes is re-parented by the removal (#4989).
-    removed = set(removed_keys)
-    gone = {identity for identity, keys in keys_by_identity.items() if removed.issuperset(keys)}
+    keys_by_identity, gone = index.keys, index.gone
     renamed = walk.root_keys.get(promoted)
     if renamed is None:
         return None
@@ -1357,7 +1378,7 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[
                 or row.replacement is not None
                 or child not in walk.reachable_via
                 or _drawn_tie_differs(walk, child, nearest, winner, row.alias)
-                or _anchor_reason(lockfile, walk, child, row.repo_url, [winner], identity_counts)
+                or _anchor_reason(lockfile, walk, child, row.repo_url, [winner], index.counts)
             ):
                 return None
             drawn.add(child)
@@ -1365,35 +1386,33 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[
 
 
 def _drawn_tie_differs(walk, key, nearest, winner, alias) -> bool:
-    """Whether *winner* and the first nearest parent spell *key* differently (#5386).
+    """Whether install would not record *key* under the tied *winner* (#5386).
 
-    Install takes the path and alias of the first edge it walked; a re-parent
-    under another tied parent is exact only when both edges agree.
+    The one diamond rule decides (``recorded_declaring_edge``): the winner's
+    edge stands when it names the same package directory as the first edge
+    walked; and install keeps the first edge's alias, which the row must carry.
     """
+    from apm_cli.deps.local_identity import recorded_declaring_edge
+
     if winner == nearest[0]:
         return False
     edges = walk.declaring_edges.get(key, {})
-    first_path = (edges.get(nearest[0]) or (None, None))[1]
     first_alias = walk.local_edge_repos.get((key, nearest[0]), (None, None))[1]
-    return (edges.get(winner) or (None, None))[1] != first_path or first_alias != alias
+    spelled = recorded_declaring_edge(
+        nearest[0], winner, lambda parent: (edges.get(parent) or (None, None))[1]
+    )
+    return spelled != winner or first_alias != alias
 
 
 def drawn_under_promoted(lockfile, walk, standing, removed_keys) -> set[str]:
     """Rows prune re-parents under the promoted survivors whose parent it keeps (#6435)."""
-    from apm_cli.deps.lockfile import lockfile_parent_identity
-
-    if walk is None or lockfile is None:
+    if walk is None or lockfile is None or "promoted" not in standing.values():
         return set()
-    gone = {
-        lockfile_parent_identity(lockfile.dependencies[key], lockfile.replacements)
-        for key in removed_keys
-        if key in lockfile.dependencies
-    }
-    counts = parent_identity_counts(lockfile)
+    index = _IdentityIndex.build(lockfile, removed_keys)
     drawn: set[str] = set()
     for key, kind in standing.items():
-        if kind == "promoted" and lockfile.dependencies[key].resolved_by not in gone:
-            drawn |= _drawn_rows(lockfile, walk, key, removed_keys, counts) or set()
+        if kind == "promoted" and lockfile.dependencies[key].resolved_by not in index.gone:
+            drawn |= _drawn_rows(lockfile, walk, key, removed_keys, index) or set()
     return drawn
 
 
