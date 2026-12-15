@@ -8,8 +8,8 @@ A control world, built the same way, runs the command uninterrupted: its
 result is the converged state.
 
 Faults enter only as named phases (``module:Class.method``), never as timers:
-``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_RAISE_PHASE``
-raises ``OSError`` after the first call (so a scenario reaches rollback), and
+``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_FAIL_PHASE``
+raises ``OSError`` instead of a call (so a scenario reaches rollback), and
 ``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
 journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
 """
@@ -41,9 +41,11 @@ import signal
 
 def _apm_test_phase(spec):
     module, qualname = spec.rsplit(":", 1)
-    owner_name, method = qualname.split(".")
-    owner = getattr(importlib.import_module(module), owner_name)
-    return owner, method, getattr(owner, method)
+    owner = importlib.import_module(module)
+    *path, name = qualname.split(".")
+    for part in path:
+        owner = getattr(owner, part)
+    return owner, name, getattr(owner, name)
 
 
 def _apm_test_log(spec):
@@ -61,14 +63,13 @@ def _apm_test_arm():
             _apm_test_log("drop " + drop)
 
         setattr(owner, method, dropped)
-    fail = os.environ.get("APM_TEST_RAISE_PHASE", "")
+    fail = os.environ.get("APM_TEST_FAIL_PHASE", "")
     if fail:
         owner, method, original = _apm_test_phase(fail)
 
         def failing(*args, **kwargs):
-            original(*args, **kwargs)
-            _apm_test_log("raise " + fail)
-            raise OSError(5, "injected failure after " + fail)
+            _apm_test_log("fail " + fail)
+            raise OSError(5, "injected failure instead of " + fail)
 
         setattr(owner, method, failing)
     kill = os.environ.get("APM_TEST_KILL_PHASE", "")
@@ -118,8 +119,10 @@ _RECORDS = (
     ".apm-lifecycle.lock",
 )
 _NOISE = frozenset({".git", "apm_modules", "cache", "logs", "__pycache__"})
-# Fail once every file is deployed, so the rollback has real work to undo.
-_FAILURE = "apm_cli.install.deploy_snapshot:DeployJournal.mark_commit"
+# The lockfile write fails after every file is deployed and before apm.lock.yaml
+# reaches disk, whichever journal marker order the engine uses: the rollback has
+# real files to undo that no lock covers.
+_FAILURE = "apm_cli.deps.lockfile_write_authority:_commit"
 # Variables a real runner may set that would send user-scope writes outside the world.
 _PROFILE_SUFFIXES = ("_HOME", "_CONFIG_DIR", "_AGENT_DIR")
 
@@ -204,7 +207,7 @@ def build(root: Path, scenario: str) -> World:
     if scenario == "update-revision-pin":
         return World(sel, project, ("update", "--yes"), setup=(("install",),))
     if scenario == "install-fails-after-deploy":
-        return World(sel, project, ("install",), faults={"APM_TEST_RAISE_PHASE": _FAILURE})
+        return World(sel, project, ("install",), faults={"APM_TEST_FAIL_PHASE": _FAILURE})
     raise ValueError(f"unknown kill-point scenario {scenario!r}")
 
 

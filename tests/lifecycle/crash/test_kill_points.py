@@ -48,7 +48,12 @@ def test_a_kill_at_a_journal_phase_leaves_pre_or_converged_state(
 
 
 def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
-    """Negative control: a failed install whose DeployJournal.restore is dropped must not pass."""
+    """Negative control: a failed install whose DeployJournal.restore is dropped must not pass.
+
+    The restore scenario fails the lockfile write itself, after every file is
+    deployed and before apm.lock.yaml reaches disk, so rollback has files to
+    undo that no lock covers whichever order the journal marks its commit in.
+    """
     point = KILL_POINTS["apm_cli.install.deploy_snapshot:DeployJournal.restore"]
     cell = run_kill_cell(
         tmp_path, point, "after", extra_faults={"APM_TEST_DROP_PHASE": point.phase}
