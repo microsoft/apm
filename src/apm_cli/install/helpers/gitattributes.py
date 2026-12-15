@@ -449,7 +449,7 @@ def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
 def _exit_refused(error: GeneratedMarkingRefused) -> None:
     from ...utils.console import _rich_error
 
-    _rich_error(str(error))
+    _rich_error(str(error), symbol="error")
     sys.exit(1)
 
 
