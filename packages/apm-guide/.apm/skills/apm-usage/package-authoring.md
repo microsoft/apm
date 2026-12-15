@@ -328,7 +328,10 @@ documented Claude alias (for example `errorOccurred`, `subagentStart`, or
 `stop`) fails
 the install for that package before `.claude/settings.json` changes; limit
 the package to targets that support it. PascalCase names absent from the
-table pass to Claude unchanged. For Copilot, names absent from the table are
+table pass to Claude unchanged. Gemini CLI gets its own event names (`BeforeTool`,
+`AfterTool`, `BeforeAgent` for prompt submit, `AfterAgent` for `Stop`, `PreCompress`
+for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with one warning.
+For Copilot, names absent from the table are
 preserved; an unmapped name whose casing conflicts with the target convention
 emits an install warning. Equivalent spellings of one binding are written
 once; bindings with different matchers (for example `Bash` and `*`) stay
@@ -585,14 +588,18 @@ temperature: 0.7
 ---
 ```
 
-### 3. Context (`*.context.md`, deprecated)
+### 3. Reference files (`*.context.md`, `*.memory.md`)
 
-Context files (`*.context.md`, `*.memory.md`) are deprecated but still work;
-removal is postponed until a migration preserves relative links. `apm compile`
-and `apm install` warn once per run. Do not author new ones. Leave a context
-file in place if instructions link to it. For content used only by a skill,
-you can move the text into that skill's `references/` folder and link it from
-`SKILL.md` as `references/<file>.md`.
+Reference files that instructions link to, kept in `.apm/context/` (or
+`.apm/memory/`). Link them by a path relative to the instruction, for example
+`[architecture](../context/arch.context.md)`. `apm compile` resolves each link
+from its own instruction: the instruction's own package wins over a same-name
+file elsewhere. A bare name resolves only when exactly one package ships it;
+otherwise compile warns and leaves the link as written. A path that names no
+file never falls back to another package's copy. A link that leaves its
+package (`../` or a symlink) is left as written and named. Qualified
+`package:file` names are not supported. For content used only by a skill, use
+the skill's `references/` folder.
 
 ### 4. Prompt / Agent Workflow (`*.prompt.md`)
 
