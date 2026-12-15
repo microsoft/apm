@@ -95,12 +95,11 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("transaction.failed_command_preserves_state",),
     ),
     "I8": OracleLaw(
-        "exit code is in the command's documented contract", ("outcome.status_matches_state",)
+        "exit code is in the command's documented contract, and no command stops on an "
+        "uncaught symlink loop error",
+        ("outcome.status_matches_state", "links.loop_fails_closed"),
     ),
-    "I9": OracleLaw(
-        "no duplicated diagnostics, traceback or uncaught symlink loop error",
-        ("links.loop_fails_closed",),
-    ),
+    "I9": OracleLaw("no duplicated diagnostics", ()),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -1083,10 +1082,20 @@ def _i8_exit_code(
     del before, after, model
     if result is None:
         return None
+    from tests.utils.lifecycle_evidence import stops_on_symlink_loop
+
     contract = op.exit_contract
-    if result.returncode in contract:
-        return []
-    return [Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")]
+    found = []
+    if result.returncode not in contract:
+        found.append(
+            Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
+        )
+    found.extend(
+        Violation("I8", f"{stream} has an uncaught symlink loop error")
+        for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+        if stops_on_symlink_loop(text)
+    )
+    return found
 
 
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
@@ -1114,15 +1123,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
     # A duplicate that a strict known output cell owns is reported by the global
     # output hook on the same command; the family law does not report it twice.
-    from tests.utils.lifecycle_evidence import owned_duplicate_lines, stops_on_symlink_loop
+    from tests.utils.lifecycle_evidence import owned_duplicate_lines
 
     owned = owned_duplicate_lines(result)
     found = [v for v in found if _duplicated_line(v.message) not in owned]
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
-        if stops_on_symlink_loop(text):
-            found.append(Violation("I9", f"{stream} has an uncaught symlink loop error"))
     return found
 
 

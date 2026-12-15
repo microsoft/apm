@@ -513,13 +513,10 @@ def stops_on_symlink_loop(text: str) -> bool:
 
 
 def _noise_violations(stream: str, text: str) -> list[OutputViolation]:
-    """One I9 violation per distinct duplicated line (one per cause), plus tracebacks
-    and an uncaught symlink loop error."""
+    """One I9 violation per distinct duplicated line (one per cause), plus tracebacks."""
     found: list[OutputViolation] = []
     if _TRACEBACK in text:
         found.append(OutputViolation("I9", f"{stream} has a Python traceback"))
-    if stops_on_symlink_loop(text):
-        found.append(OutputViolation("I9", f"{stream} has an uncaught symlink loop error"))
     # A cached-policy age ticks between phases; the same banner must still compare equal.
     lines = [_POLICY_CACHE_AGE.sub("fetched <AGE> ago", line) for line in _logical_lines(text)]
     # Rules and table borders legitimately repeat; diagnostics carry words.
@@ -587,6 +584,9 @@ def output_violations(
         found.append(
             OutputViolation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
         )
+    for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+        if stops_on_symlink_loop(text):
+            found.append(OutputViolation("I8", f"{stream} has an uncaught symlink loop error"))
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if stream == "stderr" and _diagnostic_run(args, env):
             # A verbose or debug run asked for Python logging records; they are
