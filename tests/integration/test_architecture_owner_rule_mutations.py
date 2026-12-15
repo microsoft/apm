@@ -6601,6 +6601,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
         intent="A user-info regex runs through a bare sub imported from re.",
     ),
+    MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old='        and getattr(dep, "reference", None) is None\n',
+        new="",
+        intent="The update plan keeps the resolver's branch for an unpinned dependency.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
@@ -8229,6 +8237,12 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
             "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
             "ManifestTargetDeclaration.from_mapping(data, apm_yml_path).selection",
             id="reinit-bypasses-rewrite-mapping",
+        ),
+        pytest.param(
+            "src/apm_cli/install/phases/finalize.py",
+            "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
+            "tuple(undeclared)",
+            id="compile-hint-bypasses-replacement-owner",
         ),
         pytest.param(
             "src/apm_cli/commands/init.py",
