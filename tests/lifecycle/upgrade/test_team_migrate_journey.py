@@ -9,8 +9,9 @@ wheel pinned in the upgrade lane's ``producers.json``) and committed it. She and
 Ben then run this branch's build (the driver's entry point). Nothing the team
 committed changes, ``git status`` stays clean, no command waits on a prompt
 (stdin is a terminal nobody types into), and against the release's own
-converged output the first install adds at most one ``[i]`` line, about the
-team set, and the next install adds none. Ben clones with Cursor already open in his
+converged output the first install adds at most one information line (an
+``[i]`` about the team set; no new ``[!]``/``[x]``) and the next adds none;
+``[+]`` lines may change only to the install transcript's documented forms. Ben clones with Cursor already open in his
 clone (an untracked ``.cursor/``): Cursor gets the team's skills, and neither the
 lockfile nor ``git status`` sees it. A harness Ben installs later (Gemini) is
 named in exactly one hint and deployed only after ``apm targets add gemini
@@ -67,6 +68,17 @@ PTY = os.name != "nt"
 _DURATION = re.compile(r"\d+(\.\d+)?\s*(ms|s)\b")
 # The one information line T13 allows: it names the team set or its targets.
 _TEAM_SET = re.compile(r"^\[i\].*\b(team|targets?)\b", re.IGNORECASE)
+# T13 counts information lines (QL ruling): an upgrade adds at most one [i] and no [!]/[x].
+_INFORMATION = ("[i]", "[!]", "[x]")
+# [+] lines may change form, but only to the install transcript's documented forms
+# (S7, #6637: install/summary.py and up_to_date_line); durations read as <t>.
+_SUMMARY_FORMS = (
+    re.compile(r"\[\+\] \d+ packages? from apm\.lock\.yaml \(lockfile unchanged\)"),
+    re.compile(
+        r"\[\+\] Up to date(: \d+ packages?)?"
+        r"( -> [\w-]+ \((team|yours)\)(, [\w-]+ \((team|yours)\))*)?(\s+<t>)?"
+    ),
+)
 
 
 def _skill_dir(harness: str) -> str:
@@ -89,6 +101,16 @@ def _added(stdout: str, baseline: list[str]) -> list[str]:
         else:
             added.append(line)
     return added
+
+
+def _information(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith(_INFORMATION)]
+
+
+def _undocumented_summary(lines: list[str]) -> list[str]:
+    """Added [+] lines that are not one of the transcript's documented forms."""
+    plus = [line for line in lines if line.startswith("[+]")]
+    return [line for line in plus if not any(form.fullmatch(line) for form in _SUMMARY_FORMS)]
 
 
 def _released_team_project(world: TeamWorld):
@@ -137,16 +159,20 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     assert first.returncode == 0, (first.stdout, first.stderr)
     assert _committed(alice) == team, "alice's upgrade rewrote committed bytes"
     added = _added(first.stdout, baseline)
-    assert len(added) <= 1 and all(map(_TEAM_SET.match, added)), (
+    info = _information(added)
+    assert len(info) <= 1 and all(map(_TEAM_SET.match, info)), (
         f"alice: the first install after the upgrade added lines beyond one [i] "
-        f"team-set line: {added}"
+        f"team-set line: {info}"
     )
+    assert _undocumented_summary(added) == [], f"alice: {_undocumented_summary(added)}"
     assert alice.status() == [], f"alice's upgrade left git status dirty: {alice.status()}"
 
     again = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert again.returncode == 0, (again.stdout, again.stderr)
-    repeated = [line for line in _added(again.stdout, baseline) if line.startswith("[i]")]
+    added = _added(again.stdout, baseline)
+    repeated = _information(added)
     assert repeated == [], f"alice's second install repeated information: {repeated}"
+    assert _undocumented_summary(added) == [], f"alice: {_undocumented_summary(added)}"
     assert _committed(alice) == team
     assert alice.status() == [], alice.status()
 
@@ -167,8 +193,10 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
 
     settled = driver.run(ben, ["install"], terminal_stdin=PTY)
     assert settled.returncode == 0, (settled.stdout, settled.stderr)
-    repeated = [line for line in _added(settled.stdout, baseline) if line.startswith("[i]")]
+    added = _added(settled.stdout, baseline)
+    repeated = _information(added)
     assert repeated == [], f"ben's converged install repeated information: {repeated}"
+    assert _undocumented_summary(added) == [], f"ben: {_undocumented_summary(added)}"
     assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE]
     assert ben.status() == [], ben.status()
 
