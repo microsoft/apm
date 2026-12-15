@@ -46,9 +46,26 @@ _SKILL = b"---\nname: kit-skill\ndescription: Kit\n---\nBody\n"
 _SCANNED = "file(s) scanned"
 _PROMPT_BODY = "Say hello."
 _PROMPT = b"---\ndescription: Hello\ninterval: manual\n---\n" + _PROMPT_BODY.encode() + b"\n"
-# What an enabled target deploys: copilot-app writes prompts as workflows into the
-# desktop app's database; the others deploy the skill.
-_DEPLOYED = {"target:copilot-app": ".copilot/data.db"}
+# Each enabled row's own artifact, never "some path with this suffix changed".
+# Targets: (root, destination) of the deployed skill; copilot-app writes a workflow row.
+_DEPLOYED = {
+    "target:copilot-cowork": ("cowork", "kit-skill/SKILL.md"),
+    "target:grok-cloud": ("project", ".grok/skills/kit-skill/SKILL.md"),
+    "target:openclaw": ("project", ".agents/skills/kit-skill/SKILL.md"),
+}
+# Config keys: the config.json key path and the value the row opted in.
+_CONFIGURED = {
+    "config:audit-on-install": (("audit_on_install",), "warn"),
+    "config:external.<name>.llm": (("external_scanners", "skillspector", "llm"), True),
+    "config:external.<name>.args": (("external_scanners", "skillspector", "args"), ["x"]),
+    "config:copilot-cowork-skills-dir": (("copilot_cowork_skills_dir",), "{root}/cowork-elsewhere"),
+    "config:registry.<name>.url": (
+        ("registries", "corp", "url"),
+        "https://registry.example.invalid",
+    ),
+    "config:registry.<name>.token": (("registries", "corp", "token"), "t"),
+    "config:registry.<name>.default": (("registries", "corp", "default"), True),
+}
 _SARIF = '{"version": "2.1.0", "runs": []}\n'
 # Paths a disabled install may still write (#6328 tracks the lockfile and apm_modules);
 # none of them is a target deployment or a harness's native configuration.
@@ -225,21 +242,26 @@ def test_an_experimental_surface_is_gated_until_its_flag_is_enabled(
     assert world.changed(before) == [], _evidence(refused)
 
     world.flag("enable", row.flag)
-    before = world.state()
     allowed = world.apm(*row.argv)
     assert allowed.returncode == 0, _evidence(allowed)
     assert row.hint not in allowed.stdout + allowed.stderr, _evidence(allowed)
-    changed = world.changed(before)
-    if row.surface.startswith("target:"):
-        deployed = _DEPLOYED.get(row.surface, "kit-skill/SKILL.md")
-        assert any(path.endswith(deployed) for path in changed), (changed, _evidence(allowed))
     if row.surface == "target:copilot-app":
         # The deployment is a workflow row in the app's database, not just any change.
         assert _workflow_prompts(world.home / ".copilot" / "data.db") == [_PROMPT_BODY], _evidence(
             allowed
         )
+    elif row.surface.startswith("target:"):
+        base, destination = _DEPLOYED[row.surface]
+        deployed = (world.project if base == "project" else world.cowork) / destination
+        assert deployed.read_bytes() == _SKILL, _evidence(allowed)
     elif row.surface.startswith("config:"):
-        assert any(path.endswith("config.json") for path in changed), _evidence(allowed)
+        keys, expected = _CONFIGURED[row.surface]
+        value = json.loads((world.home / ".apm" / "config.json").read_text(encoding="utf-8"))
+        for key in keys:
+            value = value[key]
+        if isinstance(expected, str):
+            expected = expected.replace("{root}", world.isolated.root.as_posix())
+        assert value == expected, _evidence(allowed)
     elif row.surface.startswith("option:"):
         assert _SCANNED in allowed.stdout + allowed.stderr, _evidence(allowed)
 
