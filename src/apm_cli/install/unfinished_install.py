@@ -8,6 +8,7 @@ nothing and names the ``apm install`` whose one rerun converges.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -34,11 +35,12 @@ def unfinished_install_advice(
     from apm_cli.install.manifest_journal import (
         continue_remedy,
         manifest_record_path,
+        refused_record,
         unfinished_manifest_advice,
         workspaces_naming,
     )
     from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
-    from apm_cli.install.unfinished_marker import torn_records
+    from apm_cli.install.unfinished_marker import listed_records
 
     if workspace is None:
         modules = get_modules_dir(scope)
@@ -50,8 +52,11 @@ def unfinished_install_advice(
     user = scope == InstallScope.USER  # its remedy is ``apm install -g`` (#6649)
     # A record keyed elsewhere that this folder's marker lists, torn so nothing in it
     # names this apm.yml any more (#6649); install sets it aside.
-    if torn := torn_records(workspace):
-        return torn_advice(torn[0], user)
+    for listed, exc in listed_records(workspace):
+        if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+            return torn_advice(listed, user)
+        if exc is not None:  # a record no command may inspect: replay refuses it too
+            return refused_record(listed, exc)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
     # the apm.yml this workspace reads.
     named = workspaces_naming(manifest_file(workspace))

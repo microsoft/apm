@@ -15,6 +15,7 @@ import contextlib
 import errno
 import json
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -48,7 +49,11 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     and a flush that fails stops the journal from being written. Cost: one directory
     flush more per folder created (the first install), plus one per marker.
     """
+    from apm_cli.utils.path_security import has_symlink_component
+
     path = marker_path(workspace)
+    if has_symlink_component(path.parent.parent, path, raise_on_error=True):
+        raise OSError(errno.ELOOP, "an install marker is never written through a link", str(path))
     missing, folder = [], path.parent
     while not folder.exists():
         missing.append(folder)
@@ -60,8 +65,11 @@ def mark(workspace: Path, record: Path | None = None) -> None:
             _fsync_dir(created.parent)
     else:  # resolution may have made apm_modules earlier in this run, unflushed
         _fsync_dir(path.parent.parent)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o644)  # a link: ELOOP
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # a FIFO or device planted there
+            raise OSError(errno.EINVAL, "an install marker must be a regular file", str(path))
         if record is not None:
             os.write(fd, f"{os.path.abspath(record)}\n".encode())
         os.fsync(fd)
@@ -71,27 +79,41 @@ def mark(workspace: Path, record: Path | None = None) -> None:
 
 
 def listed(workspace: Path) -> list[Path]:
-    """The records *workspace*'s marker lists (see :func:`mark`); read only once marked."""
+    """The records *workspace*'s marker lists (see :func:`mark`); read only once marked,
+    never through a link, and only names inside APM home's record store (#6649)."""
+    from apm_cli.install.manifest_journal import is_record_path
+    from apm_cli.utils.path_security import read_regular_file
+
     try:
-        text = marker_path(workspace).read_text(encoding="utf-8", errors="replace")
+        text = read_regular_file(marker_path(workspace)).decode("utf-8", errors="replace")
     except OSError:
         return []
-    return [Path(line) for line in dict.fromkeys(text.splitlines()) if line]
+    names = [Path(line) for line in dict.fromkeys(text.splitlines()) if line]
+    return [path for path in names if is_record_path(path)]
+
+
+def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
+    """Each record *workspace*'s marker lists that still exists, with why it cannot be
+    inspected (``None`` when it can): its install has not settled (#6649)."""
+    from apm_cli.utils.path_security import read_regular_file
+
+    found: list[tuple[Path, BaseException | None]] = []
+    for path in listed(workspace):
+        if not os.path.lexists(path):
+            continue  # proven absent: settled
+        try:
+            record = json.loads(read_regular_file(path).decode("utf-8"))
+            found.append((path, None if isinstance(record, dict) else ValueError("not a record")))
+        except (OSError, ValueError, RecursionError) as exc:  # a link, torn, nested too deep
+            found.append((path, exc))
+    return found
 
 
 def torn_records(workspace: Path) -> list[Path]:
-    """The records *workspace*'s marker lists whose bytes do not decode or parse: torn
-    writes no record names this folder by any more (#6649). Never a trust failure."""
-    torn = []
-    for path in listed(workspace):
-        try:
-            if not path.is_symlink():
-                json.loads(path.read_bytes().decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            torn.append(path)
-        except (OSError, RecursionError):
-            pass  # gone, unreadable or nested too deeply: replay refuses those itself
-    return torn
+    """The listed records whose bytes do not decode or parse: torn writes no record names
+    this folder by any more (#6649). Never a trust failure (a link, a non-file)."""
+    torn = (json.JSONDecodeError, UnicodeDecodeError)
+    return [path for path, exc in listed_records(workspace) if isinstance(exc, torn)]
 
 
 def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:

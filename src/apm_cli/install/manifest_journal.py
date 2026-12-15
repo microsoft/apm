@@ -77,13 +77,21 @@ def workspaces_naming(manifest: Path) -> list[Path]:
     for path in records:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            named = os.path.realpath(record["manifest"])
+            # The apm.yml it names now, or the file it wrote through a link (#6649).
+            named = {os.path.realpath(record["manifest"]), record.get("resolved")}
             workspace = Path(record["workspace"])
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue  # another project's record this one cannot read: not this one's
-        if named == target:
+        if target in named:
             found.append(workspace)
     return found
+
+
+def is_record_path(path: Path) -> bool:
+    """Whether *path* names a manifest record in APM home's record store (#6649)."""
+    path = Path(os.path.abspath(path))
+    store = _record_path(Path(".")).parent
+    return path.parent == Path(os.path.abspath(store)) and path.name.startswith(_PREFIX)
 
 
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
@@ -115,7 +123,7 @@ def continue_remedy(user_scope: bool) -> Any:
     return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
 
 
-def _refused_record(path: Path, exc: Exception) -> str:
+def refused_record(path: Path, exc: BaseException) -> str:
     """What the reader and the installer both say of a record replay refuses (#6649)."""
     return (
         f"An interrupted install left a manifest record APM cannot read ({exc}): {path}. "
@@ -401,7 +409,7 @@ def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) 
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.journal_modes import workspace_stores_left
-    from apm_cli.install.unfinished_marker import clear, torn_records
+    from apm_cli.install.unfinished_marker import clear, listed_records
 
     workspace = Path(os.path.abspath(workspace))
     manifest = Path(os.path.abspath(manifest))
@@ -414,7 +422,7 @@ def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) 
             _record_path(marked).exists()
             or bool(workspaces_naming(marked / manifest.name))
             or workspace_stores_left(snapshots, marked)
-            or bool(torn_records(marked))
+            or bool(listed_records(marked))  # every record its marker lists, until gone
         )
 
     # The folder a linked apm.yml named when its install began (#6649), else now.
@@ -741,7 +749,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         return
     except (OSError, ValueError, RecursionError) as exc:  # nested too deeply: refused too
         if logger is not None:
-            logger.error(_refused_record(path, exc))
+            logger.error(refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
     target = Path(record["manifest"])
     lock = _lock_identity(workspace)
@@ -832,14 +840,15 @@ def unfinished_manifest_advice(
 
         return torn_advice(path, user_scope)
     except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
-        return _refused_record(path, exc)
+        return refused_record(path, exc)
     lock, target = _lock_identity(workspace), Path(record["manifest"])
     if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
         "lock"
     ):
         return None
+    wrote = Path(record.get("resolved") or target)  # the file it wrote, even once relinked
     try:
-        current = target.read_bytes() if target.is_file() else None
+        current = wrote.read_bytes() if wrote.is_file() else None
     except OSError:
         current = None
     if current == record["prior"] or current is None or _digest(current) not in record["written"]:

@@ -492,6 +492,7 @@ def test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves(
     """#6649 review (manifest_journal.py:80): an install published through S/apm.yml -> T and
     died before its lock; S is then relinked to U. T's reader still stops on that record."""
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.locking import release_record_owner
     from apm_cli.install.manifest_journal import forget_invocation_state, publish_staged_manifest
     from apm_cli.install.unfinished_install import unfinished_install_advice
 
@@ -506,6 +507,7 @@ def test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves(
     killed.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
     publish_staged_manifest(killed)  # apm.yml reached T; the lock never did
     forget_invocation_state()
+    release_record_owner(killed.path)  # its process is dead
     (source / "apm.yml").unlink()
     (source / "apm.yml").symlink_to(later / "apm.yml")
 
