@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-remediation-advice")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-remediation-advice")]
 
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
