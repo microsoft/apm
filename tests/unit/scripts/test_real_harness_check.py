@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.real_harness import probe, strict_cells, upgrade_cells
+from scripts.real_harness import list_agreement, probe, strict_cells, upgrade_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -249,6 +249,61 @@ def test_upgrade_verdict_needs_the_session_hook_of_exactly_one_release(
 ) -> None:
     """#5749: a listed version or exit 0 is never a load; only the session hook proves one."""
     assert upgrade_cells.version_verdict(want, seen)[0] == verdict
+
+
+def _apm_list(**source: object) -> str:
+    """An ``apm list -f json`` document with one native plugin item, as #5754 prints it."""
+    item = {
+        "kind": "plugin",
+        "name": "rh-probe",
+        "source": {"plugin_id": "rh-probe@apm-p-1", **source},
+        "locations": [{"path": "/w/.claude/settings.json", "evidence": {"content": "not-checked"}}],
+    }
+    return json.dumps({"ok": True, "items": [item]})
+
+
+def _init(tmp_path: Path, version: str = "1.0.0") -> dict:
+    root = tmp_path / "plugins" / "rh-probe"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("x", encoding="utf-8")
+    plugin = {"name": "rh-probe", "source": "rh-probe@apm-p-1", "path": str(root)}
+    return {"init": {"plugins": [{**plugin, "version": version}]}}
+
+
+def test_a_seeded_list_disagreement_names_the_item_and_both_values(tmp_path: Path) -> None:
+    """#5751: a field both sides state that differs is a mismatch, and check() fails on it."""
+    got = list_agreement.agreement(
+        _apm_list(locked={"version": "2.0.0"}), "claude", _init(tmp_path)
+    )
+    assert got["mismatches"] == [
+        "rh-probe: version: apm list says '2.0.0', claude (loaded) reports '1.0.0'"
+    ]
+    assert got["compared"] == ["rh-probe.plugin_id", "rh-probe.version"]
+    out = tmp_path / "out"
+    _cell(out, "claude-headless-user", "LOADS", list_mismatches=got["mismatches"])
+    (problem,) = probe.check(out, _expected(tmp_path))
+    assert problem == (
+        "claude-headless-user: apm list disagrees: rh-probe: version: apm list says"
+        " '2.0.0', claude (loaded) reports '1.0.0'"
+    )
+
+
+@pytest.mark.parametrize("value", [None, "unknown", "unverifiable", "not-checked"])
+def test_an_unknown_list_value_is_never_a_mismatch(tmp_path: Path, value: object) -> None:
+    got = list_agreement.agreement(_apm_list(locked={"version": value}), "claude", _init(tmp_path))
+    assert got["mismatches"] == []
+    assert "rh-probe.version" in got["unknown"]
+    assert got["compared"] == ["rh-probe.plugin_id"]
+
+
+def test_copilot_list_output_is_compared_only_as_configured() -> None:
+    evidence = {"lists": {"plugin_list": "  * rh-probe@apm-p-2 (v1.0.0) (enabled)"}}
+    got = list_agreement.agreement(_apm_list(), "copilot", evidence)
+    assert got["who"] == "copilot (configured)"
+    assert got["mismatches"] == [
+        "rh-probe: plugin_id: apm list says 'rh-probe@apm-p-1',"
+        " copilot (configured) reports 'rh-probe@apm-p-2'"
+    ]
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"

@@ -796,6 +796,7 @@ class Cell:
                 self.headless(cwd)
             else:
                 self.interactive(cwd)
+            self.list_agreement(cwd)
         sig = self.signals()
         verdict, reason = self.verdict(sig)
         result = {
@@ -812,9 +813,21 @@ class Cell:
             "steps": self.steps,
             "hook_marker": _read(self.hook_marker),
             "mcp_marker": _read(self.mcp_marker),
+            "list_mismatches": (self.evidence.get("list_agreement") or {}).get("mismatches", []),
         }
         _json(self.root / "cell.json", result)
         return result
+
+    def list_agreement(self, cwd: Path) -> None:
+        """#5751: compare ``apm list -f json`` with what the harness reported (list_agreement.py)."""
+        try:
+            from list_agreement import agreement
+        except ImportError:  # imported as scripts.real_harness.probe
+            from .list_agreement import agreement
+        flags = ["-g"] if self.scope == "user" else []
+        apm = os.environ.get("APM_BIN", "apm")
+        proc = self.run("apm-list-json", [apm, "list", "-f", "json", *flags], cwd)
+        self.evidence["list_agreement"] = agreement(proc.stdout, self.harness, self.evidence)
 
 
 def summarize(out: Path) -> str:
@@ -1532,6 +1545,10 @@ def check(
         unproven = unauthenticated_session(row) if fail_blocked else None
         if unproven:
             problems.append(f"{cell}: {verdict}, but {unproven} although a token was provided")
+        problems.extend(
+            f"{cell}: apm list disagrees: {mismatch}"
+            for mismatch in row.get("list_mismatches") or []
+        )
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"

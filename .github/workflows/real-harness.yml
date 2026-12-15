@@ -8,6 +8,8 @@
 # Strict-mode cells (#5750, scripts/real_harness/strict_cells.py) repeat the
 # load check under a root-owned managed-settings policy, cold and warm; upgrade
 # cells (#5749, upgrade_cells.py, journey J29) follow a plugin v1 -> v2 -> rollback.
+# Every plugin cell also compares `apm list -f json` with what the harness
+# reported (#5751, list_agreement.py); a disagreement fails `probe.py check`.
 # See scripts/real_harness/probe.py.
 #
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
@@ -64,6 +66,8 @@ on:
       - src/apm_cli/integration/hook_native_formats.py
       - src/apm_cli/install/local_bundle_hook_configs.py
       - src/apm_cli/install/local_bundle_hook_trust.py
+      # apm list -f json readers (#5751): compared with what each harness reports.
+      - src/apm_cli/lens/**
 
 permissions:
   contents: read
