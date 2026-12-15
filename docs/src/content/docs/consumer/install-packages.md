@@ -189,6 +189,17 @@ replace `apm install`.
   file in review.
 - A path with a space or a non-ASCII character can't be written as an exact
   pattern, so APM skips it with a warning rather than widen the pattern.
+- A lockfile entry that names a directory but none of its files (an older
+  lockfile shape) is marked file by file, because git attributes on a
+  directory do not reach the files inside it. Every regular file under that
+  directory is marked as generated, including files you add there yourself.
+  APM never follows a symlink or a Windows junction to find those files.
+  An entry naming the project root or passing through any `.git` directory is
+  skipped with a warning. `.gitattributes`, `apm.yml`, `apm.lock.yaml` and the
+  config files APM merges entries into (such as `.cursor/hooks.json`) are
+  never marked. If APM cannot list a claimed directory, it keeps that
+  directory's existing lines and `apm audit` reports the marking as not fully
+  evaluated.
 - A project in a subdirectory writes to the repository-root file, with paths
   from the root (`/packages/app/.claude/...`). Each project in a monorepo
   keeps its own block, named after its path; a new project's block is added at

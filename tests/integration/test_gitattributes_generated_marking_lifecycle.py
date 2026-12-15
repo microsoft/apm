@@ -781,23 +781,34 @@ def test_a_declined_update_leaves_gitattributes_untouched(
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + before
 
 
+@pytest.mark.parametrize(
+    "commands",
+    [(("install",),), (("install",), ("update", "--yes"))],
+    ids=["install", "update"],
+)
 def test_a_dotfiles_repository_at_home_is_never_marked(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, commands: tuple[tuple[str, ...], ...]
 ) -> None:
     """A `~/.git` dotfiles repository is not the project's repository (utils.paths owner)."""
     world = _World(tmp_path, apm_binary_path)
     shutil.rmtree(world.root / ".git")
     home = world.root.parent  # the project lives under this HOME
     subprocess.run(["git", "init", "-q", str(home)], check=True)
-    env = {**world.env, "HOME": str(home)}
+    env = {**world.env, "HOME": str(home), "USERPROFILE": str(home)}  # Path.home() on Windows
+    # A fresh update-check stamp: the once-a-day version check stays offline.
+    stamp = home / ".cache" / "apm" / "last_version_check"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_bytes(b"")
     world.depend(world.alpha)
 
-    installed = world.runner.run(("install",), cwd=world.root, env=env)
+    for command in commands:
+        ran = world.runner.run(command, cwd=world.root, env=env)
 
-    assert installed.returncode == 0, _evidence(installed)
-    assert not (home / ".gitattributes").exists()
-    assert not world.attributes.exists()
-    assert "generated" not in installed.stdout, _evidence(installed)
+        assert ran.returncode == 0, _evidence(ran)
+        assert (world.root / "apm.lock.yaml").exists(), _evidence(ran)
+        assert not (home / ".gitattributes").exists(), _evidence(ran)
+        assert not world.attributes.exists(), _evidence(ran)
+        assert "generated" not in ran.stdout, _evidence(ran)
 
 
 def test_a_monorepo_subproject_under_home_is_still_marked(
@@ -811,7 +822,7 @@ def test_a_monorepo_subproject_under_home_is_still_marked(
     world = _World(tmp_path, apm_binary_path, repo_at_project=False)
     home = world.repo.parent
     assert not (world.root / ".git").exists()
-    env = {**world.env, "HOME": str(home)}
+    env = {**world.env, "HOME": str(home), "USERPROFILE": str(home)}  # Path.home() on Windows
     world.depend(world.alpha)
 
     installed = world.runner.run(("install",), cwd=world.root, env=env)
@@ -821,3 +832,128 @@ def test_a_monorepo_subproject_under_home_is_still_marked(
     lines = tuple(f"{sub}{line}" for line in _ALPHA_LINES)
     assert world.attributes.read_bytes() == _block(sub, lines).encode()
     assert sorted(home.rglob(".gitattributes")) == [world.attributes]
+
+
+def _claim_directory_only(lock_path: Path, directory: str) -> None:
+    """Rewrite *lock_path* to the legacy shape that records *directory* but none of its files."""
+    import yaml
+
+    data = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    below = directory + "/"
+    for dependency in data["dependencies"]:
+        if directory in dependency.get("deployed_files", []):
+            dependency["deployed_files"] = [
+                p for p in dependency["deployed_files"] if not p.startswith(below)
+            ]
+            hashes = dependency.get("deployed_file_hashes", {})
+            dependency["deployed_file_hashes"] = {
+                k: v for k, v in hashes.items() if not k.startswith(below)
+            }
+    data["deployments"] = [d for d in data["deployments"] if not d["value"].startswith(below)]
+    lock_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def test_a_directory_only_claim_is_marked_file_by_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a lock that claims a skill directory, not its files, still marks each file."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    lock = world.root / "apm.lock.yaml"
+    _claim_directory_only(lock, ".claude/skills/alpha-skill")
+
+    # Uninstalling beta keeps alpha's legacy directory claim and re-syncs the block.
+    world.ok("uninstall", "../beta")
+
+    assert ".claude/skills/alpha-skill\n" in lock.read_text(encoding="utf-8")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    assert _check_attr(world.root, ".claude/skills/alpha-skill/SKILL.md") == "set"
+    audit = world.apm("audit")
+    assert "generated-marking" not in audit.stdout + audit.stderr, _evidence(audit)
+    # A re-install records the files again; the block stays byte-identical.
+    block = world.attributes.read_bytes()
+    world.ok("install")
+    assert world.attributes.read_bytes() == block
+
+
+def test_a_project_root_claim_never_marks_the_whole_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a "." lock entry would hide every file in review; it marks nothing."""
+    import yaml
+
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    lock = world.root / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    for dependency in data["dependencies"]:
+        if dependency["name"] == "alpha":
+            dependency["deployed_files"] += [".", "./"]
+    row = next(d for d in data["deployments"] if d["value"] == ".claude/skills/alpha-skill")
+    data["deployments"] += [{**row, "value": value} for value in (".", "./")]
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    removed = world.apm("uninstall", "../beta")
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    for own in (".gitattributes", "apm.yml", "apm.lock.yaml"):
+        assert _check_attr(world.root, own) == "unspecified", own
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="chmod cannot make a directory unreadable"
+)
+def test_an_unlistable_claim_keeps_audit_exit_code_and_reports_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a read error is reported once as "not fully evaluated", never as clean."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    skill = ".claude/skills/alpha-skill"
+    _claim_directory_only(world.root / "apm.lock.yaml", skill)
+    block = world.attributes.read_bytes()
+
+    (world.root / skill).chmod(0)
+    try:
+        unlisted = world.apm("audit")
+        # Control: the same unreadable tree with marking opted out. Other audit
+        # checks see the read error too; the marking check adds no exit code.
+        world.attributes.write_bytes(f"{_OPT_OUT}\n".encode() + block)
+        control = world.apm("audit")
+        world.attributes.write_bytes(block)
+    finally:
+        (world.root / skill).chmod(0o755)
+
+    assert unlisted.returncode == control.returncode, _evidence(unlisted) + _evidence(control)
+    assert "generated-marking" not in control.stdout + control.stderr, _evidence(control)
+    lines = [line for line in unlisted.stderr.splitlines() if "generated-marking" in line]
+    assert lines == [
+        f"[!] generated-marking: .gitattributes not fully evaluated: could not list '{skill}'"
+    ], _evidence(unlisted)
+    assert world.attributes.read_bytes() == block
+
+
+def test_audit_checks_each_file_under_a_directory_only_claim(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: audit expects the files under a claimed directory, and names one missing once."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    _claim_directory_only(world.root / "apm.lock.yaml", ".claude/skills/alpha-skill")
+
+    current = world.apm("audit")
+    assert "generated-marking" not in current.stdout + current.stderr, _evidence(current)
+
+    skill_line = "/.claude/skills/alpha-skill/SKILL.md linguist-generated"
+    missing = _block("/", tuple(line for line in _ALPHA_LINES if line != skill_line))
+    world.attributes.write_text(missing, encoding="utf-8")
+    drifted = world.apm("audit")
+    assert drifted.returncode == current.returncode, _evidence(drifted)
+    lines = [line for line in drifted.stderr.splitlines() if "generated-marking" in line]
+    assert len(lines) == 1 and "has a stale APM block" in lines[0], _evidence(drifted)
+    assert world.attributes.read_text(encoding="utf-8") == missing
