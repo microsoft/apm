@@ -211,8 +211,9 @@ pass today and fail tomorrow. Report it instead, as warnings on the pull request
 
 A dependency whose source cannot be reached is reported as `unknown`, not outdated, and
 sets `.data.coverage.complete` to `false`. Keep `outdated.json` as a build artifact if
-you want the full report. `apm outdated --format json` exits 1 only when a marketplace
-check is refused (origin conflict or access denied). Known issue: a tag-pinned dependency
+you want the full report. `apm outdated --format json` exits 1 when there is no lockfile
+or a marketplace check is refused (origin conflict or access denied); outdated or unknown
+dependencies never fail it. Known issue: a tag-pinned dependency
 whose highest tag is a SemVer pre-release is reported `up-to-date`
 ([#6646](https://github.com/microsoft/apm/issues/6646)).
 
