@@ -334,8 +334,9 @@ def test_check_command_reports_every_bad_fragment(
 
 
 def test_a_ledger_not_applicable_comment_never_reaches_the_changelog(tmp_path: Path) -> None:
-    marked = "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\r\n"
-    files = {**FIXTURE, "4120.fixed.md": marked + "<!-- ledger: n/a test-infra: a flake -->\r\n"}
+    # Text mode, like every fixture here: CRLF on Windows, so both endings are covered.
+    marked = "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\n"
+    files = {**FIXTURE, "4120.fixed.md": marked + "<!-- ledger: n/a test-infra: a flake -->\n"}
     root = _project(tmp_path, files=files)
 
     fragments.assemble(root, "0.2.0", "2026-02-02")
