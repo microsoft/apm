@@ -1701,20 +1701,36 @@ def remove_stale_deployed_files(
             package=dep_key,
         )
     _name_released_links(result, diagnostics, dep_key)
+    _retire_cleanup_receipts(
+        project_root, result, absent_targets, released_sources, receipt_retirements, user_scope
+    )
+    return result
+
+
+def _retire_cleanup_receipts(
+    project_root: Path,
+    result: CleanupResult,
+    absent_targets: list[Path],
+    released_sources: list[Path],
+    receipt_retirements: list[Path] | None,
+    user_scope: bool,
+) -> None:
+    """Retire the receipts of what a cleanup removed or released, and record the
+    released local sources so no later render proves them APM's (#6553)."""
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
-    retired = [*result.deleted_targets, *absent_targets, *released_sources]
+    absent_targets.extend(released_sources)  # their receipts retire too; only they are recorded
+    retired = [*result.deleted_targets, *absent_targets]
     if receipt_retirements is None:
         DeploymentMaterializationSession.retire_removed(
             project_root, retired, user_scope=user_scope
         )
     else:
         receipt_retirements.extend(retired)
-    if released_sources:  # kept local sources: no later render proves them APM's (#6553)
+    if released_sources:
         from apm_cli.core.released_sources import record_released
 
         record_released(project_root, released_sources, user_scope=user_scope)
-    return result
 
 
 def _deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | None:

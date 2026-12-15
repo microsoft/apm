@@ -266,3 +266,60 @@ def test_a_released_source_in_any_deployment_root_survives_a_record_rebuild(
 
     assert authorized is False, f"{root_kind}/{record}: a render proved the former source"
     assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_an_incomplete_rebuild_writes_nothing_and_the_run_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An install meets an unreadable record and a deployment root it cannot walk: the
+    rebuild writes nothing (the record bytes stay as they were), every render verdict of
+    the run is refused, and a render-provable former source is kept byte-identical."""
+    import os
+
+    from apm_cli.core.released_sources import _record_path
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+
+    root = tmp_path / "project"
+    rel = ".claude/skills/bundle/inner/SKILL.md"
+    source = root / rel
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_INNER)
+    (root / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
+    render_root = tmp_path / "render"
+    (render_root / rel).parent.mkdir(parents=True)
+    (render_root / rel).write_bytes(_INNER)
+    record = _record_path(root, False)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    unreadable = b'{"version": 1, "released": ['
+    record.write_bytes(unreadable)
+    evidence = DeploymentEvidence(
+        deploy_root=root, receipts={}, render=lambda _owner: render_root, kept=()
+    )
+
+    def walk_that_fails(top, onerror=None, **_kwargs):
+        if onerror is not None:
+            onerror(PermissionError(13, "Permission denied", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(os, "walk", walk_that_fails)  # a deployment root it cannot walk
+    with invocation_scope():
+        rebuild_unreadable_released_record(
+            SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence)
+        )
+        assert record.read_bytes() == unreadable
+        result = remove_stale_deployed_files(
+            [rel],
+            root,
+            dep_key="acme/bundle",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=evidence,
+            recorded_hashes={rel: compute_file_hash(source)},
+        )
+
+    assert source.read_bytes() == _INNER, result
+    assert result.deleted_targets == [], result
+    assert record.read_bytes() == unreadable
+    output = capsys.readouterr().out
+    named = [line for line in output.splitlines() if str(record) in line]
+    assert len(named) == 1 and "[!]" in named[0], output
