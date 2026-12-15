@@ -1,6 +1,0 @@
-{
-  "id": "links.retirement_never_through_link",
-  "phase": 1,
-  "oracle_tier": "outcome",
-  "law": "Retiring a legacy copy never deletes through a link: a legacy folder that is a symlink or junction, or sits below one, stays untouched with its target, keeps its lock claim and is named with the link target."
-}

@@ -48,11 +48,14 @@ class ArtifactSnapshot:
         if not root.exists():
             return cls(root=root, root_existed=False, entries=())
 
+        from apm_cli.utils.path_security import is_link_stat
+
         entries = []
         paths = sorted(root.rglob("*"), key=lambda path: _portable_path(path.relative_to(root)))
         for path in paths:
             relative_path = _portable_path(path.relative_to(root))
-            if path.is_symlink():
+            # A symlink or a Windows junction: one lstat, the path-security owner's rule.
+            if is_link_stat(path.lstat()):
                 entry = ArtifactEntry(
                     relative_path=relative_path,
                     kind="symlink",

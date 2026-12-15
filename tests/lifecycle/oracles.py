@@ -98,6 +98,11 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)
     ),
     "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I10": OracleLaw(
+        "no removal through a link: a path present before and absent after is never a "
+        "link, below one, or below a link's target (#6453)",
+        ("links.scope_policy",),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -1126,6 +1131,66 @@ def _duplicated_line(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
+    """``(root id, root-relative target) -> "<root id>:<link>"`` for every captured link
+    whose target lies inside a captured root, from the recorded readlink strings only."""
+    import os
+
+    roots = [(root_id, os.path.normpath(snap.root)) for root_id, snap in artifacts.snapshots]
+    targets: dict[tuple[str, str], str] = {}
+    for root_id, snapshot in artifacts.snapshots:
+        for entry in snapshot.entries:
+            if entry.kind != "symlink" or not entry.fingerprint:
+                continue
+            link = os.path.join(snapshot.root, *entry.relative_path.split("/"))
+            target = os.path.normpath(os.path.join(os.path.dirname(link), entry.fingerprint))
+            for other_id, base in roots:
+                if target == base or target.startswith(base + os.sep):
+                    rel = os.path.relpath(target, base).replace(os.sep, "/")
+                    key = (other_id, "" if rel == "." else rel)
+                    targets[key] = f"{root_id}:{entry.relative_path}"
+                    break
+    return targets
+
+
+def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:
+    """I10: each path present in *before* and absent in *after* that is a link, lies
+    below one, or lies below a captured link's target (links.scope_policy, #6453).
+
+    O(links) to map targets plus O(removed paths x depth); no filesystem call.
+    """
+    targets = _link_targets(before)
+    found = []
+    for root_id, snapshot in before.snapshots:
+        removed = snapshot.diff(after.snapshot(root_id)).removed
+        links = {entry.relative_path for entry in snapshot.entries if entry.kind == "symlink"}
+        for path in sorted(removed):
+            if path.rsplit("/", 1)[-1] in _BOOKKEEPING_NAMES:
+                continue
+            parts = path.split("/")
+            chain = ["/".join(parts[: n + 1]) for n in range(len(parts))]
+            linked = next((p for p in chain if p in links), None)
+            if linked is not None:
+                found.append(f"removed {root_id}:{path} at link {root_id}:{linked}")
+                continue
+            via = next(
+                (targets[(root_id, p)] for p in ("", *chain) if (root_id, p) in targets), None
+            )
+            if via is not None:
+                found.append(f"removed {root_id}:{path} through link {via}")
+    return found
+
+
+def _i10_no_removal_through_a_link(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    del result, model
+    if before is None or after is None:
+        return None
+    found = removals_through_links(before.artifacts, after.artifacts)
+    return [Violation("I10", f"{op.name} {message}") for message in found]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
@@ -1136,6 +1201,7 @@ _CHECKS: dict[str, _Check] = {
     "I7": _i7_failure_preserves_state,
     "I8": _i8_exit_code,
     "I9": _i9_no_noise,
+    "I10": _i10_no_removal_through_a_link,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 
