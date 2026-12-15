@@ -20,7 +20,9 @@ team's ``apm.yml`` declares ``targets: [claude]`` and commits a hand-written
     [+] Up to date: 6 packages -> claude (team), cursor (yours)  0.1s
 
 Each printed line is asserted for its text and for the state it claims; the
-cursor line names the real destinations (``KNOWN_TARGETS``: skills in
+selection line in its canonical one-line form (#6608: ``Targets: claude, cursor
+(source: claude from apm.yml; cursor yours, running inside, not in
+apm.lock.yaml)``), and the cursor line names the real destinations (``KNOWN_TARGETS``: skills in
 ``.agents/skills/``, rules in ``.cursor/rules/``). Then Ben runs the printed fix,
 ``apm targets add cursor``: cursor joins ``targets:`` with the manifest otherwise
 byte-stable, the lock gains cursor's records and the personal ones are retired.
@@ -58,18 +60,19 @@ pytestmark = [
 _FIRST_RUN = KnownFailure(
     "#5955",
     "a teammate's first install names and deploys only the team harness",
-    r"ben's first install: no line names claude \(team, apm\.yml\) \+ cursor "
-    r"\(yours, detected: Cursor session\)",
+    r"ben's first install: no line names claude from apm\.yml \+ cursor yours, "
+    r"running inside, not in apm\.lock\.yaml",
     kind="deferred-design",
 )
 TEAM = "claude"
 SKILL_PACKAGES = ("review", "ship", "test", "docs")
 RULE_PACKAGES = ("triage", "release")
 PACKAGES = (*SKILL_PACKAGES, *RULE_PACKAGES)
-try:  # the overlay owner's session markers (#6608, S4)
-    from apm_cli.install.harness_overlay import _SESSION_MARKERS
-except ImportError:  # until #6608 lands: the marker it reads for Cursor
+try:  # the overlay owner's session markers and source wording (#6608, S4)
+    from apm_cli.install.harness_overlay import _SESSION_MARKERS, SOURCE_SESSION
+except ImportError:  # until #6608 lands: what it reads and prints for a Cursor session
     _SESSION_MARKERS = {"cursor": ("CURSOR_TRACE_ID",)}
+    SOURCE_SESSION = "running inside"
 # Ben runs apm inside Cursor; a marker counts only with ~/.cursor installed (Dev harness).
 CURSOR_SESSION = dict.fromkeys(_SESSION_MARKERS["cursor"], "ben-cursor-session")
 TEAM_TARGET_LINE = "  - {team}  # the harness the team commits\n"
@@ -89,8 +92,10 @@ CURSOR_RULES = _primitive_dir("cursor", "instructions")
 # The first-run transcript: (line pattern, the meaning the test checks below).
 FIRST_RUN = (
     (
-        r"\[i\] Targets: claude \(team, apm\.yml\) \+ cursor \(yours, detected: Cursor session\)",
-        "claude (team, apm.yml) + cursor (yours, detected: Cursor session)",
+        # The canonical selection line (#6608): team from apm.yml, cursor yours by session.
+        r"\[i\] Targets: claude, cursor\s+\(source: claude from apm\.yml; cursor yours, "
+        rf"{re.escape(SOURCE_SESSION)}, not in apm\.lock\.yaml\)",
+        f"claude from apm.yml + cursor yours, {SOURCE_SESSION}, not in apm.lock.yaml",
     ),
     (r"\[\+\] 6 packages from apm\.lock\.yaml \(lockfile unchanged\)", "6 locked packages"),
     (r"claude\s+committed by team, up to date", "claude is the team's, unchanged"),
