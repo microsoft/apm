@@ -1,0 +1,74 @@
+"""merge_gate_wait.sh ignores a concurrency-cancelled duplicate when a live run exists."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-ci-validation-topology")]
+
+_SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "ci" / "merge_gate_wait.sh"
+
+
+def _run(name: str, started: str, conclusion: str | None) -> dict:
+    return {
+        "name": name,
+        "started_at": started,
+        "status": "completed" if conclusion else "in_progress",
+        "conclusion": conclusion,
+        "html_url": f"https://example.invalid/{started}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected_rc"),
+    [
+        ([("2026-12-15T09:00:00Z", "success"), ("2026-12-15T09:01:00Z", "cancelled")], 0),
+        ([("2026-12-15T09:00:00Z", "failure"), ("2026-12-15T09:01:00Z", "cancelled")], 1),
+        ([("2026-12-15T09:00:00Z", "cancelled")], 1),
+        ([("2026-12-15T09:00:00Z", "failure"), ("2026-12-15T09:01:00Z", "success")], 0),
+    ],
+    ids=[
+        "cancelled-duplicate-over-success",
+        "cancelled-duplicate-over-failure",
+        "only-cancelled",
+        "newest-success",
+    ],
+)
+def test_gate_prefers_newest_non_cancelled_run(tmp_path, runs, expected_rc):
+    """A cancelled duplicate never decides the gate while another run exists."""
+    if shutil.which("bash") is None or shutil.which("jq") is None:
+        pytest.skip("bash and jq required")
+    payload = {"check_runs": [_run("Build (Linux)", s, c) for s, c in runs]}
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (tmp_path / "payload.json").write_text(json.dumps(payload), encoding="ascii")
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        f"#!/usr/bin/env bash\ncat '{tmp_path / 'payload.json'}'\n", encoding="ascii"
+    )
+    fake_gh.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+        "GH_TOKEN": "x",
+        "REPO": "o/r",
+        "SHA": "0" * 40,
+        "EXPECTED_CHECKS": "Build (Linux)",
+        "POLL_SEC": "0",
+        "TIMEOUT_MIN": "1",
+    }
+    result = subprocess.run(
+        ["bash", str(_SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == expected_rc, result.stdout + result.stderr

@@ -117,9 +117,13 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       continue
     fi
 
-    status=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].status')
-    conclusion=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].conclusion')
-    url=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].html_url')
+    # Prefer the newest run that was not cancelled: re-toggling a label can
+    # start a duplicate workflow run that concurrency cancels while the live
+    # run continues. Only when every run is cancelled does that verdict stand.
+    pick='.check_runs | sort_by(.started_at) | reverse | (map(select(.conclusion != "cancelled")) | .[0]) // .[0]'
+    status=$(echo "$payload" | jq -r "$pick | .status")
+    conclusion=$(echo "$payload" | jq -r "$pick | .conclusion")
+    url=$(echo "$payload" | jq -r "$pick | .html_url")
     check_url[i]="$url"
 
     if [ "$status" != "completed" ]; then
