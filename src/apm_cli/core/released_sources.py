@@ -79,3 +79,26 @@ def is_released(released: frozenset[str] | None, physical: Path) -> bool:
         return False
     key = physical.resolve().as_posix()
     return any(key == path or key.startswith(f"{path}/") for path in released)
+
+
+def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> None:
+    """Name an unreadable record and its recovery once per command (fail closed, not silent)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import RELEASED_RECORD_RECOVERY
+
+    path = _record_path(project_root, user_scope)
+    memo = invocation_memo("released_sources")
+    if memo is not None:
+        if memo.get(("warned", str(path))):
+            return
+        memo[("warned", str(path))] = True
+    message = (
+        f"Unreadable released-source record {path}: no locked render can prove a file "
+        "APM's, so such files are kept. " + RELEASED_RECORD_RECOVERY.format(path=path)
+    )
+    if diagnostics is not None:
+        diagnostics.warn(message)
+    else:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(message, symbol="warning")

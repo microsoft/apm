@@ -147,8 +147,10 @@ class DeploymentEvidence(DisprovedClaims):
         receipts_readable: bool = True,
         locked: LockFile | None = None,
         owned_receipts: Callable[[str], Mapping[str, str]] | None = None,
+        diagnostics=None,
     ) -> None:
         self._deploy_root = deploy_root
+        self._diagnostics = diagnostics
         self._roots = tuple(dict.fromkeys((deploy_root, deploy_root.resolve())))
         self._locked = locked
         self._legacy_claude_rules: dict[Path, dict[str, str]] = {}
@@ -236,6 +238,7 @@ class DeploymentEvidence(DisprovedClaims):
                 kept=kept,
                 receipts_readable=receipts_readable,
                 owned_receipts=owned_receipts,
+                diagnostics=diagnostics,
             )
         # Freeze the pre-transition lock: callers mutate theirs before rendering.
         locked = copy.deepcopy(lockfile)
@@ -265,6 +268,7 @@ class DeploymentEvidence(DisprovedClaims):
             receipts_readable=receipts_readable,
             locked=locked,
             owned_receipts=owned_receipts,
+            diagnostics=diagnostics,
         )
 
     def receipted_claims(self, owner: str, targets: Iterable[TargetProfile]) -> dict[str, str]:
@@ -711,10 +715,12 @@ class DeploymentEvidence(DisprovedClaims):
 
     def _released_source(self, physical: Path) -> bool:
         """Whether *physical* lies in a local source a kept folder released (#6553)."""
-        from apm_cli.core.released_sources import is_released, load_released
+        from apm_cli.core.released_sources import is_released, load_released, warn_unreadable
 
         if self._released is False:
             self._released = load_released(self._deploy_root, user_scope=self.user_scope)
+            if self._released is None:
+                warn_unreadable(self._deploy_root, self.user_scope, self._diagnostics)
         return is_released(self._released, physical)
 
     def _legacy_claude_rule_verdict(self, claim: str, physical: Path) -> str:

@@ -795,3 +795,62 @@ def test_a_bundle_reinstall_never_migrates_a_declared_source_away(tmp_path: Path
 
     assert skill.read_bytes() == source_bytes, failed
     assert failed == []
+
+
+def test_an_unreadable_released_record_is_named_once_and_its_remedy_recovers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A corrupted released-source record fails closed (no render proves a file APM's),
+    names itself once with a recovery that runs as printed, and that recovery restores
+    the migration (#6553)."""
+    import re
+    import shutil
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.released_sources import _record_path
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "SKILL.md").write_bytes(b"---\nname: bundle\ndescription: APM's\n---\n")
+    (root / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
+    render_root = tmp_path / "render"
+    shutil.copytree(root / ".github", render_root / ".github")
+    record = _record_path(root, False)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{not json", encoding="utf-8")
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+
+    def migrate() -> tuple[MigrationResult, str]:
+        diagnostics = DiagnosticCollector(verbose=False)
+        evidence = DeploymentEvidence(
+            deploy_root=root,
+            receipts={},
+            render=lambda _owner: render_root,
+            kept=(),
+            diagnostics=diagnostics,
+        )
+        with invocation_scope():
+            result = execute_migration([plan], _StubLockFile(), root, evidence=evidence)
+            diagnostics.render_summary()
+        return result, capsys.readouterr().out
+
+    kept, output = migrate()
+
+    assert bundle.is_dir(), output
+    assert kept.kept == [".github/skills/bundle"], kept
+    assert kept.deleted == [], kept
+    named = [line for line in output.splitlines() if str(record) in line]
+    assert len(named) == 1, output
+    assert "[!]" in output, output
+    remedy = re.search(r"Delete (\S+), then run 'apm install'\.", " ".join(output.split()))
+    assert remedy is not None, output
+
+    Path(remedy.group(1)).unlink()  # the remedy, as printed; 'apm install' re-runs below
+    recovered, output = migrate()
+
+    assert recovered.deleted == [".github/skills/bundle"], output
+    assert not bundle.exists(), output
+    assert str(record) not in output
