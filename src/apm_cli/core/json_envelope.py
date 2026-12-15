@@ -147,10 +147,11 @@ def ci_text_local_path(path: object) -> str:
     if not (_is_local_absolute(text) and is_ci()):
         return text
     label = local_path_field(text) or LOCAL_PATH_PLACEHOLDER
-    trimmed = text.rstrip("/\\")
-    name = re.split(r"[/\\]", trimmed)[-1]
+    parts = [part for part in re.split(r"[/\\]", text) if part]
+    name = parts[-1] if parts else ""
+
     home = os.path.normpath(os.path.expanduser("~"))
-    if not name or name == "~" or os.path.normpath(os.path.expanduser(trimmed)) == home:
+    if not name or name == "~" or os.path.normpath(os.path.expanduser(text)) == home:
         return label
     return f"{label} {name}"
 
