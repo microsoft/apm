@@ -257,3 +257,20 @@ def test_the_cleanup_keeps_every_stale_claim_in_a_linked_legacy_folder(
     said = " ".join(capsys.readouterr().out.split())
     assert said.count(f"Kept {folder}: it is a link to {elsewhere}.") == 1
     assert (elsewhere / "SKILL.md").read_text(encoding="utf-8") == "# demo\n"
+
+
+def test_the_kept_line_names_a_windows_link_target_without_its_long_path_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows' readlink returns ``\\\\?\\C:\\...`` for a symlink or junction; the kept
+    line names the target as the user wrote it (#6453, Windows gate run 49495225674)."""
+    from apm_cli.install import skill_path_migration
+
+    folder = tmp_path / ".config" / "opencode" / "skills" / "demo"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(os, "readlink", lambda _path: "\\\\?\\C:\\dotfiles\\demo")
+
+    reason = skill_path_migration._link_reason(tmp_path, folder)
+
+    assert reason == "it is a link to C:\\dotfiles\\demo"
