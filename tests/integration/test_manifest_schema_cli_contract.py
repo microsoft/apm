@@ -208,3 +208,32 @@ def test_install_known_identities_and_zero_x_exact_match(
     assert result.returncode == 0, output
     assert "newer than OpenAPM" not in output
     assert "apm.lock.yaml" in before.diff(after).added
+
+
+@pytest.mark.parametrize("identity", ["1.1.0", "v0.1.48"])
+def test_install_unknown_nested_registry_field_by_contract(
+    apm_binary_path: Path, tmp_path: Path, identity: str
+) -> None:
+    """#6625: a later minor ignores an unknown nested field; an exact contract still refuses it."""
+    document = {
+        "$schema": f"{_SCHEMAS}manifest-{identity}.schema.json",
+        "name": "nested-repro",
+        "version": "0.0.0",
+        "target": "copilot",
+        "registries": {"corp": {"url": "https://registry.example.invalid", "future_option": True}},
+    }
+    result, project, before, after = _install(
+        apm_binary_path, tmp_path, document, f"schema-nested-unknown-{identity}"
+    )
+    output = " ".join((result.stdout + result.stderr).split())
+
+    if identity == "v0.1.48":
+        assert result.returncode == 1, output
+        assert "Registry 'corp' has unknown fields: ['future_option']" in output
+        assert after == before
+        return
+    assert result.returncode == 0, output
+    assert output.count(_NEWER_NOTICE) == 1
+    assert "unknown fields" not in output
+    assert "apm.lock.yaml" in before.diff(after).added
+    assert "future_option" in (project / "apm.yml").read_text(encoding="utf-8")

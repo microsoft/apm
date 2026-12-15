@@ -272,6 +272,7 @@
     "P-PERF-install-run-memos": "an install does per-run work once with the same result: one discovery walk per package root, one registry YAML parse per file version, no apm_modules walk when no target can print the global compile hint (#5838)",
     "P-PERF-list-imports": "apm list imports at most the budgeted number of modules beyond apm_cli.cli (tests/perf/count_budgets.json imports.list; design report section 8)",
     "P-SEC-gitpython-advisory-floor": "installing apm-cli upgrades GitPython below 3.1.41 (published Windows advisories CVE-2023-40590, CVE-2024-22190)",
+    "P-SPEC-newer-minor-manifest": "#6625: an apm.yml whose $schema names a later OpenAPM version of a major APM reads loads under the newest known version with one [i] line, ignoring and keeping unknown fields at every depth",
     "P-SPEC-schema-bytes-immortal": "#6299 and openapm-v0.1 Citing this specification: a published schema resource never changes its bytes or $id; a corrected contract ships as a new resource with a new $id",
     "req-cf-001": "spec openapm-v0.1 12.5 (MUST, consumer)",
     "req-cf-002": "spec openapm-v0.1 12.3 (MUST, consumer)",
