@@ -8,8 +8,9 @@ shape {plain, edited, symlinked, relinked} x recovery {replay, rollback,
 update} x process {fresh, reused} (360 cells). A "reused" cell runs a second
 invocation on the same module globals of ``manifest_journal`` and
 ``lockfile_write_authority``: an unrelated lockfile commit, then an install of
-the same ``apm.yml`` whose lockfile write fails. A "fresh" cell resets those
-globals first, as a new process starts with them.
+the same ``apm.yml`` whose lockfile write fails. A "fresh" cell ends the first
+invocation with ``manifest_journal.forget_invocation_state()``, the reset the CLI
+runs when a command's scope ends, as a new process starts clean.
 
 Invariants: the user's bytes survive exactly; ``apm.yml`` is the old or the new
 declaration, never a mix; no staged overlay outlives its install. Red cells are
@@ -83,16 +84,18 @@ def _in_process_cells() -> list:
     return cells
 
 
-def _fresh_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The journal's process globals as a new ``apm`` process starts with them."""
-    from apm_cli.deps import lockfile_write_authority as authority
+def _fresh_process() -> None:
+    """End the invocation as the CLI does when a command's scope ends (#6467): no kept
+    edit, digest, staged overlay or lockfile companion reaches a new process."""
+    mj.forget_invocation_state()
 
-    monkeypatch.setattr(mj, "_KEPT_FOR_USER", set())
-    monkeypatch.setattr(mj, "_JOURNALED", set())
-    monkeypatch.setattr(mj, "_WRITTEN", set())
-    monkeypatch.setattr(mj, "_STAGED", {})
-    monkeypatch.setattr(mj, "_ACTIVE", None)
-    monkeypatch.setattr(authority, "_companions", [])
+
+@pytest.fixture(autouse=True)
+def _one_process_per_cell():
+    """Each cell starts and ends as its own process, so no cell leaks into another."""
+    _fresh_process()
+    yield
+    _fresh_process()
 
 
 def _first_invocation(
@@ -192,7 +195,6 @@ def test_the_users_apm_yml_survives_every_interruption_in_one_process(
     process: str,
 ) -> None:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
-    _fresh_process(monkeypatch)
     workspace = tmp_path / "project"
     workspace.mkdir()
     manifest = workspace / "apm.yml"
@@ -215,7 +217,7 @@ def test_the_users_apm_yml_survives_every_interruption_in_one_process(
         assert os.readlink(manifest) == "shared.yml"
 
     if process == "fresh":
-        _fresh_process(monkeypatch)
+        _fresh_process()
     before_second = _resolved_bytes(manifest)
 
     # Second invocation, step 1: another workspace commits its lockfile. Nothing the
