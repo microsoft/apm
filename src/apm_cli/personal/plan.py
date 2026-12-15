@@ -281,7 +281,13 @@ def _repository(pkg: _Package) -> str | None:
     """The host-qualified repository of a remote package (subpackages share it)."""
     if pkg.root is not None:
         return None
-    return f"{pkg.ref.host or ''}/{pkg.ref.repo_url}".casefold()
+    # The dependency identity keeps the host's effective port and casing rules;
+    # only the virtual subpath is dropped, so subpackages share their repository.
+    identity = pkg.ref.get_identity()
+    subpath = pkg.ref.virtual_path if pkg.ref.is_virtual else None
+    if subpath and identity.endswith("/" + subpath):
+        identity = identity[: -len(subpath) - 1]
+    return identity
 
 
 def _seen_before(
@@ -295,9 +301,11 @@ def _seen_before(
     if repository is not None:
         earlier_ref = refs.setdefault(repository, pkg.ref.reference)
         if earlier_ref != pkg.ref.reference:
+            from ..utils.credential_rendering import display_ref
+
             problems.append(
-                f"{pkg.label}: conflicting versions '{earlier_ref}' and "
-                f"'{pkg.ref.reference}' of one repository"
+                f"{pkg.label}: conflicting versions '{display_ref(earlier_ref)}' and "
+                f"'{display_ref(pkg.ref.reference)}' of one repository"
             )
             return True
     return key in seen

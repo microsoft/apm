@@ -198,6 +198,15 @@ def test_an_oversized_record_is_refused_before_publishing(tmp_path: Path) -> Non
     assert not (git_dir / "apm").exists()
 
 
+def _unlink_target(path, kwargs) -> str:
+    """The real path an ``os.unlink`` call removes, also when made through ``dir_fd``."""
+    fd = kwargs.get("dir_fd")
+    if fd is not None:
+        base = os.readlink(f"/proc/self/fd/{fd}")
+        return os.path.realpath(os.path.join(base, os.fspath(path)))
+    return os.path.realpath(os.fspath(path))
+
+
 def _git_dir_record(project: Path) -> Path:
     return project / ".git" / "apm" / "personal-skills.json"
 
@@ -232,7 +241,7 @@ def test_reset_preflight_keeps_an_unreadable_file_and_finishes(
         return real_open(path, flags, *args, **kwargs)
 
     def watching_unlink(path, *args, **kwargs):
-        events.append(("unlink", os.path.realpath(os.fspath(path))))
+        events.append(("unlink", _unlink_target(path, kwargs)))
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", watching_open)
@@ -265,7 +274,7 @@ def test_reset_continues_past_a_failed_delete_and_a_rerun_finishes(
     real_unlink = os.unlink
 
     def failing_unlink(path, *args, **kwargs):
-        if os.path.realpath(os.fspath(path)) == blocked:
+        if _unlink_target(path, kwargs) == blocked:
             raise PermissionError(13, "Permission denied", os.fspath(path))
         return real_unlink(path, *args, **kwargs)
 
@@ -298,7 +307,7 @@ def test_resetting_two_profiles_that_share_a_file_unlinks_it_once(
     real_unlink = os.unlink
 
     def counting_unlink(path, *args, **kwargs):
-        unlinks.append(os.path.realpath(os.fspath(path)))
+        unlinks.append(_unlink_target(path, kwargs))
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", counting_unlink)
@@ -374,3 +383,83 @@ def test_profile_and_record_writers_are_private(applied: tuple[Path, Path], tmp_
     for folder, file in ((profiles, profiles / "mine-a.yml"), (record.parent, record)):
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
         assert stat.S_IMODE(file.stat().st_mode) == 0o600, file
+
+
+def test_reset_keeps_a_file_saved_after_the_preflight_read_it(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save between the preflight and the delete keeps the new bytes, recorded for retry."""
+    project, source = applied
+    members = _three_members(project, source)
+    last = os.path.realpath(members[2])
+    real_open = os.open
+    saved: list[bool] = []
+
+    def editing_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.path.realpath(os.fspath(path)) == last and not saved:
+            saved.append(True)  # the preflight just read the last member: an editor saves file 1
+            members[0].write_text("my late edit\n", encoding="ascii")
+        return fd
+
+    monkeypatch.setattr(os, "open", editing_open)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code != 0
+    assert f"Kept {_DEST}/SKILL.md: changed after it was checked" in result.stdout
+    assert members[0].read_text(encoding="ascii") == "my late edit\n"
+    assert not members[1].exists() and not members[2].exists()
+    assert _git_dir_record(project).exists()
+
+
+def test_reset_never_deletes_through_a_parent_swapped_after_the_preflight(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A parent replaced by a link to an outside folder: nothing outside is deleted."""
+    project, source = applied
+    members = _three_members(project, source)
+    outside = tmp_path / "outside-refs"
+    outside.mkdir()
+    for name in ("more.md", "notes.md"):
+        (outside / name).write_text("outside\n", encoding="ascii")
+    last = os.path.realpath(members[2])
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def swapping_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.path.realpath(os.fspath(path)) == last and not swapped:
+            swapped.append(True)  # preflight done: refs/ becomes a link to an outside folder
+            refs = project / _DEST / "refs"
+            refs.rename(project / _DEST / "refs-moved")
+            refs.symlink_to(outside, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(os, "open", swapping_open)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code != 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert sorted(p.name for p in outside.iterdir()) == ["more.md", "notes.md"]
+    assert _git_dir_record(project).exists()
+
+
+def test_reset_keeps_records_it_cannot_confirm_are_gone(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only ENOENT proves a file gone; an unlistable folder keeps its records for a retry."""
+    project, _source = applied
+    refs = os.path.abspath(project / _DEST / "refs")
+    real_lstat = os.lstat
+
+    def denied_lstat(path, *args, **kwargs):
+        # abspath, not realpath: realpath itself calls os.lstat.
+        real = os.path.abspath(os.fspath(path)) if kwargs.get("dir_fd") is None else ""
+        if real.startswith(refs + os.sep):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", denied_lstat)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code != 0
+    assert f"Kept {_DEST}/refs/notes.md: cannot be read" in result.stdout
+    assert _git_dir_record(project).exists()
+    assert f"{_DEST}/refs/notes.md" in _git_dir_record(project).read_text(encoding="utf-8")

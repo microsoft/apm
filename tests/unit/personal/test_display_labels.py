@@ -69,3 +69,21 @@ def test_strip_userinfo_matches_the_shared_authority_split(given: str, stored: s
     from apm_cli.personal.store import strip_userinfo
 
     assert strip_userinfo(given) == stored
+
+
+def test_conflicting_ref_values_are_masked_in_the_problem() -> None:
+    problems: list[str] = []
+    allow_all = SimpleNamespace(denial=lambda _pkg: None)
+    # The first source is unpinned, so nothing is fetched; the second conflicts.
+    sources = ["acme/review", "acme/review#token=S3CR3T-REF-6507"]
+    resolve_tree(sources, Path("."), allow_all, problems)
+    assert any("conflicting versions" in problem for problem in problems), problems
+    assert all("S3CR3T-REF-6507" not in problem for problem in problems), problems
+
+
+def test_two_servers_on_different_ports_never_conflict() -> None:
+    problems: list[str] = []
+    deny_all = SimpleNamespace(denial=lambda _pkg: "denied before any fetch")
+    sources = ["git.example:8443/org/repo#v1", "git.example:9443/org/repo#v2"]
+    resolve_tree(sources, Path("."), deny_all, problems)
+    assert problems == ["denied before any fetch", "denied before any fetch"], problems

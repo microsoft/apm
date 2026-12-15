@@ -37,6 +37,8 @@ _EDITED = "edited since apply"
 _LINKED = "a link sits on its path"
 _CLAIMED = "also claimed by the team install or another profile"
 _UNREADABLE = "cannot be read, so it is not proven unchanged"
+_CHANGED = "changed after it was checked"
+_LINKED_LATE = "a link appeared on its path after it was checked"
 
 
 def _baselines(previous: AppliedProfile | None) -> dict[str, list[str]]:
@@ -197,12 +199,12 @@ class ResetResult:
     incomplete: list[str] = field(default_factory=list)  # kept, still recorded, retried
 
 
-_RETRY = frozenset({_UNREADABLE})
+_RETRY = frozenset({_UNREADABLE, _CHANGED, _LINKED_LATE})
 
 
 def _reset_decisions(
     project: Path, names: list[str], record: Record, claimed: set[str]
-) -> list[tuple[str, list[tuple[str, str | None]]]]:
+) -> list[tuple[str, list[tuple[str, str | None, tuple | None]]]]:
     """Preflight: judge every recorded file of *names* before anything is removed.
 
     Each file is read once here and never again; a file that cannot be read
@@ -212,23 +214,100 @@ def _reset_decisions(
         rel for other, a in record.profiles.items() if other not in names for rel in a.paths()
     }
     keys = claim_keys(claimed | others)
-    judged: dict[str, str | None] = {}  # one decision per path across the profiles
+    judged: dict[str, tuple[str | None, tuple | None]] = {}  # one decision per path
     decisions = []
     for name in names:
         verdicts = []
         for rel in record.profiles[name].paths():
-            if rel not in judged and os.path.lexists(project / rel):
-                judged[rel] = _removable(project, rel, record.profiles[name], keys)
+            if rel not in judged:
+                presence = _presence(project / rel)
+                if presence == "unknown":
+                    judged[rel] = (_UNREADABLE, None)  # not proven gone: kept, retried
+                elif presence == "present":
+                    judged[rel] = _judge(project, rel, record.profiles[name], keys)
             if rel in judged:
-                verdicts.append((rel, judged[rel]))
+                verdicts.append((rel, *judged[rel]))
         decisions.append((name, verdicts))
     return decisions
 
 
-def _remove(project: Path, rel: str) -> str | None:
-    """Unlink one judged file once; a file already gone has reached the goal."""
+def _presence(path: Path) -> str:
+    """``present``, ``absent`` (ENOENT only) or ``unknown`` (any other lstat failure)."""
     try:
-        (project / rel).unlink()
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except OSError:
+        return "unknown"
+    return "present"
+
+
+def _identity(path: Path) -> tuple | None:
+    """What makes this the inspected file: device, inode, size and change time."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _judge(
+    project: Path, rel: str, applied: AppliedProfile, keys: set[str]
+) -> tuple[str | None, tuple | None]:
+    """One preflight verdict plus the identity of the file it judged."""
+    before = _identity(project / rel)
+    reason = _removable(project, rel, applied, keys)
+    if reason is None and (before is None or _identity(project / rel) != before):
+        return _CHANGED, None
+    return reason, before
+
+
+def _unlink_in_parent(path: Path, judged: tuple | None) -> bool | None:
+    """Unlink *path* through its parent's descriptor where the platform allows.
+
+    The parent is opened without following a final link, and the entry is
+    re-checked against the preflight identity through that descriptor, so a
+    parent swapped for a link cannot redirect the delete. Returns False when
+    the entry no longer matches; None where descriptors are unavailable and
+    the caller's re-checks were the guard (plain unlink).
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory) or os.unlink not in os.supports_dir_fd:
+        path.unlink()
+        return None
+    fd = os.open(path.parent, os.O_RDONLY | directory | nofollow)
+    try:
+        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        found = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if found != judged:
+            return False
+        os.unlink(path.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _remove(project: Path, rel: str, judged: tuple | None) -> str | None:
+    """Unlink one judged file once, only if it is still the file the preflight read.
+
+    No second content read: the path must still cross no link and name the same
+    file (device, inode, size, change time); otherwise it is kept for a retry.
+    A file already gone has reached the goal.
+    """
+    from ..utils.path_security import has_symlink_component
+
+    path = project / rel
+    presence = _presence(path)
+    if presence != "present":
+        return None if presence == "absent" else _UNREADABLE
+    if has_symlink_component(project, path):
+        return _LINKED_LATE
+    if _identity(path) != judged:
+        return _CHANGED
+    try:
+        if _unlink_in_parent(path, judged) is False:
+            return _CHANGED
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -239,7 +318,7 @@ def _remove(project: Path, rel: str) -> str | None:
 def _reset_one(
     project: Path,
     name: str,
-    verdicts: list[tuple[str, str | None]],
+    verdicts: list[tuple[str, str | None, tuple | None]],
     record: Record,
     keys: set[str],
     result: ResetResult,
@@ -250,10 +329,10 @@ def _reset_one(
     applied = record.profiles.pop(name)
     folders: set[str] = {d for s in applied.skills.values() for d in s.dirs}
     retry: list[str] = []
-    for rel, reason in verdicts:
+    for rel, reason, judged in verdicts:
         first = rel not in done
         if first:
-            done[rel] = _remove(project, rel) if reason is None else reason
+            done[rel] = _remove(project, rel, judged) if reason is None else reason
         outcome = done[rel]
         if outcome is not None:
             if first:
