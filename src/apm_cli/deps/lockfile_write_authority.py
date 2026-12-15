@@ -555,14 +555,18 @@ def _commit(scope: _WriteScope) -> None:
     if scope.pending:
         for mark in marks:
             mark()
-    while scope.pending:
-        key = next(iter(scope.pending))
-        document = scope.pending[key]
+    rendered = []
+    for key, document in scope.pending.items():
+        on_disk = True
         if isinstance(document, StagedDocument):
             on_disk = holds_document(_disk_text(key), document.document)
             document = document.text()
         elif not isinstance(document, _Removed):
             on_disk = same_document(_disk_text(key), document)
+        rendered.append((key, document, on_disk))
+    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
+    raise_if_terminated()
+    for key, document, on_disk in rendered:
         if not isinstance(document, _Removed) and not on_disk:
             ensure_lockfile_writable(key)
             try:

@@ -304,6 +304,23 @@ def test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark(
     assert ran == ["abandoned"]
 
 
+def test_a_sigterm_dropped_in_a_pre_commit_mark_stops_before_publication(lock: Path) -> None:
+    """A finalizer drops the SIGTERM after the entry check: nothing publishes (#6457)."""
+    ran: list[str] = []
+
+    def mark() -> None:
+        ran.append("mark")
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        before_lockfile_commit(mark)
+        unless_lockfile_commits(lambda: ran.append("abandoned"))
+    assert not lock.exists()
+    assert ran == ["mark", "abandoned"]
+
+
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:
     target = tmp_path / "real.yaml"
     target.write_text(DOC_B, encoding="utf-8")

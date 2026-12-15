@@ -643,16 +643,15 @@ def _commit(
     the pre-run tree and prints its own outcome once.
     """
     from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.termination import raise_if_terminated
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.fast_output import held_output, quiet
     from apm_cli.install.resolution_staging import ResolutionStagingSession
     from apm_cli.install.transaction import ApplyRestoreIncomplete, journaled_apply
 
     modules = project_root / APM_MODULES_DIR
-    # Package copies and file bytes are staged inside apm_modules, on the
-    # project's filesystem, so each one appears by a single rename or link.
-    # An interrupted run leaves only an inactive staging root the next
-    # install removes (install/resolution_staging.py).
+    # Packages and file bytes are staged in apm_modules (the project's filesystem): each appears
+    # by one rename or link; a killed run leaves a staging root the next install removes.
     staging = ResolutionStagingSession(modules)
     created: list[_Created] = []
     try:
@@ -684,6 +683,7 @@ def _commit(
                 session.record(written, targets, owner)
             session.flush()
             render()
+            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)
     except BaseException as exc:
         # The journal has put every deployed path back; the packages go next.
         prior = exc.issues if isinstance(exc, ApplyRestoreIncomplete) else []

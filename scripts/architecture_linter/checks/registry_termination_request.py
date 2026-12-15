@@ -3,8 +3,13 @@
 ``core/termination.py`` (owner ``process-interrupt-signals``) records that a
 SIGTERM asked the process to stop. Only ``cli.py``'s SIGTERM handler requests
 it; Python can drop the handler's ``KeyboardInterrupt`` inside a finalizer, so
-the install phase boundary (``install/pipeline.py``) and the lockfile commit
-point (``deps/lockfile_write_authority.py``) must call ``raise_if_terminated``.
+every install safe point before anything durable must call
+``raise_if_terminated``: the phase boundary (``install/pipeline.py``), the
+lockfile commit point before the journals are marked and again before
+publication (``deps/lockfile_write_authority.py``), the transaction commit
+before it settles a journal no lockfile commit settled (``--frozen``,
+``install/transaction.py``) and the fast apply before its journal settles
+(``install/diff_apply.py``). Each point costs one bool read.
 """
 
 from __future__ import annotations
@@ -30,10 +35,13 @@ RULE_TERMINATION_REQUEST = "registry_delegation.sigterm_termination_request"
 GUARD_TERMINATION_REQUEST = "registry-delegation-sigterm-termination-request"
 _CLI_ENTRY = "src/apm_cli/cli.py"
 _OWNER = "src/apm_cli/core/termination.py"
-_SAFE_POINTS = (
-    "src/apm_cli/install/pipeline.py",
-    "src/apm_cli/deps/lockfile_write_authority.py",
-)
+# Each safe point and how many raise_if_terminated() calls it must hold.
+_SAFE_POINTS = {
+    "src/apm_cli/deps/lockfile_write_authority.py": 2,
+    "src/apm_cli/install/diff_apply.py": 1,
+    "src/apm_cli/install/pipeline.py": 1,
+    "src/apm_cli/install/transaction.py": 1,
+}
 
 
 def _check_termination_request(provider: FactsProvider) -> Iterable[Violation]:
@@ -47,9 +55,9 @@ def _check_termination_request(provider: FactsProvider) -> Iterable[Violation]:
             violation(rule_id, _CLI_ENTRY, "the SIGTERM handler must call request_termination")
         )
     findings.extend(
-        violation(rule_id, path, "must call raise_if_terminated at its safe point")
-        for path in _SAFE_POINTS
-        if _count_regex_lines(facts_by_path[path], r"^\s+raise_if_terminated\(\)") < 1
+        violation(rule_id, path, f"must call raise_if_terminated at its {need} safe point(s)")
+        for path, need in _SAFE_POINTS.items()
+        if _count_regex_lines(facts_by_path[path], r"^\s+raise_if_terminated\(\)") < need
     )
     findings.extend(
         line_pattern_violations(
@@ -72,8 +80,8 @@ RULES = (
         group=GROUP,
         guard_ids=(GUARD_TERMINATION_REQUEST,),
         description=(
-            "Only cli.py's SIGTERM handler requests termination; the install phase "
-            "boundary and lockfile commit point raise it again."
+            "Only cli.py's SIGTERM handler requests termination; every install safe "
+            "point before a durable commit raises it again."
         ),
         check=_check_termination_request,
     ),

@@ -461,6 +461,51 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
 
 
 @pytest.mark.parametrize(
+    ("path", "original"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).\n"
+            "    raise_if_terminated()\n",
+            id="lockfile-entry",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped "
+            "there stops here.\n    raise_if_terminated()\n",
+            id="lockfile-before-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/install/diff_apply.py",
+            "            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)\n",
+            id="fast-apply-before-settle",
+        ),
+        pytest.param(
+            "src/apm_cli/install/pipeline.py",
+            "    raise_if_terminated()\n",
+            id="phase-boundary",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "                    if self._deploy_journal is not None:  # nothing durable yet "
+            "(#6457)\n                        raise_if_terminated()\n",
+            id="frozen-commit-before-settle",
+        ),
+    ],
+)
+def test_every_sigterm_safe_point_is_guarded(path: str, original: str) -> None:
+    """Dropping any install SIGTERM safe point fails the termination guard (#6457)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.sigterm_termination_request"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
