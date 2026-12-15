@@ -1226,6 +1226,7 @@ def _write_agent_plugin(plugin: Path) -> None:
     )
 
 
+@pytest.mark.home_harnesses
 def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
     lifecycle_world: World,
 ) -> None:
@@ -1324,6 +1325,7 @@ def _plugin_writes(before: dict, after: dict) -> list[str]:
     )
 
 
+@pytest.mark.home_harnesses
 def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(lifecycle_world: World) -> None:
     """HC-PLUGIN-01.refuse (req-tg-011, dependency-scoped skip): in one install with an
     Agent Plugins v1 dep and an ordinary skill dep, Pi skips only the plugin with one
