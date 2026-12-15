@@ -21,6 +21,7 @@ import hashlib
 import json
 import subprocess
 import time
+from dataclasses import replace
 
 import pytest
 import yaml
@@ -365,7 +366,7 @@ def test_selected_url_receives_no_ambient_credentials(lifecycle_world: World) ->
         assert "authorization" not in names, request.headers
 
 
-@pytest.mark.parametrize("op", ["install", "update"])
+@pytest.mark.parametrize("op", ["install", "update", "lock"])
 def test_selected_source_is_checked_without_dependencies(lifecycle_world: World, op: str) -> None:
     world = lifecycle_world
     _split_host(world)
@@ -445,3 +446,59 @@ def test_relative_selected_file_is_bound_before_install_root(lifecycle_world: Wo
 
     assert result.returncode == 0, _output(result)
     assert "denied by pattern" not in _output(result), _output(result)
+
+
+def test_additions_on_a_selected_source_never_use_discovery(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, _serve(world, "allow.yml", yaml.safe_dump(_ALLOW).encode()))
+    child = {**_ALLOW, "name": "added-child", "extends": "org"}
+    (world.project / "child.yml").write_text(yaml.safe_dump(child), encoding="utf-8")
+    replay = _replay(world)
+    before = replay.observe()
+
+    argv = ["install", "--policy", "./child.yml", world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv)
+
+    assert result.returncode == 1, _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_lock_binds_a_relative_selection_before_changing_directory(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    (world.project / "selected.yml").write_bytes(_document("deny-pkg"))
+    subdir = world.project / "sub"
+    subdir.mkdir()
+    (subdir / "selected.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, "./selected.yml")
+
+    result = _run(replace(world, project=subdir), ["lock"])
+
+    assert result.returncode == 0, _output(result)
+    assert "denied by pattern" not in _output(result), _output(result)
+
+
+def test_selection_never_reuses_a_cache_entry_resolved_through_discovery(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "allow")
+    leaf = {**_ALLOW, "name": "url-leaf", "extends": "org"}
+    url = _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode())
+    warmed = _run(world, ["policy", "status", "--policy-source", url])
+    assert warmed.returncode == 0, _output(warmed)
+    world.services.proxy.clear()
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())

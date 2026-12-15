@@ -323,13 +323,19 @@ def discover_policy_with_chain(
             return fetch_result
     elif policy_override:
         return fetch_result
-    return compose_explicit_policy(
-        fetch_result,
-        lambda src: _discover_one_with_chain(
-            project_root, None, src, no_cache=no_cache, cache_only=cache_only
-        ),
-        additive_sources=additive_sources,
-    )
+    # Additions on top of APM_POLICY_SOURCE may not use Git-remote discovery either.
+    selected = not policy_override and _selected_project_source(project_root) is not None
+    token = _SELECTED_CHAIN.set(selected)
+    try:
+        return compose_explicit_policy(
+            fetch_result,
+            lambda src: _discover_one_with_chain(
+                project_root, None, src, no_cache=no_cache, cache_only=cache_only
+            ),
+            additive_sources=additive_sources,
+        )
+    finally:
+        _SELECTED_CHAIN.reset(token)
 
 
 def _discover_base(
@@ -1121,18 +1127,20 @@ def _fetch_from_url(
     """Fetch policy YAML from a direct URL."""
     safe_url = _redact_policy_ref(url)
     source_label = f"url:{safe_url}"
+    # A selected source never reuses an entry resolved through discovery (#5547).
+    cache_key = f"{url}#apm-selected-source" if _SELECTED_CHAIN.get() else url
     cache_entry: _CacheEntry | None = None
-    cache_entry_persisted = _cache_entry_files_exist(url, project_root)
+    cache_entry_persisted = _cache_entry_files_exist(cache_key, project_root)
 
     # Use URL as cache key
     if not no_cache:
-        cache_entry = _read_cache_entry(url, project_root, expected_hash=expected_hash)
+        cache_entry = _read_cache_entry(cache_key, project_root, expected_hash=expected_hash)
         if cache_entry is not None and not cache_entry.stale:
             outcome = "empty" if _is_policy_empty(cache_entry.policy) else "found"
             return PolicyFetchResult(
                 policy=cache_entry.policy,
                 source=cache_entry.source,
-                cache_ref=url,
+                cache_ref=cache_key,
                 cached=True,
                 cache_age_seconds=cache_entry.age_seconds,
                 outcome=outcome,
@@ -1148,7 +1156,7 @@ def _fetch_from_url(
             expected_hash=expected_hash,
             cache_entry_persisted=cache_entry_persisted,
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
 
     fetch_error: str | None = None
@@ -1160,7 +1168,7 @@ def _fetch_from_url(
         if resp.status_code == 404:
             return PolicyFetchResult(
                 source=source_label,
-                cache_ref=url,
+                cache_ref=cache_key,
                 error="404: Policy file not found",
                 outcome="absent",
             )
@@ -1191,13 +1199,13 @@ def _fetch_from_url(
             "cache_miss_fetch_fail",
             unverified_pin=expected_hash if cache_entry_persisted else None,
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
 
     # Garbage-response detection: body must be valid YAML mapping
     garbage_result = _detect_garbage(content, safe_url, source_label, cache_entry)
     if garbage_result is not None:
-        garbage_result.cache_ref = url
+        garbage_result.cache_ref = cache_key
         return garbage_result
 
     # Hash pin verification (#827) -- BEFORE parse, on raw bytes off wire.
@@ -1206,7 +1214,7 @@ def _fetch_from_url(
     # exactly the compromise this pin is designed to catch.
     mismatch = _verify_hash_pin(content, expected_hash, source_label)
     if mismatch is not None:
-        mismatch.cache_ref = url
+        mismatch.cache_ref = cache_key
         return mismatch
 
     try:
@@ -1215,14 +1223,14 @@ def _fetch_from_url(
         result = _malformed_refresh(
             cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e.warnings
         )
-        result.cache_ref = url
+        result.cache_ref = cache_key
         return result
 
     chain_refs = [url]
     actual_hash = _compute_hash_normalized(content, expected_hash)
     if policy.extends is None:
         _write_cache(
-            url,
+            cache_key,
             policy,
             project_root,
             chain_refs=chain_refs,
@@ -1234,7 +1242,7 @@ def _fetch_from_url(
     return PolicyFetchResult(
         policy=policy,
         source=source_label,
-        cache_ref=url,
+        cache_ref=cache_key,
         outcome=outcome,
         raw_bytes_hash=actual_hash,
         expected_hash=expected_hash,
