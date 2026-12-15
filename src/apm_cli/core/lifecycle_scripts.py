@@ -586,6 +586,20 @@ class LifecycleScriptRunner:
         else:
             _logger.warning("%s", msg)
 
+    def fire_pre_install(self, event: LifecycleEvent, *, deferrable: bool) -> None:
+        """Fire ``pre-install`` now, or arm the bound ``apm update`` gate (#6425).
+
+        *deferrable* is true for an update request (one with a plan callback).
+        When ``apm update`` has bound a :class:`DeferredPreInstall`, the script
+        waits for consent and fires after ``pre-update``; otherwise it fires
+        immediately, as ``apm install`` always does.
+        """
+        gate = deferred_pre_install() if deferrable else None
+        if gate is None:
+            self.fire("pre-install", event)
+        else:
+            gate.arm(lambda: self.fire("pre-install", event))
+
     def fire(self, event_name: str, event: LifecycleEvent) -> list[threading.Thread]:
         """Execute all scripts registered for event_name.
 
