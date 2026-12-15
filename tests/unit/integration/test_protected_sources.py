@@ -486,3 +486,11 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
     assert other.read_text(encoding="utf-8") == "other\n", result
     warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
     assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]
+
+
+def test_a_source_declared_in_another_unicode_normalization(tmp_path: Path) -> None:
+    """NFD and NFC spellings name one folder on a normalization-insensitive volume, so a
+    stale claim in either spelling is a declared source (released, never deleted)."""
+    nfd, nfc = "./.claude/skills/cafe\u0301", ".claude/skills/caf\u00e9/SKILL.md"
+    root = _project(tmp_path, nfd)
+    assert protected_source(root, nfc)
