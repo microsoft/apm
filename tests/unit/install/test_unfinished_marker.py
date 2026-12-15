@@ -265,3 +265,18 @@ def test_a_record_naming_the_apm_yml_keeps_its_folders_marker(tmp_path: Path, mo
 
     assert kept, "S lost its marker while D1's record still names S/apm.yml"
     assert not _marker(source).exists()
+
+
+def test_a_root_install_from_a_project_keeps_the_projects_own_unfinished_marker(
+    workspace: Path, tmp_path: Path
+):
+    """An install in S left an unfinished deploy; ``apm install --root D`` from S then
+    settles. S keeps its marker: its own store is still there."""
+    _deploy(workspace, tmp_path / "home")  # S's interrupted deploy, never settled
+    deploy = tmp_path / "D"
+    deploy.mkdir()
+
+    ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"]).discard()
+
+    assert _marker(workspace).is_file()
+    assert not _marker(deploy).exists()

@@ -330,9 +330,9 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
 
     A record settles here, and so does replay: a crash after both journals settled
-    leaves a marker with nothing behind it, which the next install entry clears. A
-    record of this workspace, another record naming *manifest* (a ``--root`` install),
-    or a store of this workspace keeps both marked (#6383).
+    leaves a marker with nothing behind it, which the next install entry clears. Each
+    folder keeps its marker while its own evidence is left: its record, a record naming
+    its ``apm.yml`` (a ``--root`` install from it), or its own deploy store (#6383).
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.journal_modes import workspace_stores_left
@@ -342,15 +342,17 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     manifest = Path(os.path.abspath(manifest))
     snapshots = get_apm_home() / "install-snapshots"
 
-    def journals_left() -> bool:
+    def journals_left(marked: Path) -> bool:
+        # The marked folder's own evidence: its record, a record naming its apm.yml
+        # (a --root install from it), or its own deploy stores.
         return (
-            _record_path(workspace).exists()
-            or bool(workspaces_naming(manifest))
-            or workspace_stores_left(snapshots, workspace)
+            _record_path(marked).exists()
+            or bool(workspaces_naming(marked / manifest.name))
+            or workspace_stores_left(snapshots, marked)
         )
 
     for marked in dict.fromkeys([workspace, manifest.parent]):
-        clear(marked, journals_left)
+        clear(marked, lambda marked=marked: journals_left(marked))
 
 
 # The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
