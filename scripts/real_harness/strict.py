@@ -23,6 +23,13 @@ later one, after the harness cached the plugins). One cell per route and cache:
 Each cell records separately what APM wrote, which policy applied and what the
 session loaded. The managed file must be absent before a world starts and is
 removed when it ends, even on failure.
+
+Host guard: a world writes a root-owned file under ``/etc``, so it runs only on
+an ephemeral GitHub-hosted runner (``GITHUB_ACTIONS=true`` and
+``RUNNER_ENVIRONMENT=github-hosted``). Anywhere else every cell is SKIPPED with
+the reason and nothing invokes sudo. The one developer opt-in is
+``RH_STRICT_DEV_OVERLAY=1`` as root inside a private mount namespace whose
+``/etc`` is an overlay, so the host's ``/etc`` never changes.
 """
 
 from __future__ import annotations
@@ -68,6 +75,36 @@ _SETTINGS = {
 }
 
 
+DEV_OVERLAY_ENV = "RH_STRICT_DEV_OVERLAY"
+
+
+def _etc_is_private_overlay(mountinfo: str) -> bool:
+    for line in mountinfo.splitlines():
+        fields, _, rest = line.partition(" - ")
+        parts = fields.split()
+        if len(parts) > 4 and parts[4] == "/etc" and rest.split()[:1] == ["overlay"]:
+            return True
+    return False
+
+
+def host_refusal(env: dict[str, str] | None = None, mountinfo: str | None = None) -> str | None:
+    """Why this host may not write a root-owned managed policy, or None when it may."""
+    env = dict(os.environ) if env is None else env
+    if env.get(DEV_OVERLAY_ENV) == "1":
+        if os.geteuid() != 0:
+            return f"{DEV_OVERLAY_ENV}=1 needs root inside a private mount namespace"
+        info = _read(Path("/proc/self/mountinfo")) if mountinfo is None else mountinfo
+        if not _etc_is_private_overlay(info):
+            return f"{DEV_OVERLAY_ENV}=1 but /etc is not an overlay mount in this namespace"
+        return None
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        return None
+    return (
+        "strict cells write root-owned /etc policy files: they run only on an ephemeral "
+        f"GitHub-hosted runner, or with {DEV_OVERLAY_ENV}=1 inside a private /etc overlay"
+    )
+
+
 def cell_id(harness: str, policy: str, route: str, scope: str, cache: str) -> str:
     return f"{harness}-strict-{policy}-{route}-{scope}-{cache}"
 
@@ -92,6 +129,9 @@ class ManagedPolicy:
         self.path = MANAGED[harness]
 
     def _root(self, *argv: str) -> None:
+        refusal = host_refusal()
+        if refusal:
+            raise RuntimeError(refusal)
         command = list(argv) if os.geteuid() == 0 else ["sudo", "-n", *argv]
         subprocess.run(command, check=True, capture_output=True, timeout=60)  # noqa: S603
 
@@ -291,6 +331,8 @@ class StrictRun(Cell):
         return "initialize" in methods and "tools/list" in methods
 
     def verdict(self, route: str, cache: str) -> tuple[str, str]:
+        if self.evidence.get("skipped"):
+            return "SKIPPED", self.evidence["skipped"]
         if self.evidence.get("world_error"):
             return "ERROR", self.evidence["world_error"]
         record = self.records["sessions"].get(cache, {})
@@ -305,6 +347,13 @@ class StrictRun(Cell):
     # -- driver ----------------------------------------------------------------
 
     def execute(self) -> list[dict]:
+        refusal = host_refusal()
+        if refusal:
+            # Never a pass: SKIPPED diverges from every expectation in check.
+            self.evidence["skipped"] = refusal
+            return [
+                self.finish_cell(route, cache, "not run") for route in ROUTES for cache in CACHES
+            ]
         installed = False
         try:
             self.managed.require_absent()

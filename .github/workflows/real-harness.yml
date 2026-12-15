@@ -108,6 +108,14 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 scripts/real_harness/probe.py matrix >> "$GITHUB_OUTPUT"
+      # The known-red list (scripts/real_harness/known_red.json) only shrinks.
+      - name: Known-red cells only shrink
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          python3 scripts/real_harness/probe.py known-red --base-ref "$BASE_SHA"
 
   probe:
     needs: plan

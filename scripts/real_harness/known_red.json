@@ -1,0 +1,14 @@
+{
+  "_doc": "Shrink-only list of real-harness cells whose expected verdict is a tracked bug (the expected.json rows with an issue). `probe.py known-red --base-ref` fails when a cell is added over the base; a fix removes its cell here and flips its expectation in the same PR.",
+  "cells": {
+    "claude-headless-wt-after-main-project": 5180,
+    "claude-strict-remote-only-apm-project-cold": 6411,
+    "claude-strict-remote-only-apm-project-warm": 6411,
+    "claude-strict-remote-only-apm-user-cold": 6411,
+    "claude-strict-remote-only-apm-user-warm": 6411,
+    "copilot-strict-remote-only-apm-project-cold": 6411,
+    "copilot-strict-remote-only-apm-project-warm": 6411,
+    "copilot-strict-remote-only-apm-user-cold": 6411,
+    "copilot-strict-remote-only-apm-user-warm": 6411
+  }
+}

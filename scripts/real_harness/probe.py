@@ -1263,10 +1263,18 @@ def check(
     fail. Any other divergence fails, including a known bug cell that now
     LOADS: flip its expectation and close the linked issue in the fixing PR.
     The counts and the missing cells are written to ``OUT/cells.json``.
+
+    An expectation with a ``basis`` is a hypothesis, not an observation
+    (``plugin-list``: what a harness list command said under a policy, #5750).
+    It is reported UNOBSERVED and is never credited: a BLOCKED run of it
+    counts as blocked, and a matching verdict counts as ``unobserved``, never
+    as passed or known-red, until the row is recorded as observed.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     wanted = sorted(cell for cell in expected if cell.split("-", 1)[0] in harnesses)
-    counts = dict.fromkeys(("expected", "executed", "passed", "known_red", "blocked"), 0)
+    counts = dict.fromkeys(
+        ("expected", "executed", "passed", "known_red", "blocked", "unobserved"), 0
+    )
     counts["expected"] = len(wanted)
     problems = []
     seen = set()
@@ -1277,6 +1285,8 @@ def check(
         want = expected.get(cell) if cell in wanted else None
         if want is not None:
             counts["executed"] += 1
+        if want is not None and not creditable(want):
+            print(f"[!] {cell}: UNOBSERVED (hypothesis from {want['basis']}; got {verdict})")
         if verdict == "BLOCKED":
             counts["blocked"] += 1
             if fail_blocked:
@@ -1297,6 +1307,8 @@ def check(
             problems.append(
                 f"{cell}: expected {want['verdict']}{issue}, got {verdict}: {row['reason']}"
             )
+        elif not creditable(want):
+            counts["unobserved"] += 1
         elif not unproven:
             counts["known_red" if want.get("issue") else "passed"] += 1
     problems.extend(crosscheck_problems(out, wanted))
@@ -1313,6 +1325,42 @@ def check(
         {"harnesses": list(harnesses), **counts, "missing": missing, "ok": not problems},
     )
     return problems
+
+
+def creditable(want: dict) -> bool:
+    """Only an observed expectation may count toward passed, known-red or any LOAD count."""
+    return not want.get("basis")
+
+
+KNOWN_RED = Path(__file__).with_name("known_red.json")
+
+
+def known_red_growth(head: dict[str, int], base: dict[str, int] | None) -> list[str]:
+    """Known-red cells the head adds over the base: the list only shrinks.
+
+    With no list at the base (its first introduction) nothing counts as growth.
+    """
+    if base is None:
+        return []
+    return sorted(
+        f"{cell}: known-red cell added (#{issue}); fix it or flip its expectation instead"
+        for cell, issue in head.items()
+        if cell not in base
+    )
+
+
+def known_red_at(ref: str) -> dict[str, int] | None:
+    """known_red.json at a git *ref*, or None when the ref has no such file."""
+    rel = "scripts/real_harness/known_red.json"
+    git = shutil.which("git") or "git"
+    proc = subprocess.run(  # noqa: S603 -- fixed argv, git show of a committed file
+        [git, "show", f"{ref}:{rel}"], capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        if "does not exist" in proc.stderr or "exists on disk, but not in" in proc.stderr:
+            return None
+        raise RuntimeError(f"git show {ref}:{rel} failed: {proc.stderr.strip()}")
+    return json.loads(proc.stdout)["cells"]
 
 
 def crosscheck_problems(out: Path, wanted: list[str]) -> list[str]:
@@ -1398,6 +1446,8 @@ def main() -> int:
         help="harness whose expected cells this run must hold (default: all)",
     )
     sub.add_parser("matrix", help="print the workflow matrix from targets.json")
+    red = sub.add_parser("known-red", help="fail if known_red.json grew over --base-ref")
+    red.add_argument("--base-ref", required=True)
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
@@ -1417,6 +1467,12 @@ def main() -> int:
             print(f"[x] {problem}")
         print(cells_line(args.out))
         return 1 if problems else 0
+    if args.command == "known-red":
+        head = json.loads(KNOWN_RED.read_text(encoding="utf-8"))["cells"]
+        growth = known_red_growth(head, known_red_at(args.base_ref))
+        for line in growth:
+            print(f"[x] {line}")
+        return 1 if growth else 0
     if args.command == "matrix":
         for job, rows in matrix().items():
             print(f"{job}={json.dumps(rows, separators=(',', ':'))}")
