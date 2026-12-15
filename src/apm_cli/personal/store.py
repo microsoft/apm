@@ -189,7 +189,7 @@ class Record:
     """What this checkout received, per profile; empty when none or not this checkout's."""
 
     profiles: dict[str, AppliedProfile] = field(default_factory=dict)
-    problem: str | None = None  # "unreadable" or "foreign" when the file was ignored
+    problem: str | None = None  # "unreadable", "linked" or "foreign" when the file was ignored
 
     def owner_of(self, rel: str) -> set[str]:
         return {name for name, applied in self.profiles.items() if rel in applied.paths()}
@@ -217,8 +217,17 @@ def _parse_profile(raw: Any) -> AppliedProfile:
     return AppliedProfile(state=state, skills=skills, files=files, previous=previous)
 
 
+def _record_linked(checkout: Checkout) -> bool:
+    """Whether a link (any name-surrogate reparse point included) sits on the record path."""
+    from ..utils.path_security import has_symlink_component
+
+    return has_symlink_component(checkout.git_dir, checkout.record_path)
+
+
 def read_record(checkout: Checkout) -> Record:
     path = checkout.record_path
+    if _record_linked(checkout):
+        return Record(problem="linked")
     if not path.is_file():
         return Record()
     try:
@@ -243,6 +252,8 @@ def write_record(checkout: Checkout, record: Record) -> None:
     from ..utils.atomic_io import atomic_write_text
 
     path = checkout.record_path
+    if _record_linked(checkout):
+        raise ProfileError(f"A link sits on the personal record path {path}; nothing was written.")
     if not record.profiles:
         if path.exists():
             path.unlink()

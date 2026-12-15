@@ -46,7 +46,7 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
     extra = False
     walk_errors: list[OSError] = []
     for dirpath, dirs, names in os.walk(folder, onerror=walk_errors.append, followlinks=False):
-        if any(os.path.islink(os.path.join(dirpath, d)) for d in dirs):
+        if any(has_symlink_component(project, Path(dirpath) / d) for d in dirs):
             results.append("unverifiable")
         for name in names:
             rel = (Path(dirpath) / name).relative_to(project).as_posix()

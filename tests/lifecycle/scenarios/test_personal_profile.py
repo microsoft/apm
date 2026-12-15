@@ -775,3 +775,57 @@ def test_a_file_turned_folder_refuses_before_any_write(lifecycle_world: World) -
     assert refused.returncode != 0
     assert "is not a folder" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == state
+
+
+# -- regression traps for the final review round of #6358 -----------------------
+
+
+def test_a_root_skill_bin_folder_is_never_deployed(lifecycle_world: World) -> None:
+    """Under a deny policy a root skill's bin/ is not deployed, and apply names it."""
+    a, _b, personal = _two_checkouts(lifecycle_world, policy="exec-deny-all")
+    pkg = personal / "my-tool"
+    (pkg / "bin").mkdir(parents=True)
+    (pkg / "SKILL.md").write_bytes(_skill("my-tool", "TOOL"))
+    tool = pkg / "bin" / "tool"
+    tool.write_text("#!/bin/sh\necho hi\n", encoding="ascii")
+    tool.chmod(0o755)
+    _run(a, "profile", "save", "tool", str(pkg))
+    applied = _run(a, "profile", "apply", "tool")
+    assert "skill 'my-tool': bin/ not deployed" in applied.stdout
+    deployed = a.project / ".claude/skills/my-tool"
+    assert (deployed / "SKILL.md").is_file()
+    assert not (deployed / "bin").exists()
+    assert [p for p in deployed.rglob("*") if p.is_file() and p.stat().st_mode & 0o111] == []
+
+
+def test_a_hidden_tag_character_refuses_before_any_write(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    skill = pkg / ".apm" / "skills" / "my-a" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + ("hidden" + chr(0xE0061) + "\n").encode("utf-8"))
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "content scan" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_linked_record_folder_never_touches_another_checkout(lifecycle_world: World) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    for world in (a, b):
+        _run(world, "profile", "save", "mine-a", str(pkg))
+    _run(b, "profile", "apply", "mine-a")
+    b_record = _git_dir(b, b.project) / "apm"
+    record_b = _personal_state(b, b.project)
+    (_git_dir(a, a.project) / "apm").symlink_to(b_record, target_is_directory=True)
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "A link sits on the personal record path" in refused.stdout + refused.stderr
+    reset = _run(_offline(a), "profile", "reset", "mine-a", ok=False)
+    assert reset.returncode != 0
+    assert "A link sits on the personal record path" in reset.stdout + reset.stderr
+    assert _personal_state(b, b.project) == record_b
+    assert _tree(a.project) == before

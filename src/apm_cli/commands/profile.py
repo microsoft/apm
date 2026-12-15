@@ -31,6 +31,22 @@ def _absolute_source(source: str) -> str:
     return source
 
 
+def _refuse_record_problem(checkout, record) -> None:
+    """Fail closed on a record that cannot be trusted; it is kept as it is."""
+    from ..personal.store import ProfileError
+
+    if record.problem == "linked":
+        raise ProfileError(
+            f"A link sits on the personal record path {checkout.record_path}; "
+            "nothing was changed in this or any other checkout."
+        )
+    if record.problem == "unreadable":
+        raise ProfileError(
+            f"The personal record {checkout.record_path} cannot be read; "
+            "nothing was changed and the record was kept."
+        )
+
+
 def _checkout():
     from ..personal.store import find_checkout
 
@@ -104,16 +120,14 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     try:
         saved = load_profile(name)
         record = read_record(checkout)
-        if record.problem == "unreadable":
-            raise ProfileError(
-                f"The personal record {checkout.record_path} cannot be read; "
-                "nothing was written and the record was kept."
-            )
+        _refuse_record_problem(checkout, record)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, command="profile apply")
         plan = plan_apply(checkout, saved, record, logger)
     except ProfileError as exc:
         _fail(str(exc))
     try:
+        for note in plan.notes:
+            _rich_info(note, symbol="info")
         if dry_run:
             _rich_info(f"Dry run: applying profile '{name}' would write:", symbol="info")
             for skill in plan.skills:
@@ -153,8 +167,10 @@ def reset_cmd(name: str | None) -> None:
 
     checkout = _checkout()
     record = read_record(checkout)
-    if record.problem == "unreadable":
-        _fail(f"The personal record {checkout.record_path} cannot be read; nothing was removed.")
+    try:
+        _refuse_record_problem(checkout, record)
+    except ProfileError as exc:
+        _fail(str(exc))
     try:
         if name is not None:
             validate_profile_name(name)

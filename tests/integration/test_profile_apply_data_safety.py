@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,28 @@ def test_a_case_only_rename_keeps_the_member(applied: tuple[Path, Path]) -> None
     refs = project / _DEST / "refs"
     assert sorted(os.listdir(refs)) == ["Notes.md"]
     assert (refs / "Notes.md").read_text(encoding="ascii") == "notes v1\n"
+
+
+@pytest.mark.windows_compat
+def test_a_junctioned_nested_folder_refuses_before_any_write(
+    applied: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A Windows junction (a reparse point, not a symlink) is never written through."""
+    if sys.platform != "win32":
+        pytest.skip("directory junctions exist only on Windows (runs on the NTFS Windows gate)")
+    import _winapi
+
+    project, source = applied
+    elsewhere = tmp_path / "checkout-b-refs"
+    elsewhere.mkdir()
+    (elsewhere / "notes.md").write_text("notes v1\n", encoding="ascii")
+    nested = project / _DEST / "refs"
+    for child in nested.iterdir():
+        child.unlink()
+    nested.rmdir()
+    _winapi.CreateJunction(str(elsewhere), str(nested))
+    (source / "refs" / "notes.md").write_text("notes v2\n", encoding="ascii")
+    result = _apm("profile", "apply", "mine-a")
+    assert result.exit_code != 0
+    assert _DEST in result.stdout + result.stderr
+    assert (elsewhere / "notes.md").read_text(encoding="ascii") == "notes v1\n"

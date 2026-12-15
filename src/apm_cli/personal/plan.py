@@ -335,22 +335,63 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
     return skills
 
 
-def _source_files(name: str, folder: Path, problems: list[str]) -> list[Path]:
-    """The content files of a skill folder; links are refused, VCS metadata skipped."""
+def _source_files(
+    name: str, folder: Path, problems: list[str], notes: list[str], bin_skip: str | None = None
+) -> list[Path]:
+    """The content files of a skill folder, scanned before planning.
+
+    Links (and Windows junctions) are refused, VCS metadata is skipped, a
+    package-root ``bin/`` follows *bin_skip* (the executables-policy owner's
+    verdict) and is named when skipped, and blocking hidden-character
+    findings refuse the skill.
+    """
     from ..security.gate import ignore_non_content
+    from ..utils.path_security import has_symlink_component
 
     files: list[Path] = []
     errors: list[OSError] = []
     for dirpath, dirnames, filenames in os.walk(folder, onerror=errors.append, followlinks=False):
+        here = Path(dirpath)
         for entry in [*dirnames, *filenames]:
-            if os.path.islink(os.path.join(dirpath, entry)):
+            if has_symlink_component(folder, here / entry):
                 problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
         skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
+        if here == folder and bin_skip and "bin" in dirnames:
+            skipped.add("bin")
+            notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
         dirnames[:] = [d for d in dirnames if d not in skipped]
-        files.extend(Path(dirpath) / f for f in filenames if f not in skipped)
+        files.extend(here / f for f in filenames if f not in skipped)
     for error in errors:
         problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
+    _scan(name, folder, files, problems)
     return sorted(files)
+
+
+def _scan(name: str, folder: Path, files: list[Path], problems: list[str]) -> None:
+    """Refuse a skill whose content the shared scanner blocks (hidden characters)."""
+    from ..security.gate import BLOCK_POLICY, SecurityGate
+
+    rels = [f.relative_to(folder).as_posix() for f in files]
+    verdict = SecurityGate.scan_files(folder, policy=BLOCK_POLICY, paths=rels)
+    if verdict.should_block:
+        flagged = ", ".join(sorted(verdict.findings_by_file)) or "its files"
+        problems.append(f"skill '{name}': blocked by the content scan ({flagged})")
+
+
+def _bin_skip(pkg: _Package, policy: _Policy) -> str | None:
+    """Why a package-root ``bin/`` is not deployed, from the install owners.
+
+    Personal apply consults no approval, so ``bin/`` is never approved; an org
+    ``bin_deploy`` rule that denies it is named first.
+    """
+    from ..install.plan_admission import bin_deploy_denial, resolve_bin_skip
+
+    if policy.policy is not None:
+        denial = bin_deploy_denial(pkg.ref, policy.policy)
+        if denial:
+            return f"denied by project policy {denial}"
+    skip, reason = resolve_bin_skip(False, None, non_interactive=True)
+    return f"executables are {reason.replace('_', ' ')} for personal skills" if skip else None
 
 
 def _skill_roots(project: Path, lock) -> list[tuple[str, str]]:
@@ -424,7 +465,7 @@ def _tracked(project: Path, rel_dir: str) -> list[str]:
     return [p for p in result.stdout.split("\0") if p]
 
 
-def _crosses_link(project: Path, rel: str) -> bool:
+def _has_symlink_component(project: Path, rel: str) -> bool:
     from ..utils.path_security import has_symlink_component
 
     return has_symlink_component(project, project / rel)
@@ -440,7 +481,7 @@ def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record
         return False
     errors: list[OSError] = []
     for dirpath, dirnames, filenames in os.walk(folder, onerror=errors.append, followlinks=False):
-        if any(os.path.islink(os.path.join(dirpath, d)) for d in dirnames):
+        if any(has_symlink_component(project, Path(dirpath) / d) for d in dirnames):
             return False
         for name in filenames:
             path = Path(dirpath) / name
@@ -458,7 +499,7 @@ def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record
 def _check_destination(
     project: Path, rel_dir: str, plan_profile: str, record: Record, problems: list[str]
 ) -> None:
-    if _crosses_link(project, rel_dir):
+    if _has_symlink_component(project, rel_dir):
         problems.append(f"{rel_dir}: the destination crosses a link; links are refused")
         return
     tracked = _tracked(project, rel_dir)
@@ -530,7 +571,7 @@ def plan_apply(checkout: Checkout, saved: SavedProfile, record: Record, logger) 
     packages, staging = resolve_tree(saved.sources, project, policy, problems)
     plan = Plan(profile=saved.name, checkout=checkout, skills=[], notes=[], staging=staging)
     try:
-        _fill(plan, packages, roots, lock, record, problems)
+        _fill(plan, packages, roots, lock, record, problems, policy)
     except BaseException:
         plan.cleanup()
         raise
@@ -550,10 +591,12 @@ def _fill(
     lock,
     record: Record,
     problems: list[str],
+    policy: _Policy,
 ) -> None:
     project = plan.checkout.project
     if problems:
         return
+    bin_skips = {Path(os.path.normpath(pkg.root)): _bin_skip(pkg, policy) for pkg in packages}
     found: list[tuple[str, Path, str]] = []
     for pkg in packages:
         found.extend((name, folder, pkg.source) for name, folder in _skills_of(pkg, problems))
@@ -566,7 +609,9 @@ def _fill(
         return
     paths: list[str] = []
     for skill in plan.skills:
-        sources = _source_files(skill.name, skill.source_dir, problems)
+        sources = _source_files(
+            skill.name, skill.source_dir, problems, plan.notes, bin_skips.get(skill.source_dir)
+        )
         for rel_dir in skill.dirs:
             _check_destination(project, rel_dir, plan.profile, record, problems)
             for src in sources:
