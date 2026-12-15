@@ -16,7 +16,6 @@ rendering. Values are fake sentinels.
 from __future__ import annotations
 
 import json
-import sys
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration._harness_output_kit import SIGNAL_DIRS, HarnessScene, describe
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
@@ -210,25 +210,25 @@ def test_a_project_file_without_argument_references_skips_the_server_once(
     assert _files_holding(scene.home, _MARK) == []
 
 
-# Runs the CLI as the previous release rendered: the environment value as text.
+# Preloaded into the shipped apm command: the previous release's rendering, which
+# wrote the environment value as text.
 _EARLIER_RELEASE = (
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-    "import apm_cli.mcp_env_reference as m; m.project_argument_view = lambda a, s: s; "
-    "m.referenced_runtime_vars = lambda a, s, r: r; "
-    "m._unset_required = lambda p, r: []; "
-    "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
+    "import apm_cli.mcp_env_reference as m\n"
+    "m.project_argument_view = lambda a, s: s\n"
+    "m.referenced_runtime_vars = lambda a, s, r: r\n"
+    "m._unset_required = lambda p, r: []\n"
 )
-_SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 def _seed_earlier_release(scene: HarnessScene, target: str, value: str = _MARK) -> None:
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*_REQUIRED))
     scene.write_manifest([_SERVER], user=False)
-    earlier = ApmLifecycleRunner((sys.executable, "-c", _EARLIER_RELEASE, str(_SRC)))
+    env = {**scene.env, "FOO": value}
+    earlier = ApmLifecycleRunner(apm_command(instrumented=True))
     seeded = earlier.run(
         ("install", "--no-policy", "--target", target),
         cwd=scene.project,
-        env={**scene.env, "FOO": value},
+        env=preloaded_env(env, _EARLIER_RELEASE, scene.isolated.root / "earlier-release"),
         scenario_id="earlier release",
     )
     assert seeded.returncode == 0, describe(seeded)
