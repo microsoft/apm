@@ -139,3 +139,21 @@ def test_an_upper_case_text_format_is_still_covered() -> None:
     (message,) = _i9(_DRIFT, command="audit --format TEXT")
 
     assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_an_empty_output_value_is_still_a_console_report() -> None:
+    (message,) = _i9("", _DRIFT, command="audit --output=")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_a_bundled_output_option_is_a_file_report() -> None:
+    assert _i9("[*] Audit report written to audit.md", _DRIFT, command="audit -voaudit.md") == []
+
+
+def test_an_extra_drift_summary_beside_the_error_form_is_not_owned() -> None:
+    stdout = "\n".join(["[x] Drift detected: 2 file(s)", _DRIFT])
+
+    found = _i9(stdout, _DRIFT, command="audit --ci")
+
+    assert f"repeated warning: {_DRIFT!r}" in found

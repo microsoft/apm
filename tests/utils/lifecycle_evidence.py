@@ -385,14 +385,35 @@ def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
     def applies(args: tuple[str, ...], _scenario: str) -> bool:
         if _command_name(args) != command or _json_mode(args):
             return False
-        if any(a in {"-o", "--output"} or a.startswith(("--output=", "-o")) for a in args):
+        options = _report_options(args)
+        if options.get("output"):
             return False
-        formats = [b for a, b in itertools.pairwise(args) if a in {"-f", "--format"}]
-        formats += [a.split("=", 1)[1] for a in args if a.startswith("--format=")]
-        formats += [a[2:] for a in args if a.startswith("-f") and len(a) > 2]
-        return all(value.lower() == "text" for value in formats)
+        return options.get("format", "text").lower() == "text"
 
     return applies
+
+
+def _report_options(args: tuple[str, ...]) -> dict[str, str]:
+    """The ``--output``/``-o`` and ``--format``/``-f`` values Click would parse.
+
+    Covers ``--opt value``, ``--opt=value`` and short options, attached
+    (``-oFILE``) or bundled after flags (``-voFILE``). The last value wins, as
+    in Click; an empty value is kept as empty.
+    """
+    names = {"o": "output", "f": "format"}
+    found: dict[str, str] = {}
+    for index, arg in enumerate(args):
+        following = args[index + 1] if index + 1 < len(args) else ""
+        if arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+            if name in names.values():
+                found[name] = value if eq else following
+        elif arg.startswith("-") and len(arg) > 1:
+            for position, letter in enumerate(arg[1:], 1):
+                if letter in names:
+                    found[names[letter]] = arg[position + 1 :] or following
+                    break
+    return found
 
 
 def _runs_any(*commands: str) -> Callable[[tuple[str, ...], str], bool]:
