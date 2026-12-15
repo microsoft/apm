@@ -23,17 +23,24 @@ class DisprovedClaims:
     """Mixin for ``DeploymentEvidence``: the install-only disproved-claim decision."""
 
     _drops_disproved_claims = False
+    _drop_governance: tuple[set[str], set[str]] = (set(), set())
 
-    def dropping_disproved_claims(self):
+    def dropping_disproved_claims(self, targets):
         """Return this evidence, for install's carry-forward, with disproved claims dropped.
 
         Callers pass the returned view explicitly as the cleanup ``evidence``;
         this instance and every other caller (uninstall, prune, frozen paths)
         keep every claim as before. The shallow copy shares the receipts and
-        renders already loaded, so it reads nothing new.
+        renders already loaded, so it reads nothing new. Only a claim one of
+        the current install *targets* governs may leave: a claim of another
+        declared or recognized target stays (req-lk-020), even where the
+        deletion evidence replays every recorded target (orphan cleanup).
         """
+        from apm_cli.install.target_governance import install_governance
+
         view = copy.copy(self)
         view._drops_disproved_claims = True
+        view._drop_governance = install_governance(list(targets or ()))
         return view
 
     def drops(self, claim: str, physical: Path) -> bool:
@@ -41,7 +48,7 @@ class DisprovedClaims:
         if not self._drops_disproved_claims or not self._receipts_readable:
             return False
         claim = claim.replace("\\", "/")
-        if self.kept(claim):
+        if self.kept(claim) or not self._governed_by_install(claim):
             return False
         try:
             if self._has_receipt(physical):
@@ -60,6 +67,12 @@ class DisprovedClaims:
             if self._an_owner_renders(claim):
                 return False
         return not self._edited_since_recorded(claim, physical)
+
+    def _governed_by_install(self, claim: str) -> bool:
+        """Whether a current install target governs *claim* (its render can disprove it)."""
+        from apm_cli.install.target_governance import is_governed_by_install
+
+        return is_governed_by_install(claim, *self._drop_governance)
 
     def _an_owner_renders(self, claim: str) -> bool:
         """Whether any owner's locked render holds *claim* (or cannot be checked for it)."""

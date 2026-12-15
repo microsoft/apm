@@ -732,3 +732,24 @@ def test_only_a_rendered_target_disproves_its_claim(
     else:
         assert forged not in _lock_text(clone), output
         assert output.count(dropped) == 1, output
+
+
+def test_an_orphans_claim_of_an_unrendered_target_stays(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Orphan cleanup on a target-narrowed install keeps another declared target's claim.
+
+    The orphan's deletion evidence replays every recorded target, but only a
+    claim the current install targets govern may leave the lock (req-lk-020 (b)).
+    """
+    world = _world(tmp_path, apm_binary_path, targets=("copilot", "claude"))
+    clone = world.clone()
+    forged = ".claude/rules/user.md"
+    user_bytes = _forge_row(clone, forged)
+    _drop_dependency(clone)
+
+    output = world.apm(clone, "install", "--target", "copilot", "--no-policy")
+
+    assert (clone / forged).read_bytes() == user_bytes
+    assert forged in _lock_text(clone), output
+    assert f"Dropped lock claim for {forged}" not in output, output

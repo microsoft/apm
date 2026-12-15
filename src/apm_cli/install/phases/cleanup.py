@@ -282,7 +282,7 @@ def _run_cleanup(
                 targets=None,
                 diagnostics=diagnostics,
                 # Install's carry-forward drops a claim the evidence disproves (#5865).
-                evidence=deployment_evidence(ctx).dropping_disproved_claims(),
+                evidence=deployment_evidence(ctx).dropping_disproved_claims(ctx.targets),
                 recorded_hashes=dict(_orphan_dep.deployed_file_hashes),
                 failed_path_retained=False,
                 user_scope=user_scope,
@@ -394,7 +394,7 @@ def _run_cleanup(
                 targets=_targets or None,
                 diagnostics=diagnostics,
                 # Install's carry-forward drops a claim the evidence disproves (#5865).
-                evidence=deployment_evidence(ctx).dropping_disproved_claims(),
+                evidence=deployment_evidence(ctx).dropping_disproved_claims(ctx.targets),
                 recorded_hashes=dict(prev_dep.deployed_file_hashes),
                 user_scope=user_scope,
                 receipt_retirements=receipt_retirements,

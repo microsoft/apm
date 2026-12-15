@@ -1,7 +1,7 @@
 """Install's carry-forward drops a stale claim only when the evidence disproves it (#5865).
 
 The decision is ``DeploymentEvidence.drops``, active only on the explicit view
-``dropping_disproved_claims()`` that install's cleanup loops pass. A claim is
+``dropping_disproved_claims(targets)`` that install's cleanup loops pass. A claim is
 dropped (file kept, one notice, not retained) only when the receipts were read
 without error and none names the file, it is not a kept value, and the locked
 render ran without it. Every other case keeps today's retention.
@@ -14,12 +14,14 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-file-level-deploy-sync-cleanup")]
 
 _PATH = ".github/instructions/notes.instructions.md"
+_TARGETS = [KNOWN_TARGETS["copilot"]]  # the install renders copilot, which governs .github/
 _NOTICE = (
     f"Dropped lock claim for {_PATH}: APM did not write it; the file is kept. "
     "Delete it if you no longer need it."
@@ -75,7 +77,7 @@ def test_only_a_disproved_claim_leaves_the_lock(
         dep_key="owner/pkg",
         targets=None,
         diagnostics=diagnostics,
-        evidence=evidence.dropping_disproved_claims() if view else evidence,
+        evidence=evidence.dropping_disproved_claims(_TARGETS) if view else evidence,
         recorded_hashes={_PATH: compute_file_hash(user)},
         receipt_retirements=[],
     )
@@ -116,7 +118,7 @@ def test_a_shared_claim_needs_every_owners_render(
         dep_key="a",
         targets=None,
         diagnostics=diagnostics,
-        evidence=evidence.dropping_disproved_claims(),
+        evidence=evidence.dropping_disproved_claims(_TARGETS),
         recorded_hashes={_PATH: compute_file_hash(user)},
         receipt_retirements=[],
     )
@@ -165,7 +167,7 @@ def test_a_member_claim_needs_its_skill_directory_owners_render(
         dep_key="a",
         targets=None,
         diagnostics=DiagnosticCollector(),
-        evidence=evidence.dropping_disproved_claims(),
+        evidence=evidence.dropping_disproved_claims(_TARGETS),
         recorded_hashes={_MEMBER: compute_file_hash(user)},
         receipt_retirements=[],
     )
@@ -206,7 +208,7 @@ def test_conflicting_recorded_hashes_keep_the_claim(
         dep_key="a",
         targets=None,
         diagnostics=diagnostics,
-        evidence=evidence.dropping_disproved_claims(),
+        evidence=evidence.dropping_disproved_claims(_TARGETS),
         recorded_hashes={_PATH: compute_file_hash(user)},
         receipt_retirements=[],
     )
@@ -244,7 +246,7 @@ def test_a_disproved_member_does_not_hold_its_stale_skill_directory(tmp_path: Pa
         dep_key="owner/gone",
         targets=None,
         diagnostics=diagnostics,
-        evidence=evidence.dropping_disproved_claims(),
+        evidence=evidence.dropping_disproved_claims(_TARGETS),
         recorded_hashes={_MEMBER: compute_file_hash(user)},
         failed_path_retained=False,  # orphan cleanup, as install passes it
         receipt_retirements=[],
@@ -280,7 +282,7 @@ def test_two_owners_of_one_disproved_path_name_it_once(
         recorded_hashes={_PATH: frozenset({compute_file_hash(user)})},
         render=lambda _owner: render_dir,
         kept=(),
-    ).dropping_disproved_claims()
+    ).dropping_disproved_claims(_TARGETS)
     diagnostics = DiagnosticCollector()
 
     results = [
@@ -332,7 +334,7 @@ def test_a_released_skill_directory_leaves_no_apm_file_unclaimed(tmp_path: Path)
         dep_key="owner/gone",
         targets=None,
         diagnostics=DiagnosticCollector(),
-        evidence=evidence.dropping_disproved_claims(),
+        evidence=evidence.dropping_disproved_claims(_TARGETS),
         recorded_hashes={_MEMBER: compute_file_hash(user)},
         failed_path_retained=False,  # orphan cleanup, as install passes it
         receipt_retirements=[],
