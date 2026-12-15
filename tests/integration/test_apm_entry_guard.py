@@ -115,6 +115,24 @@ def test_the_counters_still_load_behind_the_guard(tmp_path: Path) -> None:
     assert counts.read_text(encoding="utf-8").strip(), "the chained counter wrote no log"
 
 
+def test_a_chained_preload_that_fails_stops_apm_before_it_runs(tmp_path: Path) -> None:
+    """Python's site loader reports a failing sitecustomize and runs on; a chained preload
+    (counters, a fault) that failed must not let apm succeed without it (#6346)."""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "sitecustomize.py").write_text(
+        "raise RuntimeError('preload broke')\n", encoding="utf-8"
+    )
+    entries = tmp_path / "entries.jsonl"
+    env = guarded_env({"PYTHONPATH": str(broken)}, entry_log=entries)
+
+    result = _run(list(apm_command()), tmp_path, env)
+
+    assert result.returncode == ENTRY_GUARD_EXIT, result.stderr
+    assert "RuntimeError: preload broke" in result.stderr
+    assert not entries.exists()
+
+
 def test_startup_probes_chain_once_behind_one_guard(tmp_path: Path) -> None:
     log = tmp_path / "entries.jsonl"
     order = tmp_path / "order"

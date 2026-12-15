@@ -120,7 +120,16 @@ def _chain_next_sitecustomize() -> None:
     if spec is None or spec.loader is None:
         return
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException as exc:
+        # site would print it and run apm anyway, without the counters or faults it adds.
+        sys.stderr.write(
+            f"APM_ENTRY_GUARD: the chained sitecustomize {spec.origin} failed "
+            f"({type(exc).__name__}: {exc}); apm does not run without it\n"
+        )
+        sys.stderr.flush()
+        os._exit(_EXIT)
 
 
 if os.environ.get("APM_TEST_ENTRY_GUARD") == "1":
