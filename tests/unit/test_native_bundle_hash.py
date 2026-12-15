@@ -100,3 +100,26 @@ def test_native_pins_keep_their_values_through_the_shared_framing(tmp_path: Path
     assert compute_native_plugin_pin(tmp_path) == (
         "sha256:84e6044326b475f5c05cc423b9dc0a907ee287ce45cda28be9bcb24ea145a192"
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
+def test_a_member_directory_swapped_for_a_link_after_listing_is_never_read(
+    tmp_path: Path,
+) -> None:
+    """The digest reads members only under the root: a linked ancestor raises (#6342)."""
+    from apm_cli.utils.content_hash import _hash_native_files, native_plugin_files
+
+    root, outside = tmp_path / "plugin", tmp_path / "outside"
+    (root / "skills" / "review").mkdir(parents=True)
+    (root / "skills" / "review" / "SKILL.md").write_bytes(b"inside")
+    (outside / "review").mkdir(parents=True)
+    (outside / "review" / "SKILL.md").write_bytes(b"outside")
+    files = native_plugin_files(root)
+    assert files == [Path("skills/review/SKILL.md")]
+    (root / "skills" / "review" / "SKILL.md").unlink()
+    (root / "skills" / "review").rmdir()
+    (root / "skills").rmdir()
+    (root / "skills").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(OSError):
+        _hash_native_files(root, files)

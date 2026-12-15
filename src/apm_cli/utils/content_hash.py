@@ -12,7 +12,12 @@ from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.path_security import PathTraversalError, is_link_stat, open_regular_file
+from apm_cli.utils.path_security import (
+    NotRegularFileError,
+    PathTraversalError,
+    is_link_stat,
+    open_regular_file,
+)
 from apm_cli.utils.paths import relative_to
 
 # Directories excluded from hashing (not relevant to package content)
@@ -458,30 +463,64 @@ def bounded_native_reads(max_bytes: int) -> Iterator[None]:
         _NATIVE_READ_BUDGET.reset(token)
 
 
-def _read_native_member(path: Path) -> bytes:
-    """One native plugin file, read as a regular file and never through a link.
+def _anchored_member_fd(root: Path, relative: PurePath) -> int:
+    """Open ``root/relative`` read-only, following no link at any component under *root*.
 
-    A member swapped for a link or a special file after the file list was
-    taken raises ``OSError`` instead of reading outside the plugin root.
+    POSIX opens each directory relative to its verified parent descriptor
+    (``O_NOFOLLOW``), so an ancestor swapped for a link after the file list was
+    taken raises ``OSError`` instead of reading outside the plugin root. Without
+    ``dir_fd`` (Windows) each ancestor is refused by ``lstat`` before the open.
+    """
+    parts = relative.parts
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if os.open in os.supports_dir_fd and nofollow and hasattr(os, "O_DIRECTORY"):
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            return os.open(parts[-1], os.O_RDONLY | nofollow | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+    ancestor = root
+    for part in parts[:-1]:
+        ancestor = ancestor / part
+        if is_link_stat(ancestor.lstat()):
+            raise OSError(errno.ELOOP, "native plugin member is under a link", str(ancestor))
+    with open_regular_file(root / relative) as handle:
+        return os.dup(handle.fileno())
+
+
+def _read_native_member(root: Path, relative: PurePath) -> tuple[bytes, int]:
+    """One native plugin file and its mode, read as a regular file under *root* only.
+
+    A member or any of its directories swapped for a link or a special file
+    after the file list was taken raises ``OSError`` instead of reading
+    outside the plugin root.
     """
     budget = _NATIVE_READ_BUDGET.get()
-    with open_regular_file(path) as handle:
+    descriptor = _anchored_member_fd(root, relative)
+    with os.fdopen(descriptor, "rb") as handle:
+        mode = os.fstat(handle.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(root / relative))
         data = handle.read() if budget is None else handle.read(budget[0] + 1)
     if budget is not None:
         budget[0] -= len(data)
         if budget[0] < 0:
-            raise OSError(errno.EFBIG, "native plugin is over the read budget", str(path))
-    return data
+            raise OSError(
+                errno.EFBIG, "native plugin is over the read budget", str(root / relative)
+            )
+    return data, mode
 
 
 def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
     hasher = hashlib.sha256()
     for relative in files:
-        path = root / relative
-        mode = b"x" if path.stat().st_mode & stat.S_IXUSR else b"-"
-        hasher.update(
-            _frame_entry(relative, _read_native_member(path), mode if include_mode else b"")
-        )
+        data, mode = _read_native_member(root, relative)
+        flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
+        hasher.update(_frame_entry(relative, data, flag))
     return f"sha256:{hasher.hexdigest()}"
 
 

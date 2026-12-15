@@ -332,16 +332,24 @@ def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> Non
 
 
 def test_a_credited_law_leaves_the_known_cells() -> None:
-    """A law retired on fault evidence (#6315) cites no issue; the others stay forward."""
+    """A law retired on fault evidence (#6315) cites no issue; the others stay forward.
+
+    Checked per law family (``list.``, ``outcome.``, ...), so a family added later is
+    covered without editing this cell.
+    """
     from scripts.lifecycle_ledger import read_ledger
     from tests.quality.known_cell_issues import ROOT, forward_law_cells
 
     rows = read_ledger(ROOT)["property_catalog"]
     credited = {f"law:{row['id']}" for row in rows if "credit" in row}
-    lists = {f"law:{row['id']}" for row in rows if row["id"].startswith("list.")}
+    published = credited | {f"law:{row['id']}" for row in rows if "forward" in row}
     assert credited, "precondition: the ledger credits a law"
-    # Other families publish forward laws too (#5999); this cell is about list laws.
-    assert {cell for cell in forward_law_cells() if cell in lists | credited} == lists - credited
+    cells = set(forward_law_cells())
+    for family in sorted({law.split(":", 1)[1].split(".", 1)[0] for law in published}):
+        prefix = f"law:{family}."
+        family_cells = {cell for cell in cells if cell.startswith(prefix)}
+        family_laws = {law for law in published if law.startswith(prefix)}
+        assert family_cells == family_laws - credited, family
     assert not credited & set(known_cells())
 
 

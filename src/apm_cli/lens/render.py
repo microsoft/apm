@@ -1178,7 +1178,8 @@ def folder_view(inv: Inventory, opts: RenderOptions) -> list[str]:
     exact, cps, every = folder_copies(inv, opts)
     shown = clean(show(os.path.abspath(opts.folder or ""), places))
     if not cps:
-        return [f"[x] No agent config found in {shown}", NOT_VISIBLE]
+        note = plugin_root_lines(opts.plugin_roots, places)
+        return [f"[x] No agent config found in {shown}", *note, NOT_VISIBLE]
     scopes = " and ".join(sorted({cp.scope for cp in cps}, key=lambda s: s != "project"))
 
     def others(cp) -> list[str]:

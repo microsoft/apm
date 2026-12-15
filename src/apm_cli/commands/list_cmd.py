@@ -191,9 +191,8 @@ def _plugin_roots(inv, opts, targets: list[str]) -> tuple:
 
     try:
         if opts.folder:
+            # No shown rows still selects roots under the folder (a native-only root).
             _, shown, _ = render.folder_copies(inv, opts)
-            if not shown:
-                return ()
             return _read_only(
                 lambda: plugin_roots.for_folder(inv, shown, opts.folder, harnesses=targets)
             )

@@ -52,7 +52,10 @@ _ON_OPEN: list = []
 def _audit(event: str, args: tuple) -> None:
     if _ON_OPEN and event == "open" and args and isinstance(args[0], (str, os.PathLike)):
         suffix, action = _ON_OPEN[0]
-        if os.fspath(args[0]).endswith(suffix):
+        name = os.fsdecode(args[0])
+        # The digest opens members relative to their verified directory (dir_fd).
+        relative = not os.path.isabs(name) and suffix.endswith(os.sep + name)
+        if name.endswith(suffix) or relative:
             _ON_OPEN.clear()
             action()
     if _OPENED is None:
@@ -670,6 +673,21 @@ def test_folder_view_carries_the_note(world: World) -> None:
     result = _list("./.claude")
     assert result.exit_code == 0, result.output
     assert _note(result.output)[0] == f"{_label('claude', 'project')} matches"
+
+
+def test_listing_a_native_root_folder_with_no_copy_rows_still_carries_the_note(
+    world: World,
+) -> None:
+    """A native-only root has no inventory row under its own folder; the note still shows."""
+    root = world.install("claude", "project")
+    (world.proj / "empty").mkdir()
+    no_rows = _list("./empty")
+
+    result = _list("./" + root.relative_to(world.proj).as_posix())
+
+    assert result.output.startswith("[x] No agent config found in "), result.output
+    assert result.exit_code == no_rows.exit_code, result.output
+    assert _note(result.output)[0] == f"{_label('claude', 'project')} matches", result.output
 
 
 def test_the_note_uses_no_banned_word(world: World) -> None:
