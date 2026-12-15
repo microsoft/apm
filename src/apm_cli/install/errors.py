@@ -28,7 +28,7 @@ external callers keep working.
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
@@ -60,7 +60,38 @@ class NoEnabledTargetRequested(SystemExit):
         super().__init__(0)
 
 
-def _reject_duplicate_local_refs(refs: list[Any]) -> None:
+def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:
+    """Refuse two root local directories on one ``_local/<name>`` slot (#6544).
+
+    The resolver's slot claim refuses them too, but only after scripts,
+    marketplace resolution and positional validation. *refs* are in manifest
+    order, production first; like the resolver's root queue, only the first
+    declaration of a resolution key is selected and claims a slot.
+    """
+    from collections import Counter
+
+    from apm_cli.models.dependency.materialization import MaterializationSlots
+
+    selected: dict[str, Any] = {}
+    for ref in refs:
+        selected.setdefault(ref.get_resolution_key(), ref)
+    local = [ref for ref in selected.values() if ref.is_local]
+    # Only locals whose slot names match can collide; the claim resolves paths,
+    # so it runs for those alone (count budgets, #5838).
+    names = Counter(_local_slot_name(ref) for ref in local)
+    slots = MaterializationSlots(Path("apm_modules"), source_root)
+    for ref in local:
+        if names[_local_slot_name(ref)] > 1 and (collision := slots.claim(ref)) is not None:
+            raise DirectDependencyError(collision)
+
+
+def _local_slot_name(ref: Any) -> str:
+    """The ``_local`` directory name a root local lands in, before any path checks."""
+    alias = ref.alias.strip() if isinstance(ref.alias, str) else ""
+    return (alias or PurePath(ref.local_path or "").name).casefold()
+
+
+def _reject_duplicate_local_refs(refs: list[Any], source_root: Path | None) -> None:
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
     duplicates = find_duplicate_local_declarations(refs)
@@ -70,12 +101,14 @@ def _reject_duplicate_local_refs(refs: list[Any]) -> None:
             f"apm.yml declares the same local dependency directory twice: {details}. "
             "Remove the duplicate entry and re-run."
         )
+    _reject_shared_local_slots(refs, source_root)
 
 
 def reject_duplicate_local_declarations(apm_package: Any) -> None:
     """Refuse a manifest that names one local dependency directory twice (#5455)."""
     _reject_duplicate_local_refs(
-        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()],
+        getattr(apm_package, "source_path", None) or getattr(apm_package, "package_path", None),
     )
 
 
@@ -143,23 +176,35 @@ def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, l
 
 
 def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
-    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+    """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
 
-    ``apm install -g`` reconciles marketplaces before it parses its install
-    plan, so the user manifest's dependency entries are checked first. The read
-    is quiet: a manifest or entry that does not parse falls through to the
-    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    Runs once, at install entry: before the scripts gate discovers policy and
+    before ``apm install -g`` reconciles marketplaces, so the manifest's
+    dependency entries are checked before any network access, positional
+    validation, fetch or write (#6544). It reads the raw entries in either
+    *scope*, so it never prints the manifest's own warnings a second time. The
+    read is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one manifest read.
     """
-    from apm_cli.core.scope import InstallScope
     from apm_cli.utils.yaml_io import load_yaml
 
-    if scope is not InstallScope.USER:
-        return
+    del scope  # both scopes read the same raw entries
     try:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest
         return
-    _reject_duplicate_local_refs(_declared_local_refs(data))
+    try:
+        _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
+    except DirectDependencyError:
+        # An invalid manifest keeps its own error first, as v0.40.2 reported it;
+        # parsing only on this path keeps the manifest's warnings to one print.
+        from apm_cli.models.apm_package import APMPackage
+
+        try:
+            APMPackage.from_apm_yml(manifest_path, create_config=False)
+        except Exception:
+            return
+        raise
 
 
 class PreviewIncomplete(Exception):

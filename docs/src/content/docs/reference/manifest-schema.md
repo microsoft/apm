@@ -633,6 +633,8 @@ list `targets: []` is rejected at parse time -- omit the key to mean
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 When several manifests declare the same dependency (your `apm.yml` and one or
 more parent packages), APM installs it once. Each declaration's `skills:` reach
