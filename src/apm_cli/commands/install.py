@@ -142,7 +142,6 @@ from apm_cli.install.summary import render_post_install_summary as _post_install
 from apm_cli.install.transaction import (
     InstallTransaction,
     journaled_local_bundle,
-    replay_before_install_entry,
 )
 
 # Re-export validation leaf helpers so that existing test patches like
@@ -1253,19 +1252,18 @@ def install(  # noqa: PLR0913
             legacy_skill_paths = should_use_legacy_skill_paths()
 
         create_user_config = not dry_run
-        from apm_cli.install.commit_gate import refuse_denied_install_entry
+        from apm_cli.install import commit_gate
 
-        # Before any entry (local bundle, --mcp, dependency pipeline) writes.
+        # Before any entry (bundle, --mcp, pipeline) writes: deny, <VAR> (#6297), replay (#4863).
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(
+        commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
             cli_target=None if mcp_name else target,  # --mcp keeps its own errors
         )
-        # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
+        commit_gate.prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle

@@ -117,12 +117,16 @@ def _stdio(name: str, token: str) -> dict[str, Any]:
 
 
 def _tree(scene: HarnessScene) -> dict[str, bytes]:
-    """Every durable byte in the project and the user's harness homes."""
+    """Every durable byte in the project and HOME; the process mutex is not state."""
     files: dict[str, bytes] = {}
     for label, root in (("project", scene.project), ("home", scene.home)):
         for path in sorted(root.rglob("*")):
             relative = path.relative_to(root).as_posix()
-            if path.is_file() and not relative.startswith((".apm/cache", ".cache")):
+            if (
+                path.is_file()
+                and path.name != ".apm-lifecycle.lock"
+                and not relative.startswith((".apm/cache", ".cache"))
+            ):
                 files[f"{label}:{relative}"] = path.read_bytes()
     return files
 
@@ -286,6 +290,16 @@ def _dependency_scene(scene: HarnessScene) -> Path:
     return package
 
 
+def _package_files(lock: dict[str, Any]) -> list[str]:
+    """The files the lockfile records for the local package ``pkg``."""
+    return [
+        path
+        for row in lock.get("dependencies") or []
+        if row.get("name") == "pkg"
+        for path in row.get("deployed_files") or []
+    ]
+
+
 _HELD_BACK = (
     "[!] Held back MCP server 'bad' from package 'pkg': it uses '<TOKEN>' in env.TOK, "
     f"args[1]; {_REMOVED} Ask the package author to write '${{TOKEN}}'."
@@ -298,12 +312,13 @@ def test_dependency_angle_server_is_held_back_and_the_rest_installs(scene: Harne
     result = _install(scene)
 
     assert result.returncode == 0, describe(result)
-    held = [line for line in warning_segments(result) if "Held back MCP server" in line]
+    held = [s.strip() for s in warning_segments(result) if "Held back MCP server" in s]
     assert held == [_HELD_BACK], describe(result)
     assert set(scene.servers("copilot", user=False)) == {"good", "ok"}
-    assert (scene.project / ".github" / "skills" / "s" / "SKILL.md").is_file()
-    # I1: nothing about 'bad' is recorded -- no config, no server, no omission evidence.
+    # I1: the package installed; nothing about 'bad' is recorded (config, server, omission).
     lock = scene.lockfile(user=False)
+    deployed = _package_files(lock)
+    assert deployed and all((scene.project / path).exists() for path in deployed), lock
     assert sorted(lock.get("mcp_servers") or []) == ["good", "ok"]
     assert "bad" not in (lock.get("mcp_configs") or {})
     assert "bad" not in (lock.get("mcp_omissions") or {})
@@ -312,7 +327,7 @@ def test_dependency_angle_server_is_held_back_and_the_rest_installs(scene: Harne
     before = _tree(scene)
     again = _install(scene)
     assert again.returncode == 0, describe(again)
-    assert [s for s in warning_segments(again) if "Held back" in s] == [_HELD_BACK]
+    assert [s.strip() for s in warning_segments(again) if "Held back" in s] == [_HELD_BACK]
     assert _tree(scene) == before
     # I3: a frozen replay and the CI audit both accept the held-back server's absence.
     frozen = scene.run("install", "--frozen", "--target", "copilot")
@@ -325,12 +340,14 @@ def test_dependency_angle_server_is_held_back_and_the_rest_installs(scene: Harne
 def test_uninstalling_a_dependency_with_an_angle_server_succeeds(scene: HarnessScene) -> None:
     _dependency_scene(scene)
     assert _install(scene).returncode == 0
+    deployed = _package_files(scene.lockfile(user=False))
 
     result = scene.run("uninstall", "../pkg")
 
     assert result.returncode == 0, describe(result)
     assert set(scene.servers("copilot", user=False)) == {"ok"}
-    assert not (scene.project / ".github" / "skills" / "s").exists()
+    assert not _package_files(scene.lockfile(user=False))
+    assert deployed and not any((scene.project / path).exists() for path in deployed)
     assert sorted(scene.lockfile(user=False).get("mcp_servers") or []) == ["ok"]
 
 
