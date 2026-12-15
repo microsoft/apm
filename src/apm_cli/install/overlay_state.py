@@ -191,8 +191,8 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
     exclude, worktree = located
     offset = project_root.resolve().relative_to(worktree).as_posix()
     rooted = [path if offset == "." else f"{offset}/{path}" for path in files]
-    try:
-        existing = exclude.read_text(encoding="utf-8")
+    try:  # no newline translation: foreign lines and sibling blocks keep every byte
+        existing = exclude.read_bytes().decode("utf-8")
     except FileNotFoundError:
         existing = ""
     updated = render_exclude(existing, worktree, rooted)
@@ -200,7 +200,7 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         from apm_cli.utils.atomic_io import atomic_write_text
 
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated)
+        atomic_write_text(exclude, updated, normalize_line_endings=False)
     return exclude
 
 

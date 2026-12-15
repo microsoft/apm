@@ -175,6 +175,26 @@ def test_each_worktree_keeps_its_own_block_in_the_shared_exclude(tmp_path: Path)
     assert _exclude(main).read_text(encoding="utf-8") == main_block
 
 
+def test_crlf_foreign_lines_and_a_sibling_block_keep_every_byte(tmp_path: Path) -> None:
+    """Thread 10: an exclude file saved with CRLF keeps its foreign lines and a sibling
+    worktree's block byte for byte while this worktree's block comes and goes."""
+    project = _repo(tmp_path / "p")
+    sibling = (tmp_path / "sibling").as_posix()
+    original = (
+        b"# the user's own line\r\n*.log\r\n"
+        + f"{overlay.BLOCK_START}{sibling}\r\n/.cursor/s.mdc\r\n{overlay.BLOCK_END}{sibling}\r\n".encode()
+    )
+    _exclude(project).parent.mkdir(parents=True, exist_ok=True)
+    _exclude(project).write_bytes(original)
+
+    overlay.sync_exclude(project, [".cursor/a.mdc"])
+    added = _exclude(project).read_bytes()
+    overlay.sync_exclude(project, [])
+
+    assert added.startswith(original), added
+    assert _exclude(project).read_bytes() == original
+
+
 def test_a_tracked_destination_is_named_with_its_fix(tmp_path: Path) -> None:
     project = _repo(tmp_path / "p")
     _commit(project, ".agents/skills/review/SKILL.md")
@@ -337,6 +357,54 @@ def test_a_project_in_a_monorepo_subfolder_compares_and_excludes_its_own_paths(
         text=True,
     ).stdout
     assert ".cursor/a.mdc" not in status
+
+
+def _two_projects_in_one_worktree(tmp_path: Path) -> tuple[Path, Path, Path]:
+    repo = _repo(tmp_path / "repo")
+    first, second = repo / "first", repo / "second"
+    first.mkdir()
+    second.mkdir()
+    overlay.save_receipt(first, {".cursor/a.mdc": _written(first, ".cursor/a.mdc")})
+    overlay.save_receipt(second, {".cursor/b.mdc": _written(second, ".cursor/b.mdc")})
+    return repo, first, second
+
+
+def test_a_second_project_in_the_worktree_never_retires_the_first_projects_files(
+    tmp_path: Path, home: Path
+) -> None:
+    """Thread 12: the receipt is per checkout plus root identity, so retiring the second
+    project's personal files never deletes the first project's."""
+    _, first, second = _two_projects_in_one_worktree(tmp_path)
+
+    overlay.retire_personal(second, keep=[])
+
+    assert (first / ".cursor" / "a.mdc").read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "one receipt per checkout (thread 12): a second project in the same worktree "
+        "overwrites the first project's receipt and exclude block, orphaning its files"
+    ),
+)
+def test_two_projects_in_one_worktree_each_keep_their_receipt_and_exclusion(
+    tmp_path: Path, home: Path
+) -> None:
+    """Thread 12: the first project's personal file stays recorded (so its own retire
+    removes it) and git-excluded after the second project saves its receipt."""
+    repo, first, _ = _two_projects_in_one_worktree(tmp_path)
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    retired = overlay.retire_personal(first, keep=[])
+
+    assert "first/.cursor/a.mdc" not in status, status
+    assert retired.deleted == (".cursor/a.mdc",)
+    assert not (first / ".cursor" / "a.mdc").exists()
 
 
 def test_outside_git_there_is_no_personal_state_and_no_home_write(
