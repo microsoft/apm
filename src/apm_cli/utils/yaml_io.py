@@ -389,7 +389,9 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
 
     * a huge decimal-int scalar (``bignum: <6000 digits>``) reaches CPython's
       ``int()`` and raises ``ValueError`` past ``sys.int_max_str_digits``;
-    * a deeply-nested document raises ``RecursionError`` during construction.
+    * a deeply-nested document raises ``RecursionError`` during construction;
+    * a ``!!bool`` tag on a non-boolean scalar raises ``KeyError`` in its
+      constructor.
 
     Without this, those escape the integrators' ``except yaml.YAMLError``
     wrappers and abort a whole ``apm audit`` drift replay (one hostile
@@ -399,7 +401,7 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
         return yaml.load(stream, Loader=loader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError:
         raise
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError, KeyError) as exc:
         raise yaml.YAMLError(f"bounded YAML parse failed: {type(exc).__name__}: {exc}") from exc
 
 
@@ -692,7 +694,7 @@ class _BoundedYAMLHandler(_FrontmatterYAMLHandler):
             return yaml.load(fm, **kwargs)  # noqa: S506 - SafeLoader subclass
         except yaml.YAMLError:
             raise
-        except (ValueError, RecursionError) as exc:
+        except (ValueError, RecursionError, KeyError) as exc:
             raise yaml.YAMLError(
                 f"bounded frontmatter parse failed: {type(exc).__name__}: {exc}"
             ) from exc

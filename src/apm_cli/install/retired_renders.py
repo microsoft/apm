@@ -279,15 +279,19 @@ def retired_render_owned(
     """
     if lock is None:
         return False
+    deployed: bytes | None = None
     for path in rendered:
         key = str(path)
         root = next((root for root in _CAPTURES if key.startswith(root + os.sep)), None)
         inputs = _CAPTURES[root].get(key) if root is not None else None
         if inputs is None:
             continue
-        if not _locked_hash_matches(_hashes_for(lock).get(claim, []), physical):
-            return False
-        return _retired_entry(inputs, physical.read_bytes()) is not None
+        if deployed is None:  # one hash check and one read, whatever the candidates
+            if not _locked_hash_matches(_hashes_for(lock).get(claim, []), physical):
+                return False
+            deployed = physical.read_bytes()
+        if _retired_entry(inputs, deployed) is not None:
+            return True  # any owning render may prove it, not only the first
     return False
 
 
