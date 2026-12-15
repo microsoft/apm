@@ -203,7 +203,9 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
         "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
         "  - .claude/settings.json: PostToolUse (matcher p-PostToolUse)",
     ], result.stdout
-    assert _NO_CHANGES not in result.stdout, result.stdout
+    # A run that changed something never reads as converged or compact (S7).
+    assert not _UP_TO_DATE.search(result.stdout), result.stdout
+    assert "(lockfile unchanged)" not in result.stdout, result.stdout
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "PostToolUse" not in sidecar, sidecar
     _assert_converged(world)
@@ -1065,7 +1067,6 @@ def test_a_v0392_lock_retires_an_aliased_packages_antigravity_scripts(
 
 # #5541: a retired merged hook entry is named (config, event, matcher; never the
 # command), and an install that retired one never reports "No changes".
-_NO_CHANGES = "No changes -- install state already up to date"
 # The converged install's one line (command_logger.up_to_date_line, S7 #6637).
 _UP_TO_DATE = re.compile(r"^\[\+\] Up to date: (?P<what>[^\n]*?)\s+\d+\.\ds$", re.M)
 
@@ -1117,7 +1118,9 @@ def test_install_names_every_hook_entry_it_retires_and_never_its_command(
     assert "--secret-token" not in result.stdout + result.stderr
     assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
     assert result.stdout.isascii(), result.stdout
-    assert _NO_CHANGES not in result.stdout, result.stdout
+    # A run that changed something never reads as converged or compact (S7).
+    assert not _UP_TO_DATE.search(result.stdout), result.stdout
+    assert "(lockfile unchanged)" not in result.stdout, result.stdout
 
     before = _settled(world)
     again = world.apm("install")
@@ -1154,7 +1157,9 @@ def test_an_install_that_only_retires_a_stale_entry_never_says_no_changes(
         "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
         "  - .claude/settings.json: PreToolUse (matcher p-PreToolUse)",
     ], result.stdout
-    assert _NO_CHANGES not in result.stdout, result.stdout
+    # A run that changed something never reads as converged or compact (S7).
+    assert not _UP_TO_DATE.search(result.stdout), result.stdout
+    assert "(lockfile unchanged)" not in result.stdout, result.stdout
     assert "(files unchanged)" not in result.stdout, result.stdout
     assert "Retired 1 stale hook entry" in result.stdout, result.stdout
 
@@ -1218,7 +1223,9 @@ def test_install_g_names_the_user_scope_hook_entry_it_retires(
     assert re.fullmatch(r"\[i\] Retired 1 hook entry that \S+ no longer ships:", block[0])
     assert str(home) not in "\n".join(block), block
     assert "bash ./scripts/q.sh" not in result.stdout + result.stderr
-    assert _NO_CHANGES not in result.stdout, result.stdout
+    # A run that changed something never reads as converged or compact (S7).
+    assert not _UP_TO_DATE.search(result.stdout), result.stdout
+    assert "(lockfile unchanged)" not in result.stdout, result.stdout
 
     again = world.apm("install", "-g", cwd=home)
     up_to_date = _UP_TO_DATE.search(again.stdout)
@@ -1250,7 +1257,9 @@ def test_install_names_the_hook_entry_a_withheld_approval_retires(
         "  - .claude/settings.json: PreToolUse (matcher p-PreToolUse)",
     ], result.stdout + result.stderr
     assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
-    assert _NO_CHANGES not in result.stdout, result.stdout
+    # A run that changed something never reads as converged or compact (S7).
+    assert not _UP_TO_DATE.search(result.stdout), result.stdout
+    assert "(lockfile unchanged)" not in result.stdout, result.stdout
 
 
 def _write_hooks(root: Path, name: str, hooks: dict) -> None:
