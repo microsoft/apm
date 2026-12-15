@@ -602,6 +602,7 @@ contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
 contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-mutating-command-owner
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
 contracts-tooling-apply-to-placement

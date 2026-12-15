@@ -43,6 +43,9 @@ from scripts.architecture_linter.checks.contracts_lockfile_regular_read import (
 from scripts.architecture_linter.checks.contracts_lockfile_write_authority import (
     RULES as LOCKFILE_WRITE_AUTHORITY_RULES,
 )
+from scripts.architecture_linter.checks.contracts_mutating_command_owner import (
+    RULES as MUTATING_COMMAND_OWNER_RULES,
+)
 from scripts.architecture_linter.checks.contracts_remediation_advice import (
     RULES as REMEDIATION_RULES,
 )
@@ -71,6 +74,7 @@ RULES = (
     *REMEDIATION_RULES,
     *KEPT_NOTE_RULES,
     *JOURNEY_ORACLE_OWNER_RULES,
+    *MUTATING_COMMAND_OWNER_RULES,
     *CONFORMANCE_COVERAGE_RULES,
     *APPROVE_COMMAND_RULES,
     *CI_TOPOLOGY_RULES,

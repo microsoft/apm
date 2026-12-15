@@ -249,23 +249,31 @@ def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones()
     help_step = {"n": 2, "argv": [["apm", "install", "--help"]], "oracles": []}
     shell = {"n": 3, "argv": [["git", "add", "."]], "oracles": []}
     manual = {"n": 4, "argv": [], "oracles": ["O13"]}
-    assert effective.effective_oracles(journey, install) == {"O1", "O3", "O4", "O5", "O7"}
-    assert effective.pending_oracles(journey, install) == {"O6", "O9"}
+    assert effective.effective_oracles(journey, install) == {
+        "O1",
+        "O3",
+        "O4",
+        "O5",
+        "O6",
+        "O7",
+        "O9",
+    }
+    assert effective.pending_oracles(journey, install) == frozenset()
     assert effective.pending_oracles(journey, help_step) == frozenset()
     assert effective.effective_oracles(journey, shell) == {"O1", "O5"}
     assert effective.effective_oracles(journey, manual) == {"O13"}
     assert effective.pending_oracles({"id": "J98"}, manual) == frozenset()
-    listed = {**install, "oracles": ["O6"]}
+    listed = {**help_step, "oracles": ["O6"]}  # a listed oracle adds where none derives
     assert "O6" in effective.effective_oracles(journey, listed)
     assert "O6" not in effective.pending_oracles(journey, listed)
     # A step without argv states its command line only in cmd.
     consumer = {"n": 5, "kind": "apm", "cmd": "consumer: apm install you/skills#v1.0.0"}
     git_only = {"n": 6, "kind": "shell", "cmd": "git add . && git commit -m 'deps'"}
     wrapped = {"n": 7, "kind": "shell", "cmd": "GITHUB_HOST=h apm install o/p && apm audit --ci"}
-    assert effective.effective_oracles(journey, consumer) == {"O1", "O3", "O4", "O5"}
-    assert effective.pending_oracles(journey, consumer) == {"O6", "O9"}
+    assert effective.effective_oracles(journey, consumer) == {"O1", "O3", "O4", "O5", "O6", "O9"}
+    assert effective.pending_oracles(journey, consumer) == frozenset()
     assert effective.effective_oracles(journey, git_only) == {"O1", "O5"}
-    assert effective.effective_oracles(journey, wrapped) == {"O1", "O3", "O4", "O5"}
+    assert effective.effective_oracles(journey, wrapped) == {"O1", "O3", "O4", "O5", "O6", "O9"}
     # O1 (derived, wave 2) covers every command of a golden journey, a plain process included.
     assert "O1" not in effective.effective_oracles({"id": "J98"}, shell)
     assert effective.pending_oracles({"id": "J98"}, shell) == frozenset()
@@ -295,3 +303,23 @@ def test_every_derived_oracle_is_a_catalog_oracle() -> None:
     derived = set(effective.DERIVED) | set(effective.PENDING)
     assert derived <= set(_load()["oracles"]), sorted(derived - set(_load()["oracles"]))
     assert not set(effective.DERIVED) & set(effective.PENDING)
+
+
+def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
+    """#5510 wave 2: O6/O9 apply where oracles.mutates says the command may write."""
+    from tests.lifecycle import oracles
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99"}
+    for argv, writes in (
+        (["apm", "install"], True),
+        (["apm", "deny", "acme/p"], True),
+        (["apm", "install", "--dry-run"], False),
+        (["apm", "update", "--help"], False),
+        (["apm", "audit", "--ci"], False),
+        (["git", "add", "."], False),
+    ):
+        step = {"n": 1, "argv": [argv]}
+        assert effective.mutating_step(journey, step) is writes, argv
+        assert ("O6" in effective.effective_oracles(journey, step)) is writes, argv
+        assert oracles.operation_for(tuple(argv[1:])).mutating is writes or argv[0] != "apm"

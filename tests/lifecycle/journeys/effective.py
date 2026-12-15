@@ -26,7 +26,6 @@ Step = Mapping[str, object]
 Journey = Mapping[str, object]
 Predicate = Callable[[Journey, Step], bool]
 
-_READ_ONLY_FLAGS = frozenset({"--help", "--version", "--dry-run"})
 # Steps that run commands. Their ``argv`` is optional in the catalogue: a step
 # without one states its command line only in ``cmd`` (pipelines, env prefixes,
 # placeholders), so ``apm`` invocations are read from that text instead.
@@ -82,17 +81,11 @@ def command_step(journey: Journey, step: Step) -> bool:
 
 
 def mutating_step(journey: Journey, step: Step) -> bool:
-    """The step runs an ``apm`` command that may write (not help, version or dry run)."""
-    from tests.lifecycle.oracles import MUTATING_COMMANDS  # the runner's own list
+    """The step runs an ``apm`` command that may write (``oracles.mutates``, the one owner)."""
+    from tests.lifecycle.oracles import mutates
 
     del journey
-    return any(
-        argv[0] == "apm"
-        and len(argv) > 1
-        and argv[1] in MUTATING_COMMANDS
-        and not _READ_ONLY_FLAGS & set(argv)
-        for argv in _argvs(step)
-    )
+    return any(argv[0] == "apm" and mutates(argv[1:]) for argv in _argvs(step))
 
 
 def golden_step(journey: Journey, step: Step) -> bool:
@@ -106,13 +99,12 @@ DERIVED: dict[str, Predicate] = {
     "O4": apm_step,
     "O5": command_step,
     "O1": golden_step,
-}
-# The next wave: the ids exist (baseline, under the ceiling); the runner does
-# not check them until the wave moves them to DERIVED.
-PENDING: dict[str, Predicate] = {
     "O6": mutating_step,
     "O9": mutating_step,
 }
+# The next wave: the ids exist (baseline, under the ceiling); the runner does
+# not check them until the wave moves them to DERIVED.
+PENDING: dict[str, Predicate] = {}
 
 
 def listed_oracles(step: Step) -> frozenset[str]:

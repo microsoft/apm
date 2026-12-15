@@ -249,6 +249,15 @@ CONTROLS: tuple[Control, ...] = (
         ),
         outputs=(Scripted(0, _INSTALLED),),
     ),
+    # #5487: a failed install leaves apm.yml changed. Its error names apm.yml, and
+    # apm.yml is in the command's generic write set; neither excuses a failing step.
+    _control(
+        "O6",
+        "#5487",
+        "a refused install leaves apm.yml changed while its error names apm.yml",
+        Scenario(_step(run=(_FROZEN,), exit=1), (Scripted(1, "", _OUT_OF_SYNC),)),
+        writes={"apm.yml": "name: p\ndependencies:\n  apm: [acme/skills]\n"},
+    ),
     _control(
         "O7",
         "design",
