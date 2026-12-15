@@ -424,6 +424,25 @@ def test_gemini_explicit_name_wins_over_a_merged_name(tmp_path: Path) -> None:
     assert "'a-reviewer' is already declared by z-custom.md" in message
 
 
+def test_gemini_deep_merge_chain_neither_crashes_nor_hides_the_name(tmp_path: Path) -> None:
+    # A flat list whose last mapping inherits its name through a long acyclic
+    # alias chain: the walk must not recurse per link.
+    for stem in ("deep-name", "other"):
+        _write_agent(tmp_path, f"{stem}.agent.md", f"---\ndescription: {stem}\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    chain = ["- &m0 {kind: remote, name: deep-name}"]
+    chain += [f"- &m{i} {{<<: *m{i - 1}}}" for i in range(1, 1500)]
+    (agents / "z-custom.md").write_text("---\n" + "\n".join(chain) + "\n---\n", "utf-8")
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert (result.files_integrated, result.files_skipped) == (1, 1)
+    assert sorted(p.name for p in agents.iterdir()) == ["other.md", "z-custom.md"]
+    [message] = _warnings(diagnostics)
+    assert "'deep-name' is already declared by z-custom.md" in message
+
+
 def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path) -> None:
     _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
     agents = tmp_path / ".gemini" / "agents"

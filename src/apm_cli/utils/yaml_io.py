@@ -777,28 +777,30 @@ def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
     return block
 
 
-def _mapping_scalar_text(node: yaml.MappingNode, key: str, seen: set[int]) -> str | None:
+def _mapping_scalar_text(node: yaml.MappingNode, key: str) -> str | None:
     """*key*'s unresolved scalar text in *node*: an explicit key wins over ``<<`` merges.
 
-    Merged mappings are read in order (the first that has *key* wins), as
-    YAML merge keys resolve; *seen* stops an anchor cycle.
+    Merged mappings are read depth-first in order (the first that has *key*
+    wins), as YAML merge keys resolve. The walk is iterative with a seen-set,
+    so neither a long alias chain nor an anchor cycle can exhaust the stack.
     """
-    if id(node) in seen:
-        return None
-    seen.add(id(node))
-    merged: list[yaml.MappingNode] = []
-    for name, value in node.value:
-        if not isinstance(name, yaml.ScalarNode):
+    stack: list[yaml.MappingNode] = [node]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
             continue
-        if name.tag == "tag:yaml.org,2002:merge":
-            items = value.value if isinstance(value, yaml.SequenceNode) else [value]
-            merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
-        elif name.value == key:
-            return value.value if isinstance(value, yaml.ScalarNode) else None
-    for mapping in merged:
-        found = _mapping_scalar_text(mapping, key, seen)
-        if found is not None:
-            return found
+        seen.add(id(current))
+        merged: list[yaml.MappingNode] = []
+        for name, value in current.value:
+            if not isinstance(name, yaml.ScalarNode):
+                continue
+            if name.tag == "tag:yaml.org,2002:merge":
+                items = value.value if isinstance(value, yaml.SequenceNode) else [value]
+                merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
+            elif name.value == key:
+                return value.value if isinstance(value, yaml.ScalarNode) else None
+        stack.extend(reversed(merged))
     return None
 
 
@@ -819,15 +821,15 @@ def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
             return []
         document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(block)
         node = yaml.compose(document, Loader=_BoundedSafeLoader)
+        if isinstance(node, yaml.MappingNode):
+            mappings = [node]
+        elif isinstance(node, yaml.SequenceNode):
+            mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
+        else:
+            mappings = []
+        found = [_mapping_scalar_text(mapping, key) for mapping in mappings]
     except (OSError, UnicodeError, yaml.YAMLError, ValueError, IndexError, RecursionError):
         return []
-    if isinstance(node, yaml.MappingNode):
-        mappings = [node]
-    elif isinstance(node, yaml.SequenceNode):
-        mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
-    else:
-        mappings = []
-    found = (_mapping_scalar_text(mapping, key, set()) for mapping in mappings)
     return [value for value in found if value is not None]
 
 
