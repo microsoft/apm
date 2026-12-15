@@ -185,15 +185,13 @@ def declared_policy_subjects(
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
     """Preview org policy on the declared dependencies when no pipeline ran."""
     from apm_cli.policy.install_preflight import run_policy_preflight
-    from apm_cli.policy.mcp_version_pinning import McpPolicySubjects, root_mcp_policy_inputs
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
         project_root=ctx.project_root,
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
-        mcp_deps=McpPolicySubjects(selected, root_mcp_policy_inputs(ctx.apm_package))
-        if selected
-        else None,
+        mcp_deps=mcp_policy_subjects(selected, ctx.apm_package) if selected else None,
         no_policy=ctx.no_policy,
         logger=logger,
         dry_run=True,

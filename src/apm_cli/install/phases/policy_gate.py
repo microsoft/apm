@@ -26,7 +26,12 @@ if TYPE_CHECKING:
 # Re-export for backward compatibility: prior to #832 this class was
 # defined here, and external test/integration code imports it via
 # ``from apm_cli.install.phases.policy_gate import PolicyViolationError``.
-__all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
+__all__ = [
+    "PolicyViolationError",
+    "direct_mcp_policy_brought",
+    "direct_mcp_policy_inputs",
+    "run",
+]
 
 
 def direct_mcp_policy_inputs(ctx: InstallContext, apm_package=None) -> list:
@@ -40,20 +45,26 @@ def direct_mcp_policy_inputs(ctx: InstallContext, apm_package=None) -> list:
     """
     from apm_cli.policy.mcp_version_pinning import root_mcp_policy_inputs
 
-    brought = None
+    return root_mcp_policy_inputs(
+        apm_package or ctx.apm_package, brought=direct_mcp_policy_brought(ctx)
+    )
+
+
+def direct_mcp_policy_brought(ctx: InstallContext) -> set[str] | None:
+    """The root server names this install judges, or ``None`` for every root declaration."""
     entry = getattr(ctx, "mcp_entry", None)
     if entry is not None:  # apm.yml already holds the written entry
-        brought = {entry.dependency.name}
-    elif getattr(ctx, "named_install", False):
-        graph = getattr(ctx, "dependency_graph", None)
-        tree = getattr(graph, "dependency_tree", None)
-        brought = {
-            server.name
-            for node in (tree.nodes.values() if tree is not None else ())
-            if node.package is not None
-            for server in node.package.get_mcp_dependencies()
-        }
-    return root_mcp_policy_inputs(apm_package or ctx.apm_package, brought=brought)
+        return {entry.dependency.name}
+    if not getattr(ctx, "named_install", False):
+        return None
+    graph = getattr(ctx, "dependency_graph", None)
+    tree = getattr(graph, "dependency_tree", None)
+    return {
+        server.name
+        for node in (tree.nodes.values() if tree is not None else ())
+        if node.package is not None
+        for server in node.package.get_mcp_dependencies()
+    }
 
 
 def run(ctx: InstallContext) -> None:

@@ -517,7 +517,7 @@
     {
       "id": "policy-mcp-pin-roots",
       "decision": "Which root-manifest MCP declarations mcp.require_pinned_version judges for install, install --mcp, update and audit (every production and dev declaration, the prospective set for install --mcp, the retained set when a replacement is declined), carried with the merged servers as McpPolicySubjects",
-      "owner": "policy/mcp_version_pinning.py (root_mcp_policy_inputs, McpPolicySubjects, pin_roots), reached through install/phases/policy_gate.py (direct_mcp_policy_inputs); only policy/policy_checks.py (run_dependency_policy_checks) runs the pin check",
+      "owner": "policy/mcp_version_pinning.py (root_mcp_policy_inputs, the only constructor of McpPolicySubjects through mcp_policy_subjects and bundle_mcp_policy_subjects, pin_roots), reached through install/phases/policy_gate.py (direct_mcp_policy_inputs, direct_mcp_policy_brought); only policy/policy_checks.py (run_dependency_policy_checks) runs the pin check",
       "selectors": ["src/apm_cli/policy/mcp_version_pinning.py"],
       "guards": ["install-deployment-policy-mcp-pin-roots"]
     },

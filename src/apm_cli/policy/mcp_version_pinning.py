@@ -55,6 +55,21 @@ class McpPolicySubjects(list):
         super().__init__(merged)
         self.roots = list(roots)
 
+    def narrowed(self, merged) -> McpPolicySubjects:
+        """These roots with a narrower merged set (the servers a runtime writes)."""
+        return McpPolicySubjects(merged, self.roots)
+
+
+def mcp_policy_subjects(merged, apm_package, **branch) -> McpPolicySubjects:
+    """*merged* with the root declarations :func:`root_mcp_policy_inputs` decides."""
+    return McpPolicySubjects(merged, root_mcp_policy_inputs(apm_package, **branch))
+
+
+def bundle_mcp_policy_subjects(servers) -> McpPolicySubjects:
+    """A local bundle's MCP servers are the declarations it ships: its own roots."""
+    shipped = list(servers)
+    return McpPolicySubjects(shipped, shipped)
+
 
 def pin_roots(mcp_deps) -> list | None:
     """The root declarations an MCP policy input carries; ``None`` when no MCP set is judged.

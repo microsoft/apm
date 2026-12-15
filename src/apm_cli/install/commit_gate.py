@@ -165,7 +165,7 @@ def enforce_mcp_policy(
     *effective_target* projection so target policy is judged in the same call.
     """
     from apm_cli.policy.install_preflight import RequireOnlySubjects, run_policy_preflight
-    from apm_cli.policy.mcp_version_pinning import McpPolicySubjects, pin_roots
+    from apm_cli.policy.mcp_version_pinning import pin_roots
 
     roots = pin_roots(mcp_deps) or []
     subjects = policy_subject_mcp_deps(
@@ -180,7 +180,7 @@ def enforce_mcp_policy(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
         apm_deps=RequireOnlySubjects(require_deps),
-        mcp_deps=McpPolicySubjects(subjects, roots),
+        mcp_deps=mcp_deps.narrowed(subjects),
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
         logger=logger,
@@ -302,8 +302,8 @@ def _prepare_merged_mcp(
 def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
     """Collect the merged MCP set from acquired packages and enforce policy."""
     from apm_cli.core.scope import is_user_scope
-    from apm_cli.install.phases.policy_gate import direct_mcp_policy_inputs
-    from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     user_scope = is_user_scope(ctx.scope)
     prepared = _prepare_merged_mcp(ctx, prospective)
@@ -320,7 +320,9 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
-        McpPolicySubjects(list(prepared.dependencies), direct_mcp_policy_inputs(ctx)),
+        mcp_policy_subjects(
+            list(prepared.dependencies), ctx.apm_package, brought=direct_mcp_policy_brought(ctx)
+        ),
         require_deps=lambda: pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
