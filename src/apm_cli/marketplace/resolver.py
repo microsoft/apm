@@ -46,7 +46,7 @@ from ..utils.github_host import (
     is_supported_git_host,
 )
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
-from .client import claim_unsupported_plugin_warnings, fetch_or_cache
+from .client import cached_catalog, claim_unsupported_plugin_warnings, fetch_or_cache
 from .errors import PluginNotFoundError
 from .models import MarketplacePlugin, MarketplaceSource
 from .registry import get_marketplace_by_name
@@ -1139,6 +1139,7 @@ def resolve_marketplace_plugin(
     warning_handler: Callable[[str], None] | None = None,
     enforce_ref_pins: bool = True,
     accept_ref_change: bool = False,
+    cached_only: bool = False,
 ) -> MarketplacePluginResolution:
     """Resolve a marketplace plugin reference to a canonical string and plugin row.
 
@@ -1168,6 +1169,8 @@ def resolve_marketplace_plugin(
             staged for the install transaction. Read-only callers pass ``False``.
         accept_ref_change: When ``True`` (an explicit ``apm update`` of this
             plugin), a changed ref is staged in place of the recorded pin.
+        cached_only: Read the catalog without any network request
+            (:func:`~apm_cli.marketplace.client.cached_catalog`).
 
     Returns:
         :class:`MarketplacePluginResolution` (iterates as ``(canonical, plugin)``).
@@ -1188,7 +1191,11 @@ def resolve_marketplace_plugin(
             logger.warning("%s", msg)
 
     source = get_marketplace_by_name(marketplace_name)
-    manifest = fetch_or_cache(source, auth_resolver=auth_resolver)
+    manifest = (
+        cached_catalog(source)
+        if cached_only
+        else fetch_or_cache(source, auth_resolver=auth_resolver)
+    )
     if warning_handler is not None:
         # Only a caller that renders warnings claims the once-per-invocation
         # report; silent provenance re-checks leave it to the resolution pass.

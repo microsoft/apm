@@ -1628,6 +1628,31 @@ def _cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
     return cached
 
 
+def cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
+    """The catalog for *source* without any network request (#6406).
+
+    The answer this invocation already read for *source*, else the last cached
+    one (:func:`_cached_catalog`); raises :class:`MarketplaceNotCachedError`
+    when neither exists.
+    """
+    invocation = _invocation
+    if invocation is not None:
+        known = invocation.results.get(f"{source.kind}:{_cache_key(source)}")
+        if known is not None and not isinstance(known, MarketplaceFetchError):
+            return known
+    return _cached_catalog(source)
+
+
+@contextlib.contextmanager
+def catalog_reads_once() -> Iterator[None]:
+    """Read each catalog at most once in this block, unless a command scope already does."""
+    if _invocation is not None:
+        yield
+        return
+    with catalog_freshness_scope(require_fresh=False):
+        yield
+
+
 def fetch_or_cache(
     source: MarketplaceSource,
     *,

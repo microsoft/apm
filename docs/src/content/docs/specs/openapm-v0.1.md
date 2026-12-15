@@ -1322,6 +1322,27 @@ During orphan cleanup, the consumer MUST preserve any path freshly
 deployed by an active dependency in the current install, even when the
 same path is also recorded by a prior lockfile entry under a different
 dependency identity.
+A prior path that a target attribution would preserve, and that the
+install neither deploys nor keeps in place of a deployment it declined,
+MAY be removed from `deployed_files` or `local_deployed_files`, with its
+hash entry, only when the evidence of
+[req-lk-024](#req-lk-024) disproves that the consumer deployed it: the
+consumer read its local deployment records without error and they hold
+nothing for the path, the consumer produced the render of the locked
+version of the owning dependency (of every owning dependency, when the
+path has more than one) for the current install target the path is
+attributable to and that render does not produce the path, and
+the file at the path, when the entry records a content hash for it,
+still matches that hash. A render covers only the current install
+targets, so a path attributable only to another declared target or to
+an implementation-recognized target outside the manifest target field
+(clause (b) or (c) above) is not disproved, and the consumer MUST
+preserve it and its hash entry. Inconclusive evidence (a record store that
+exists but cannot be read or parsed, or a render the consumer could not
+produce) and a file edited since its entry was written do not disprove
+the path, and the consumer MUST preserve it and its hash entry. Removing
+such a path never removes or modifies the file at it; the consumer MUST
+name each removed path once with its manual resolution.
 
 <a id="req-lk-021"></a>
 **[req-lk-021]** When a non-frozen install, compile, or update
@@ -1829,17 +1850,28 @@ This section's normative statements are:
 ### 6.1 Loading and discovery
 
 A Governance implementation reads zero or one discovered
-`apm-policy.yml` file per install operation. An install or update
-operation that also accepts an explicit policy source composes it
-with the discovered policy under [req-pl-022](#req-pl-022).
+`apm-policy.yml` file per install operation. An implementation MAY let
+the operator select one policy source outside the command line (an
+**operator-selected policy source**, for example an environment
+variable naming a local file or an `https://` URL); for project
+operations it then replaces discovery. An install or update operation
+that also accepts an explicit policy source composes it with the
+discovered or operator-selected policy under [req-pl-022](#req-pl-022).
 
 <a id="req-pl-001"></a>
 **[req-pl-001]** A conforming **governance** implementation MUST
 discover the active policy in the following priority order: (1) an
-explicit `--policy <ref>` argument provided by the user; (2) any
-registered **discovery provider** invoked in the configured order
-(see [Section 6.1.1](#611-discovery-providers) and
-[req-pl-011](#req-pl-011)). No other discovery mechanism MAY be
+explicit `--policy <ref>` argument provided by the user; (2) an
+operator-selected policy source, when the implementation supports one
+and the operator set it, for project operations; (3) any registered
+**discovery provider** invoked in the configured order (see
+[Section 6.1.1](#611-discovery-providers) and
+[req-pl-011](#req-pl-011)). While an operator-selected source applies,
+the implementation MUST NOT invoke a discovery provider or send any
+policy request derived from the project's git remote (requests for
+the selected source itself and for the parents it names are not
+derived from the remote), and MUST name that source as the active
+policy source. No other discovery mechanism MAY be
 substituted for this order. When no provider yields a policy, no
 discovered policy is applied. The proposed audit extension in
 [req-pl-022](#req-pl-022) applies additions after this selection.
@@ -1850,14 +1882,19 @@ an explicit policy source composes it with the discovered policy under
 <a id="req-pl-021"></a>
 **[req-pl-021]** A conforming **governance** implementation MUST,
 when an explicit `--policy <ref>` argument names a concrete policy
-source (rather than requesting discovery) and that source cannot be
-resolved, fetched, or parsed into a valid policy, terminate the
+source (rather than requesting discovery), or an operator-selected
+policy source applies, and that source cannot be resolved, fetched,
+or parsed into a valid policy, or (for an operator-selected source,
+which the manifest `policy.hash` pin covers) does not match that pin,
+terminate the
 governance operation non-zero with a diagnostic that names the ref
 and the cause. It MUST NOT fall back to discovery or proceed as
 though no policy applies, and the effective `fetch_failure` default
 MUST NOT relax this outcome. A previously fetched valid policy that
 the implementation serves from cache under its documented
-stale-cache rules counts as resolved. An operator-level switch that
+stale-cache rules counts as resolved, except for an operator-selected
+source, which counts as resolved only when fetched or served from a
+cache entry still inside its freshness window. An operator-level switch that
 disables policy enforcement for the whole invocation is outside this
 requirement, because the ref is never loaded; an implementation that
 honours such a switch MUST state in its diagnostics that the explicit
@@ -1867,7 +1904,9 @@ ref was not enforced.
 **[req-pl-022]** A conforming **governance** implementation that
 accepts an explicit policy source on an install or update operation
 in addition to discovery MUST: (a) evaluate the operation against the
-merge of the discovered effective policy, as parent, and the explicit
+merge of the discovered effective policy (or, when an
+operator-selected policy source applies, that source's effective
+policy), as parent, and the explicit
 policy, as child, under the tighten-only rules of Section 6.4
 ([req-pl-006](#req-pl-006)), so the explicit source can add
 constraints but never relax, remove, or replace a discovered one;
@@ -1882,7 +1921,7 @@ own routing; and (d) report every policy source in effect for the
 operation. A previously fetched valid policy served from cache under
 the documented stale-cache rules counts as resolved. The manifest
 `policy.hash` pin (Section 4.6.1) continues to cover only the
-discovered policy. An operator-level switch that disables policy
+discovered policy, or the operator-selected source when one applies. An operator-level switch that disables policy
 enforcement for the whole invocation is outside this requirement.
 
 **Proposed extension to [req-pl-022](#req-pl-022) (not adopted).**
@@ -5981,12 +6020,14 @@ uninstall the user explicitly consents to on that invocation.
 | 0.1.82 (proposed) | 2026-12-11 | Amendment for accepted issue #5991 (CEO ruling; scope record https://github.com/microsoft/apm/issues/5991#issuecomment-7622245264). Pending editor decision; the number is provisional. Revised [req-pl-018](#req-pl-018) clause (g) (Section 6.3, governance MUST) and the Section 6.3 `require` row in place: a `dependencies.require` entry is evaluated against the consumer's resolved dependency graph, declared dependencies first in declaration order and then transitive ones breadth-first, instead of against the consumer manifest's declarations alone; for `--frozen` and audit the graph is the lock entries a declared dependency reaches through `resolved_by` that record a `resolved_commit`, a `resolved_hash` or a local path; an entry's `#` reference and `require_resolution` apply to a transitive match as to a direct one; an entry that identifies nothing in the whole graph is still a violation routed through `enforcement`. Under Section 9.2 this is a RELAXATION of an existing governance verdict, not errata. Newly conforming: a policy evaluation that previously failed only because the required package was present transitively now passes. Newly nonconforming: an implementation that still fails such a consumer, or that counts a lock entry no declared dependency reaches. Migration: no field expresses "must be declared directly" at this revision; that obligation is not expressible and is out of scope (#5991 declines a `require_present` field). Section 10.8 gains a threat note. No statement is added; the statement count is unchanged. |
 | 0.1.83 (proposed) | 2026-12-11 | Amendment for accepted issue #5990 (lock records each skill's folder; PR #6007). Pending editor decision; the number is provisional. Added [req-lk-025](#req-lk-025) (Section 5.2, consumer MUST) and the optional lock-entry field `skill_paths`: a consumer that finds a dependency's skills outside the legacy lookup (a root `SKILL.md`, else `skills/<name>/SKILL.md`) records each deployed skill name with its package-relative folder, and omits the field when the set equals the legacy lookup's, so existing lock entries are unchanged byte for byte. Each key is bound to its folder's last segment and each folder follows a fixed path grammar; a violation is invalid lock state that install, frozen install and audit refuse with one diagnostic before any write. A lock entry that applies replays exactly the recorded folders (or the legacy set when the field is absent) without searching again, an install that does not re-resolve never adds skills, and every segment of a recorded folder must be a real directory holding `SKILL.md`. Under Section 9.2 this is an additive optional field; `lockfile_version` is unchanged. Older readers that preserve unknown fields keep the field but do not implement it, and an older reader that refuses to certify unknown fields names it. No new schema resource: lock entries in the 0.1.68 lockfile resource admit additional properties, so lockfiles carrying `skill_paths` still validate. Added the `skill_paths` row to the Section 5.2 field table and req-lk-025 to the Section 10.11 lockfile-tampering row. Sections 5.2, 10.11 and Appendix C, the requirements manifest and conformance coverage are updated. Section 9.3 review and public comment remain pending; this proposal is not adopted. Adds one MUST. |
 | 0.1.84 (proposed) | 2026-12-12 | Amendment for accepted issue #3188 (scope record https://github.com/microsoft/apm/issues/3188#issuecomment-7660387113) (files of a removed package orphaned after a git pull). Revised [req-lk-024](#req-lk-024) (Section 5.2, consumer MUST) in place: beside lockfile-driven deletion, a consumer MAY delete a deployed file that no current lockfile entry claims, but only when a local deployment record this installation wrote for the same project root lists the path, the file still holds exactly the recorded bytes, the record attributes the file to a dependency (not the project or a local bundle), the file is not a hook or extension of a dependency still in the lockfile, neither a current lockfile entry nor a file the operation itself deploys claims the path, and the operation is a complete, successful install or prune of the whole manifest that started from a lockfile, never one narrowed to selected dependencies (a manifest declaring no dependency included; without a lockfile such files are reported, never deleted). Candidates are only paths where a target the operation deploys reads native input, legacy locations included, with no recursive directory sweep; a target the operation does not deploy keeps its files; a configuration file several dependencies merge into is never deleted whole, and a file such a kept configuration references counts as claimed. A lockfile, a copied or moved checkout, or a record written for another project root never authorizes the deletion. A file that differs from its record is kept with its record and named, with the manual resolution, in a diagnostic; an audit reports such a file as orphaned without modifying it or the record. Under Section 9.2, a consumer that leaves an unclaimed, unedited file it recorded deploying conforms as before, because the deletion is permitted, not required; a consumer that deletes an unclaimed file on other evidence, keeps it silently when it differs, or lets an audit modify it no longer conforms. Section 10.7, the requirements manifest and conformance coverage are updated; schema bytes and `lockfile_version` are unchanged. Pending editor decision; the number is provisional. |
+| 0.1.85 (proposed) | 2026-12-14 | Amendment for accepted issue #5547 (scope record https://github.com/microsoft/apm/issues/5547#issuecomment-7713060807) (operator-selected policy source). Revised [req-pl-001](#req-pl-001), [req-pl-021](#req-pl-021) and [req-pl-022](#req-pl-022) (Section 6.1, governance MUST) in place: an implementation MAY offer an operator-selected policy source; for project operations it takes the place of the discovery providers, after an explicit `--policy` and before any provider, with no provider invoked and no policy request derived from the project's git remote, and it is named as the active source. It fails closed like an explicit source, a pin mismatch included, and a cache entry past its freshness window does not count as resolved for it. Install and update compose an explicit `--policy` on top of it; the manifest `policy.hash` pin covers it. Section 6.1 introduction, the requirements manifest and conformance coverage are updated; the statement count is unchanged. Pending editor decision; the number is provisional. |
+| 0.1.86 (proposed) | 2026-12-14 | Amendment for accepted issue #5865 (scope record https://github.com/microsoft/apm/issues/5865#issuecomment-7682377940) (install keeps lockfile entries for files it cannot show it deployed). Pending editor decision; the number is provisional. Revised [req-lk-020](#req-lk-020) (Section 5.2, consumer MUST) in place: a prior `deployed_files` or `local_deployed_files` path that a target attribution would preserve, and that the install neither deploys nor keeps in place of a deployment it declined, MAY leave the entry with its hash only when the [req-lk-024](#req-lk-024) evidence disproves that the consumer deployed it: the local deployment records were read without error and hold nothing for the path, the render of the locked version of every owning dependency was produced for the current install target the path is attributable to and does not produce the path, and the file, when the entry records a hash for it, still matches that hash. A path attributable only to another declared target or an implementation-recognized target (clause (b) or (c)) is not rendered, so it is not disproved and keeps its hash entry. Inconclusive evidence (an unreadable or unparsable record store, a render that could not be produced) and a file edited since its entry was written keep the path and its hash entry. The file is never removed or modified on this evidence, and each removed path is named once with its manual resolution. Under Section 9.2 this relaxes a preserve obligation only on a clean disproof: a consumer that keeps such a path conforms as before, a consumer that removes it on that evidence now conforms, and a consumer that removes it on inconclusive evidence, or that removes or modifies the file, does not. Deletion verdicts under req-lk-024 are unchanged. The requirements manifest note and conformance coverage are updated; Appendix C, schema bytes and `lockfile_version` are unchanged. No requirement ID, keyword or statement count changes. |
 
 In the Date column, a row marked (proposed) gives its proposal date and any other row gives the date its change took effect in this working draft; for 0.1.61, 0.1.62, 0.1.63, 0.1.65 and 0.1.69 that is the adoption date, and each of those rows states its proposal date.
 Version 0.1.74 is reserved for a concurrently proposed amendment (open pull request #4559) and has no row in this working draft.
 Version 0.1.78 is reserved for a concurrently proposed amendment (open pull request #5001) and has no row in this working draft.
 The independently drafted 0.1.52, 0.1.53, 0.1.55, 0.1.57, 0.1.58 and
-0.1.60 proposals, the adopted 0.1.63, 0.1.69 and 0.1.75 amendments and the 0.1.64 and 0.1.83 proposals each add one MUST; 0.1.54 adds four; the 0.1.73 proposal adds two; the adopted 0.1.65 amendment adds seven; 0.1.56 revises [req-tg-005](#req-tg-005) in place, 0.1.59 revises [req-pl-018](#req-pl-018) in place, the 0.1.67 proposal revises it again in place, the adopted 0.1.61 amendment revises Section 4.2.1 and [req-tg-008](#req-tg-008) in place, the adopted 0.1.62 amendment revises the [req-pl-006](#req-pl-006) merge-table `fetch_failure` row in place, and the 0.1.66 proposal revises [req-na-005](#req-na-005) and the [req-na-002](#req-na-002) file-set exclusion clause in place, the 0.1.68 proposal revises [req-lk-016](#req-lk-016) in place, and the 0.1.74 proposal revises the [req-na-002](#req-na-002) root digest clause, the [req-na-004](#req-na-004) `false` rule and criterion [A5](#na-crit-a5) in place, the 0.1.76 proposal revises [req-sc-016](#req-sc-016) in place, the 0.1.77 proposal revises [req-lk-024](#req-lk-024) in place, the 0.1.79 proposal revises [req-rs-015](#req-rs-015) in place, the 0.1.80 proposal revises [req-tg-005](#req-tg-005) again in place, the 0.1.82 proposal revises [req-pl-018](#req-pl-018) clause (g) in place, and the 0.1.84 proposal revises [req-lk-024](#req-lk-024) again in place; none adds a statement. Together, this
+0.1.60 proposals, the adopted 0.1.63, 0.1.69 and 0.1.75 amendments and the 0.1.64 and 0.1.83 proposals each add one MUST; 0.1.54 adds four; the 0.1.73 proposal adds two; the adopted 0.1.65 amendment adds seven; 0.1.56 revises [req-tg-005](#req-tg-005) in place, 0.1.59 revises [req-pl-018](#req-pl-018) in place, the 0.1.67 proposal revises it again in place, the adopted 0.1.61 amendment revises Section 4.2.1 and [req-tg-008](#req-tg-008) in place, the adopted 0.1.62 amendment revises the [req-pl-006](#req-pl-006) merge-table `fetch_failure` row in place, and the 0.1.66 proposal revises [req-na-005](#req-na-005) and the [req-na-002](#req-na-002) file-set exclusion clause in place, the 0.1.68 proposal revises [req-lk-016](#req-lk-016) in place, and the 0.1.74 proposal revises the [req-na-002](#req-na-002) root digest clause, the [req-na-004](#req-na-004) `false` rule and criterion [A5](#na-crit-a5) in place, the 0.1.76 proposal revises [req-sc-016](#req-sc-016) in place, the 0.1.77 proposal revises [req-lk-024](#req-lk-024) in place, the 0.1.79 proposal revises [req-rs-015](#req-rs-015) in place, the 0.1.80 proposal revises [req-tg-005](#req-tg-005) again in place, the 0.1.82 proposal revises [req-pl-018](#req-pl-018) clause (g) in place, the 0.1.84 proposal revises [req-lk-024](#req-lk-024) again in place, and the 0.1.86 proposal revises [req-lk-020](#req-lk-020) in place; none adds a statement. Together, this
 working draft
 contains 153 statements (148 MUST, 5 SHOULD). Combining the proposals does not establish
 Section 9.3 adoption or CLI release. Amendments 0.1.61, 0.1.62 and 0.1.63 were adopted on 2026-11-19 by editor decision (issue #3904), amendment 0.1.65 on the same date by editor decision (issue #3919), and amendment 0.1.69 on 2026-11-20 by editor decision (issue #3701), not through the Section 9.3 reviewer-panel approval and public comment period. Where adopted text cites a field or requirement that a still-proposed amendment adds (for example `subset_pairings` and [req-rs-018](#req-rs-018) from 0.1.60, and [req-mf-026](#req-mf-026) from 0.1.57), the citation is a cross-reference to that text as it reads in this working draft and does not adopt it.

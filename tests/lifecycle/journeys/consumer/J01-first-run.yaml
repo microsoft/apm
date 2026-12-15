@@ -40,6 +40,7 @@ steps:
       - apm.yml
       - apm.lock.yaml
       - .gitignore
+      - .gitattributes
       - apm_modules/
       - .agents/skills/*
       - .github/prompts/*
@@ -58,7 +59,7 @@ steps:
       - Traceback
   - n: 5
     run:
-      - git add apm.yml apm.lock.yaml .gitignore
+      - git add apm.yml apm.lock.yaml .gitignore .gitattributes
       - git commit -q -m "Add agent dependencies"
       - git add .github .claude .agents
       - git commit -q -m "Commit the deployed files"
@@ -67,7 +68,7 @@ steps:
     note: the quickstart commits apm.yml and the lock; committing the deployed files is its optional next step
     docs:
       page: quickstart.mdx
-      commands: [git add apm.yml apm.lock.yaml .gitignore]
+      commands: [git add apm.yml apm.lock.yaml .gitignore .gitattributes]
     git_clean: true
     forbidden_lines: ["?? .apm-local/", "?? apm_modules/"]
   - n: 6
@@ -105,6 +106,7 @@ harness_variants:
         - apm.yml
         - apm.lock.yaml
         - .gitignore
+        - .gitattributes
         - apm_modules/
         - "{harness:skills}/*"
         - "{harness:commands}/*"

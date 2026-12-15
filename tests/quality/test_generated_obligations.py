@@ -168,6 +168,27 @@ def test_generated_file_names_only_known_ids_and_real_witnesses() -> None:
         assert re.search(rf"def {re.escape(name.split('[')[0])}\b", (root / path).read_text()), key
 
 
+CEILING_PATH = Path(__file__).with_name("obligation_baseline_ceiling.json")
+
+
+def test_each_lane_baseline_sits_exactly_at_its_reviewed_ceiling() -> None:
+    """#5510: the baseline cannot grow past a reviewed ceiling, and a covered id lowers it."""
+    _, _, baseline, _ = load_generated()
+    counts: dict[str, int] = {}
+    for lane in baseline.values():
+        counts[lane] = counts.get(lane, 0) + 1
+    lanes = json.loads(CEILING_PATH.read_text(encoding="ascii"))["lanes"]
+    ceilings = {lane: row["ceiling"] for lane, row in lanes.items()}
+    over = {
+        lane: (n, ceilings.get(lane, 0)) for lane, n in counts.items() if n > ceilings.get(lane, 0)
+    }
+    assert not over, f"baseline over its ceiling (count, ceiling): {over}; add a reviewed bumps row"
+    under = {
+        lane: (counts.get(lane, 0), c) for lane, c in ceilings.items() if counts.get(lane, 0) < c
+    }
+    assert not under, f"baseline under its ceiling (count, ceiling): {under}; lower the ceiling"
+
+
 def test_catalog_witness_index_includes_generated_rows() -> None:
     catalog = load_catalog()
     for key, witness in catalog.generated_required.items():

@@ -37,7 +37,7 @@ _CLI_ENTRY = "src/apm_cli/cli.py"
 _OWNER = "src/apm_cli/core/termination.py"
 # Each safe point and how many raise_if_terminated() calls it must hold.
 _SAFE_POINTS = {
-    "src/apm_cli/deps/lockfile_write_authority.py": 2,
+    "src/apm_cli/deps/lockfile_write_authority.py": 3,
     "src/apm_cli/install/diff_apply.py": 1,
     "src/apm_cli/install/pipeline.py": 1,
     "src/apm_cli/install/transaction.py": 1,

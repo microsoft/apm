@@ -50,3 +50,46 @@ def test_audit_keeps_its_exit_code_but_never_passes_an_unfinished_install(
     result = CliRunner().invoke(_audit_exiting(audit_exit), ["audit"])
     assert result.exit_code == expected, result.output
     assert result.output.splitlines() == ["REPORT", "[info] ADVICE"]
+
+
+def _unreadable_record(tmp_path, monkeypatch):
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    record = manifest_record_path(workspace)
+    record.parent.mkdir(parents=True)
+    record.write_text("{not json", encoding="utf-8")
+    return workspace, record
+
+
+def test_a_dead_owners_record_stops_the_reader(tmp_path, monkeypatch) -> None:
+    from apm_cli.cli import _unfinished_advice
+
+    workspace, record = _unreadable_record(tmp_path, monkeypatch)
+
+    advice = _unfinished_advice(workspace, stops=True)
+
+    assert advice is not None and str(record) in advice
+    assert record.read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypatch) -> None:
+    """#6502: the install finishes between the advice and the owner check; one re-read."""
+    import os
+
+    from apm_cli.cli import _unfinished_advice
+
+    workspace, record = _unreadable_record(tmp_path, monkeypatch)
+    real_open = os.open
+
+    def finishing_open(path, *args, **kwargs):
+        if str(path).endswith(".owner"):
+            record.unlink(missing_ok=True)  # the install committed and removed its record
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", finishing_open)
+
+    assert _unfinished_advice(workspace, stops=True) is None
+    assert not record.exists()

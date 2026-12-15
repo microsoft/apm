@@ -50,7 +50,12 @@ _COLLECTION_ENV_BASELINE = os.environ.copy()
 
 GATE_JOB = "windows-compat-gate"
 GATE_CHECK_NAME = "Windows Compatibility Gate"
-GATE_SHARD_JOBS = ("windows-compat-gate-1", "windows-compat-gate-2", "windows-compat-gate-3")
+GATE_SHARD_JOBS = (
+    "windows-compat-gate-1",
+    "windows-compat-gate-2",
+    "windows-compat-gate-3",
+    "windows-compat-gate-4",
+)
 GATE_STEP = "Run cross-platform contract family"
 SELECT_STEP = "Select shard test files"
 SHARD_FILE_LIST = "shard-files.txt"

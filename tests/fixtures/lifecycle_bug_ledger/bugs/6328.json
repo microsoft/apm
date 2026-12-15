@@ -1,0 +1,25 @@
+{
+  "issue": 6328,
+  "pr": 6353,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --target <t>, where every requested target was an experimental target with its flag disabled, printed the enable hint and deployed nothing but still wrote apm.lock.yaml and copied dependencies into apm_modules/ (and apm install -g pre-created ~/.apm/apm_modules/). The pre-write manifest check now prints only the hint and exits 0 before any write, policy discovery, marketplace reconcile or package probe, discarding a --root it created; a mixed request keeps installing the enabled targets.",
+  "why_missed": "I7 judges failed commands and this one exited 0, so no oracle treated a lockfile and apm_modules write with an empty effective target set as a write outside the write set",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_targets_requested_writes_nothing",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_keeps_an_earlier_install",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_refuses_before_probing_a_package",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_refuses_before_policy_discovery",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_discards_a_root_it_created",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_local_bundle_with_only_a_disabled_experimental_target_writes_nothing",
+    "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_mixed_enabled_and_disabled_targets_install_the_enabled_one"
+  ],
+  "negative_control": "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_targets_requested_writes_nothing"
+}

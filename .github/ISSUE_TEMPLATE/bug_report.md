@@ -31,6 +31,7 @@ A clear and concise description of what you expected to happen.
  - OS: [e.g. macOS, Linux, Windows]
  - Python Version: [e.g. 3.12.0]
  - APM Version: [e.g. 0.1.0]
+ - Last working release (if this used to work): [e.g. 0.39.2]
  - VSCode Version (if relevant): [e.g. 1.80.0]
 
 **Logs**

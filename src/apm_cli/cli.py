@@ -17,7 +17,6 @@ import warnings
 
 import click
 
-from apm_cli.core.termination import request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -34,6 +33,11 @@ except TLSConfigurationError as exc:
     _TLS_BOOTSTRAP_ERROR = exc
 
 from apm_cli.update_notice import check_and_notify_updates as _check_and_notify_updates
+
+# Commands report through the diagnostics owner (and its remediation texts): it
+# loads with the CLI, so only the no-op replay hit, which never imports the CLI,
+# skips it (apm_cli.utils re-exports it lazily, #6379).
+from apm_cli.utils import diagnostics as _diagnostics  # noqa: F401
 from apm_cli.version_output import print_version
 
 _CLI_EPILOG = (
@@ -546,6 +550,11 @@ def cli(ctx, verbose: bool) -> None:
             "See https://microsoft.github.io/apm/troubleshooting/ssl-issues/"
         )
     ctx.ensure_object(dict)
+    root = ctx.find_root()
+    if not root.meta.get("apm.deferred_sigterm"):
+        # Last to close, inside Click's handler: exits as a delivered SIGTERM does (#6457).
+        root.meta["apm.deferred_sigterm"] = True
+        root.call_on_close(_raise_deferred_termination)
     from apm_cli.core.invocation_memo import invocation_scope
 
     ctx.with_resource(invocation_scope())
@@ -683,6 +692,23 @@ def _audit_reports_unfinished(advice: str, info) -> None:
         code = getattr(ended, "exit_code", None if ended is None else 1)
     if code in (0, None):
         raise SystemExit(1)
+
+
+def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:
+    """The advice of a record an interrupted install left, once its owner is dead (#6383).
+
+    ``None`` with no record, or while the process that wrote it still runs (it
+    holds the record's own owner lock): readers then wait or read as they
+    always did. Another project's operation never makes this record look live.
+    """
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
+
+    advice = unfinished_manifest_advice(workspace, stops=stops)
+    if advice is None or record_owner_alive(manifest_record_path(workspace)):
+        return None  # no record (no owner check), or its install still runs
+    # Its owner is dead: read the record once more, since its install may just have finished.
+    return unfinished_manifest_advice(workspace, stops=stops)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).
@@ -836,7 +862,22 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
+        sys.modules["apm_cli"]._sigterm_before_owner = True
+        raise KeyboardInterrupt from None
     request_termination()
+
+
+def _raise_deferred_termination() -> None:
+    """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
+    termination = sys.modules.get("apm_cli.core.termination")
+    if termination is None and getattr(sys.modules["apm_cli"], "_sigterm_before_owner", False):
+        termination = importlib.import_module("apm_cli.core.termination")  # adopts it
+    if termination is not None:
+        termination.raise_deferred_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:
@@ -933,8 +974,10 @@ def main():
         cli(obj={}, windows_expand_args=False)
     except Exception as e:
         from apm_cli.commands._helpers import ERROR, RESET
+        from apm_cli.utils.credential_rendering import redact_embedded_urls
 
-        click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
+        # Failure path only: the message renders through the shared redactor.
+        click.echo(f"{ERROR}Error: {redact_embedded_urls(str(e))}{RESET}", err=True)
         sys.exit(1)
 
 

@@ -92,3 +92,15 @@ def test_a_nanosecond_stamp_at_or_after_the_opening_is_never_trusted(
 ) -> None:
     with pytest.raises(LockUnknown):
         _settles_with(monkeypatch, _stamp(_BASE + 5, _BASE + 5), _BASE + 5)
+
+
+@pytest.mark.parametrize(
+    "mtime", [_BASE - 10 * _S + 7, _BASE - 10 * _S], ids=["nanosecond-fs", "whole-second-mtime"]
+)
+def test_a_restored_mtime_cannot_hide_a_rewrite_after_the_opening(
+    monkeypatch: pytest.MonkeyPatch, mtime: int
+) -> None:
+    """``tar x`` or ``rsync -t`` puts an old mtime back after a same-size rewrite; the
+    ctime the rewrite set stays recent, so the stamp is racy and nothing rolls back."""
+    with pytest.raises(LockUnknown):
+        _settles_with(monkeypatch, _stamp(mtime, _BASE + _S // 2 + 3), _BASE + _S // 2)

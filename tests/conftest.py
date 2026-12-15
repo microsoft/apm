@@ -359,12 +359,15 @@ def _forget_termination_request():
 
     A CLI process that saw SIGTERM stops; a test worker runs on, and a left
     request would interrupt every later install at its first phase boundary.
+    Mid-import cells re-import the owner and monkeypatch restores only its
+    ``sys.modules`` entry, so resolve it there at each use, never through the
+    package attribute, which can still name the replacement.
     """
-    from apm_cli.core import termination
+    import importlib
 
-    termination._forget_termination_request()
+    importlib.import_module("apm_cli.core.termination")._forget_termination_request()
     yield
-    termination._forget_termination_request()
+    importlib.import_module("apm_cli.core.termination")._forget_termination_request()
 
 
 @pytest.fixture(autouse=True)

@@ -578,13 +578,14 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 5,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_lockfile_reqs.py::TestFinalLockfileTargetContraction::test_removes_dropped_target_instruction_file",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
+        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof"
       ]
     },
     {
@@ -1601,6 +1602,8 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins"
       ],
       "conformance_class": "governance",
@@ -1608,10 +1611,12 @@
       "keyword": "MUST",
       "section": "6.1",
       "status": "active",
-      "test_count": 4,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_valid_extends_passes_schema"
       ]
@@ -1677,6 +1682,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ],
       "conformance_class": "governance",
@@ -1684,13 +1691,18 @@
       "keyword": "MUST",
       "section": "6.5",
       "status": "active",
-      "test_count": 1,
+      "test_count": 3,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ]
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[warn-block-block]",
@@ -1701,8 +1713,11 @@
       "keyword": "MUST",
       "section": "6.4",
       "status": "active",
-      "test_count": 5,
+      "test_count": 8,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_extends_resolves_relative_to_policy_root",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
@@ -1905,6 +1920,7 @@
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
+        "tests/spec_conformance/test_policy_reqs.py::test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path",
         "tests/spec_conformance/test_policy_reqs.py::test_require_entry_is_one_host_bound_identity_on_manifest_and_lockfile",
         "tests/spec_conformance/test_policy_reqs.py::test_require_reads_the_lock_row_written_for_an_explicit_proxy_url",
         "tests/spec_conformance/test_policy_reqs.py::test_required_package_matching_follows_source_replacement"
@@ -1914,11 +1930,12 @@
       "keyword": "MUST",
       "section": "6.3.1",
       "status": "active",
-      "test_count": 6,
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
+        "tests/spec_conformance/test_policy_reqs.py::test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path",
         "tests/spec_conformance/test_policy_reqs.py::test_require_entry_is_one_host_bound_identity_on_manifest_and_lockfile",
         "tests/spec_conformance/test_policy_reqs.py::test_require_reads_the_lock_row_written_for_an_explicit_proxy_url",
         "tests/spec_conformance/test_policy_reqs.py::test_required_package_matching_follows_source_replacement"
