@@ -642,3 +642,58 @@ def test_plain_file_operands_still_show(command: str, shown: str) -> None:
     from apm_cli.utils.credential_rendering import shape_command_line
 
     assert shape_command_line(command) == shown
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -H 'Authorization: Bearer pw4d9x7q' https://h/x",
+        "curl -H Authorization: Bearer pw4d9x7q https://h/x",
+        "curl -H Authorization: SomeNewScheme pw4d9x7q https://h/x",
+        "curl -H authorization: Digest pw4d9x7q https://h/x",
+        "curl --header Proxy-Authorization: Negotiate pw4d9x7q https://h/x",
+        "curl -H Cookie: a=pw4d9x7q https://h/x",
+        "curl -H 'Cookie: a=pw4d9x7q' https://h/x",
+        "curl -H X-Api-Key: pw4d9x7q https://h/x",
+        "curl -H X-Service-Token: pw4d9x7q https://h/x",
+        "curl -H X-Client-Secret-Id: pw4d9x7q https://h/x",
+        "curl -H 'X-Foo: Bearer pw4d9x7q' https://h/x",
+        "curl -H X-Foo: Bearer pw4d9x7q https://h/x",
+        "curl -H X-Foo: pw4d9x7q https://h/x",
+        "curl -H Authorization: Basic pw4d9x7q",
+        "curl -H 'Authorization: SomeNewScheme' pw4d9x7q",
+    ],
+    ids=[
+        "bearer-joined",
+        "bearer-split",
+        "unknown-scheme-split",
+        "digest-lowercase-name",
+        "proxy-authorization",
+        "cookie-split",
+        "cookie-joined",
+        "x-api-key",
+        "name-ends-token",
+        "name-has-secret",
+        "unlisted-bearer-joined",
+        "unlisted-bearer-split",
+        "unlisted-empty-value-split",
+        "basic-at-end",
+        "quoted-lone-scheme",
+    ],
+)
+def test_a_credential_header_value_is_masked_whole(command: str) -> None:
+    """#6444: a credential header's value is masked whole, joined or split, any scheme."""
+    from apm_cli.utils.credential_rendering import shape_command_line
+
+    assert "pw4d9x7q" not in display_hook_command(command)
+    assert "pw4d9x7q" not in shape_command_line(command)
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "basic", "Token", "DIGEST", "Negotiate"])
+def test_an_auth_scheme_word_masks_its_credential(scheme: str) -> None:
+    """#6444: an unquoted header splits the scheme from its credential."""
+    from apm_cli.utils.credential_rendering import shape_command_line
+
+    command = f"curl -H Authorization: {scheme} pw4d9x7q https://h/x"
+    assert "pw4d9x7q" not in display_hook_command(command)
+    assert "pw4d9x7q" not in shape_command_line(command)

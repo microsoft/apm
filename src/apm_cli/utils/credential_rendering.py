@@ -380,6 +380,7 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
     # an expansion that may vanish, a redirection, its fd or target) keeps it.
     pending, header = False, False
     target = False  # the next word is a redirection target (a file)
+    split_secret = False  # a credential header's value continues in the next words
 
     def show(rendered: str) -> None:
         if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
@@ -413,13 +414,17 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
                 else COMMAND_PLACEHOLDER
             )
             continue
+        if split_secret and not (word.startswith("-") and len(word) > 1):
+            show(COMMAND_PLACEHOLDER)  # the rest of a split credential header's value
+            continue
+        split_secret = header and _split_secret_header(word)
         show(_command_word(word, program, header, pending))
         header = word in _COMMAND_HEADER_FLAGS or (
             word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
         )
         pending = (word.startswith("-") and len(word) > 1) or _credential_word(word)
         if word in _COMMAND_SEGMENT_STARTS:
-            program, pending, header = True, False, False
+            program, pending, header, split_secret = True, False, False, False
         elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
             program = False
     # Backstop: a credential form spread over several words is masked whole.
@@ -430,9 +435,34 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
 _CREDENTIAL_WORD_RE = re.compile(
     r"(?:[A-Za-z0-9]+[-_])*"
     r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
-    r"(?:[-_][A-Za-z0-9]+)*",
+    r"(?:[-_][A-Za-z0-9]+)*"
+    r"|bearer|basic|digest|negotiate",  # an auth scheme: its next word is the credential
     re.IGNORECASE,
 )
+
+
+# Headers whose whole value is a credential, whatever its scheme (#6444).
+_SECRET_HEADER_NAME_RE = re.compile(
+    r"(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|.*-token|.*-key|.*secret.*",
+    re.IGNORECASE,
+)
+
+
+def _split_secret_header(word: str) -> bool:
+    """A header whose value may continue in the next words (``-H Authorization: Bearer t``).
+
+    Any header with nothing after its colon; a credential header holding only
+    a scheme word (letters alone, such as ``Bearer``).
+    """
+    name = _COMMAND_HEADER_NAME_RE.match(word)
+    if name is None:
+        return False
+    value = word[name.end() :].split()
+    return not value or (
+        _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)) is not None
+        and len(value) == 1
+        and value[0].isalpha()
+    )
 
 
 def _credential_word(word: str) -> bool:
