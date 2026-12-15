@@ -1,0 +1,19 @@
+{
+  "issue": 6566,
+  "pr": 6566,
+  "fixed_in": "Unreleased",
+  "summary": "Proxy-registry error text masked a URL user-info part only up to its first '@', so a part holding '@' or a space was not masked whole; it now renders through the shared formatter.",
+  "failure_modes": [
+    "auth",
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "no cell drove a user-info part holding '@' or a space through the proxy-registry error path, which kept its own masking copy",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part"
+  ],
+  "negative_control": "mutation: src/apm_cli/utils/github_host.py sanitize_token_url_in_message returns re.sub(r\"https://[^@\\s]+@\" + re.escape(host), f\"https://***@{host}\", message) -> tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part fails on 'assert part not in sanitized'"
+}
