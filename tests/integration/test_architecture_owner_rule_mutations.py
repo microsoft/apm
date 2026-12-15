@@ -3518,6 +3518,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A local-bundle hook with no recorded approval key is admitted instead of retired.",
     ),
     MutationCase(
+        guard_id="install-deployment-local-bundle-hook-trust",
+        rule_id="install-deployment-local-bundle-hook-trust",
+        path="src/apm_cli/install/services.py",
+        old="    pack_files = _deployable_pack_files(bundle_info)\n",
+        new="    pack_files = _deployable_pack_files(bundle_info)\n"
+        "    retire_unadmitted_bundle_markdown(project_root, targets, allow_executables)\n",
+        intent="A bundle deploy runs a second Markdown hook retirement, so each "
+        "diagnostic prints twice (#6469).",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-reparent-rule",
         rule_id="install-deployment-local-reparent-rule",
         path="src/apm_cli/commands/uninstall/local_reanchor.py",
