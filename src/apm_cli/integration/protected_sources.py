@@ -317,9 +317,8 @@ def keeps(project_root: Path, rel_path: str, user_scope: bool, noted: list[Path]
         return False
     if match != "source":
         return True  # kept, unproven: no receipt is retired for it
-    target = _cowork_target(rel_path) or project_root / rel_path.rstrip("/")
-    if target not in noted:
-        noted.append(target)
+    # The retirement batch deduplicates (DeploymentMaterializationSession.retire).
+    noted.append(_cowork_target(rel_path) or project_root / rel_path.rstrip("/"))
     return True
 
 
