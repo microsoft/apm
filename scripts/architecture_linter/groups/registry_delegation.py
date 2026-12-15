@@ -42,6 +42,9 @@ from scripts.architecture_linter.checks.registry_owner_guards import RULES as _O
 from scripts.architecture_linter.checks.registry_personal_state import (
     RULES as _PERSONAL_STATE_RULES,
 )
+from scripts.architecture_linter.checks.registry_runtime_setup_runnable import (
+    RULES as _RUNTIME_SETUP_RUNNABLE_RULES,
+)
 from scripts.architecture_linter.checks.registry_scope_manifest import (
     COLLECTORS as _SCOPE_MANIFEST_COLLECTORS,
 )
@@ -71,6 +74,7 @@ RULES = (
     + _MCP_EFFECTIVE_REGISTRIES_RULES
     + _PERSONAL_STATE_RULES
     + _TERMINATION_REQUEST_RULES
+    + _RUNTIME_SETUP_RUNNABLE_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

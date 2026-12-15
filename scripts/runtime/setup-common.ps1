@@ -8,6 +8,44 @@ function Write-Success { param([string]$Message) Write-Host "[OK] $Message" -For
 function Write-WarningText { param([string]$Message) Write-Host "[WARN] $Message" -ForegroundColor Yellow }
 function Write-ErrorText { param([string]$Message) Write-Host "[ERROR] $Message" -ForegroundColor Red }
 
+# Setup reports success only when the installed runtime runs (#6582): one
+# --version probe, judged by its native exit code; a failure exits non-zero.
+# With -Expected, the probe must also report exactly that version as a word.
+function Assert-Runnable {
+    param(
+        [string]$Binary,
+        [string]$Name,
+        [string]$Remedy,
+        [string]$Expected = ""
+    )
+    # Native stderr must not throw under "Stop": only the exit code decides.
+    $ErrorActionPreference = "Continue"
+    $version = $null
+    try {
+        $version = (& $Binary --version 2>&1 | Out-String).Trim()
+        $code = $LASTEXITCODE
+    } catch {
+        $version = $_.Exception.Message
+        $code = 1
+    }
+    if ($code -eq 0 -and $Expected) {
+        $words = @($version -split '\s+' | ForEach-Object { $_.TrimEnd('.').TrimStart('v') })
+        if (-not ($words -contains $Expected)) {
+            Write-ErrorText "$Name runs but reports '$version', not the requested version $Expected"
+            Write-Info $Remedy
+            exit 1
+        }
+    }
+    if ($code -eq 0) {
+        Write-Success "$Name installed successfully! Version: $version"
+        return
+    }
+    Write-ErrorText "$Name was installed but its version check failed (exit $code): $version"
+    Write-Info $Remedy
+    Write-Info "Troubleshooting: https://microsoft.github.io/apm/reference/cli/runtime/"
+    exit 1
+}
+
 # Platform detection
 function Get-Platform {
     $arch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
