@@ -278,6 +278,8 @@ jobs:
               */work/*/apm.yml */work/*/apm.lock.yaml */work/*/AGENTS.md */work/*/CLAUDE.md \
               */work/*/.codex */home/.codex/config.toml */home/.codex/hooks.json \
               */home/.copilot/hooks */home/.copilot/instructions \
+              */work/*/.gemini */work/*/GEMINI.md */home/.gemini/settings.json */home/.gemini/GEMINI.md \
+              */work/*/opencode.json */work/*/.opencode */home/.config/opencode \
               */pi-agent/models.json; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done

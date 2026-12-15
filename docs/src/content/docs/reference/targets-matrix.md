@@ -63,6 +63,8 @@ not a minimum supported version. Pins live in `scripts/real_harness/targets.json
 | copilot | Copilot CLI (`@github/copilot`)      | 1.0.106   | 1.0.122    |
 | codex   | Codex CLI (`@openai/codex`)          | 0.163.0   | 0.163.0    |
 | pi      | Pi (`@earendil-works/pi-coding-agent`) | 1.6.0   | 1.6.0      |
+| gemini  | Gemini CLI (`@google/gemini-cli`)    | 0.73.0    | 0.73.0     |
+| opencode | OpenCode (`opencode-ai`)            | 1.19.6    | 1.19.6     |
 
 Not load-tested:
 
@@ -73,7 +75,6 @@ Not load-tested:
 - `grok-bot`: hosted agent, no local CLI.
 - `cursor`, `kiro`, `grok-build`, `hermes`: no vendor-published,
   version-pinnable CLI package verified yet.
-- `gemini`, `opencode`: pin pending.
 - `copilot` in VS Code: the `copilot` target is load-tested through Copilot CLI
   only.
 

@@ -190,9 +190,12 @@ class DeployRun(Cell):
             source / ".apm" / "hooks" / f"{PACKAGE}.json",
             {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": hook}]}]}},
         )
+        # A user-scope root context carries only global (applyTo-less) instructions
+        # (src/apm_cli/compilation/user_root_context.py); OpenCode keeps applyTo ones.
+        apply_to = "" if self.harness == "gemini" else 'applyTo: "**"\n'
         _write(
             source / ".apm" / "instructions" / f"{PACKAGE}.instructions.md",
-            '---\napplyTo: "**"\ndescription: rh-deploy instruction\n---\n\n'
+            f"---\n{apply_to}description: rh-deploy instruction\n---\n\n"
             f"The rh-deploy nonce is {self.mark('INSTR')}.\n",
         )
         return source

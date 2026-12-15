@@ -59,6 +59,20 @@
     "pi-deploy-skill-project": {"verdict": "LOADS"},
     "pi-deploy-mcp-user": {"verdict": "LOADS"},
     "pi-deploy-mcp-project": {"verdict": "LOADS"},
-    "pi-deploy-instructions-project": {"verdict": "LOADS"}
+    "pi-deploy-instructions-project": {"verdict": "LOADS"},
+    "gemini-deploy-skill-user": {"verdict": "LOADS"},
+    "gemini-deploy-skill-project": {"verdict": "LOADS"},
+    "gemini-deploy-hook-user": {"verdict": "LOADS"},
+    "gemini-deploy-hook-project": {"verdict": "LOADS"},
+    "gemini-deploy-mcp-user": {"verdict": "LOADS"},
+    "gemini-deploy-mcp-project": {"verdict": "LOADS"},
+    "gemini-deploy-instructions-user": {"verdict": "LOADS"},
+    "gemini-deploy-instructions-project": {"verdict": "LOADS"},
+    "opencode-deploy-skill-user": {"verdict": "LOADS"},
+    "opencode-deploy-skill-project": {"verdict": "LOADS"},
+    "opencode-deploy-mcp-user": {"verdict": "LOADS"},
+    "opencode-deploy-mcp-project": {"verdict": "LOADS"},
+    "opencode-deploy-instructions-user": {"verdict": "LOADS"},
+    "opencode-deploy-instructions-project": {"verdict": "LOADS"}
   }
 }
