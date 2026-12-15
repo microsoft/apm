@@ -35,6 +35,9 @@ on:
       attempt:
         description: 1, or 2 for the one rerun.
         value: ${{ jobs.plan.outputs.attempt }}
+      complete:
+        description: "'true' when all four populations have a judged result."
+        value: ${{ jobs.assemble.outputs.complete }}
 
 permissions: {}
 
@@ -275,6 +278,7 @@ jobs:
       contents: read
     outputs:
       asset: ${{ steps.build.outputs.asset }}
+      complete: ${{ steps.build.outputs.complete }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -293,8 +297,10 @@ jobs:
         ATTEMPT: ${{ needs.plan.outputs.attempt }}
       run: |
         set -euo pipefail
+        # Every population is in the asset; a missing result is VOID (complete=false).
         python3 scripts/perf/release_budget_asset.py build --tag "$TAG" --previous "$PREVIOUS" \
-          --attempt "$ATTEMPT" --run-id "$GITHUB_RUN_ID" --results results --out asset
+          --attempt "$ATTEMPT" --run-id "$GITHUB_RUN_ID" --results results --out asset \
+          >> "$GITHUB_OUTPUT"
         python3 scripts/perf/release_budget_asset.py validate --tag "$TAG" --attempt "$ATTEMPT" asset
         echo "asset=true" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

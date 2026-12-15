@@ -73,7 +73,7 @@ def test_the_reusable_budget_workflow_is_read_only() -> None:
         "assemble": _READ_ONLY,
     }
     assert all("secrets" not in job for job in jobs.values())
-    assert set(workflow["on"]["workflow_call"]["outputs"]) == {"asset", "attempt"}
+    assert set(workflow["on"]["workflow_call"]["outputs"]) == {"asset", "attempt", "complete"}
 
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))
@@ -246,6 +246,11 @@ def _attempt1(rerun: dict[str, bool], run_id: str = "41") -> dict:
                 "budget": {"attempt": 1, "rerun": again, "cells": []},
             }
             for name, again in rerun.items()
+        }
+        | {
+            name: release_budget_asset._missing()
+            for name in release_budget_asset.REQUIRED_POPULATIONS
+            if name not in rerun
         },
     }
 
@@ -414,3 +419,55 @@ def test_scorecard_cell_text_cannot_break_the_table_or_inject_markdown() -> None
     assert row.count(" | ") == 4
     assert "PASS \\| x \\| \\[y\\](https://evil.example) &lt;img&gt;" in row
     assert "v9.9.9" not in [line[:8] for line in body.splitlines()]
+
+
+# -- every required population is visible ------------------------------------------
+
+
+def test_a_missing_population_is_void_in_the_asset_and_the_row(tmp_path: Path, capsys) -> None:
+    asset = _asset(tmp_path)
+    document = json.loads((asset / "perf-budget-v0.42.0.json").read_text(encoding="utf-8"))
+    row = release_budget_asset.scorecard_row(document, _RUN)
+
+    assert set(document["populations"]) == set(release_budget_asset.REQUIRED_POPULATIONS)
+    assert document["populations"]["macos-pypi"]["budget"] == {
+        "missing": release_budget_asset.MISSING
+    }
+    assert "macos-pypi (VOID)" in (asset / "perf-budget-v0.42.0.md").read_text(encoding="utf-8")
+    for name in ("linux-binary", "macos-binary", "macos-pypi"):
+        assert f"{name} VOID (no judged result)" in row
+
+
+def test_the_gate_refuses_an_asset_missing_a_required_population(tmp_path: Path) -> None:
+    asset = _asset(tmp_path)
+    path = asset / "perf-budget-v0.42.0.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    del document["populations"]["macos-pypi"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(release_budget_asset.AssetError, match="populations must be exactly"):
+        release_budget_asset.validate(asset, "v0.42.0", 1)
+
+
+def test_build_reports_an_incomplete_run(tmp_path: Path, capsys) -> None:
+    _asset(tmp_path)
+    argv = ["build", "--tag", "v0.42.0", "--attempt", "1", "--previous", "0.41.0"]
+    argv += ["--run-id", "1", "--results", str(tmp_path / "results"), "--out", str(tmp_path / "o")]
+
+    assert release_budget_asset.main(argv) == 0
+    assert capsys.readouterr().out.strip() == "complete=false"
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_an_incomplete_run_notifies_and_scorecard_updates_queue(caller_file) -> None:
+    budget_job, write_jobs = _CALLERS[caller_file]
+    workflow = _load(caller_file)
+    notify = workflow_job(workflow, next(n for n in write_jobs if n.endswith("notify")))
+    scorecard = workflow_job(workflow, next(n for n in write_jobs if n.endswith("scorecard")))
+
+    assert f"needs.{budget_job}.outputs.complete != 'true'" in notify["if"]
+    assert scorecard["concurrency"] == {
+        "group": "perf-budget-scorecard",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }

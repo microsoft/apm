@@ -1611,6 +1611,7 @@ jobs:
     concurrency:
       group: perf-budget-scorecard
       cancel-in-progress: false
+      queue: max
     steps:
     # Only the validator and row renderer, from this run's trusted ref; no bench here.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1653,12 +1654,14 @@ jobs:
 
   perf-budget-notify:
     name: Report a perf budget run with no numbers (#6279)
-    # A red budget with numbers shows in the scorecard row; this fires only when no
-    # row could be written (no asset, or the upload or the row update failed).
+    # A red budget with numbers shows in the scorecard row; this fires when no row
+    # could be written (no asset, or the upload or the row update failed) or a
+    # population has no judged result (VOID in the row, and reported here too).
     needs: [perf-budget, perf-budget-upload, perf-budget-scorecard]
     if: >-
       ${{ !cancelled() && needs.perf-budget.result != 'skipped' &&
-      (needs.perf-budget.outputs.asset != 'true' || needs.perf-budget-upload.result == 'failure' ||
+      (needs.perf-budget.outputs.asset != 'true' || needs.perf-budget.outputs.complete != 'true' ||
+      needs.perf-budget-upload.result == 'failure' ||
       needs.perf-budget-scorecard.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1672,4 +1675,4 @@ jobs:
         RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         gh issue comment 6272 --repo "$GITHUB_REPOSITORY" --body \
-          "[!] perf-budget ${TAG}: the run produced no scorecard row (not a failed release; never re-tag for it). Run: ${RUN}"
+          "[!] perf-budget ${TAG}: a measurement or its row is missing (not a failed release; never re-tag for it). Run: ${RUN}"

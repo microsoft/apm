@@ -31,6 +31,9 @@ from pathlib import Path
 SCHEMA = "apm-perf-budget/1"
 MAX_BYTES = 512 * 1024
 POPULATION_RE = re.compile(r"^(linux|macos)-(pypi|binary)$")
+# Every judged run covers all four; a missing one is VOID and visible, never dropped.
+REQUIRED_POPULATIONS = ("linux-binary", "linux-pypi", "macos-binary", "macos-pypi")
+MISSING = "VOID: no judged result (the measurement failed; see the run log)"
 TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?$")
 TOP_KEYS = {"schema", "tag", "previous", "attempt", "run_id", "populations"}
@@ -52,15 +55,25 @@ def names(tag: str, attempt: int) -> tuple[str, str]:
     return f"{stem}.json", f"{stem}.md"
 
 
-def build(tag: str, previous: str, attempt: int, run_id: str, results: Path, out: Path) -> None:
-    """One JSON and one markdown asset from ``<results>/perf-budget-result-<pop>/``."""
-    populations, sections = {}, []
-    for directory in sorted(p for p in results.iterdir() if p.is_dir()):
-        population = directory.name.removeprefix("perf-budget-result-")
-        if not POPULATION_RE.match(population):
-            continue
+def _missing() -> dict:
+    return {"exit": 1, "instrument": None, "release": None, "budget": {"missing": MISSING}}
+
+
+def build(
+    tag: str, previous: str, attempt: int, run_id: str, results: Path, out: Path
+) -> list[str]:
+    """One JSON and one markdown asset from ``<results>/perf-budget-result-<pop>/``.
+
+    Every required population is in the asset; one without a judged result is
+    VOID with MISSING. Returns the populations that had no judged result.
+    """
+    populations, sections, missing = {}, [], []
+    for population in REQUIRED_POPULATIONS:
+        directory = results / f"perf-budget-result-{population}"
         if not (directory / "result.json").is_file() or not (directory / "exit-code").is_file():
-            sections.append(f"## {population}\n\nNo judged result: see the run log.\n")
+            populations[population] = _missing()
+            sections.append(f"## {population} (VOID)\n\n{MISSING}\n")
+            missing.append(population)
             continue
         report = json.loads((directory / "result.json").read_text(encoding="utf-8"))
         meta = report.get("meta", {})
@@ -89,6 +102,7 @@ def build(tag: str, previous: str, attempt: int, run_id: str, results: Path, out
         "A red check is a budget gap, not a failed release.\n\n"
     )
     (out / md_name).write_text(header + "\n".join(sections), encoding="utf-8")
+    return missing
 
 
 def _scan(name: str, data: bytes) -> str:
@@ -112,8 +126,8 @@ def _check_document(document: object, tag: str, attempt: int) -> None:
     if not str(document["run_id"]).isdigit():
         raise AssetError("run_id must be digits")
     populations = document["populations"]
-    if not isinstance(populations, dict) or not populations:
-        raise AssetError("populations must be a non-empty object")
+    if not isinstance(populations, dict) or set(populations) != set(REQUIRED_POPULATIONS):
+        raise AssetError(f"populations must be exactly {', '.join(REQUIRED_POPULATIONS)}")
     for key, value in populations.items():
         if not POPULATION_RE.match(key) or not isinstance(value, dict):
             raise AssetError(f"unknown population {key!r}")
@@ -223,6 +237,8 @@ def _md(text: object) -> str:
 
 
 def _population_verdict(population: dict) -> str:
+    if (population.get("budget") or {}).get("missing"):
+        return "VOID (no judged result)"
     cells = (population.get("budget") or {}).get("cells") or []
     verdicts = {c.get("verdict") for c in cells}
     if not cells:
@@ -245,7 +261,8 @@ def _cell_text(cell: dict) -> str:
 def scorecard_row(document: dict, run_url: str) -> str:
     """One table row for a validated asset document."""
     verdicts, cells = [], []
-    for name, population in sorted(document["populations"].items()):
+    for name in REQUIRED_POPULATIONS:
+        population = document["populations"].get(name) or _missing()
         verdicts.append(_md(f"{name} {_population_verdict(population)}"))
         gated = [
             _md(_cell_text(c))
@@ -308,10 +325,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
-            build(
+            missing = build(
                 args.tag, args.previous, args.attempt, args.run_id, Path(args.results),
                 Path(args.out),
             )  # fmt: skip
+            print(f"complete={'false' if missing else 'true'}")
         elif args.command == "preflight":
             assets = set(Path(args.assets).read_text(encoding="utf-8").split())
             attempt1 = (

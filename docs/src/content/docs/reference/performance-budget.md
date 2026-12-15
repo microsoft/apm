@@ -138,7 +138,9 @@ with the ratios, T, verdicts and run id, in one criterion 8 comment on the 1.0
 scorecard, [#6272](https://github.com/microsoft/apm/issues/6272). The check is
 non-gating: a red check is a budget gap, not a failed release, and a release is
 never re-tagged for it. The files hold the paired p50, band, T, verdict,
-traced-sample counts and run ids.
+traced-sample counts and run ids. Every run reports all four OS and install
+pairs: one without a judged result is VOID in the files and the row, and is
+also reported on #6272.
 
 The one rerun of an INCONCLUSIVE run is a manual dispatch, from `main`, of
 `.github/workflows/perf-release-budget-recovery.yml` with `prior_run_id` set to
