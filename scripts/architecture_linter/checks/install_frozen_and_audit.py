@@ -1258,4 +1258,18 @@ def check_lifecycle_serialization(provider: FactsProvider) -> tuple[Violation, .
                         f"{name} must route through lifecycle_operation",
                     )
                 )
+    scripts_path = "src/apm_cli/core/script_executors.py"
+    scripts, failures = _facts_for(provider, scripts_path, rule_id)
+    findings.extend(failures)
+    if not failures and "lifecycle_script_environment" not in _name_calls_in(
+        scripts, "_build_script_env"
+    ):
+        findings.append(
+            _summary(
+                rule_id,
+                scripts_path,
+                "_build_script_env must mark the lifecycle lock holder through "
+                "lifecycle_script_environment (#6460)",
+            )
+        )
     return tuple(findings)

@@ -3485,6 +3485,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Config mutation stops routing through the canonical lifecycle lock.",
     ),
     MutationCase(
+        guard_id="install-deployment-lifecycle-serialization",
+        rule_id="install-deployment-lifecycle-serialization",
+        path="src/apm_cli/core/script_executors.py",
+        old="    env.update(lifecycle_script_environment())\n",
+        new="",
+        intent="A lifecycle script no longer learns its runner holds the lock, so a "
+        "nested trust change waits for the timeout (#6460).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization-closed-world",
         rule_id="install-deployment-lifecycle-serialization-closed-world",
         path="src/apm_cli/commands/runtime.py",
