@@ -692,3 +692,41 @@ def test_a_listed_root_missing_at_rebuild_writes_nothing(tmp_path: Path, listed_
         assert is_released(load_released(root, user_scope=False), source / "SKILL.md")
     assert result.deleted_targets == [], result
     assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_record_that_cannot_be_rebuilt_names_the_way_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A recorded root is gone for good, so no install rebuilds the unreadable record: the
+    refusal names the record, the missing root and the way out (restore the root, or remove
+    the record), once per command, and never claims that an install rebuilds it (#6571)."""
+    from apm_cli.core.released_sources import _record_path, record_released
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    source = _checkout_with_source(root, root, render_root, rel)
+    record_released(root, [source], user_scope=False)
+    record = _record_path(root, False)
+    record.write_bytes(b"{not json")
+    gone = root / ".claude"
+    shutil.move(str(gone), str(tmp_path / "deleted"))
+    evidence = DeploymentEvidence(
+        deploy_root=root, receipts={}, render=lambda _owner: render_root, kept=()
+    )
+
+    with invocation_scope():
+        rebuild_unreadable_released_record(
+            SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence)
+        )
+        evidence.authorizes(rel, root / rel)  # a later render verdict in the same command
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert output.count(f"{record} could not be read") == 1, output
+    assert (
+        f"it cannot be rebuilt while {gone.resolve()}, a deployment root it was written under, "
+        f"is missing. Restore {gone.resolve()}, or remove {record} to drop the releases it holds."
+    ) in output, output
+    assert "rebuilds it" not in output, output
+    assert record.read_bytes() == b"{not json"

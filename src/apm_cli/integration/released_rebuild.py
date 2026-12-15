@@ -50,8 +50,11 @@ def deployment_roots(
     return sorted(roots)
 
 
+_EVIDENCE = object()  # report through the evidence's own diagnostics
+
+
 def rebuild_released_record(
-    project_root: Path, evidence: DeploymentEvidence, *, user_scope: bool
+    project_root: Path, evidence: DeploymentEvidence, *, user_scope: bool, report=_EVIDENCE
 ) -> bool:
     """Rebuild an unreadable released-source record fail-closed; nothing is deleted (#6553).
 
@@ -60,11 +63,18 @@ def rebuild_released_record(
     covering everything behind it). This over-protection is the one allowed exception to
     recording only released sources: such files are kept, never render-cleaned. When a
     root cannot be resolved or walked, nothing is written: the record stays unreadable
-    and every render stays refused. Returns whether the record was rewritten.
+    and every render stays refused; a recorded root that is missing is named with the way
+    out (*report*: a diagnostics collector, ``None`` to print). Returns whether the record
+    was rewritten.
     """
     import os
 
-    from apm_cli.core.released_sources import recorded_roots, rewrite_released, roots_listed
+    from apm_cli.core.released_sources import (
+        recorded_roots,
+        rewrite_released,
+        roots_listed,
+        warn_unreadable,
+    )
 
     earlier = recorded_roots(project_root, user_scope=user_scope)
     if earlier is None:  # the roots it was written under cannot be read
@@ -79,7 +89,10 @@ def rebuild_released_record(
     # CLAUDE_CONFIG_DIR) stays recorded. One of them missing now (an unmounted volume)
     # may return with its releases: write nothing, the record stays unreadable.
     listed_roots = {Path(root) for root in earlier}
-    if any(not root.exists() for root in listed_roots):
+    missing = sorted(root for root in listed_roots if not root.exists())
+    if missing:
+        diagnostics = evidence._diagnostics if report is _EVIDENCE else report
+        warn_unreadable(project_root, user_scope, diagnostics, missing_root=missing[0])
         return False
     roots = sorted({*roots, *listed_roots})
     held: list[Path] = []
@@ -119,6 +132,7 @@ def rebuild_released_record_from_receipts(project_root: Path, *, user_scope: boo
             diagnostics=DiagnosticCollector(verbose=False),
             kept=(),
         )
-        return rebuild_released_record(project_root, evidence, user_scope=user_scope)
+        # Its collector is never rendered: a missing root is printed, not swallowed.
+        return rebuild_released_record(project_root, evidence, user_scope=user_scope, report=None)
     except (OSError, ValueError):
         return False

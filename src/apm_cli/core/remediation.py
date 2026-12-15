@@ -170,6 +170,11 @@ RELEASED_RECORD_RECOVERY = "running 'apm install' rebuilds it conservatively (no
 RELEASED_RECORD_RECOVERY_USER = (
     "running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
 )
+# ... unless a deployment root it was written under is gone: no install can rebuild it.
+RELEASED_RECORD_MISSING_ROOT = (
+    "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
+    "Restore {root}, or remove {record} to drop the releases it holds."
+)
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "

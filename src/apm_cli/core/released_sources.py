@@ -220,8 +220,14 @@ def _caseless(released: frozenset[str]) -> frozenset[str]:
     return frozenset(spelling_key(entry) for entry in released)
 
 
-def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> None:
-    """Name an unreadable record and its recovery once per command (fail closed, not silent)."""
+def warn_unreadable(
+    project_root: Path, user_scope: bool, diagnostics=None, *, missing_root: Path | None = None
+) -> None:
+    """Name an unreadable record and its recovery once per command (fail closed, not silent).
+
+    With *missing_root* (a root the record was written under, gone now) no install rebuilds
+    it, so the way out is named instead: restore that root, or remove the record.
+    """
     from apm_cli.core.git_checkout import CheckoutError
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -234,10 +240,18 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
         if memo.get(("warned", str(path))):
             return
         memo[("warned", str(path))] = True
-    from apm_cli.core.remediation import RELEASED_RECORD_RECOVERY, RELEASED_RECORD_RECOVERY_USER
+    from apm_cli.core.remediation import (
+        RELEASED_RECORD_MISSING_ROOT,
+        RELEASED_RECORD_RECOVERY,
+        RELEASED_RECORD_RECOVERY_USER,
+    )
 
-    recovery = RELEASED_RECORD_RECOVERY_USER if user_scope else RELEASED_RECORD_RECOVERY
-    message = f"{path} could not be read; {recovery}"
+    if missing_root is not None:
+        way_out = RELEASED_RECORD_MISSING_ROOT.format(root=missing_root, record=path)
+        message = f"{path} could not be read; {way_out}"
+    else:
+        recovery = RELEASED_RECORD_RECOVERY_USER if user_scope else RELEASED_RECORD_RECOVERY
+        message = f"{path} could not be read; {recovery}"
     if diagnostics is not None:
         diagnostics.warn(message)
     else:
