@@ -1,8 +1,8 @@
 {
-  "issue": 6609,
+  "issue": 6642,
   "pr": 6642,
   "fixed_in": "Unreleased",
-  "summary": "A fork, mirror or local-path clone derives another project marketplace name from its origin, so apm refused to list the name the committed lock records, and Claude Code's first session there loaded the plugin without its skills or hooks. apm now lists the committed name at this checkout when no registry entry holds it, with one information line; an entry naming another checkout is never overwritten.",
+  "summary": "#6609 fork slice: A fork, mirror or local-path clone derives another project marketplace name from its origin, so apm refused to list the name the committed lock records, and Claude Code's first session there loaded the plugin without its skills or hooks. apm now lists the committed name at this checkout when no registry entry holds it, with one information line; an entry naming another checkout is never overwritten.",
   "failure_modes": [
     "outcome"
   ],
