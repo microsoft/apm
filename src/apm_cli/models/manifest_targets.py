@@ -515,7 +515,10 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
             f"'targets: [{', '.join(targets)}]' would change what APM deploys. "
             "Replace 'target:' with a 'targets:' list by hand."
         )
-    return targets
+    # x-<vendor> entries deploy nothing (no handler), so the decision drops them;
+    # the rewrite keeps each one the user declared (#6588 review).
+    _, vendor = _split_vendor_targets(declaration.authored_names())
+    return tuple(dict.fromkeys([*targets, *vendor]))
 
 
 # IDEs are clients of a target, not targets: none can be recorded under
