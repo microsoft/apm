@@ -409,3 +409,25 @@ def test_compile_into_another_root_stops_on_its_source_projects_unfinished_deplo
 
     assert advice is not None and "An interrupted install left deployed files" in advice
     assert store.is_dir()
+
+
+def test_a_reader_stopped_by_an_unfinished_install_prints_an_error_line(
+    tmp_path, monkeypatch
+) -> None:
+    """#6668 remedy inventory (finding (a)): the stop is an error and reads as one, with
+    the [x] status symbol every other CLI error carries."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["list"])
+
+    assert result.exit_code == 1, result.output
+    stop = next(line for line in result.output.splitlines() if "An interrupted" in line)
+    assert stop.startswith("[x] "), result.output
