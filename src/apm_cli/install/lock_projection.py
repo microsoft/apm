@@ -37,6 +37,10 @@ ROW_FIELDS = (
     "deployed_file_hashes",
     "carried_licenses",
     "resolved_commit",
+    # The copy a subdirectory row places (verdict_record._package_parts, #6360):
+    # without them an aliased row would read as unaliased and hash another copy.
+    "alias",
+    "materialization_repo_url",
 )
 _DOMAIN = b"apm-lock-projection\x00"
 # The projection this process last verified (key, lock tag, value): a run that
