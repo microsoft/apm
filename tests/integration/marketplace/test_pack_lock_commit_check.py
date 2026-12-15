@@ -219,6 +219,32 @@ def test_subdirectory_identity_must_match(project: Path, remote: _Remote):
     assert _entry(_payload(result))["status"] == "verified"
 
 
+def test_nested_group_repo_never_matches_a_virtual_subdirectory_row(project: Path, remote: _Remote):
+    # gitlab.com/acme/tools/demo (a repository) and acme/tools + virtual_path demo
+    # flatten to the same key; equal commits must still not verify.
+    remote.refs["acme/tools/demo"] = [RemoteRef("refs/tags/v1.0.0", COMMIT_A)]
+    _manifest(project, [_demo(source="https://gitlab.com/acme/tools/demo", ref="v1.0.0")])
+    _lock(
+        project,
+        [
+            {
+                "repo_url": "acme/tools",
+                "host": "gitlab.com",
+                "is_virtual": True,
+                "virtual_path": "demo",
+                "resolved_commit": COMMIT_A,
+            }
+        ],
+    )
+
+    result = _pack()
+    assert result.exit_code == 0, result.output
+    assert _entry(_payload(result))["status"] == "no_lock_row"
+
+    strict = _pack("--strict-lock")
+    assert strict.exit_code == STRICT_EXIT, strict.output
+
+
 def test_range_repack_from_a_to_b_warns_and_strict_keeps_old_catalog(
     project: Path, remote: _Remote
 ):
