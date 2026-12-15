@@ -1020,17 +1020,19 @@ def test_a_reader_asking_about_a_package_named_update_is_still_gated(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
 ) -> None:
     """Only the ``deps update`` subcommand replays the record; a reader whose package
-    argument is ``update`` reads the project, so an unfinished install stops it."""
-    world = build_world(tmp_path / "killed", apm_binary_path)
-    delta = world.write_package("delta")
-    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    argument is ``update`` reads the project, so an unfinished install stops it.
+
+    With apm.yml staged until the commit (#6467), only a bootstrap still leaves the
+    project half-applied at this kill, so the world is the killed bootstrap.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
     half = _state(world)
 
     result = world.apm(*reader)
 
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     assert result.returncode == 1, evidence(result)
-    assert f"Run 'apm install {delta}'" in output, evidence(result)
+    assert retry in output, evidence(result)
     assert _state(world) == half, f"{reader} changed the half-applied project"
 
 
