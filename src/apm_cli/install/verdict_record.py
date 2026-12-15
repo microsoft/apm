@@ -380,7 +380,7 @@ def _owner_surfaces(root: Path) -> list[str]:
 
     inside = os.path.realpath(root)
     found: set[str] = set()
-    for runtime, paths in ClientFactory.project_config_paths(root).items():
+    for runtime, paths in ClientFactory.project_config_paths(inside).items():
         if paths is None:
             found.add(f"\x00unnamed:{runtime}")
             continue

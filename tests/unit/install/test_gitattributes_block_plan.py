@@ -270,6 +270,82 @@ def test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are(
     assert not set(marked) & set(merged)
 
 
+def _registered_runtimes() -> list[str]:
+    from apm_cli.factory import ClientFactory
+
+    return sorted(ClientFactory.supported_clients())
+
+
+@pytest.mark.parametrize("runtime", _registered_runtimes())
+def test_lexical_merge_targets_equal_the_resolved_ones(tmp_path: Path, runtime: str) -> None:
+    """#6489 P1: naming adapter paths lexically keeps exactly the resolved in-project set."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.helpers.gitattributes import merged_surfaces
+
+    root = Path(os.path.realpath(tmp_path))
+    adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
+    named = os.path.expanduser(adapter.peek_config_path())
+    resolved = Path(os.path.realpath(named))
+    lexical = Path(os.path.normpath(os.path.join(root, named)))
+
+    assert lexical.is_relative_to(root) == resolved.is_relative_to(root)
+    if resolved.is_relative_to(root):
+        assert resolved.relative_to(root).as_posix() in merged_surfaces(root)
+
+
+def test_naming_merge_targets_adds_no_filesystem_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489 P1: paths are normalized against the resolved root, never resolved again.
+
+    The only calls left are the adapters' own when they name a user-scope file
+    outside the project; the merged-surface owner adds none of its own.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.helpers import gitattributes
+
+    root = Path(os.path.realpath(tmp_path))
+    counts: dict[str, int] = {}
+    real = {"lstat": os.lstat, "stat": os.stat, "realpath": os.path.realpath}
+
+    def counting(name):
+        def call(*args, **kwargs):
+            counts[name] = counts.get(name, 0) + 1
+            return real[name](*args, **kwargs)
+
+        return call
+
+    def naming_cost(compute) -> int:
+        counts.clear()
+        monkeypatch.setattr(os, "lstat", counting("lstat"))
+        monkeypatch.setattr(os, "stat", counting("stat"))
+        monkeypatch.setattr(os.path, "realpath", counting("realpath"))
+        try:
+            compute()
+        finally:
+            monkeypatch.setattr(os, "lstat", real["lstat"])
+            monkeypatch.setattr(os, "stat", real["stat"])
+            monkeypatch.setattr(os.path, "realpath", real["realpath"])
+        return sum(counts.values())
+
+    def adapters_alone() -> None:
+        for runtime in ClientFactory.supported_clients():
+            ClientFactory.create_client(
+                runtime, project_root=root, user_scope=False
+            ).peek_config_path()
+
+    ClientFactory.project_config_paths(root, legacy=False)  # warm config caches
+    gitattributes._merged_surfaces.cache_clear()
+    own = naming_cost(lambda: gitattributes.merged_surfaces(root))
+    baseline = naming_cost(adapters_alone)
+
+    assert own == baseline, (own, baseline)
+    deeper = root / "a" / "b" / "c"
+    deeper.mkdir(parents=True)
+    gitattributes._merged_surfaces.cache_clear()
+    assert naming_cost(lambda: gitattributes.merged_surfaces(deeper)) == own
+
+
 def test_every_registered_merge_owner_is_covered(tmp_path: Path) -> None:
     """#6489 guard: a new MCP, LSP, hook or plugin-settings owner cannot fall out."""
     from apm_cli.factory import ClientFactory

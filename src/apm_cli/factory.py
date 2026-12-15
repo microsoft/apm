@@ -123,12 +123,16 @@ class ClientFactory:
         return getattr(adapter, "user_wide_config_display", None)
 
     @staticmethod
-    def project_config_paths(project_root: Path | str) -> dict[str, tuple[str, ...] | None]:
-        """Each MCP runtime's project-scope config files, resolved; None when unnamed.
+    def project_config_paths(
+        project_root: Path | str, *, legacy: bool = True
+    ) -> dict[str, tuple[str, ...] | None]:
+        """Each MCP runtime's project-scope config files; None when unnamed.
 
         The one place that asks every registered adapter which files it merges
         into (``peek_config_path`` plus any legacy path), for the verdict record
-        and the generated marking alike.
+        and the generated marking alike. Paths are normalized lexically against
+        *project_root*, which callers pass already resolved. *legacy* adds each
+        adapter's obsolete user-scope path (the verdict record needs it).
         """
         import os
 
@@ -139,14 +143,16 @@ class ClientFactory:
                     runtime, project_root=project_root, user_scope=False
                 )
                 paths = [adapter.peek_config_path()]  # never creates a directory
-                legacy = getattr(adapter, "get_legacy_config_path", None)
-                if callable(legacy):
-                    paths.append(legacy())
+                obsolete = getattr(adapter, "get_legacy_config_path", None) if legacy else None
+                if callable(obsolete):
+                    paths.append(obsolete())
             except Exception:  # an adapter that cannot name its file cannot write it either
                 named[runtime] = None
                 continue
             named[runtime] = tuple(
-                os.path.realpath(os.path.expanduser(str(path))) for path in paths if path
+                os.path.normpath(os.path.join(project_root, os.path.expanduser(str(path))))
+                for path in paths
+                if path
             )
         return named
 

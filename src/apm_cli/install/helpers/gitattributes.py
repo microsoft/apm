@@ -243,8 +243,9 @@ def merged_surfaces(project_root: Path) -> frozenset[str]:
     Derived from the owners' registries (hook configs, MCP client adapters, LSP
     configs and native plugin settings), never a hand list, so a new adapter is
     covered the day it registers. These files are never marked generated.
+    *project_root* is already resolved; the set is built without a filesystem call.
     """
-    return _merged_surfaces(os.path.realpath(project_root))
+    return _merged_surfaces(os.fspath(project_root))
 
 
 @lru_cache(maxsize=8)
@@ -256,7 +257,7 @@ def _merged_surfaces(inside: str) -> frozenset[str]:
 
     mcp = {
         posixpath.relpath(Path(path).as_posix(), Path(inside).as_posix())
-        for paths in ClientFactory.project_config_paths(inside).values()
+        for paths in ClientFactory.project_config_paths(inside, legacy=False).values()
         for path in paths or ()
         if path.startswith(inside + os.sep)
     }
