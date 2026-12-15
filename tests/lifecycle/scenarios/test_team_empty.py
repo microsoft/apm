@@ -30,8 +30,8 @@ def _skill(name: str) -> str:
     return f"---\nname: {name}\ndescription: {name}\n---\nDo {name}.\n"
 
 
-def _team(world: TeamWorld, targets: str | None) -> Dev:
-    ana = world.dev("ana", harness="claude")
+def _team(world: TeamWorld, targets: str | None, harness: str | None = "claude") -> Dev:
+    ana = world.dev("ana", harness=harness)
     ana.write(".gitignore", "apm_modules/\n")
     ana.write("CLAUDE.md", "# Team\n")
     for name in ("review", "lint"):
@@ -57,9 +57,9 @@ def _evidence(who: str, result) -> tuple:
 
 @pytest.mark.req("req-mf-030")
 def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> None:
-    """req-mf-030 (a)(b): no team target is selected, and the lockfile records the
-    dependencies with no deployed harness output field."""
-    ana = _team(TeamWorld(tmp_path), "[]")
+    """req-mf-030 (a)(b): with no harness of her own, ana's install selects no team
+    target, deploys nothing, and locks the dependencies with no harness output field."""
+    ana = _team(TeamWorld(tmp_path), "[]", harness=None)
 
     result = ana.apm("install")
 
@@ -189,8 +189,8 @@ def _native_plugin_team(world: TeamWorld, targets: str) -> Dev:
 
 @pytest.mark.req("req-mf-030")
 def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
-    """req-mf-030 (f): with no local root-digest record, an empty team activates no
-    native plugin: no plugin root, no harness settings, no native_plugin record."""
+    """req-mf-030 (f): ana's own claude takes the plugin's skills loose, as personal
+    output; nothing is natively activated: no plugin root, no native_plugin record."""
     ana = _native_plugin_team(TeamWorld(tmp_path), "[]")
 
     result = ana.apm("install")
@@ -198,7 +198,7 @@ def test_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
     args = _evidence("ana", result)
     assert result.returncode == 0, args
     assert not (ana.project / ".agents" / "plugins").exists(), args
-    assert not (ana.project / ".claude").exists(), args
+    assert (ana.project / ".claude" / "skills" / "p-native" / "SKILL.md").is_file(), args
     lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "packages/p-native" in lock and "native_plugin:" not in lock, args
 
@@ -215,3 +215,70 @@ def test_a_claude_team_natively_activates_the_same_plugin(tmp_path: Path) -> Non
     assert result.returncode == 0, args
     assert (ana.project / ".agents" / "plugins" / "p-native" / ".claude-plugin").is_dir(), args
     assert "native_plugin:" in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+
+
+@pytest.mark.req("req-mf-030")
+def test_removing_the_last_team_harness_retires_its_native_plugin(tmp_path: Path) -> None:
+    """req-mf-030 (d), native: remove-last retires the plugin root APM deployed and its
+    harness settings entries, and the lockfile keeps no native_plugin record."""
+    world = TeamWorld(tmp_path)
+    ana = _native_plugin_team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    assert (ana.project / ".agents" / "plugins" / "p-native").is_dir()
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not (ana.project / ".agents" / "plugins" / "p-native").exists(), args
+    settings = ana.project / ".claude" / "settings.json"
+    assert not settings.is_file() or "p-native" not in settings.read_text(encoding="utf-8"), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "packages/p-native" in lock and "native_plugin:" not in lock, args
+
+
+@pytest.mark.req("req-mf-030")
+def test_removing_the_last_team_harness_keeps_an_edited_native_plugin(tmp_path: Path) -> None:
+    """req-mf-030 (d), native negative control: an edited plugin root stays and is named."""
+    world = TeamWorld(tmp_path)
+    ana = _native_plugin_team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    skill = ana.project / ".agents" / "plugins" / "p-native" / "skills" / "p-native" / "SKILL.md"
+    skill.write_text(_skill("p-native") + "My note.\n", encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert skill.is_file(), args
+    assert "p-native" in result.stdout + result.stderr, args
+    assert "native_plugin:" not in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.req("req-mf-030")
+def test_an_empty_team_deploys_a_personal_harness_and_locks_the_graph_only(
+    tmp_path: Path,
+) -> None:
+    """req-mf-030 (e): with targets: [], bob's cursor (untracked .cursor/ plus ~/.cursor)
+    gets the team skill personally; the lockfile records the graph only and git status
+    stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="cursor")
+    (bob.project / ".cursor").mkdir(exist_ok=True)
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _evidence("bob", result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".cursor" / "skills" / "review" / "SKILL.md").is_file() or any(
+        (bob.project / root / "review" / "SKILL.md").is_file()
+        for root in (".cursor/skills", ".agents/skills")
+    ), args
+    assert world.lock_bytes(bob) == lock_before, args
+    lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert [f for f in _HARNESS_OUTPUT if f"{f}:" in lock] == [], args
+    assert bob.status() == [], args

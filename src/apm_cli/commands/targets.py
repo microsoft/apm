@@ -361,6 +361,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
 
 def _retire_team_outputs() -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded."""
+    from apm_cli.core.command_logger import CommandLogger
     from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
     from apm_cli.install.empty_team import retire_team_outputs
     from apm_cli.utils.console import _rich_info, _rich_warning
@@ -368,7 +369,9 @@ def _retire_team_outputs() -> None:
 
     diagnostics = DiagnosticCollector()
     with lockfile_write_scope(LockfileWriter.TARGETS):
-        deleted, kept = retire_team_outputs(Path.cwd(), diagnostics)
+        deleted, kept = retire_team_outputs(
+            Path.cwd(), diagnostics, CommandLogger("targets remove")
+        )
     for path in deleted:
         _rich_info(f"Removed {path}: no team harness uses it now")
     for path in kept:

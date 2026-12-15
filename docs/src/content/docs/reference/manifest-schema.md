@@ -217,7 +217,11 @@ When a list is specified, only those targets are compiled, installed, and packed
 
 `targets: []` declares that the team commits no harness files: every harness is
 the developer's own ([req-mf-030](../../specs/openapm-v01/#req-mf-030)). `apm install`
-locks the dependencies, deploys nothing for the team, and prints
+locks the dependencies and deploys nothing for the team. A harness of your own
+(saved for this clone, in your home folder, or an untracked project folder) gets
+the team's content as personal output: kept out of git and out of
+`apm.lock.yaml`, with native plugins deployed loose. With no harness of your own
+(CI, a fresh clone) the install prints
 `Targets: none, the team commits no harness files`. A lockfile written earlier keeps
 its records and files until you remove the last team harness with
 `apm targets remove <harness>`. An empty list in `~/.apm/apm.yml`, and `targets: null`

@@ -581,7 +581,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             user_scope=scope is InstallScope.USER,
             auto_detect=not defer_auto_detection,
         )
-    lockfile_only = lockfile_only or empty_team.locks_graph_only(target_decision, scope, logger)
+    lockfile_only |= empty_team.lock_only(project_root, target_decision, scope, logger)
 
     # ------------------------------------------------------------------
     # Build InstallContext from function args + computed state
