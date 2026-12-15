@@ -428,12 +428,16 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
 def config_parses_as_object(config: str | None, *, jsonc: bool = False) -> bool:
     """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
     a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864)."""
+    from apm_cli.utils.paths import lexists_or_unreadable
+
     if config is None:
         return True
     path = Path(config)
     try:
         if not path.is_file():  # a directory at the config path holds no entry APM wrote
-            return not path.exists()
+            # Only a missing path is absent: a dangling or looping link, or one that
+            # cannot be read, is unknown, never an empty config (#6265, #6472).
+            return lexists_or_unreadable(path) is False
         # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
         text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
         if not text.strip():

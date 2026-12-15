@@ -1634,3 +1634,49 @@ def test_opening_write_evidence_resolves_the_project_root_once(
     assert repeated == [], walked
     assert store.writes == {}
     assert project.is_dir()
+
+
+def test_a_dangling_config_link_is_unknown_not_an_absent_config(project: Path) -> None:
+    """A config path that is a link to a missing target (#6265) does not parse as an
+    absent config, so the receipt store never forgets the writes it records."""
+    from apm_cli.integration.user_config_reader import config_parses_as_object
+
+    config = project / ".mcp.json"
+    try:
+        config.symlink_to(project / "gone.json")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    assert config_parses_as_object(str(config)) is False
+    assert config_parses_as_object(str(project / "absent.json")) is True
+    assert config.is_symlink() and not config.exists()
+
+
+@pytest.mark.parametrize("user_scope", [False, True])
+def test_an_undeclared_claim_behind_a_dangling_config_link_is_unreadable(
+    project: Path, user_scope: bool
+) -> None:
+    """The lock claims ``notes`` for Cursor, apm.yml no longer declares it, and the
+    Cursor config is a dangling link (#6265): the verdict is unreadable at project and
+    user scope, never stale (project) or kept (user)."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.kept_verdict import claim_verdict
+
+    client = ClientFactory.create_client("cursor", project_root=project, user_scope=user_scope)
+    config = Path(client.peek_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        config.symlink_to(config.parent / "gone.json")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    lock = LockFile()
+    lock.mcp_target_servers = {"cursor": ["notes"]}
+
+    verdict = claim_verdict(lock, {}, project_root=project, user_scope=user_scope)
+
+    assert verdict.stale == [] and verdict.kept == []
+    assert [(runtime, name, reason) for runtime, name, _, reason in verdict.unreadable] == [
+        ("cursor", "notes", "its path is a broken or looping link, or cannot be read")
+    ]
+    assert config.is_symlink()

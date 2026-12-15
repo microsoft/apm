@@ -1,0 +1,22 @@
+{
+  "issue": 6265,
+  "pr": 6526,
+  "fixed_in": "Unreleased",
+  "summary": "A symlink to a missing target at a runtime's MCP config path read as an absent, empty config: the write-receipt store's parse check passed, so a receipt-pruning install forgot APM's own write receipt, and audit reported an undeclared entry behind the link as stale at project scope and kept at user scope. Only a missing path is absent now: the receipt is kept, install refuses visibly, and the verdict is unreadable at both scopes.",
+  "failure_modes": [
+    "ownership",
+    "observation"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_dangling_config_link_lifecycle.py::test_a_dangling_config_link_keeps_the_receipt_and_install_refuses_visibly",
+    "tests/integration/test_mcp_dangling_config_link_lifecycle.py::test_an_undeclared_entry_behind_a_dangling_config_link_is_unreadable_not_stale",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_dangling_config_link_is_unknown_not_an_absent_config",
+    "tests/unit/install/test_mcp_write_receipts.py::test_an_undeclared_claim_behind_a_dangling_config_link_is_unreadable"
+  ],
+  "why_missed": "The config presence probes asked Path.exists, which follows the link, so a dangling link read as a missing file, and no cell replaced a recorded MCP config with a link to a missing target.",
+  "negative_control": "mutation: src/apm_cli/integration/user_config_reader.py config_parses_as_object 'return lexists_or_unreadable(path) is False' -> 'return not path.exists()' -> test_a_dangling_config_link_is_unknown_not_an_absent_config fails 'assert True is False'"
+}
