@@ -499,6 +499,9 @@ class UnifiedLinkResolver:
         for root in roots:
             potential_path = (root / link_path).resolve()
             if not potential_path.is_relative_to(package_root):
+                if root != source_dir:
+                    # The project-root reading of a ../ link: not there, not an escape.
+                    continue
                 # A ../ escape or a symlink out of the package: never read outside it.
                 self.escaped_links.add((portable_relpath(source_file, self.base_dir), link_path))
                 return None

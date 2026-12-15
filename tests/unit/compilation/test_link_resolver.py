@@ -1273,6 +1273,31 @@ class TestResolveLinksForCompilation:
         assert [link for _, link in resolver.escaped_links] == [into_project]
         assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
 
+    def test_a_missing_in_package_context_link_is_not_named_as_leaving_the_package(
+        self, tmp_path: Path
+    ) -> None:
+        """A local instruction's ../context link points inside the project; a missing target
+        is not an escape, even though its project-root reading would be. A link that leaves
+        the package from the instruction's own folder is still named."""
+        project = tmp_path / "project"
+        rule = project / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        outside = "../../../outside.context.md"
+        (tmp_path / "outside.context.md").write_text("outside\n")
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[api](../context/api.context.md) [out]({outside})", rule, project / "AGENTS.md"
+        )
+
+        assert "[api](../context/api.context.md)" in result
+        assert f"[out]({outside})" in result
+        assert [link for _, link in resolver.escaped_links] == [outside]
+        # Resolving reads nothing outside and writes nothing: no file appears, none changes.
+        assert not (project / ".apm" / "context" / "api.context.md").exists()
+        assert (tmp_path / "outside.context.md").read_text() == "outside\n"
+
 
 class TestGetReferencedContexts:
     def test_nonexistent_file_is_skipped(
