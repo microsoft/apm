@@ -1215,3 +1215,91 @@ def test_a_pinned_constraint_policy_refuses_a_branch_selection(lifecycle_world: 
     applied = _run(a, "profile", "apply", "sha")
     assert applied.returncode == 0
     assert _personal_state(a, a.project) != {}
+
+
+# -- child-manifest selections (#6490) -------------------------------------------
+
+_TWO_TARGET_IGNORE = ".github/skills/my-*/\n.agents/skills/my-*/\n"
+
+
+def _deployed_skill_dirs(checkout: Path) -> set[str]:
+    """Every personal-named skill folder deployed in *checkout*, by POSIX path."""
+    return {
+        p.parent.relative_to(checkout).as_posix() for p in checkout.glob("*/skills/my-*/SKILL.md")
+    }
+
+
+def _selecting_parent(personal: Path) -> Path:
+    """A personal package whose own apm.yml narrows two local children."""
+    narrow = _package(personal, "narrow", {"my-keep": "KEEP", "my-drop": "DROP"})
+    claude_only = _package(personal, "claude-only", {"my-claude": "CLAUDE"})
+    return _package(
+        personal,
+        "pa",
+        {"my-a": "MINE-A"},
+        deps=[
+            {"path": str(narrow), "skills": ["my-keep"]},
+            {"path": str(claude_only), "targets": ["claude"]},
+        ],
+    )
+
+
+def test_a_child_skills_list_narrows_a_personal_selection(lifecycle_world: World) -> None:
+    """A child `skills:` list deploys only the named skill; the others never land."""
+    a, _b, personal = _two_checkouts(
+        lifecycle_world, targets=("claude", "copilot"), extra_ignore=_TWO_TARGET_IGNORE
+    )
+    pkg = _selecting_parent(personal)
+    shared = _shared(a.project)
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    names = {path.rsplit("/", 1)[1] for path in _deployed_skill_dirs(a.project)}
+    assert "my-keep" in names
+    assert "my-drop" not in names
+    assert _shared(a.project) == shared
+    _assert_nothing_staged(a, a.project)
+
+
+def test_a_child_targets_list_narrows_a_personal_selection(lifecycle_world: World) -> None:
+    """A child `targets:` list deploys its skills only to the named target."""
+    a, _b, personal = _two_checkouts(
+        lifecycle_world, targets=("claude", "copilot"), extra_ignore=_TWO_TARGET_IGNORE
+    )
+    pkg = _selecting_parent(personal)
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    deployed = _deployed_skill_dirs(a.project)
+    assert {d for d in deployed if d.endswith("/my-claude")} == {".claude/skills/my-claude"}
+    assert len({d for d in deployed if d.endswith("/my-a")}) > 1  # unnarrowed: every target
+
+
+def test_personal_and_team_selection_agree_on_one_manifest(lifecycle_world: World) -> None:
+    """Parity: checkout A applies the package personally, checkout B installs it for
+    the team; both deploy the same skill folders, and A's team files stay identical."""
+    a, b, personal = _two_checkouts(
+        lifecycle_world, targets=("claude", "copilot"), extra_ignore=_TWO_TARGET_IGNORE
+    )
+    pkg = _selecting_parent(personal)
+    team_before = {k: v for k, v in _tree(a.project).items() if "/my-" not in k}
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    manifest = yaml.safe_load((b.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append(str(pkg))
+    (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(b, "install")
+    assert _deployed_skill_dirs(a.project) == _deployed_skill_dirs(b.project)
+    assert {k: v for k, v in _tree(a.project).items() if "/my-" not in k} == team_before
+
+
+def test_a_package_without_child_selections_is_unchanged(lifecycle_world: World) -> None:
+    """Control: children declared without `skills:` or `targets:` deploy everything."""
+    a, _b, personal = _two_checkouts(
+        lifecycle_world, targets=("claude", "copilot"), extra_ignore=_TWO_TARGET_IGNORE
+    )
+    child = _package(personal, "child", {"my-c1": "C1", "my-c2": "C2"})
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"}, deps=[str(child)])
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    names = [path.rsplit("/", 1)[1] for path in _deployed_skill_dirs(a.project)]
+    assert sorted(set(names)) == ["my-a", "my-c1", "my-c2"]
+    assert names.count("my-c1") == names.count("my-a") > 1
