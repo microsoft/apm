@@ -838,6 +838,10 @@ def test_only_an_all_literal_command_shows_as_written(command: str, shown: str) 
         ),
         ('python3 "${CLAUDE_PROJECT_DIR}/$(id).py"', f"python3 {R}"),
         ('python3 "${GITHUB_TOKEN}/x.py"', f"python3 {R}"),
+        ('bash "${CLAUDE_PROJECT_DIR}/$(id)"', f"bash {R}"),
+        ('bash "${CLAUDE_PROJECT_DIR}/${GITHUB_TOKEN}"', f"bash {R}"),
+        ("bash '${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh'", f"bash {R}"),
+        ('bash "${CLAUDE_PROJECT_DIR}"/.claude/hooks/x.sh', f"bash {R}"),
     ],
     ids=[
         "listed-root",
@@ -850,6 +854,10 @@ def test_only_an_all_literal_command_shows_as_written(command: str, shown: str) 
         "listed-root-double-quoted",
         "listed-root-quoted-substitution",
         "unlisted-quoted",
+        "listed-root-quoted-command-substitution",
+        "listed-root-quoted-nested-token",
+        "listed-root-single-quoted",
+        "listed-root-partially-quoted",
     ],
 )
 def test_only_a_listed_project_root_variable_shows_unexpanded(command: str, shown: str) -> None:
