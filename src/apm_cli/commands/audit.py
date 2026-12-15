@@ -898,8 +898,8 @@ class _StderrTee:
         return getattr(self.stream, name)
 
 
-def _json_error(code: str, message: str) -> None:
-    """Print the JSON error document on stdout and exit 1 (#6318)."""
+def _json_error(code: str, message: str, exit_code: int = 1) -> None:
+    """Print the JSON error document on stdout and exit with the error's own code (#6318)."""
     import json
 
     from ..utils.json_output import with_schema_version
@@ -907,7 +907,7 @@ def _json_error(code: str, message: str) -> None:
     lines = [printable_ascii_text(line).strip() for line in message.splitlines()]
     error = {"code": code, "message": " ".join(line for line in lines if line)}
     click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
-    sys.exit(1)
+    sys.exit(exit_code)
 
 
 def _exit_message(stderr: str, code: object) -> str:
@@ -926,8 +926,9 @@ def _json_error_envelope(output_format: str):
     JSON consumer can parse (I6, #6318): an unexpected exception, an APM
     ``ClickException`` (a lockfile that is a directory) and an error exit that
     wrote no report (an explicit ``--policy`` that cannot load) all print
-    ``{"ok": false, "errors": [...]}`` and exit 1. Click's usage errors, its
-    own exits and a report's own verdict exit pass through.
+    ``{"ok": false, "errors": [...]}`` and keep their exit code (1, or 3 for an
+    external-scanner error). Click's usage errors, its own exits and a
+    report's own verdict exit pass through.
     """
     if output_format != "json":
         yield
@@ -940,11 +941,12 @@ def _json_error_envelope(output_format: str):
     except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
         raise
     except click.ClickException as exc:
-        _json_error(type(exc).__name__.lstrip("_"), exc.format_message())
+        _json_error(type(exc).__name__.lstrip("_"), exc.format_message(), exc.exit_code or 1)
     except SystemExit as exc:
         if exc.code in (0, None) or _REPORTED:
             raise
-        _json_error("AuditError", _exit_message("".join(tee.parts), exc.code))
+        code = exc.code if isinstance(exc.code, int) else 1
+        _json_error("AuditError", _exit_message("".join(tee.parts), exc.code), code)
     except Exception as exc:
         _json_error(type(exc).__name__, str(exc))
     finally:

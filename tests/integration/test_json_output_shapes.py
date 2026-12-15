@@ -922,6 +922,25 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
+@pytest.mark.parametrize("case", ["lockfile-directory", "unloadable-policy"])
+def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#6318: an APM ClickException and a report-less error exit print AUDIT_ERROR."""
+    cli = _Cli(tmp_path, apm_binary_path)
+    if case == "lockfile-directory":
+        (cli.project / LOCKFILE_NAME).mkdir()
+        result = cli.run("audit", "--ci", "--format", "json")
+    else:
+        result = cli.run("audit", "--ci", "--format", "json", "--policy", str(tmp_path / "x.yml"))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert _mismatches(payload, AUDIT_ERROR) == []
+    assert _seeded_breaks(payload, AUDIT_ERROR)
+
+
 def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
     cli = _Cli(tmp_path, apm_binary_path)
     cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [copilot, claude]\n")

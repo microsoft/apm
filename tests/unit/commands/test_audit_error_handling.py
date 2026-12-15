@@ -841,3 +841,27 @@ def test_json_format_keeps_a_failing_report_as_the_only_document(
 
     assert result.exit_code == 1, result.output
     assert json.loads(result.stdout) == {"passed": False}
+
+
+def test_json_format_keeps_an_external_scanner_error_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318: an external-scanner error keeps its documented exit 3 with ONE JSON document."""
+    import json
+
+    result = _audit_json(tmp_path, monkeypatch, "--format", "json", "--external", "skillspector")
+
+    assert result.exit_code == 3, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert "external-scanners" in error["message"]
+
+
+def test_json_format_keeps_help(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#6318 control: --help stays help text with exit 0, never a JSON document."""
+    result = _audit_json(tmp_path, monkeypatch, "--format", "json", "--help")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("Usage:")
+    assert '"ok"' not in result.stdout
