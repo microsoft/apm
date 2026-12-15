@@ -95,6 +95,7 @@ def listed(workspace: Path) -> list[Path]:
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
     """Each record *workspace*'s marker lists that still exists, with why it cannot be
     inspected (``None`` when it can): its install has not settled (#6649)."""
+    from apm_cli.install.manifest_journal import _load
     from apm_cli.utils.path_security import read_regular_file
 
     found: list[tuple[Path, BaseException | None]] = []
@@ -103,17 +104,29 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
             continue  # proven absent: settled
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))
-            found.append((path, None if isinstance(record, dict) else ValueError("not a record")))
         except (OSError, ValueError, RecursionError) as exc:  # a link, torn, nested too deep
             found.append((path, exc))
+            continue
+        try:  # the record validator replay uses: a schema it cannot use names no apm.yml
+            _load(path, Path(str(record.get("workspace") if isinstance(record, dict) else "")))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            found.append((path, InvalidRecord(str(exc))))
+            continue
+        found.append((path, None))
     return found
 
 
+class InvalidRecord(ValueError):
+    """A listed record that parses but is no record replay can use (``{}``, a schema gap)."""
+
+
+# Why a listed record is torn: it names no apm.yml any more, so install sets it aside.
+TORN = (json.JSONDecodeError, UnicodeDecodeError, InvalidRecord)
+
+
 def torn_records(workspace: Path) -> list[Path]:
-    """The listed records whose bytes do not decode or parse: torn writes no record names
-    this folder by any more (#6649). Never a trust failure (a link, a non-file)."""
-    torn = (json.JSONDecodeError, UnicodeDecodeError)
-    return [path for path, exc in listed_records(workspace) if isinstance(exc, torn)]
+    """The listed records that are torn (:data:`TORN`), never a trust failure (#6649)."""
+    return [path for path, exc in listed_records(workspace) if isinstance(exc, TORN)]
 
 
 def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:

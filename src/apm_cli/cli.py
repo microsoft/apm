@@ -614,7 +614,7 @@ def cli(ctx, verbose: bool) -> None:
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
-    | {"export-patch", "targets", "publish", "lifecycle"}
+    | {"export-patch", "targets", "publish", "lifecycle", "doctor"}
 )
 
 

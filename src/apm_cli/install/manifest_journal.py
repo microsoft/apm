@@ -88,10 +88,11 @@ def workspaces_naming(manifest: Path) -> list[Path]:
 
 
 def is_record_path(path: Path) -> bool:
-    """Whether *path* names a manifest record in APM home's record store (#6649)."""
-    path = Path(os.path.abspath(path))
-    store = _record_path(Path(".")).parent
-    return path.parent == Path(os.path.abspath(store)) and path.name.startswith(_PREFIX)
+    """Whether *path* is a record's own name (no owner lock, no kept copy) in APM home's store."""
+    path, key = Path(os.path.abspath(path)), Path(path).name[len(_PREFIX) : -len(".json")]
+    store = Path(os.path.abspath(_record_path(Path(".")).parent))
+    named = path.name == f"{_PREFIX}{key}.json" and len(key) == 32  # _record_path's shape
+    return path.parent == store and named and not key.strip("0123456789abcdef")
 
 
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
@@ -116,8 +117,7 @@ def _abandon_in_process(path: Path) -> None:
 
 
 def continue_remedy(user_scope: bool) -> Any:
-    """The one remedy a reader prints for an install left unfinished: the install entry,
-    in the scope that replays it (``-g`` for the user workspace), sets it aside (#6649)."""
+    """The one remedy a reader prints for an unfinished install, in the scope replaying it."""
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
 
     return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
@@ -489,7 +489,8 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
 
     _rich_error(
         f"{path.name} changed while this install ran: your edits are kept and the install"
-        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
+        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file.",
+        symbol="error",
     )
     # No restore of this command writes over it either, whatever link now names it.
     _KEPT_FOR_USER.update({target, path, _resolved(path)})
@@ -927,8 +928,8 @@ def rollback_manifest(
     if manifest_existed is None:
         manifest_existed = snapshot is not None or manifest_path.exists()
     if not manifest_existed:
-        if not manifest_path.exists():
-            return
+        if not manifest_path.exists() or restore_overwrites_user(manifest_path):
+            return  # gone, or the user edited the file this install created (#6649)
         try:
             manifest_path.unlink()
             if logger is not None:
