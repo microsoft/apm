@@ -435,6 +435,7 @@ def test_a_dry_run_previews_the_home_harness_as_personal_and_spawns_nothing(
         apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
         target_override=None,
         scope=InstallScope.PROJECT,
+        frozen=False,
         logger=SimpleNamespace(info=hints.append),
     )
     before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*"))

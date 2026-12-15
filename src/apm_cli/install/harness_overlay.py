@@ -628,7 +628,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     # CI and --frozen replay the team's lock only (the #5955 record's team-only
     # replay contract): no personal harness, no probe and no clone-state write.
-    if is_ci() or getattr(ctx, "frozen", False):
+    from apm_cli.install.service import InstallService
+
+    if is_ci() or InstallService.frozen_disposition(ctx).replay:
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     if _checkout(ctx.project_root) is None:
