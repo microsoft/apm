@@ -209,14 +209,8 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
-# apm.yml declares no team targets yet: installs detect and record as before (#5955).
-TEAM_TARGETS_DECLARE = _entry(
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
-)
-# A --target outside apm.yml's declared team targets (#5955). Temporary: personal
-# harnesses (S4) replace the refusal that renders it.
-TEAM_TARGET_ADD = _entry(
-    "team-target-add", "apm targets add {target}", "add it to the team's targets"
 )
 # A file an older apm rendered in a shape this release retired (#6382).
 STALE_RENDER_REFRESH = _entry(

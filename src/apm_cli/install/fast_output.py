@@ -223,9 +223,6 @@ def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: 
     if resolved is None:
         resolved = install_targets(project_root, manifest)
     logger.announce_targets(format_provenance(resolved))
-    from apm_cli.install.target_hints import hint_undeclared_team_targets
-
-    hint_undeclared_team_targets(manifest, logger)
 
 
 def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:

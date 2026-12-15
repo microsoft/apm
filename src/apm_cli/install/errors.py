@@ -68,13 +68,11 @@ def refuse_outside_targets(split: Any, logger: Any) -> None:
     """
     if not split.outside:
         return
-    from apm_cli.core.remediation import TEAM_TARGET_ADD
+    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
     for name in split.outside:
-        message = (
-            f"{name} is not a team target in apm.yml. "
-            + TEAM_TARGET_ADD.bind(target=name).sentence()
-        )
+        remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {name}")
+        message = f"{name} is not a team target in apm.yml. {remedy.sentence()}"
         if logger is not None:
             logger.error(message, symbol="error")
         else:

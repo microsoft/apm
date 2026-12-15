@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import Protocol
 
 from apm_cli.core.remediation import EXPERIMENTAL_FLAG_DISABLED
 from apm_cli.core.target_catalog import get_target_capability
@@ -83,24 +83,3 @@ def only_disabled_experimental_targets(
     for name in names:
         emit_disabled_experimental_target_hint(name, (), logger, create_config=create_config)
     return True
-
-
-def hint_undeclared_team_targets(manifest: Any, logger: _LoggerLike | None) -> None:
-    """Legacy mode (apm.yml declares no targets): one line on declaring the team set (#5955).
-
-    The caller has already ruled out a ``--target`` and a manifest restriction.
-    """
-    if manifest is None:
-        return
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
-    from apm_cli.models.apm_package import package_target_selection
-
-    if package_target_selection(manifest) is not None:
-        return
-    message = f"Team targets are not declared yet. {TEAM_TARGETS_DECLARE.sentence()}"
-    if logger is not None:
-        logger.info(message)
-    else:
-        from apm_cli.utils.console import _rich_info
-
-        _rich_info(message, symbol="info")

@@ -443,16 +443,6 @@ def _resolve_targets_by_scope(
         from apm_cli.utils.console import _rich_info
 
         _rich_info(_provenance_msg, symbol="info")
-    from apm_cli.core.target_detection import FLAG_TARGET_SOURCE
-
-    from_cli = ctx.target_override is not None and ctx.target_override_source in (
-        None,
-        FLAG_TARGET_SOURCE,
-    )
-    if _v2_yaml is None and not from_cli:
-        from apm_cli.install.target_hints import hint_undeclared_team_targets
-
-        hint_undeclared_team_targets(ctx.apm_package, ctx.logger)
 
     from apm_cli.integration.targets import materialize_project_target_profiles
 

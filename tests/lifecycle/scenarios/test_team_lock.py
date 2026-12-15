@@ -1,8 +1,8 @@
 """The team lockfile records only the team's harnesses (Refs #5955, verdict D2 + T1).
 
 apm.yml ``targets:`` is the team set. A developer's own harnesses never enter
-``apm.lock.yaml``; ``targets:`` absent means "not declared yet" and says how to
-declare it; ``targets: []`` means the team commits no harness files.
+``apm.lock.yaml``; ``targets:`` absent infers the team set (#5955, team model v2);
+``targets: []`` means the team commits no harness files.
 """
 
 from __future__ import annotations
@@ -76,18 +76,6 @@ def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> N
     assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert ".claude/skills/review" in lock, args
-
-
-def test_undeclared_targets_say_how_to_declare_them(tmp_path: Path) -> None:
-    ana = _team(TeamWorld(tmp_path), None)
-
-    result = ana.apm("install")
-
-    assert result.returncode == 0, _evidence("ana", result)
-    output = result.stdout + result.stderr
-    assert "not declared" in output and "apm targets add" in output, (
-        f"no hint to declare the team targets: {_evidence('ana', result)}"
-    )
 
 
 _EMPTY = KnownFailure(
