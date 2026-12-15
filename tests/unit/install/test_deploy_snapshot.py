@@ -3461,7 +3461,9 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link
 
 
-@pytest.mark.parametrize("bytes_", [b"{not json\n", b"\xff\xfe{\n"], ids=["json", "undecodable"])
+@pytest.mark.parametrize(
+    "bytes_", [b"{not json\n", b"\xff\xfe{\n", b""], ids=["json", "undecodable", "empty"]
+)
 def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
     tmp_path: Path, apm_home: Path, bytes_: bytes
 ) -> None:
@@ -3471,7 +3473,8 @@ def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
     project = tmp_path / "project"
     store = _killed_journal(apm_home, project, project / "a.md")
     journal = store / "journal.jsonl"
-    torn = bytes_ + journal.read_bytes().split(b"\n", 1)[1]
+    # A kill before the header leaves the journal empty (#6649 review, :451).
+    torn = bytes_ + journal.read_bytes().split(b"\n", 1)[1] if bytes_ else b""
     journal.write_bytes(torn)
 
     outcome = _replay(apm_home, project)

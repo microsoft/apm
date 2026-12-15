@@ -998,3 +998,25 @@ def test_a_record_replay_cannot_trust_stays_a_refusal(
     assert sorted(p.name for p in record.parent.iterdir()) == before
     assert os.path.lexists(record)
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
+
+
+def test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """#6649 review (manifest_journal.py:82): json.loads raises RecursionError on a
+    deeply nested record. Discovery from another project skips it; replay of its own
+    workspace refuses it with the installer's words, never a traceback, and keeps it."""
+    from apm_cli.install.manifest_journal import manifest_record_path, workspaces_naming
+
+    record = manifest_record_path(workspace)
+    record.parent.mkdir(parents=True)
+    nested = b"[" * 200_000
+    record.write_bytes(nested)
+    logger = MagicMock()
+
+    assert workspaces_naming(tmp_path / "elsewhere" / "apm.yml") == []
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+
+    assert record.read_bytes() == nested
+    assert f"delete {record}" in logger.error.call_args.args[0]
