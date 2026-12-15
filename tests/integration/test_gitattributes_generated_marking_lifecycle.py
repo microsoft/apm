@@ -974,6 +974,32 @@ def test_an_unopted_locked_project_is_never_walked_for_marking(
     assert world.attributes.read_bytes() == unopted
 
 
+def test_an_upgraded_install_with_an_unlisted_claim_stays_silent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6621: Ben's first install after the upgrade, in a locked project with no block
+    and no opt-in, never reports an unlisted claim (here: an MCP config no adapter can
+    name) and writes nothing: .gitattributes, the lock and git status are unchanged."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    unopted = b"*.md text\n"
+    world.attributes.write_bytes(unopted)
+    lock = (world.root / "apm.lock.yaml").read_bytes()
+    status = _git(world.repo, "status", "--porcelain")
+    env = {**world.env, "MCP_REGISTRY_URL": "not a url"}
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    output = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "could not be named" not in output, _evidence(installed)
+    assert "generated-marking" not in output, _evidence(installed)
+    assert world.attributes.read_bytes() == unopted
+    assert (world.root / "apm.lock.yaml").read_bytes() == lock
+    assert _git(world.repo, "status", "--porcelain") == status
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

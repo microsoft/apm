@@ -561,7 +561,7 @@ def plan(
     if parsed.opt_out:
         return None
     if parsed.block is None and not (create or parsed.opt_in):
-        return _Outcome(text=text, created_block=False, skipped=[], withheld=bool(paths))
+        return _Outcome(text=text, created_block=False, skipped=[], withheld=True)
     entries, skipped = [], []
     for value in paths:
         anchored = f"{prefix}/{value}"
@@ -710,7 +710,7 @@ def _sync(
     if outcome.withheld:
         # An existing project: never write unasked; name the opt-in once, on a run
         # that changed the lock, so a no-op stays silent.
-        if lock_changed and not _WITHHELD_HINTED:
+        if paths and lock_changed and not _WITHHELD_HINTED:
             _WITHHELD_HINTED.append(True)
             _info(logger, OPT_IN_HINT)
         return

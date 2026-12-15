@@ -644,8 +644,9 @@ def test_an_existing_project_is_never_given_a_block_unasked() -> None:
     """0.42 blocker: an upgraded locked project keeps its file byte-identical."""
     withheld = plan("*.md text\n", key="/", prefix="", paths=["a.md"], path=_PATH, create=False)
     assert withheld is not None and withheld.withheld and withheld.text == "*.md text\n"
+    # Withheld whatever it would mark: an unlisted or empty set never reaches the warnings.
     nothing = plan("", key="/", prefix="", paths=[], path=_PATH, create=False)
-    assert nothing is not None and not nothing.withheld and nothing.text == ""
+    assert nothing is not None and nothing.withheld and nothing.text == ""
     # Negative controls: a new project and the opt-in line both get the block, and
     # an existing block is kept fresh even when creation is not allowed.
     created = plan("", key="/", prefix="", paths=["a.md"], path=_PATH, create=True)
