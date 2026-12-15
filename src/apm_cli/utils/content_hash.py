@@ -105,30 +105,27 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
     an excluded directory; a tree holding one (or a directory that cannot be
     listed) returns None, since its hash does not cover what a reader could
     see. Over any other tree the digest equals :func:`compute_package_hash`,
-    from one listing of each directory and one full read of each file (#6338).
-    Each listed directory must still be the same unlinked directory after the
-    reads, so a directory swapped for a link while its files were read fails.
+    from one walk that reads each file once (#6338). After the reads, every
+    listing is taken again and must match its first form (names, types and
+    inodes) under the same unlinked root, so an entry added, removed or
+    replaced while the files were read fails, as the walk after hashing did.
     """
+    root = os.fspath(package_path)
+    identity = _directory_identity(root)
+    if identity is None:
+        return None
+    listings: list[tuple[str, list[tuple[str, bool, int]]]] = []
     files: list[tuple[str, str]] = []
-    listed: list[tuple[str, tuple[int, int]]] = []
-    pending = [("", os.fspath(package_path))]
+    pending = [("", root)]
     while pending:
         rel, directory = pending.pop()
-        identity = _directory_identity(directory)
-        if identity is None:
+        listing = _listing(directory)
+        if listing is None:
             return None
-        listed.append((directory, identity))
-        with os.scandir(directory) as scan:
-            for entry in scan:
-                if entry.name in _EXCLUDED_DIRS or _linked_entry(entry):
-                    return None
-                child = f"{rel}/{entry.name}" if rel else entry.name
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append((child, entry.path))
-                elif entry.is_file(follow_symlinks=False):
-                    files.append((child, entry.path))
-                else:
-                    return None
+        listings.append((directory, listing))
+        for name, is_dir, _inode in listing:
+            child = (f"{rel}/{name}" if rel else name, os.path.join(directory, name))
+            (pending if is_dir else files).append(child)
     hasher = hashlib.sha256()
     for rel, path in sorted(files):
         if rel in exclude or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
@@ -140,9 +137,32 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
         else:
             hasher.update(rel.encode("utf-8"))
             hasher.update(payload)
-    if any(_directory_identity(directory) != identity for directory, identity in listed):
+    if _directory_identity(root) != identity or any(
+        _listing(directory) != listing for directory, listing in listings
+    ):
         return None
     return f"sha256:{hasher.hexdigest()}"
+
+
+def _listing(directory: str) -> list[tuple[str, bool, int]] | None:
+    """Each entry's name, whether it is a directory, and its inode, sorted.
+
+    None when an entry is one the package hash skips: a link or junction, a
+    non-regular file, or a name of an excluded directory.
+    """
+    entries: list[tuple[str, bool, int]] = []
+    with os.scandir(directory) as scan:
+        for entry in scan:
+            if entry.name in _EXCLUDED_DIRS or _linked_entry(entry):
+                return None
+            if entry.is_dir(follow_symlinks=False):
+                entries.append((entry.name, True, entry.inode()))
+            elif entry.is_file(follow_symlinks=False):
+                entries.append((entry.name, False, entry.inode()))
+            else:
+                return None
+    entries.sort()
+    return entries
 
 
 def _linked_entry(entry: os.DirEntry[str]) -> bool:

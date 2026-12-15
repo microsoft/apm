@@ -1071,11 +1071,14 @@ def _deepen_package(project: Path) -> Path:
     return nested
 
 
-def test_the_replay_verifier_walks_each_package_copy_once_and_reads_each_file_once(
+def test_the_replay_verifier_reads_each_package_file_once_without_stat_calls(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The replay verifier hashes every package file in one walk of the copy (#6338)."""
+    """The replay verifier reads every package file once and judges entries from the
+    directory listings alone (#6338): each directory is listed for the walk and once
+    more after the reads, and no entry below the copy's root is stat'ed."""
     import io
+    from collections import Counter
 
     import yaml
 
@@ -1084,45 +1087,60 @@ def test_the_replay_verifier_walks_each_package_copy_once_and_reads_each_file_on
     package = os.path.realpath(project / "apm_modules" / "o" / "p")
     listed: list[str] = []
     opened: list[str] = []
-    real_scandir, real_os_open, real_io_open = os.scandir, os.open, io.open
+    stated: list[str] = []
+    real = {"scandir": os.scandir, "open": os.open, "io": io.open}
+    real_stat, real_lstat = os.stat, os.lstat
 
     def _under(path: object) -> str | None:
         if isinstance(path, int):
             return None
-        full = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
+        full = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
         return full if full == package or full.startswith(package + os.sep) else None
 
     def scandir(path: object = ".") -> object:
         if (full := _under(path)) is not None:
             listed.append(full)
-        return real_scandir(path)  # type: ignore[arg-type]
+        return real["scandir"](path)  # type: ignore[arg-type]
 
     def os_open(path: object, *args: object, **kwargs: object) -> int:
         if (full := _under(path)) is not None:
             opened.append(full)
-        return real_os_open(path, *args, **kwargs)  # type: ignore[arg-type]
+        return real["open"](path, *args, **kwargs)  # type: ignore[arg-type]
 
     def io_open(path: object, *args: object, **kwargs: object) -> object:
         if (full := _under(path)) is not None:
             opened.append(full)
-        return real_io_open(path, *args, **kwargs)  # type: ignore[arg-type]
+        return real["io"](path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def counting(real_call):  # type: ignore[no-untyped-def]
+        def call(path: object, *args: object, **kwargs: object) -> object:
+            if isinstance(path, (str, os.PathLike)):
+                text = os.path.normpath(os.fspath(path))
+                if text.startswith(package + os.sep):
+                    stated.append(text)
+            return real_call(path, *args, **kwargs)
+
+        return call
 
     monkeypatch.setattr(os, "scandir", scandir)
     monkeypatch.setattr(os, "open", os_open)
     monkeypatch.setattr(io, "open", io_open)
+    monkeypatch.setattr(os, "stat", counting(real_stat))
+    monkeypatch.setattr(os, "lstat", counting(real_lstat))
 
     intact = verdict_record._deployed_intact(project, lock)
 
     monkeypatch.undo()
     assert intact is True
-    assert len(listed) == 3, "the verifier lists p, p/.apm and p/.apm/prompts"
-    assert sorted(set(listed)) == sorted(listed), "a package directory was listed twice"
+    directories = {package, os.path.join(package, ".apm"), os.path.join(package, ".apm", "prompts")}
+    assert Counter(listed) == dict.fromkeys(directories, 2)
     payload = {
         os.path.join(package, "apm.yml"),
         os.path.join(package, ".apm", "prompts", "deep.prompt.md"),
     }
     assert payload <= set(opened)
     assert sorted(set(opened)) == sorted(opened), "a package file was read twice"
+    assert {os.path.basename(path) for path in stated} <= {".apm-pin"}, stated
 
 
 def _same_size_same_mtime(path: Path) -> None:

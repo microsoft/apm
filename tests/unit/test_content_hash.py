@@ -534,3 +534,60 @@ def test_a_directory_swapped_for_a_link_during_the_reads_fails_whole_tree_verifi
     monkeypatch.undo()
     assert (tmp_path / "pkg" / "skills").is_symlink()
     assert verified is False
+
+
+def _add_link(package: Path) -> None:
+    (package / "skills" / "late.md").symlink_to(package / "apm.yml")
+
+
+def _add_excluded_dir(package: Path) -> None:
+    (package / "skills" / "__pycache__").mkdir()
+    (package / "skills" / "__pycache__" / "late.md").write_bytes(b"# late\n")
+
+
+def _replace_read_file_with_link(package: Path) -> None:
+    copy = package.parent / "apm.yml.copy"
+    copy.write_bytes((package / "apm.yml").read_bytes())
+    (package / "apm.yml").unlink()
+    (package / "apm.yml").symlink_to(copy)
+
+
+def _replace_read_file_with_a_copy(package: Path) -> None:
+    copy = package.parent / "apm.yml.new"
+    copy.write_bytes((package / "apm.yml").read_bytes())
+    os.replace(copy, package / "apm.yml")  # a new inode under the same name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+@pytest.mark.parametrize(
+    "change",
+    [_add_link, _add_excluded_dir, _replace_read_file_with_link, _replace_read_file_with_a_copy],
+    ids=["added link", "added excluded dir", "read file now a link", "read file replaced"],
+)
+def test_an_entry_added_or_replaced_during_the_reads_fails_whole_tree_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change
+) -> None:
+    """Every listing is re-taken after the reads; any added or replaced entry fails (#6338)."""
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    package = tmp_path / "pkg"
+    (package / "skills").mkdir(parents=True)
+    (package / "apm.yml").write_bytes(b"name: p\n")
+    (package / "skills" / "SKILL.md").write_bytes(b"# s\n")
+    expected = compute_package_hash(package, framed=True)
+    real_open = os.open
+    changed: list[bool] = []
+
+    def changing_open(path: object, *args: object, **kwargs: object) -> int:
+        if str(path).endswith("SKILL.md") and not changed:  # apm.yml was read already
+            change(package)
+            changed.append(True)
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", changing_open)
+
+    verified = verify_package_hash(package, expected, framed=True, whole_tree=True)
+
+    monkeypatch.undo()
+    assert changed == [True]
+    assert verified is False
