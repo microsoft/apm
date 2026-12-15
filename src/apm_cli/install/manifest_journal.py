@@ -323,25 +323,16 @@ class ManifestJournal:
             self.staged = None
             _forget_manifest_reads()
         _remove(self.path)
-        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent]):
-            _unmark(marked)
-
-
-def _unmark(workspace: Path) -> None:
-    """Unmark *workspace* once no deploy store is left either (the store may settle last)."""
-    from apm_cli.core.scope import get_apm_home
-    from apm_cli.install.journal_modes import workspace_stores_left
-    from apm_cli.install.unfinished_marker import clear
-
-    snapshots = get_apm_home() / "install-snapshots"
-    clear(workspace, lambda: workspace_stores_left(snapshots, workspace))
+        settle_marker(self.workspace, self.manifest_path)
 
 
 def settle_marker(workspace: Path, manifest: Path) -> None:
-    """After replay, unmark *workspace* and *manifest*'s folder once no journal is left.
+    """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
 
-    A crash after both journals settled leaves a marker with nothing behind it; the
-    next install entry clears it. A journal replay kept leaves it marked (#6383).
+    A record settles here, and so does replay: a crash after both journals settled
+    leaves a marker with nothing behind it, which the next install entry clears. A
+    record of this workspace, another record naming *manifest* (a ``--root`` install),
+    or a store of this workspace keeps both marked (#6383).
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.journal_modes import workspace_stores_left

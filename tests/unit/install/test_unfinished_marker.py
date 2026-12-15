@@ -245,3 +245,23 @@ def test_another_projects_abandoned_store_never_keeps_this_projects_marker(
 
     assert not _marker(workspace).exists()
     assert _marker(other).is_file()
+
+
+def test_a_record_naming_the_apm_yml_keeps_its_folders_marker(tmp_path: Path, monkeypatch):
+    """Two ``--root`` installs from S: D2's settles while D1's record still names
+    S/apm.yml, so S stays marked until D1's settles too."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source = tmp_path / "S"
+    source.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    first, second = tmp_path / "D1", tmp_path / "D2"
+    first.mkdir()
+    second.mkdir()
+    killed = ManifestJournal(source / "apm.yml", first, _PRIOR, ["./x"])
+
+    ManifestJournal(source / "apm.yml", second, _PRIOR, ["./y"]).discard()
+    kept = _marker(source).is_file()
+    killed.discard()
+
+    assert kept, "S lost its marker while D1's record still names S/apm.yml"
+    assert not _marker(source).exists()
