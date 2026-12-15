@@ -225,7 +225,12 @@ def test_update_on_receipt_less_clone_removes_only_locked_render_bytes(
     assert (clone / _EDITED).read_bytes() == b"---\napplyTo: '**'\n---\n# Locally edited\n"
     assert (clone / _FORGED).read_bytes() == user_bytes
     # The locked render ran without the forged claim: it leaves the lock (#5865).
-    assert output.count(f"lock entry for {_FORGED} not proven; dropped") == 1, output
+    assert (
+        output.count(
+            f"Dropped lock claim for {_FORGED}: APM did not write it; the file is kept. Delete it if you no longer need it."
+        )
+        == 1
+    ), output
     assert f"Kept {_FORGED}:" not in output, output
     assert output.count(f"Kept {_EDITED}: edited since APM deployed it.") == 1, output
 
@@ -244,7 +249,12 @@ def test_install_orphan_cleanup_on_receipt_less_clone(
         assert not (clone / relative).exists(), relative
     assert (clone / _FORGED).read_bytes() == user_bytes
     # The locked render ran without the forged claim: it leaves the lock (#5865).
-    assert output.count(f"lock entry for {_FORGED} not proven; dropped") == 1, output
+    assert (
+        output.count(
+            f"Dropped lock claim for {_FORGED}: APM did not write it; the file is kept. Delete it if you no longer need it."
+        )
+        == 1
+    ), output
 
 
 @pytest.mark.parametrize("source", ["modules-present", "source-only", "unavailable"])
@@ -572,7 +582,7 @@ def test_root_apm_edited_stale_file_is_named_once(tmp_path: Path, apm_binary_pat
 # #5865: a carried-forward lock claim the evidence disproves is dropped, never
 # the file. Disproved: this run did not deploy it, it is not a kept value, the
 # receipts were read and none names it, and the locked render ran without it.
-_CLAIM_DROPPED = f"lock entry for {_FORGED} not proven; dropped"
+_CLAIM_DROPPED = f"Dropped lock claim for {_FORGED}: APM did not write it; the file is kept. Delete it if you no longer need it."
 _UNMANAGED_POLICY = (
     "enforcement: warn\nunmanaged_files:\n  action: warn\n  directories: ['.github']\n"
 )

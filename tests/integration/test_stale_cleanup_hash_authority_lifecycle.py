@@ -63,7 +63,12 @@ def test_unhashed_lock_claims_never_delete_user_files(tmp_path, apm_binary_path)
     _assert_user_files_kept(clone)
     lock = (clone / "apm.lock.yaml").read_text(encoding="utf-8")
     for path in (_USER_SKILL, _USER_INSTRUCTION):
-        assert text.count(f"lock entry for {path} not proven; dropped") == 1, text
+        assert (
+            text.count(
+                f"Dropped lock claim for {path}: APM did not write it; the file is kept. Delete it if you no longer need it."
+            )
+            == 1
+        ), text
         assert path not in lock, lock
 
     removed = kit.run("uninstall", "test/kit", cwd=clone)

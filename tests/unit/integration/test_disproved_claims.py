@@ -20,7 +20,10 @@ from apm_cli.utils.diagnostics import DiagnosticCollector
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-file-level-deploy-sync-cleanup")]
 
 _PATH = ".github/instructions/notes.instructions.md"
-_NOTICE = f"lock entry for {_PATH} not proven; dropped"
+_NOTICE = (
+    f"Dropped lock claim for {_PATH}: APM did not write it; the file is kept. "
+    "Delete it if you no longer need it."
+)
 
 
 def _evidence(root: Path, render_dir: Path, case: str) -> DeploymentEvidence:
@@ -79,3 +82,40 @@ def test_only_a_disproved_claim_leaves_the_lock(
     assert (_PATH in result.retained) is not dropped
     assert messages.count(_NOTICE) == (1 if dropped else 0), messages
     assert not evidence._drops_disproved_claims, "the view never switches the shared evidence"
+
+
+@pytest.mark.parametrize(("rendered_owners", "dropped"), [(("a", "b"), True), (("a",), False)])
+def test_a_shared_claim_needs_every_owners_render(
+    tmp_path: Path, rendered_owners: tuple[str, ...], dropped: bool
+) -> None:
+    """Without the whole locked render, each owner of the claim must render it out."""
+    root = tmp_path / "project"
+    user = root / _PATH
+    user.parent.mkdir(parents=True)
+    user.write_text("---\napplyTo: '**'\n---\n# Shared\n", encoding="utf-8")
+    render_dir = tmp_path / "render"
+    render_dir.mkdir()
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        render=lambda owner: render_dir if owner in rendered_owners else None,
+        owners={_PATH: ("a", "b")},
+        default_owners={_PATH: ("a", "b")},
+        kept=(),
+    )
+    diagnostics = DiagnosticCollector()
+
+    result = remove_stale_deployed_files(
+        [_PATH],
+        root,
+        dep_key="a",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=evidence.dropping_disproved_claims(),
+        recorded_hashes={_PATH: compute_file_hash(user)},
+        receipt_retirements=[],
+    )
+
+    assert user.read_text(encoding="utf-8").endswith("# Shared\n")
+    assert (result.disproved == [_PATH]) is dropped
+    assert (_PATH in result.retained) is not dropped

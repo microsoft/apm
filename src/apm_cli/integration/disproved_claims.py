@@ -45,8 +45,22 @@ class DisprovedClaims:
                 return False
         except OSError:
             return False
-        # A render that could not run leaves no root: inconclusive, so the claim stays.
-        return bool(self._rendered_roots(claim))
+        # The whole locked render, else the render of EVERY owner of the claim:
+        # one owner whose render could not run leaves it inconclusive, so it stays.
+        if self._render is None:
+            return False
+        if self._render_root(None) is not None:
+            return True
+        owners = self._default_owners_of(claim)
+        return bool(owners) and all(self._render_root(owner) is not None for owner in owners)
+
+
+def disproved_claim_line(path: str) -> str:
+    """The one line naming a dropped claim, with its manual resolution (req-lk-024)."""
+    return (
+        f"Dropped lock claim for {path}: APM did not write it; the file is kept. "
+        "Delete it if you no longer need it."
+    )
 
 
 def drop_disproved_claim(result, diagnostics, stale_path: str, dep_key: str) -> None:
@@ -57,7 +71,7 @@ def drop_disproved_claim(result, diagnostics, stale_path: str, dep_key: str) -> 
     """
     result.disproved.append(stale_path)
     diagnostics.warn_once(
-        f"lock entry for {stale_path} not proven; dropped",
+        disproved_claim_line(stale_path),
         package=dep_key,
         key=f"disproved-claim:{stale_path}",
     )
