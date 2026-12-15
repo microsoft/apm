@@ -375,6 +375,24 @@ def test_install_mcp_judges_the_server_as_apm_yml_will_declare_it(
     assert admitted.returncode == 0, admitted.stdout + admitted.stderr
 
 
+def test_a_dry_run_previews_the_pin_rule_without_a_pipeline(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """An MCP-only `apm install --dry-run` previews the pin rule on the manifest's own
+    declarations and writes nothing (#6590)."""
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    manifest = project.write_manifest([_entry(_SERVER, "latest")])
+    project.audit("pinned-version-dry-run-seed")
+
+    preview = project.run("install", "--dry-run", scenario="pinned-version-dry-run")
+    output = " ".join((preview.stdout + preview.stderr).split())
+    assert "Traceback" not in output, output
+    assert f"Would be blocked by policy: {_SERVER} -- 'latest' moves ({_FIX})" in output, output
+    assert (project.root / "apm.yml").read_bytes() == manifest
+    assert _HOST not in project.mcp_config_text()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="pty.openpty is POSIX-only")
 def test_a_declined_mcp_replacement_judges_the_declaration_it_keeps(
     tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry

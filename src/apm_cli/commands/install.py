@@ -1892,7 +1892,7 @@ def _install_apm_packages(ctx, outcome):
         if preview is None:
             from apm_cli.install.pipeline_entry import preview_declared_policy
 
-            preview_declared_policy(ctx, prospective_plan, logger)
+            preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
         from apm_cli.install.presentation.dry_run import render_and_exit
 
