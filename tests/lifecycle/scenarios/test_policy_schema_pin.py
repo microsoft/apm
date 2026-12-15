@@ -414,3 +414,24 @@ def test_audit_ci_announces_a_newer_minor_once_on_stderr(lifecycle_world) -> Non
     notices = [line for line in result.stderr.splitlines() if _NOTICE in line]
     assert notices == [f"[!] {_NOTICE}"], result.stderr
     assert _NOTICE not in result.stdout
+
+
+@pytest.mark.parametrize("misspelled", [True, False])
+def test_audit_ci_names_the_key_of_a_policy_emptied_by_a_typo(lifecycle_world, misspelled) -> None:
+    """(1) An auto-discovered policy whose only rule is misspelled still names the key.
+
+    The False row is the negative control: an empty policy names nothing.
+    """
+    world = lifecycle_world
+    document = {"name": "typo", "version": "1.0"}
+    if misspelled:
+        document["mcp"] = {"transpot": {"allow": ["stdio"]}}
+    _serve_policy(world, f"policy-pin-typo-{int(misspelled)}", document)
+    result = driver.run(world, ["audit", "--ci", "-f", "json"])
+    _assert_ascii(result)
+    assert result.returncode == 0, _text(result)
+    json.loads(result.stdout)
+    named = [line for line in result.stderr.splitlines() if "mcp.transpot" in line]
+    assert named == (["[!] Unknown policy key: 'mcp.transpot'"] if misspelled else []), (
+        result.stderr
+    )

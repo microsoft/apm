@@ -154,7 +154,9 @@ def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
     if pinned is None or data.get("schema_required") is not True:
         return
     unknown = sorted(
-        str(key) for key in data if not is_extension_key(key) and key not in _KNOWN_TOP_LEVEL_KEYS
+        printable_ascii_text(str(key))
+        for key in data
+        if not is_extension_key(key) and key not in _KNOWN_TOP_LEVEL_KEYS
     )
     unknown += _unknown_nested_keys(data) + _unknown_scanner_names(data)
     if unknown:
@@ -379,7 +381,7 @@ def _unknown_nested_keys(data: dict) -> list[str]:
             continue
         for key in block:
             if key not in known and not is_extension_key(key):
-                unknown.append(".".join((*path, str(key))))
+                unknown.append(".".join((*path, printable_ascii_text(str(key)))))
     scanners = _field(data, ("security", "audit", "scanners"))
     if isinstance(scanners, dict):
         for name, block in scanners.items():
@@ -387,7 +389,8 @@ def _unknown_nested_keys(data: dict) -> list[str]:
                 continue
             for key in block:
                 if key != "allow_args" and not is_extension_key(key):
-                    unknown.append(f"security.audit.scanners.{name}.{key}")
+                    shown = ".".join(printable_ascii_text(str(part)) for part in (name, key))
+                    unknown.append(f"security.audit.scanners.{shown}")
     return sorted(unknown)
 
 
@@ -399,7 +402,7 @@ def _unknown_scanner_names(data: dict) -> list[str]:
     if not isinstance(scanners, dict):
         return []
     return sorted(
-        f"security.audit.scanners.{name}"
+        f"security.audit.scanners.{printable_ascii_text(str(name))}"
         for name in scanners
         if name not in SUPPORTED_SCANNERS and not is_extension_key(name)
     )
@@ -505,7 +508,7 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     # Unknown top-level keys (warn, don't fail). Vendor-extension keys are
     # ignored, never interpreted, and do not warn (req-pl-009).
     unknown = {key for key in data if not is_extension_key(key)} - _KNOWN_TOP_LEVEL_KEYS
-    for key in sorted(str(key) for key in unknown):
+    for key in sorted(printable_ascii_text(str(key)) for key in unknown):
         warnings.append(f"Unknown top-level policy key: '{key}'")
     for path in _unknown_nested_keys(data):
         warnings.append(f"Unknown policy key: '{path}'")

@@ -872,6 +872,9 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
                 "Check the source or set policy.fetch_failure_default=block."
             )
     cause = _policy_outcome_cause(fetch_result)
+    if fetch_result.policy is not None and not route.blocks:
+        # Before an empty policy is discarded: a typo can empty it (#6638).
+        _announce_policy_load_notices(fetch_result)
 
     if route.disabled:
         if auto_discovered:
@@ -897,8 +900,6 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         # policy this audit evaluated and reports; it has nothing to enforce.
         if auto_discovered or fetch_result.policy is None:
             fetch_result = None
-    if fetch_result is not None and fetch_result.policy is not None:
-        _announce_policy_load_notices(fetch_result)
     return fetch_result
 
 
@@ -907,7 +908,8 @@ def _announce_policy_load_notices(fetch_result) -> None:
     from ..policy.parser import nested_key_warnings, schema_notice
 
     notice = schema_notice(fetch_result.warnings)
-    for line in ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings):
+    lines = ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings)
+    for line in dict.fromkeys(lines):  # a parent and leaf naming one key print it once
         click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
 
 

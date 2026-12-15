@@ -389,6 +389,8 @@ def route_discovery_outcome(
                 chain=fetch_result.chain_sources,
                 explicit=getattr(fetch_result, "explicit", False),
             )
+        if getattr(fetch_result, "policy", None) is not None:
+            # Any loaded document, enforceable or not: a typo can empty a policy.
             _announce_schema_notice(fetch_result, logger)
         # A fetch_failure_default block raises, and the exception (which
         # carries any hint) is its only report: the miss wording ("proceeding
