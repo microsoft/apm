@@ -310,10 +310,12 @@ def _claim_path(value: str, *, warn: bool = True) -> str | None:
 
     An entry that points outside the project on some OS (an absolute, drive or
     UNC anchor in any component, ``~`` or ``..``) could enumerate foreign files;
-    the project root itself and any path through a ``.git`` component (any case,
-    any depth) would mark every file or a repository's internals. Each is
+    the project root itself and any path through a ``.git`` component (any
+    spelling a host opens as ``.git``, per ``security.gate``, at any depth)
+    would mark every file or a repository's internals. Each is
     refused with one warning naming the entry (#6489).
     """
+    from ...security.gate import has_vcs_metadata_part
     from ...utils.path_security import is_anchored_path
 
     raw = value.replace("\\", "/")
@@ -326,7 +328,7 @@ def _claim_path(value: str, *, warn: bool = True) -> str | None:
     elif (
         not raw.strip("/")
         or (claim := posixpath.normpath(raw)) == "."
-        or any(part.lower() == ".git" for part in claim.split("/"))
+        or has_vcs_metadata_part(claim)
     ):
         reason = "it names the project root or git internals"
     else:
@@ -348,6 +350,7 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     entry below it that cannot be inspected, raises :class:`_UnlistedClaim`;
     a claim whose own type cannot be inspected stays a file claim.
     """
+    from ...security.gate import is_vcs_metadata_name
     from ...utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 
     def plain(path: str, *, walked: bool = False) -> os.stat_result | None:
@@ -382,7 +385,7 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
         except OSError as error:
             raise _UnlistedClaim(f"could not list '{rel}'") from error
         for name in names:
-            if name.lower() == ".git":
+            if is_vcs_metadata_name(name):
                 continue  # a nested repository's internals are never marked
             info = plain(os.path.join(folder, name), walked=True)
             if info is None:

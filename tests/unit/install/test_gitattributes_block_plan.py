@@ -208,6 +208,30 @@ def test_a_nested_git_component_is_refused_with_one_named_warning(
     )
 
 
+@pytest.mark.parametrize(
+    "claim", [".git.", ".GIT", ".git ", "GIT~1", "sub/.git./config", "sub/git~2", "sub/.Git  /x"]
+)
+def test_every_spelling_a_host_opens_as_git_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """#6489: Windows opens '.git.', '.git ' and 8.3 'GIT~1' as .git (security.gate owner)."""
+    if os.name != "nt":
+        _files(tmp_path, claim + "/inner.md")
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(_lock(claim), tmp_path) == []
+    assert calls["scandir"] == []
+
+
+def test_a_walk_never_enters_a_git_alias(tmp_path: Path) -> None:
+    """#6489: inside a claimed directory, '.git.' and 'GIT~1' are skipped like .git."""
+    if os.name == "nt":
+        pytest.skip("these spellings cannot be created as distinct entries on Windows")
+    _files(tmp_path, "a/SKILL.md", "a/.git./config", "a/GIT~1/HEAD", "a/sub/.GIT /x")
+
+    assert deployed_paths(_lock("a"), tmp_path) == ["a/SKILL.md"]
+
+
 def test_a_nested_gitattributes_is_never_marked(tmp_path: Path) -> None:
     """#6489: no .gitattributes at any depth or case is marked, nor a nested .git."""
     _files(tmp_path, "a/SKILL.md", "a/.gitattributes", "a/sub/.GITATTRIBUTES", "a/sub/.git/x")
