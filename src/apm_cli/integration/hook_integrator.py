@@ -248,13 +248,15 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
-    "gemini": {
-        # Copilot / Claude -> Gemini
-        "PreToolUse": "BeforeTool",
-        "preToolUse": "BeforeTool",
-        "PostToolUse": "AfterTool",
-        "postToolUse": "AfterTool",
-        "Stop": "SessionEnd",
+    "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
+        **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
+        **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
+        **dict.fromkeys(("UserPromptSubmit", "userPromptSubmit"), "BeforeAgent"),
+        "userPromptSubmitted": "BeforeAgent",
+        **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
+        "sessionStart": "SessionStart",
+        "sessionEnd": "SessionEnd",
+        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "AfterAgent"),
     },
     "kiro": {
         # Portable and legacy spellings -> Kiro v1 PascalCase triggers.
@@ -409,6 +411,17 @@ _APM_HOOKS_SIDECAR = "apm-hooks.json"
 def native_hook_config(target_name: str) -> _MergeHookConfig | None:
     """Return the canonical native container and content contract for a target."""
     return _MERGE_HOOK_TARGETS.get(target_name)
+
+
+def project_merged_hook_configs() -> frozenset[str]:
+    """Project-relative path of every native hook config APM merges entries into."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return frozenset(
+        f"{target.root_dir}/{config.config_filename}"
+        for name, config in _MERGE_HOOK_TARGETS.items()
+        if (target := KNOWN_TARGETS.get(name)) is not None
+    )
 
 
 class HookIntegrator(BaseIntegrator):

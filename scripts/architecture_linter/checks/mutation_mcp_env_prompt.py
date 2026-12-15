@@ -8,6 +8,13 @@ marker itself, only the listed modules prompt, and every function that
 prompts (counting its nested helpers) calls the owner or the adapter's
 ``_should_skip_env_prompts``. A new prompt site, a prompting function that
 skips the owner, or a local TTY or CI check is a violation.
+
+The same owner gives executable admission its one stdout verdict
+(``stdout_is_interactive``, pinned by ``core/json_envelope.reserved_stdout``
+before JSON output redirects stdout): every ``resolve_bin_skip`` call in
+``install/deployment_plan.py`` passes ``non_interactive=not
+stdout_is_interactive()``, and that module reads no TTY itself, so the
+output format never changes what is executable.
 """
 
 from __future__ import annotations
@@ -37,6 +44,8 @@ _PROMPT_SITES = {
     "src/apm_cli/adapters/client/base.py": "not env_prompts_allowed(require_stdout_tty=True)",
     "src/apm_cli/adapters/client/copilot.py": "self._should_skip_env_prompts(env_overrides)",
 }
+_BIN_ADMISSION = "src/apm_cli/install/deployment_plan.py"
+_STDOUT_PIN = ("src/apm_cli/core/json_envelope.py", "with pinned_stdout_terminal():")
 _PROMPT_CALL = re.compile(r"\b(Prompt\.ask|click\.prompt|input)\(")
 _GATE_CALLS = frozenset({"env_prompts_allowed", "_should_skip_env_prompts"})
 _PROMPT_NAMES = frozenset({"ask", "prompt", "input"})
@@ -49,12 +58,29 @@ _LOCAL_GATE = re.compile(
 def _check_mcp_env_prompt_owner(provider: FactsProvider) -> tuple[Violation, ...]:
     """The owner decides; listed prompt sites call it; nothing else gates locally."""
     paths = tuple(sorted(path for tree in _TREES for path in _python_paths(provider, under=tree)))
-    facts_by_path, failures = _read_required(provider, RULE_ID, (_OWNER, *paths))
+    facts_by_path, failures = _read_required(
+        provider, RULE_ID, (_OWNER, _BIN_ADMISSION, _STDOUT_PIN[0], *paths)
+    )
     findings: list[Violation] = list(failures)
     if failures:
         return tuple(findings)
     owner = facts_by_path[_OWNER]
-    for needle in ("CI_ENV_MARKERS = (", "def env_prompts_allowed(", ".isatty()"):
+    findings.extend(
+        _require(
+            _has_fixed(facts_by_path[_STDOUT_PIN[0]], _STDOUT_PIN[1]),
+            RULE_ID,
+            _STDOUT_PIN[0],
+            "reserved_stdout must pin the stdout verdict before redirecting stdout",
+        )
+    )
+    findings.extend(_bin_admission_findings(source_text(facts_by_path[_BIN_ADMISSION])))
+    for needle in (
+        "CI_ENV_MARKERS = (",
+        "def env_prompts_allowed(",
+        ".isatty()",
+        "def stdout_is_interactive(",
+        "def pinned_stdout_terminal(",
+    ):
         findings.extend(
             _require(_has_fixed(owner, needle), RULE_ID, _OWNER, f"owner must hold {needle!r}")
         )
@@ -92,6 +118,53 @@ def _check_mcp_env_prompt_owner(provider: FactsProvider) -> tuple[Violation, ...
         if path in facts_by_path:
             findings.extend(_ungated_prompting_functions(path, source_text(facts_by_path[path])))
     return tuple(findings)
+
+
+def _asks_owner(value: ast.AST | None) -> bool:
+    """``not stdout_is_interactive()``: the owner's verdict, negated."""
+    return (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.Not)
+        and isinstance(value.operand, ast.Call)
+        and getattr(value.operand.func, "id", None) == "stdout_is_interactive"
+    )
+
+
+def _bin_admission_findings(text: str) -> list[Violation]:
+    """Every bin admission in deployment_plan asks the owner; none reads a TTY."""
+    findings = []
+    calls = [
+        node
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None))
+        == "resolve_bin_skip"
+    ]
+    if not calls:
+        findings.append(violation(RULE_ID, _BIN_ADMISSION, "no resolve_bin_skip admission found"))
+    for call in calls:
+        value = next((k.value for k in call.keywords if k.arg == "non_interactive"), None)
+        if not _asks_owner(value):
+            findings.append(
+                violation(
+                    RULE_ID,
+                    _BIN_ADMISSION,
+                    "bin admission must pass non_interactive=not stdout_is_interactive() "
+                    "(utils/env_prompt.py)",
+                    line=call.lineno,
+                )
+            )
+    for index, line in enumerate(text.splitlines(), start=1):
+        if ".isatty(" in line:
+            findings.append(
+                violation(
+                    RULE_ID,
+                    _BIN_ADMISSION,
+                    "read the stdout verdict only through utils/env_prompt.py",
+                    line=index,
+                )
+            )
+    return findings
 
 
 def _call_names(node: ast.AST) -> list[tuple[str, int]]:
@@ -136,7 +209,10 @@ RULES = (
         id=RULE_ID,
         group=GROUP,
         guard_ids=(GUARD_ID,),
-        description="MCP environment prompts ask utils/env_prompt.py whether a user can answer.",
+        description=(
+            "MCP environment prompts ask utils/env_prompt.py whether a user can answer; "
+            "executable admission takes its stdout verdict from the same owner."
+        ),
         check=_check_mcp_env_prompt_owner,
     ),
 )

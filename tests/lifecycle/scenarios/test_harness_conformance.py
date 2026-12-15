@@ -443,7 +443,13 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
     argv = (*driver.driver_command(), "init")
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        argv, cwd=project, env=world.env, stdin=worker, stdout=worker, stderr=worker, close_fds=True
+        argv,
+        cwd=project,
+        env=driver.driver_env(world.env),
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
     )
     os.close(worker)
     raw, answered, toggled = "", 0, False
@@ -487,7 +493,8 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-INIT-01"))
 def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
-    """``apm init`` offers the target in its picker and records it; ``-y`` detects it."""
+    """``apm init`` names the found folder in its picker and records the choice;
+    ``-y`` records no targets and names the folder (T11: asks, never guesses)."""
     project = _fresh(lifecycle_world, target, "picker")
     scene = Scene(lifecycle_world, target, scope, project, {"fresh": project})
     before = scene.snapshot()
@@ -495,7 +502,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     result = _init_with_picker(lifecycle_world, project, target)
 
     # The picker row init renders (commands/init.py _render_choices), whole line.
-    row = rf"\s+\d+\. \[x\] {re.escape(target)}(?:  \(detected [^)]+\))?"
+    signal = re.escape(target_detection.CANONICAL_SIGNAL[target])
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found {signal}\)"
     assert _has_line(result.stdout, row), (
         f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
@@ -517,8 +525,13 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     detected = _fresh(lifecycle_world, target, "detected")
     quiet = driver.run(_At(lifecycle_world, detected), ("init", "-y"), scope="project")
     assert quiet.returncode == 0, _flat(quiet)
-    declared = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8")).get("targets")
-    assert target in (declared or []), f"init -y did not detect {target}: {declared}"
+    manifest = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8"))
+    assert "targets" not in manifest, f"init -y guessed the team set: {manifest['targets']}"
+    found = (
+        rf"\[i\] Found harness folders: {signal}"
+        r"\. No team targets recorded; declare them under 'targets:' in apm.yml"
+    )
+    assert _has_line(quiet.stdout, found), f"init -y did not name the folder:\n{_flat(quiet)}"
 
 
 # -- HC-ALL-01 / HC-DEPLOY-01 --------------------------------------------------

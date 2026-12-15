@@ -1,0 +1,10 @@
+# apm journey golden v1: J03 step 7
+$ apm install --frozen
+[exit 1]
+--- stdout
+[>] Installing dependencies from apm.yml...
+  - microsoft/apm/packages/apm-guide is declared in apm.yml but missing from apm.lock.yaml
+[i] Tip: Run 'apm install --no-frozen' to resolve and update apm.lock.yaml (keeping --root DIR or --global if specified).
+--- stderr
+[x] --frozen: apm.lock.yaml is out of sync with apm.yml.
+[x] Install failed after <DUR>.

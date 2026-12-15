@@ -66,10 +66,12 @@ RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
-# The wall-clock ratio runs alone in its job, never beside other work (#5804).
+# The wall-clock ratios run alone in their job, one after another, never beside
+# other work (#5804); the second is the Codex config round-trip (#6595).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
+    "tests/perf/test_codex_config_scaling.py",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
 )
@@ -147,6 +149,8 @@ LIFECYCLE_SMOKE_MARKER = "lifecycle_smoke"
 LIFECYCLE_SMOKE_ROOTS = ("tests/integration", "tests/lifecycle")
 LIFECYCLE_SMOKE_E2E_ENV = "APM_E2E_TESTS"
 LIFECYCLE_SMOKE_E2E_VALUE = "1"
+# The count budgets measure the installed build there; an editable apm fails them (#6346).
+LIFECYCLE_SMOKE_BUDGETS_ENV = "APM_REQUIRE_COUNT_BUDGETS"
 LIFECYCLE_SMOKE_FULL_EXPRESSION = "lifecycle_smoke"
 LIFECYCLE_SMOKE_MERGE_GROUP_MARKER = "lifecycle_merge_group"
 LIFECYCLE_SMOKE_REQUIRED_EXPRESSION = (
@@ -1080,8 +1084,17 @@ def _assert_lifecycle_smoke_command(job: WorkflowNode) -> None:
     )
     command = pytest_commands[0]
     pytest_index = command.index("pytest")
-    assert command[:pytest_index] == ["uv", "run", "--extra", "dev", "python", "-m"], (
-        "lifecycle-smoke must use python -m pytest to load its repository plugin"
+    assert command[:pytest_index] == [
+        "uv",
+        "run",
+        "--no-editable",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+    ], (
+        "lifecycle-smoke must use python -m pytest to load its repository plugin, "
+        "on the non-editable installed build its count budgets are measured on (#6295)"
     )
     tokens = command[pytest_index + 1 :]
     assert "--strict-markers" in tokens, (
@@ -1177,7 +1190,7 @@ def _assert_lifecycle_smoke_hermetic(job: WorkflowNode) -> None:
 
 
 def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
-    """Pin the non-network E2E opt-in to the pytest step only."""
+    """Pin the non-network E2E opt-in and the count-budget requirement to the pytest step."""
     job_env = job.get("env")
     assert not isinstance(job_env, dict) or LIFECYCLE_SMOKE_E2E_ENV not in job_env, (
         f"{LIFECYCLE_SMOKE_E2E_ENV} must not be job-level"
@@ -1186,9 +1199,11 @@ def _assert_lifecycle_smoke_e2e_mode(job: WorkflowNode) -> None:
     run_step = workflow_step(job, LIFECYCLE_SMOKE_RUN_STEP)
     assert run_step.get("env") == {
         LIFECYCLE_SMOKE_E2E_ENV: LIFECYCLE_SMOKE_E2E_VALUE,
+        LIFECYCLE_SMOKE_BUDGETS_ENV: "1",
     }, (
         f"{LIFECYCLE_SMOKE_RUN_STEP!r} must bind exactly "
-        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r}"
+        f"{LIFECYCLE_SMOKE_E2E_ENV}={LIFECYCLE_SMOKE_E2E_VALUE!r} and "
+        f"{LIFECYCLE_SMOKE_BUDGETS_ENV}='1'"
     )
     for step in _run_steps(job):
         if step is run_step:

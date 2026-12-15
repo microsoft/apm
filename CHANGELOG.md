@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-15
+
+### Highlights
+
+- Gemini CLI agents, personal skill profiles, and JSON reports for `apm outdated`, `apm deps list` and `apm update`. (#4593, #6358, #6357, #6369)
+- Policy authors get `APM_POLICY_SOURCE`, per-rule attribution and `manifest.require_explicit_targets`. (#6344, #6343, #6565)
+- Unchanged `apm install` runs take the fast no-op path for more project shapes, and still verify every deployed file. (#6359, #6370, #6376)
+- Switching `targets:`, interrupting an install and upgrading from 0.39.x no longer lose or block your files. (#6553, #6398, #6446)
+
+### Upgrade notes
+
+- `apm audit --ci` SARIF now includes `enforcement: warn` checks at level warning; Code Scanning may show new warning alerts after upgrading -- filter by level if needed. (#6532, #6671)
+
+### Added
+
+- `apm install` deploys agents to Gemini CLI (`.gemini/agents/`, `~/.gemini/agents/`), skipping with a warning any agent whose tools, model or access restrictions Gemini cannot keep. -- by @mohitmishra786 (#4593)
+- Kiro hooks are named after the handler's `name` when a hook sets one, instead of `<package> <Event> <n>`. -- by @kaiserabliz (#5989)
+- `apm audit --ci` JSON adds `policy_attribution` to each policy violation, naming the rule and its authors' positions in `policy.chain`. (closes #6000, #6388, #6343)
+- `APM_POLICY_SOURCE` names a local policy file or `https://` URL that replaces Git-remote policy discovery for project install, update, audit and policy status. (#6344)
+- New projects get a managed `.gitattributes` block marking deployed files `linguist-generated`; existing projects opt in with `# apm: generated-marking on`. (#6355, #6509, #6621)
+- `apm outdated`, `apm deps list` and `apm update` take `--format json` for one versioned JSON report; `apm update` never prompts in JSON mode. (#6357, #6369)
+- Personal skill profiles (pilot): `apm profile save`, `apply` (with `--dry-run`) and `reset` add your own skills to one checkout without changing team files. (#6358, #6507)
+- `apm pack` warns when a remote marketplace entry commit differs from `apm.lock.yaml`; opt-in `--strict-lock` fails with exit 6 before writing. (closes #5763, #6362)
+- Org policy can set `manifest.require_explicit_targets: true` so `apm audit --ci` fails when `apm.yml` does not declare its targets. (closes #1882, #6565)
+
+### Changed
+
+- Docs now make committing deployed files the default, with per-file-class guidance and the cost of gitignoring deployed primitives instead. (#6356)
+- An unchanged `apm install` replays faster: no YAML lockfile parse, no console or HTTP library load, one hash pass; every deployed file is still verified. (#6359, #6365, #6379)
+- A repeat `apm install` takes the no-op fast path for repository subdirectory packages, native plugins, and marketplace plugins on non-native targets. (#6360, #6370, #6376)
+- An address with an unencoded '/', '?' or '#' before its last '@' is now refused; percent-encode the character. (#6524)
+- Project-scope MCP configs render environment-sourced registry arguments as references; Codex CLI and Pi skip such servers with a warning and remove their earlier entries. (#6557)
+
+### Fixed
+
+- `apm install` drops a lockfile claim only when evidence shows APM never wrote the file (OpenAPM amendment 0.1.86), and leaves the file untouched. (#6142, #6375)
+- A dangling symlink at an MCP config path no longer makes APM forget its write receipt or report the entry as stale. (#6265)
+- `apm update` with nothing to update judges a marketplace dependency under `dependencies.allow` by its verified source, as `apm install` does, instead of failing falsely. (#6336)
+- A repeat `apm install` from a nested shell or script replays again: `SHLVL`, `_` and other shell bookkeeping variables are no longer replay inputs. (#6363)
+- A repeat `apm install` after `apm config set target` changes the target, with no `targets:` in `apm.yml`, now re-targets instead of replaying. (#6370)
+- A killed `apm install` keeps its lockfile matching its deployed files and `apm.yml` its mode; `apm audit --ci` then stops, naming the rerun. (#6398)
+- `apm install` refuses a FIFO, socket or device in an installed package copy by name instead of hanging, and changes nothing. (#6405)
+- A Codex MCP entry keeps its install record while `mcp_servers` in `config.toml` is not a table, so APM still manages it once fixed. (#6407)
+- `apm update` runs `pre-update` and `pre-install` scripts only after you approve the update, so a refused or declined run executes neither. (#6424)
+- `apm install` refuses two marketplace entries that resolve to one Git source, naming both; `apm update` names the same cause for affected projects. (#6430)
+- `apm install` and `apm audit` warn when Claude Code managed settings (`strictKnownMarketplaces`) block APM's local plugin marketplace, instead of plugins silently not loading. (#6436)
+- `apm install -g <bundle>` now names a harness that reads a skill from two folders, and retires an identical earlier `~/.config/opencode/skills` copy. (#6437)
+- `apm prune` keeps `apm.lock.yaml` stable for the next install: kept dependencies get their recorded depth, declared packages stay direct, and deep chains no longer crash. (#6445, #6551)
+- After upgrading from 0.39.x, `apm install --frozen` and `apm audit --ci` pass with one notice on older-rendered Copilot hooks; the next local `apm install` re-renders them. (#6446, #6504)
+- `apm install` and `apm audit` say which checkout Claude Code loads when another checkout owns the project's marketplace entry, with a remedy. (#6450)
+- `apm install` notes once that Claude Code loads project plugins only in sessions started at the project root, on the install that first registers them. (#6451)
+- `apm install` now rolls back on one SIGTERM even when the signal lands during garbage collection, instead of finishing the install. (#6465)
+- `apm audit --ci` calls the always-warn shared MCP entry check advisory, and following its remedy no longer deselects IntelliJ or removes its healthy MCP entry. (#6473, #6481)
+- `apm audit --ci` reports a symlink loop or unreadable shared MCP config folder as unreadable, instead of crashing or treating it as absent. (#6526)
+- `apm audit --format json` prints a JSON error document for every error, such as an unreadable lockfile or unloadable `--policy`. (#6527)
+- With `APM_NON_INTERACTIVE` set, Git Credential Manager no longer opens a sign-in prompt, even on a terminal without `CI`. (closes #6459, #6533)
+- Copilot now runs package hook guards on plain tool names such as `Bash`, mapping them to Copilot tool names instead of dropping the hook. (#6534)
+- In CI, `apm outdated`, `apm install` and `apm update` text output shows an absolute local replacement path as `[local-path] <folder> #<hash>`, not the full path. (#6535)
+- Switching `apm.yml` `targets:` no longer deletes a local dependency that lives inside a harness folder, such as `./.claude/skills/<name>`. (#6553)
+- Proxy-registry error text now masks a URL user-info part whole, including one holding '@' or a space. (#6566)
+- `apm view --registry` now reports an unreadable `apm.yml` and its fix instead of saying the registry is not configured. (#6569)
+- Pressing Ctrl+C right after `apm install` writes `apm.lock.yaml` now finishes the install instead of rolling `apm.yml` back under the new lockfile. (#6574)
+- On Windows, a copied, moved, restored or re-cloned project whose APM-written files are unchanged keeps installing instead of refusing its receipts. (#6594)
+- `apm audit --ci --policy org` fails closed when it replaces `APM_POLICY_SOURCE` and resolves no org policy. (#6678)
+- `apm audit` and a frozen `apm install` give the restore remedy for a lock-matching managed file that is not a known earlier rendering. (#6680)
+
+### Security
+
+- Policy fetches from a raw `https://` URL no longer send ambient credentials such as `.netrc` entries; only credentials in the URL are used. (#6344)
+- Git errors no longer print part of a password containing '@' and a space or scp-style punctuation; rotate it if older output was saved. (#6387)
+
 ## [0.41.0] - 2026-12-15
 
 ### Highlights
