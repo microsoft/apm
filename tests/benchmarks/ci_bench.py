@@ -671,6 +671,7 @@ def report(args: argparse.Namespace) -> int:
     window_text = getattr(args, "control_window", None) or ",".join(map(str, DEFAULT_WINDOW))
     window = tuple(float(x) for x in window_text.split(","))
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
+    _void_an_incomplete_control(meta["instrument"], rows, args)
     meta["work_counts"] = work_counts(Path(args.root))
     meta["timers"] = timers(Path(args.root))
     release_void, settled = False, set()
@@ -729,6 +730,23 @@ def _judge_budget(
     return release_engagement.judge(
         rows, cells, budget, meta["instrument"]["verdict"], population, prior, comparison
     )
+
+
+def _void_an_incomplete_control(result: dict, rows: list[dict], args: argparse.Namespace) -> None:
+    """A control with a failed sample, unequal outputs or missing pairs proves nothing.
+
+    Checked before rendering and judging, so no cell of such a run is PASS or
+    rerunnable and no later rerun can carry one.
+    """
+    control = result.get("control")
+    if result.get("verdict") != "VALID" or not control:
+        return
+    if any(_incomplete(r, args) for r in rows if r["journey"] == control):
+        result["verdict"] = "VOID"
+        result["reason"] = (
+            f"control journey {control!r} is incomplete (a failed sample, unequal outputs "
+            "or fewer samples than runners x pairs)"
+        )
 
 
 def _cell(row: dict) -> str:

@@ -377,11 +377,16 @@ _REPLAY = "tree-10/install-noop-replay/30"
 _OUTCOME = {"install-cold": "attested", "install-noop-replay": "hit", "copy-14-plugins": None}
 
 
-def _bench_journeys(root: Path, ratios: dict, pairs: int, untraced: str = "") -> None:
+def _bench_journeys(
+    root: Path, ratios: dict, pairs: int, untraced: str = "", control_pairs: int | None = None
+) -> None:
     for pair in range(pairs):
         for side in ("base", "new"):
             results = []
             for journey, ratio in ratios.items():
+                if journey == "copy-14-plugins" and control_pairs is not None:
+                    if pair >= control_pairs:
+                        continue
                 value = ratio[pair % len(ratio)] if isinstance(ratio, list) else ratio
                 outcome = None if journey == untraced else _OUTCOME[journey]
                 results.append(
@@ -440,3 +445,22 @@ def test_a_rerun_of_another_release_comparison_is_refused(tmp_path: Path) -> Non
     assert _budget_report(other, budget, pairs=30, base="0.40.0") == 1
     judged = json.loads((other / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
     assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == "FAIL"
+
+
+@pytest.mark.parametrize(("control_pairs", "cold"), [(14, "VOID"), (15, "PASS")])
+def test_an_incomplete_control_voids_every_cell_before_judging(
+    control_pairs: int, cold: str, tmp_path: Path
+) -> None:
+    """14 of 15 control pairs: the instrument is unproven, so no cell is PASS or rerunnable.
+    The complete control (15) is the negative control: the same cells still judge."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first = tmp_path / "a"
+    ratios = {"install-cold": 1.0, "install-noop-replay": [0.9, 1.0, 1.1], "copy-14-plugins": 1.0}
+    _bench_journeys(first, ratios, 15, control_pairs=control_pairs)
+
+    code = _budget_report(first, budget)
+
+    judged = json.loads((first / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == cold
+    assert judged["rerun"] is (cold == "PASS")
+    assert code == (1 if cold == "VOID" else 3)
