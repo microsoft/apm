@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._marketplace_pack_kit import skill_md, write
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -675,3 +676,60 @@ def test_a_deselected_root_target_is_never_judged_through_its_old_claim(
     assert "shared-mcp-entries" not in output, output
     assert "--target windsurf" not in output, output
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A local bundle's server is wired to the shared Windsurf config under a
+    ``bundle:<owner>`` provenance. Plain ``apm install`` does not redeploy bundle
+    servers, so the audit's remedy could not restore a removed bundle entry: the
+    entry is not judged here (a reinstall-the-bundle remedy is a follow-up)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "bundle", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def run(cwd: Path, *args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=cwd,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id="shared-mcp-bundle-owned",
+        )
+
+    producer = isolated.work_root / "mcppkg"
+    write(
+        producer / "apm.yml",
+        "name: mcppkg\nversion: 1.0.0\ndescription: m\nlicense: MIT\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    # Authored root .mcp.json: pack ships it, unlike servers 'apm install' renders.
+    write(
+        producer / ".mcp.json",
+        json.dumps({"mcpServers": {"notes": {"type": "http", "url": _SERVER["url"]}}}),
+    )
+    write(producer / ".apm" / "skills" / "ms" / "SKILL.md", skill_md("ms"))
+    (producer / ".claude").mkdir()
+    built = run(producer, "install", "--no-policy")
+    assert built.returncode == 0, built.stdout + built.stderr
+    packed = run(producer, "pack", "-o", str(tmp_path / "out"))
+    assert packed.returncode == 0, packed.stdout + packed.stderr
+    consumer = isolated.work_root / "consumer"
+    consumer.mkdir()
+    dump_yaml(
+        {"name": "consumer", "version": "0.1.0", "targets": ["windsurf"]}, consumer / "apm.yml"
+    )
+    wired = run(consumer, "install", str(tmp_path / "out" / "mcppkg-1.0.0"), "--no-policy")
+    assert wired.returncode == 0, wired.stdout + wired.stderr
+    assert load_yaml(consumer / "apm.lock.yaml")["mcp_config_provenance"] == {
+        "notes": "bundle:mcppkg"
+    }
+    shared = isolated.home / ".codeium" / "windsurf" / "mcp_config.json"
+    data = json.loads(shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    lock_before = (consumer / "apm.lock.yaml").read_bytes()
+
+    audit = run(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert "shared-mcp-entries" not in output, output
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock_before

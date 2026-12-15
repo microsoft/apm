@@ -59,20 +59,20 @@ def _written_here(project_root: Path) -> dict[str, set[str]]:
 def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
     """Servers install writes for *runtime* from audit's MCP view (consent applied).
 
-    Candidates are the admitted declarations and the recorded local-bundle servers the
-    view still grants; a removed, deselected or withheld server (even one the lock
-    retains for consent) is not one. A pair the
-    env-reference owner refuses (a dependency's ``!`` value, a reference the
-    harness cannot hold) is never written, so never missing.
+    Candidates are the admitted declarations only; a removed, deselected or withheld
+    server (even one the lock retains for consent) is not one. A local bundle's server
+    is not judged either: plain ``apm install`` does not redeploy it, so this check's
+    remedy could not restore it. A pair the env-reference owner refuses (a
+    dependency's ``!`` value, a reference the harness cannot hold) is never written,
+    so never missing.
     """
     from ..integration.mcp_integrator_install import mcp_servers_for_runtime
     from ..mcp_env_reference import refused_pairs
 
-    declared = {dep.name for dep in view.dependencies}
     admitted = [
         dep
-        for dep in view.kept_dependencies()
-        if dep.name in view.bundle_owned or (dep.name in declared and dep.name in view.configs)
+        for dep in view.dependencies
+        if dep.name in view.configs and dep.name not in view.bundle_owned
     ]
     refused = {name for name, _ in refused_pairs(view, [runtime], project_root, False)}
     return mcp_servers_for_runtime(admitted, runtime) - refused
