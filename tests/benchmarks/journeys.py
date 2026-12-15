@@ -1389,10 +1389,11 @@ class Sample:
     traffic: dict
     returncode: int
     cpu_s: float = 0.0
-    spawns: dict = field(default_factory=dict)
-    modules: int = 0
+    # None when the run had no counter hook (no --counts, a frozen binary): N/A, not 0.
+    spawns: dict | None = field(default_factory=dict)
+    modules: int | None = 0
     routes: dict = field(default_factory=dict)
-    git_verbs: dict = field(default_factory=dict)
+    git_verbs: dict | None = field(default_factory=dict)
     fs: dict = field(default_factory=dict)
     # Verified-state record outcome per step (noop journeys): "hit", "miss (...)".
     replay: str = ""
@@ -1434,6 +1435,8 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
+    if ctx.spawn_log is None:
+        sample.spawns = sample.modules = sample.git_verbs = None
     sample.routes = _routes(_observations(ctx.world)[seen:])
     # Keep an untraced step as an empty outcome: dropping it would hide a step
     # that bypassed the entrypoint behind its traced neighbours (#6279).
@@ -1835,7 +1838,7 @@ def _cell(value) -> str:
 def _spawn_cell(spawns: dict | None) -> str:
     """Total spawns plus the per-executable split, e.g. ``42 (git 40, uv 2)``."""
     if not spawns:
-        return "0" if spawns == {} else "-"
+        return "0" if spawns == {} else "N/A"
     split = ", ".join(f"{name} {count}" for name, count in spawns.items())
     return f"{sum(spawns.values())} ({split})"
 
@@ -1890,7 +1893,8 @@ def scoreboard_row(report: dict, previous: tuple[str, dict[str, float]] = ("", {
         cells.append(f"{_cell(r['p50_s'])} / {_cell(cpu)}")
         if mode != "boot":
             requests.append(str(r["traffic"].get("requests", "-")))
-            spawns.append(str(sum((r.get("spawns") or {}).values())))
+            hooked = r.get("spawns")
+            spawns.append("N/A" if hooked is None else str(sum(hooked.values())))
         if mode in _NORTH_STAR:
             if r["p50_s"] is not None:
                 wall_gaps.append(r["p50_s"] - 1.0)

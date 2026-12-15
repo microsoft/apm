@@ -297,3 +297,46 @@ def test_an_untraced_step_of_a_multi_step_sample_voids_the_cell(tmp_path: Path) 
     sample, _output = journeys._timed(ctx, journey)
 
     assert not release_engagement.engaged(sample.replay, "recorded")
+
+
+# -- a frozen binary's hook-derived counts are N/A, never 0 (#6279) -----------------
+
+
+def test_binary_timed_runs_do_not_ask_for_hook_counts(tmp_path: Path) -> None:
+    binary = _abab_argvs(tmp_path / "b", population="binary")
+    pip = _abab_argvs(tmp_path / "p", population="pypi")
+
+    assert binary and all("--counts" not in argv for argv in binary)
+    assert all("--counts" in argv for argv in pip)
+
+
+def test_an_uncounted_sample_reports_no_spawn_counts(tmp_path: Path) -> None:
+    world = SimpleNamespace(reset_traffic=lambda: None, traffic=dict)
+    ctx = SimpleNamespace(world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, "", 0.1))
+    journey = SimpleNamespace(steps=lambda _ctx: [(["install"], tmp_path)], oracle=None)
+
+    sample, _output = journeys._timed(ctx, journey)
+
+    assert (sample.spawns, sample.modules, sample.git_verbs) == (None, None, None)
+
+
+def test_the_report_renders_uncounted_spawns_as_not_applicable(tmp_path: Path) -> None:
+    for side in ("base", "new"):
+        run = tmp_path / "shard-1" / "runs" / f"{side}-00"
+        run.mkdir(parents=True)
+        record = {
+            "fixture": "tree-10",
+            "journey": "install-cold",
+            "rtt_ms": 30,
+            "cpu_p50_s": 1.0,
+            "spawns": None,
+            "modules": None,
+            "samples": [{}],
+        }
+        (run / "journeys-1.json").write_text(json.dumps({"results": [record]}), encoding="utf-8")
+    rows = ci_bench.summarize(tmp_path)
+
+    text = ci_bench.render(rows, {"instrument": None})
+    row = next(line for line in text.splitlines() if line.startswith("| tree-10 | install-cold"))
+
+    assert row.split(" | ")[-3] == "N/A"

@@ -85,6 +85,8 @@ def abab(args: argparse.Namespace, run=None) -> int:
                 str(out / "profile"),
             ]
         )
+    # A frozen binary never loads the counter hook: its spawn counts are N/A, not 0.
+    counts = [] if getattr(args, "population", "sha") == "binary" else ["--counts"]
     for pair in range(args.pairs):
         order = SIDES if pair % 2 == 0 else tuple(reversed(SIDES))
         for side in order:
@@ -104,7 +106,7 @@ def abab(args: argparse.Namespace, run=None) -> int:
                     args.journeys,
                     "--runs",
                     "1",
-                    "--counts",
+                    *counts,
                     "--max-load",
                     "1000000",
                     "--load-wait-min",
@@ -351,6 +353,11 @@ def _paired_cell(p50: float | None, band_: tuple[float, float] | None, n: int) -
     return f"{p50:.3f} [{band_[0]:.3f}, {band_[1]:.3f}]"
 
 
+def _counted(before, after) -> str:
+    """``base->new`` hook counts; N/A when neither side ran the counter hook."""
+    return "N/A" if before is None and after is None else f"{before}->{after}"
+
+
 def render(rows: list[dict], meta: dict) -> str:
     lines = [
         "## Perf bench: base vs new (CPU user+sys incl. children; counts)",
@@ -390,7 +397,8 @@ def render(rows: list[dict], meta: dict) -> str:
             f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} | {wall} "
             f"| {b['requests']}->{n['requests']} "
             f"| {_change(b.get('round_trips'), n.get('round_trips'))} "
-            f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
+            f"| {_change(b.get('connects'), n.get('connects'))} "
+            f"| {_counted(b['spawns'], n['spawns'])} "
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
     lines += _render_oracles(rows) + _render_comparators(rows) + _render_engagement(rows)

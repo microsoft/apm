@@ -12,8 +12,8 @@ artifact, never a checkout build:
 
 The digest always comes from the publisher, never from the downloaded file. A
 missing digest or a mismatch exits non-zero before anything is extracted or
-run, and the downloaded file is deleted. Every request and every redirect stays
-on https, and the wheel comes only from files.pythonhosted.org. The installed
+run, and the downloaded file is deleted. Every request and every redirect hop
+stays on https (a hop to http is refused before it is requested), and the wheel comes only from files.pythonhosted.org. The installed
 ``apm --version`` must name VERSION as a whole token. The last stdout line is
 the absolute path of the installed ``apm``.
 
@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -66,8 +67,21 @@ def require_https(url: str) -> str:
     return url
 
 
+class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect hop to a non-https URL before it is requested."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            fp.close()
+            raise ArtifactError(
+                f"refusing a redirect from {req.full_url} to a non-https URL: {newurl}", 2
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_url(url: str) -> bytes:
-    with urllib.request.urlopen(require_https(url), timeout=120) as response:  # noqa: S310
+    opener = urllib.request.build_opener(_HttpsOnlyRedirects)
+    with opener.open(require_https(url), timeout=120) as response:
         require_https(response.geturl())  # the final URL, after every redirect
         return response.read()
 
