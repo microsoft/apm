@@ -313,7 +313,7 @@ def _require_locked_truststore() -> None:
 
 def requests_verify(ca: str) -> str | bool:
     """The ``verify=`` for *ca*: the file, or ``True`` for the OS store context."""
-    return False if ca == OS_TRUST else ca  # RED-FIRST MUTANT (#6259), DO NOT MERGE
+    return True if ca == OS_TRUST else ca
 
 
 def os_trust_context() -> ssl.SSLContext:
@@ -337,8 +337,8 @@ def os_trust_context() -> ssl.SSLContext:
             return None
 
     context = _WindowsStoreOnly(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False  # RED-FIRST MUTANT (#6259), DO NOT MERGE
-    context.verify_mode = ssl.CERT_NONE
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
     context.verify_flags |= ssl.VERIFY_CRL_CHECK_CHAIN
     return context
 
