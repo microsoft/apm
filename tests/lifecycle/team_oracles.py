@@ -11,6 +11,7 @@ Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tarfile
 import zipfile
@@ -224,3 +225,48 @@ def shared_files_untouched(before: Snapshot, after: Snapshot, *, who: str, args)
         if before.get(path) != after.get(path)
     ]
     _fail("shared.files_untouched", violations, args)
+
+
+def committed(dev: Dev) -> dict[str, bytes]:
+    """``{path: bytes}`` of every file git tracks in *dev*'s checkout."""
+    listed = dev.git("ls-files", "-z").stdout.split("\0")
+    return {path: (dev.project / path).read_bytes() for path in listed if path}
+
+
+def _path_markers(dev: Dev) -> dict[str, str]:
+    """Strings that would tie a committed file to *dev*'s machine: its checkout and
+    home paths, and the short sha256 an identifier derived from either would carry."""
+    markers: dict[str, str] = {}
+    for label, folder in (("checkout", dev.project), ("home", dev.home)):
+        for form in dict.fromkeys((str(folder), folder.as_posix(), str(folder.resolve()))):
+            markers[form] = f"{dev.name}'s {label} path"
+            markers[hashlib.sha256(form.encode("utf-8")).hexdigest()[:8]] = (
+                f"a hash of {dev.name}'s {label} path"
+            )
+    return markers
+
+
+def committed_files_path_independent(devs: Iterable[Dev], *, args) -> None:
+    """team.committed_files_path_independent: clones at different paths commit the same
+    bytes, and no committed file holds an absolute path or an identifier derived from one.
+
+    The first developer is the reference (the author); every other one is compared to it.
+    """
+    clones = list(devs)
+    files = {dev.name: committed(dev) for dev in clones}
+    author = clones[0].name
+    violations = [
+        f"{path} differs between {author} and {dev.name}"
+        for dev in clones[1:]
+        for path in sorted({*files[author], *files[dev.name]})
+        if files[author].get(path) != files[dev.name].get(path)
+    ]
+    markers = {marker: label for dev in clones for marker, label in _path_markers(dev).items()}
+    violations += [
+        f"{dev.name}: {path} holds {label} ({marker})"
+        for dev in clones
+        for path, data in sorted(files[dev.name].items())
+        for marker, label in markers.items()
+        if marker.encode("utf-8") in data
+    ]
+    _fail("team.committed_files_path_independent", sorted(dict.fromkeys(violations)), args)

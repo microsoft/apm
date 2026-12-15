@@ -207,6 +207,23 @@ def test_shared_files_untouched_negative_control() -> None:
         oracles.shared_files_untouched({}, {".mcp.json": "m"}, who="ben", args="x")
 
 
+def test_committed_files_path_independent_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write("apm.yml", "name: team\n")
+    ana.commit_push("init")
+    bob = world.dev("bob", harness="claude")
+    oracles.committed_files_path_independent([ana, bob], args="clone")
+    bob.write("apm.yml", f"name: team\nroot: {bob.project}\n")
+    bob.git("commit", "--quiet", "-am", "an absolute path")
+    with pytest.raises(
+        AssertionError,
+        match=r"team\.committed_files_path_independent:\n  apm\.yml differs between ana and bob\n"
+        r"  bob: apm\.yml holds bob's checkout path ",
+    ):
+        oracles.committed_files_path_independent([ana, bob], args="clone")
+
+
 def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:
     """With base=lifecycle_world, each developer reaches the world's packages and git
     rewrites from its own HOME, and no base-home path leaks into its environment."""
