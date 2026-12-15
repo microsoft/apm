@@ -2,7 +2,7 @@
   "issue": 6694,
   "pr": 6698,
   "fixed_in": "Unreleased",
-  "summary": "APM wrote hooks under events some harnesses do not document (Copilot preTaskExecution/postTaskExecution; Kiro PostFileCreate, PostFileDelete, PostTaskExec; any stray name for Codex and Antigravity) and wrote Windsurf hooks to .windsurf/hooks.json, a file Windsurf (now Devin Local) never reads. Each harness now has a pinned, cited documented event list and skips any other event with one warning; Windsurf gets no hooks and the next install retires the entries APM wrote there.",
+  "summary": "APM wrote hooks under events some harnesses do not document (Copilot preTaskExecution/postTaskExecution; any stray name for Kiro, Codex and Antigravity) and wrote Windsurf hooks to .windsurf/hooks.json, a file Windsurf (now Devin Local) never reads. Each harness now has a pinned, cited documented event list and skips any other event with one warning; Windsurf gets no hooks and the next install retires the entries APM wrote there.",
   "failure_modes": [
     "outcome"
   ],
@@ -19,6 +19,8 @@
     "tests/integration/test_audit_primitive_contract.py::test_a_windsurf_hooks_file_is_never_credited_as_a_deployed_hook",
     "tests/unit/integration/test_cursor_hook_native_contract.py::test_cursor_windsurf_widen_then_narrow_writes_no_windsurf_hook",
     "tests/unit/install/test_services.py::test_windsurf_hooks_notice_is_one_line_per_install_naming_every_package",
-    "tests/unit/install/test_services.py::test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target"
+    "tests/unit/install/test_services.py::test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_documented_event_is_written_under_its_documented_name",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_no_hooks_harness_retires_an_older_local_bundles_hooks_too"
   ]
 }

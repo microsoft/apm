@@ -389,8 +389,11 @@ def test_n_1_windsurf_hooks_are_retired_on_upgrade_and_the_users_entry_stays(
     tmp_path: Path,
 ) -> None:
     """#6694: Windsurf never read the .windsurf/hooks.json N-1 wrote. The candidate's
-    first install removes APM's entries, keeps the user's, and says so in one [!]."""
-    producer, candidate = producer_engine(N_1), candidate_engine()
+    first install removes APM's entries, keeps the user's, and says so in one [!].
+
+    Pinned to 0.40.3, a release that wrote Windsurf hooks; N_1 stops writing them
+    once it includes #6694."""
+    producer, candidate = producer_engine("0.40.3"), candidate_engine()
     sel = SkillSelectionWorld.create(tmp_path / "w", producer.command)
     world = BUILDERS["primitives"](sel)
     manifest = load_yaml(world.cwd / "apm.yml")

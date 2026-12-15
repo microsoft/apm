@@ -54,6 +54,7 @@ def reconcile_dropped_targets(
     user_scope: bool = False,
 ) -> dict[str, int]:
     """Clean merge-hook JSON entries/sidecars for targets no longer declared."""
+    from .hook_native_formats import retired_hook_target
     from .hook_ownership import target_user_scope
     from .hook_shared_scope import other_scope_owner
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -77,6 +78,8 @@ def reconcile_dropped_targets(
             if sidecar_path.exists():
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
             continue
+        if retired_hook_target(name):
+            _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
 
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         _hi.HookIntegrator._clean_apm_entries_from_json(
@@ -105,6 +108,30 @@ def reconcile_dropped_targets(
                 json_path,
             )
     return stats
+
+
+def _retire_claimed_bundles(project_root: Path, target, sidecar_path: Path, stats) -> None:
+    """Retire every local bundle the sidecar claims on a retired hook target (#6694).
+
+    A dropped target keeps local-bundle entries (#3700: a bundle may own hooks
+    outside ``targets:``), but a target no harness reads keeps nothing. Only the
+    entries the ownership record proves are the bundle's go, through the bundle
+    retirement owner; a user's entry stays.
+    """
+    from .hook_ownership import parse_local_bundle_hook_source, read_merge_sidecar
+
+    slugs = {
+        parsed[0]
+        for entries in read_merge_sidecar(sidecar_path).values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict)
+        and (parsed := parse_local_bundle_hook_source(entry.get("_apm_source"))) is not None
+    }
+    for slug in sorted(slugs):
+        result = _hi.HookIntegrator().retire_local_bundle_hooks(slug, project_root, [target])
+        stats["files_removed"] += result.get("files_removed", 0)
+        stats["errors"] += result.get("errors", 0)
 
 
 def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) -> None:

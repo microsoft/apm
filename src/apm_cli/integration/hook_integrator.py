@@ -273,7 +273,8 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "PreTaskExecution": "PreTaskExec",
         "preTaskExecution": "PreTaskExec",
         "PreTaskExec": "PreTaskExec",
-        "PostFileSave": "PostFileSave",
+        **dict.fromkeys(("PostTaskExecution", "postTaskExecution", "PostTaskExec"), "PostTaskExec"),
+        **{event: event for event in ("PostFileCreate", "PostFileSave", "PostFileDelete")},
     },
 }
 

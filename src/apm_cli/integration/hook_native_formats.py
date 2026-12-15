@@ -785,6 +785,7 @@ COPILOT_HOOK_EVENTS: frozenset[str] = frozenset(
         "Stop",
         "SubagentStop",
         "PreCompact",
+        "PermissionRequest",  # "Claude-format matchers (PascalCase PermissionRequest)"
     }
 )
 # https://developers.openai.com/codex/hooks (events; project file .codex/hooks.json).
@@ -806,7 +807,9 @@ CODEX_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 # Kiro trigger ids: https://kiro.dev/docs/hooks/types/ and /docs/hooks/actions/
-# (PreTaskExec), with PostFileSave from the hook file schema at /docs/hooks/.
+# (PreTaskExec), with PostFileSave from the hook file schema at /docs/hooks/ and
+# PostFileCreate, PostFileDelete and PostTaskExec from the .kiro/hooks/*.json v1
+# "Available triggers" table at /docs/ide/whats-new-v1/hooks/.
 KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
     {
         "UserPromptSubmit",
@@ -822,6 +825,9 @@ KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
         "PermissionRequest",
         "PostFileSave",
         "PreTaskExec",
+        "PostTaskExec",
+        "PostFileCreate",
+        "PostFileDelete",
     }
 )
 # https://antigravity.google/docs/hooks ("Supported events"; .agents/hooks.json).

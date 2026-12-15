@@ -377,7 +377,7 @@ Kiro IDE and CLI V3 target layout.
     prompts; APM warns when dropping these or other unsupported fields.
     Workflow-only prompts are excluded. Relative body links are resolved
     using the source package, as for other prompt targets.
-  - hooks: one JSON file per hook action under `.kiro/hooks/`, only for [Kiro trigger ids](https://kiro.dev/docs/hooks/types/) the docs state (`PostFileCreate`, `PostFileDelete` and `PostTaskExec` are not, so those hooks are skipped with one warning). Kiro shows each
+  - hooks: one JSON file per hook action under `.kiro/hooks/`, only for the [Kiro v1 triggers](https://kiro.dev/docs/ide/whats-new-v1/hooks/) the docs state; any other event is skipped with one warning. Kiro shows each
     hook's `name`: `<package> <name>` when the handler sets `name`, otherwise
     `<package> <Event> <n>`.
   - mcp: `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (user)

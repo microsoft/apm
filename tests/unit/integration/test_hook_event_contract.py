@@ -70,6 +70,7 @@ DOCUMENTED["copilot"] = (
         "SessionStart",
         "SubagentStop",
         "UserPromptSubmit",
+        "PermissionRequest",  # "Claude-format matchers (PascalCase PermissionRequest)"
     },
     DOCUMENTED["copilot"][1] + " and its VS Code compatible PascalCase pairs",
 )
@@ -109,10 +110,13 @@ DOCUMENTED["kiro"] = (
             "PermissionRequest",
             "PostFileSave",
             "PreTaskExec",
+            "PostTaskExec",
+            "PostFileCreate",
+            "PostFileDelete",
         }
     ),
     "https://kiro.dev/docs/hooks/ (schema, PostFileSave), /docs/hooks/types/ (trigger ids),"
-    " /docs/hooks/actions/ (PreTaskExec)",
+    " /docs/hooks/actions/ (PreTaskExec), /docs/ide/whats-new-v1/hooks/ (v1 triggers)",
 )
 DOCUMENTED["antigravity"] = (
     frozenset(
@@ -203,6 +207,33 @@ def test_an_undocumented_event_is_never_written(harness: str) -> None:
     assert written <= documented, f"not in {source}: {sorted(written - documented)}"
 
 
+# Documented events a review showed an earlier head dropped (#6698 review), each with
+# its source: they must be written, under the documented name.
+DOCUMENTED_POSITIVES = [
+    # docs.github.com/en/copilot/reference/hooks-reference: "Claude-format matchers
+    # (PascalCase PermissionRequest)".
+    ("copilot", "PermissionRequest", "PermissionRequest"),
+    # kiro.dev/docs/ide/whats-new-v1/hooks/ ("Available triggers"; 0.x name migration).
+    ("kiro", "PostFileCreate", "PostFileCreate"),
+    ("kiro", "PostFileDelete", "PostFileDelete"),
+    ("kiro", "PostTaskExec", "PostTaskExec"),
+    ("kiro", "PostTaskExecution", "PostTaskExec"),
+    ("kiro", "postTaskExecution", "PostTaskExec"),
+]
+
+
+@pytest.mark.parametrize(("harness", "event", "written"), DOCUMENTED_POSITIVES)
+def test_a_documented_event_is_written_under_its_documented_name(
+    harness: str, event: str, written: str
+) -> None:
+    documented, source = DOCUMENTED[harness]
+    assert written in documented, f"{written} missing from {source}"
+    event_map = _HOOK_EVENT_MAP.get(harness, {})
+    document = {"hooks": {event: [{"hooks": [{"type": "command", "command": "x"}]}]}}
+    kept, _ = representable_hooks(document, harness, event_map)
+    assert {event_map.get(name, name) for name in kept} == {written}
+
+
 @pytest.mark.parametrize("harness", sorted(UPSTREAM_MAPPINGS))
 def test_the_mapping_follows_the_harness_upstream_mapping(harness: str) -> None:
     source, rows = UPSTREAM_MAPPINGS[harness]
@@ -217,6 +248,30 @@ def test_the_mapping_follows_the_harness_upstream_mapping(harness: str) -> None:
         elif event_map.get(event, event) != want:
             wrong[event] = f"{event_map.get(event, event)} != {want}"
     assert not wrong, f"rows differ from {source}: {wrong}"
+
+
+def test_a_no_hooks_harness_retires_an_older_local_bundles_hooks_too(tmp_path) -> None:
+    """#6698 review: a local bundle's Windsurf entries and their sidecar claim go on
+    the next install as well; the user's entry stays."""
+    import json
+
+    from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
+    from apm_cli.integration.hook_ownership import local_bundle_hook_source_marker
+
+    project = tmp_path / "proj"
+    (project / ".windsurf").mkdir(parents=True)
+    bundle = {"matcher": "", "hooks": [{"type": "command", "command": "echo bundle"}]}
+    mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+    config = project / ".windsurf" / "hooks.json"
+    config.write_text(json.dumps({"hooks": {"PreToolUse": [bundle, mine]}}))
+    sidecar = project / ".windsurf" / "apm-hooks.json"
+    marker = local_bundle_hook_source_marker("my-bundle")
+    sidecar.write_text(json.dumps({"PreToolUse": [{**bundle, "_apm_source": marker}]}))
+
+    reconcile_dropped_merge_hook_targets(project, [KNOWN_TARGETS["windsurf"]], None)
+
+    assert json.loads(config.read_text())["hooks"] == {"PreToolUse": [mine]}
+    assert not sidecar.exists()
 
 
 def test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote(tmp_path) -> None:
