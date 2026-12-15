@@ -94,6 +94,11 @@ def note_interrupt_handled() -> None:
     _requested = False
 
 
+def commit_durable() -> bool:
+    """Whether a lockfile commit is on disk: an interrupt now lets the command finish (#6519)."""
+    return _durable
+
+
 def termination_deferred() -> bool:
     """Whether a SIGTERM waits for the committed command to finish: start no more user code."""
     return _deferred
