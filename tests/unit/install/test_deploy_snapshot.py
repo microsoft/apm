@@ -3137,7 +3137,7 @@ def test_an_unreplayable_link_keeps_the_journal_named_and_restores_no_sibling(
 
     sibling = tmp_path / "home" / ".claude" / "rules.md"
     project, link, real = _killed_write_through_user_link(tmp_path, apm_home, sibling)
-    (project / "apm_modules").mkdir()
+    (project / "apm_modules").mkdir(exist_ok=True)  # the killed install's marker made it
     other = tmp_path / "other.json"
     other.write_bytes(b"{}\n")
     link.unlink()
