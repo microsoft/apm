@@ -149,6 +149,32 @@ def test_a_directory_claim_never_walks_through_a_junction(
     assert calls["scandir"] == [os.path.join(root, "a")]
 
 
+def test_a_nested_directory_claim_never_hides_its_ancestor_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: only a FILE claim below a directory claim stands for that directory's files."""
+    for rel in ("skill/SKILL.md", "skill/refs/ref.md", "kit/a.md", "kit/user.md", "kit/sub/x.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("f", encoding="utf-8")
+    lock = _lock("skill", "skill/refs", "kit", "kit/a.md", "kit/sub/", hashed=("kit/a.md",))
+    from apm_cli.install.helpers.gitattributes import merged_surfaces
+
+    merged_surfaces(tmp_path)
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(lock, tmp_path) == [
+        "kit/a.md",
+        "kit/sub/x.md",
+        "skill/SKILL.md",
+        "skill/refs/ref.md",
+    ]
+    # A nested claim reuses its ancestor's walk: no folder is listed twice.
+    root = os.fspath(tmp_path)
+    assert sorted(calls["scandir"]) == sorted(
+        os.path.join(root, *rel.split("/")) for rel in ("kit", "kit/sub", "skill", "skill/refs")
+    )
+
+
 def _files(root: Path, *rels: str) -> None:
     for rel in rels:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)

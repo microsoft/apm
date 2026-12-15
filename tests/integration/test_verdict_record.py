@@ -468,6 +468,27 @@ def test_an_in_project_mcp_config_linked_outside_is_keyed_by_its_target(
     assert link.is_symlink()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs privilege on Windows")
+def test_an_mcp_config_reached_through_a_link_then_dotdot_is_keyed_by_its_target(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6489: a config root with a link then '..' resolves before '..' collapses."""
+    real = project.parent / "real"
+    (real / "deep").mkdir(parents=True)
+    (project.parent / "xdg").symlink_to(real / "deep", target_is_directory=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", os.path.join(project.parent, "xdg", "..", "cfg"))
+    config = real / "cfg" / "github-copilot" / "intellij" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"servers": {}}\n', encoding="utf-8")
+    _record()
+    capsys.readouterr()
+
+    config.write_text('{"servers": {"x": {"command": "x"}}}\n', encoding="utf-8")
+    verdict_record.replay(["install"])
+
+    assert capsys.readouterr().out == "", "an edit to the resolved config replayed a stale install"
+
+
 def test_a_variable_the_run_read_by_name_misses_and_never_leaves_its_value(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
