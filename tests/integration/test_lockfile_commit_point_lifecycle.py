@@ -366,7 +366,10 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
     assert audit.returncode != 0, evidence(audit)
     reported = audit.stdout + audit.stderr
     if change == "new-package":
-        assert "./packages/delta: not found in lockfile" in reported, evidence(audit)
+        # #6467: apm.yml is staged until the lockfile commits, so the kill leaves it as it
+        # was; audit reports the unfinished deploy (one advice line), not the package.
+        assert "delta" not in (world.project / "apm.yml").read_text(encoding="utf-8")
+        assert reported.count("An interrupted install") == 1, evidence(audit)
         # #5454: the next command restores the pre-install apm.yml and names the
         # command that adds the package again, instead of locking the new package.
         restored = world.install()

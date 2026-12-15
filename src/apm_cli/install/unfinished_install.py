@@ -27,11 +27,15 @@ def unfinished_install_advice(
     command reads ``apm.yml``, not where it deploys (``--root``).
     """
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
-    from apm_cli.core.scope import get_apm_home, get_modules_dir
+    from apm_cli.core.scope import get_apm_home, get_modules_dir, manifest_file
     from apm_cli.install.deploy_replay_state import unfinished_deploy
     from apm_cli.install.journal_modes import store_owner
     from apm_cli.install.locking import record_owner_alive
-    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
+    from apm_cli.install.manifest_journal import (
+        manifest_record_path,
+        unfinished_manifest_advice,
+        workspaces_naming,
+    )
     from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
 
     if workspace is None:
@@ -41,16 +45,22 @@ def unfinished_install_advice(
         workspace = Path(os.path.abspath(workspace))
         modules = workspace / "apm_modules"
     stopped = ", so this command stopped without reading them" if stops else ""
-    manifest = unfinished_manifest_advice(workspace, stops=stops)
-    # Only a record whose own install is dead counts: a running one owns it (#6383).
-    if manifest is not None and record_owner_alive(manifest_record_path(workspace)):
-        manifest = None
-    elif manifest is not None:
-        # Its owner is dead: read the record once more, since its install may just have
-        # finished and removed it between the first read and the owner check (#6502).
-        manifest = unfinished_manifest_advice(workspace, stops=stops)
-    if manifest is not None or not deploys:
-        return manifest
+    # This workspace's own record, then any record keyed elsewhere (--root) that names
+    # the apm.yml this workspace reads.
+    named = workspaces_naming(manifest_file(workspace))
+    for owner in dict.fromkeys([workspace, *named]):
+        manifest = unfinished_manifest_advice(owner, stops=stops)
+        # Only a record whose own install is dead counts: a running one owns it (#6383).
+        if manifest is not None and record_owner_alive(manifest_record_path(owner)):
+            manifest = None
+        elif manifest is not None:
+            # Its owner is dead: read the record once more, since its install may just have
+            # finished and removed it between the first read and the owner check (#6502).
+            manifest = unfinished_manifest_advice(owner, stops=stops)
+        if manifest is not None:
+            return manifest
+    if not deploys:
+        return None
     stores = unfinished_deploy(
         get_apm_home() / "install-snapshots",
         _deploy_root_of(modules),
@@ -75,7 +85,8 @@ def candidate_workspaces(
     - ``--root DIR`` deploys into DIR; ``install`` and ``compile`` still read
       ``apm.yml`` from the current directory.
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
-    - ``-g`` reads the user workspace.
+    - ``-g`` (alone or clustered, as in ``-gy``) reads the user workspace.
+    - Outside CI, ``list`` reads both scopes (``list_cmd._scopes``).
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
       ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
     - ``approve`` and ``deny --user`` outside a project read the user workspace.
@@ -95,10 +106,20 @@ def candidate_workspaces(
             return [(InstallScope.PROJECT, Path(root), True), *source]
     if verbs[:2] == ["deps", "list"] and "--all" in args:
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
-    if {"-g", "--global"} & set(args):
+    if "--global" in args or any(_short_flag(arg, "g") for arg in args):
         return [(InstallScope.USER, None, True)]
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if verb in ("lock", "update"):
         return [(InstallScope.PROJECT, None if discovered is None else discovered.parent, True)]
     if verb in ("approve", "deny") and "--user" in args and not manifest_file(cwd).is_file():
         return [(InstallScope.USER, None, True)]
     return [(InstallScope.PROJECT, None, True)]
+
+
+def _short_flag(arg: str, letter: str) -> bool:
+    """Whether *arg* sets the one-letter flag *letter*, alone or in a cluster (``-gy``)."""
+    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]

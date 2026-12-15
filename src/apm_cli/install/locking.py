@@ -301,11 +301,29 @@ def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> Lifecy
     return LifecycleLockHandle(deployment, metadata)
 
 
+# Checks to run again once this process holds the lifecycle lock (#6383): a reader
+# gate passed while an install was alive, and that install may have died while this
+# command waited for the lock.
+_after_acquire: list[Callable[[], None]] = []
+
+
+def recheck_after_lifecycle_lock(check: Callable[[], None]) -> Callable[[], None]:
+    """Run *check* right after this process next acquires the lifecycle lock.
+
+    Returns the call that drops *check* again, for a command that ends without it.
+    """
+    _after_acquire.append(check)
+    return lambda: _after_acquire.remove(check) if check in _after_acquire else None
+
+
 @contextlib.contextmanager
 def lifecycle_operation() -> Iterator[None]:
     """Serialize one complete APM state mutation."""
     lock = acquire_lifecycle_lock()
     try:
+        checks, _after_acquire[:] = list(_after_acquire), []
+        for check in checks:
+            check()
         yield
     finally:
         lock.release()

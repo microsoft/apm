@@ -654,26 +654,47 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     )
 
     stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
-    advice = next(
-        (
-            found
-            for scope, workspace, deploys in candidate_workspaces(
-                raw_args, Path.cwd(), _discovered_project(verb)
-            )
-            if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
-            is not None
-        ),
-        None,
-    )
-    if advice is None:
-        return
+    candidates = candidate_workspaces(raw_args, Path.cwd(), _discovered_project(verb))
+
+    def advice_now() -> str | None:
+        return next(
+            (
+                found
+                for scope, workspace, deploys in candidates
+                if (
+                    found := unfinished_install_advice(
+                        scope, workspace, stops=stops, deploys=deploys
+                    )
+                )
+                is not None
+            ),
+            None,
+        )
+
+    advice = advice_now()
     from apm_cli.utils.console import _rich_error, _rich_info
+
+    if advice is None:
+        if stops:  # an install alive now may die while this command waits for the lock
+            from apm_cli.install.locking import recheck_after_lifecycle_lock
+
+            ctx.call_on_close(
+                recheck_after_lifecycle_lock(lambda: _stop_if_unfinished(advice_now(), _rich_error))
+            )
+        return
 
     if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
     _rich_error(advice)
     ctx.exit(1)
+
+
+def _stop_if_unfinished(advice: str | None, error) -> None:
+    """The gate again, under the lifecycle lock: stop on what an install left meanwhile."""
+    if advice is not None:
+        error(advice)
+        raise SystemExit(1)
 
 
 def _discovered_project(verb: str | None):

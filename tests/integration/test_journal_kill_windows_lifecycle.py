@@ -428,15 +428,18 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         (("deps", "list", "-g"), True),
         (("deps", "list", "--all"), True),
         (("deps", "list"), False),
-        (("list",), False),
+        (("list",), True),
+        (("update", "-gy", "--dry-run"), True),
+        (("deps", "list", "-gf", "json"), True),
     ],
-    ids=["user-scope", "deps-list-all", "project-only", "other-verb"],
+    ids=["user-scope", "deps-list-all", "project-only", "other-verb", "clustered", "clustered-f"],
 )
 def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...], stops: bool
 ) -> None:
     """QL C: a ``-g`` bootstrap killed after it wrote ~/.apm/apm.yml stops ``-g`` readers
-    and ``deps list --all``; a project reader of a clean project reads as always."""
+    (clustered short flags too), ``deps list --all`` and bare ``list``, which reads both
+    scopes outside CI; a project reader of a clean project reads as always."""
     world = build_world(tmp_path / "w", apm_binary_path)
     package = str(world.project / world.write_package("delta"))
     _install_killed(
@@ -449,12 +452,38 @@ def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
     )
     assert _records(world), "the user-scope kill left no install record"
     half = _state(world)
-    result = world.apm(*reader)
+    result = world.runner.run(reader, cwd=world.project, env=_outside_ci(world.env))
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     assert ("An interrupted" in output) is stops, evidence(result)
     if stops:
         assert result.returncode == 1, evidence(result)
     assert _state(world) == half, f"{reader} changed the project"
+
+
+def _outside_ci(env: dict[str, str]) -> dict[str, str]:
+    """*env* without the CI flag and provider markers: readers read as on a workstation."""
+    from apm_cli.lens.ci_scope import _CI_PROVIDER_MARKERS
+
+    return {k: v for k, v in env.items() if k != "CI" and k not in _CI_PROVIDER_MARKERS}
+
+
+def test_bare_list_in_ci_reads_only_the_project_past_an_unfinished_user_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """In CI ``list`` reads the project only (``list_cmd._scopes``), so a killed ``-g``
+    add does not stop it there; outside CI it does (the user-scope cell)."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    package = str(world.project / world.write_package("delta"))
+    _install_killed(
+        world, "-g", "--target", "claude", package, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    assert _records(world), "the user-scope kill left no install record"
+    half = _state(world)
+
+    result = world.runner.run(("list",), cwd=world.project, env={**world.env, "CI": "true"})
+
+    assert "An interrupted" not in result.stdout + result.stderr, evidence(result)
+    assert _state(world) == half, "list changed the project"
 
 
 def _killed_bootstrap(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
@@ -1065,3 +1094,83 @@ def test_a_full_journal_filesystem_at_the_commit_mark_still_rolls_the_whole_add_
     rerun = world.install(delta)
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
+
+
+def test_a_killed_root_bootstrap_stops_readers_of_the_apm_yml_it_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``apm install --root D <package>`` from S keys its record by D but writes S/apm.yml:
+    a reader of S finds that record by the manifest it names and stops."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    _install_killed(
+        world,
+        "--root",
+        str(deploy),
+        "--target",
+        "claude",
+        delta,
+        APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after",
+    )
+    assert (world.project / "apm.yml").is_file() and _records(world), "no half-applied bootstrap"
+    half = _state(world)
+
+    result = world.apm("compile")
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output, evidence(result)
+    assert _state(world) == half, "compile changed the half-applied project"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the owner holder uses fcntl")
+def test_a_reader_waiting_for_the_lock_while_the_install_dies_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6467 review: the gate passes while the install that owns the record runs; the
+    reader then waits for the lifecycle lock, and the install dies meanwhile. Once the
+    reader holds the lock it checks again and stops on what the install left."""
+    import time
+
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    [record] = _stores(world, "manifest-")
+    owner = _hold_owner(world, record.with_name(record.name + ".owner"), tmp_path)
+    lock = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    half = _state(world)
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "prune"),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate passed (its owner is alive); prune now waits for the lock
+    owner.communicate("", timeout=30)  # the install dies
+    lock.communicate("", timeout=30)  # the lock is free
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert retry in " ".join(output.split()), output
+    assert _state(world) == half, "prune changed the half-applied project"

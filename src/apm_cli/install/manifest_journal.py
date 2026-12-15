@@ -59,6 +59,33 @@ def manifest_record_path(workspace: Path) -> Path:
     return _record_path(workspace)
 
 
+def workspaces_naming(manifest: Path) -> list[Path]:
+    """The workspaces of install records that name *manifest* as the apm.yml they wrote.
+
+    A bootstrap ``apm install --root D <package>`` from S keys its record by D but
+    writes S/apm.yml, so a reader of S finds that record only by the manifest it
+    names (#6383). One listing of the snapshots directory, one read per record.
+    """
+    import json
+
+    target = os.path.realpath(manifest)
+    found: list[Path] = []
+    try:
+        records = list(_record_path(Path(".")).parent.glob(f"{_PREFIX}*.json"))
+    except OSError:
+        return found
+    for path in records:
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            named = os.path.realpath(record["manifest"])
+            workspace = Path(record["workspace"])
+        except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
+            continue
+        if named == target:
+            found.append(workspace)
+    return found
+
+
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
     """Write *record*; *own* first takes its owner lock, so a reader sees its owner live."""
     from apm_cli.install.journal_modes import private_dir
