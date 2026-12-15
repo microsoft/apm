@@ -469,6 +469,84 @@ def test_a_variable_the_run_read_by_name_misses_and_never_leaves_its_value(
     assert capsys.readouterr().out == ""
 
 
+# How the CLI hands its whole environment to a child process (src/apm_cli).
+_ENV_COPIES = {
+    "copy": lambda: os.environ.copy(),
+    "dict": lambda: dict(os.environ),
+    "unpack": lambda: {**os.environ, "EXTRA": "1"},
+    "filtered-items": lambda: {k: v for k, v in os.environ.items() if k != "LANGUAGE"},
+    "subprocess-env": lambda: [f"{k}={v}" for k, v in os.environ.items()],
+}
+# A walk or a filtered copy, then a read by name: the read is still an input.
+_WALKS_THEN_READ = {
+    "copy": lambda: os.environ.copy(),
+    "key-only-walk": lambda: list(os.environ),
+    "listed-keys": lambda: list(os.environ.keys()),
+    "filtered-copy": lambda: {k: os.environ[k] for k in os.environ if k != "OLDPWD"},
+    "filtered-items": lambda: {k: v for k, v in os.environ.items() if k != "OLDPWD"},
+}
+
+
+def _record_copying_the_environment(copy=_ENV_COPIES["copy"]) -> None:
+    """A run that hands a copy of its whole environment to a child (subprocess env)."""
+    with verdict_record.recording(["install"]):
+        assert copy()
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+
+
+@pytest.mark.parametrize("shape", sorted(_ENV_COPIES))
+def test_the_same_install_through_a_nested_shell_still_hits(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, shape: str
+) -> None:
+    """#6339: `bash -c 'apm install'` only moves shell bookkeeping (SHLVL, _)."""
+    for name, value in (("SHLVL", "1"), ("_", "/usr/local/bin/apm"), ("OLDPWD", "/tmp")):
+        monkeypatch.setenv(name, value)
+    _record_copying_the_environment(_ENV_COPIES[shape])
+    for name, value in (("SHLVL", "2"), ("_", "/bin/bash"), ("OLDPWD", "/")):
+        monkeypatch.setenv(name, value)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+
+
+def test_a_copied_variable_that_can_change_the_result_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("SHLVL", "1")
+    monkeypatch.setenv("MY_MCP_TOKEN", "one")
+    _record_copying_the_environment()
+    monkeypatch.setenv("SHLVL", "2")
+    monkeypatch.setenv("MY_MCP_TOKEN", "two")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("walk", sorted(_WALKS_THEN_READ))
+@pytest.mark.parametrize("recorded", ["/tmp", None])
+def test_a_bookkeeping_variable_the_run_read_by_name_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, recorded: str | None, walk: str
+) -> None:
+    """An MCP ${OLDPWD} placeholder reads the name itself: its value (or absence) is an input."""
+    if recorded is None:
+        monkeypatch.delenv("OLDPWD", raising=False)
+    else:
+        monkeypatch.setenv("OLDPWD", recorded)
+    with verdict_record.recording(["install"]):
+        _WALKS_THEN_READ[walk]()
+        assert os.environ.get("OLDPWD") == recorded
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+    monkeypatch.setenv("OLDPWD", "/")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_git_config_a_child_git_reads_is_a_verdict_input(project: Path, capsys) -> None:
     """The no-op's `git remote` honors url.insteadOf: a hit keys every git config scope."""
     _record()
