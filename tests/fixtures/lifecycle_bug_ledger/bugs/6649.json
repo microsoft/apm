@@ -7,7 +7,7 @@
     "observation"
   ],
   "properties": [
-    "transaction.failed_command_preserves_state"
+    "list.ci_isolation"
   ],
   "regression_tests": [
     "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked",
