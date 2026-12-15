@@ -15,6 +15,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [pytest.mark.e2e, pytest.mark.requires_apm_binary]
@@ -98,3 +99,112 @@ def test_installed_cli_contract_identity_boundaries(
     assert result.returncode == (1 if identity == "9.9.9" else 0), output
     if identity == "9.9.9":
         assert "Unsupported apm.yml $schema contract" in output
+
+
+_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
+_NEWER_NOTICE = (
+    "apm.yml targets OpenAPM 1.1.0, newer than OpenAPM 1.0.0-rc.1, the newest version "
+    "this APM reads."
+)
+
+
+def _install(apm_binary_path: Path, tmp_path: Path, document: dict[str, Any], scenario: str):
+    """Run ``apm install`` on a local-only project; return result, before and after trees."""
+    isolated, project = _project(tmp_path, document)
+    before = ArtifactSnapshot.capture(project)
+    result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=60).run(
+        ("install",),
+        scenario_id=scenario,
+        cwd=project,
+        env=isolated.subprocess_env(),
+    )
+    return result, project, before, ArtifactSnapshot.capture(project)
+
+
+def test_install_reads_a_later_minor_manifest_under_the_known_major(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#6625 promise 1: a later 1.x minor installs with one [i] line; unknown fields are kept."""
+    document = {
+        "$schema": f"{_SCHEMAS}manifest-1.1.0.schema.json",
+        "name": "minor-repro",
+        "version": "0.0.0",
+        "target": "copilot",
+        "future_option": {"enabled": True},
+    }
+    result, project, before, after = _install(
+        apm_binary_path, tmp_path, document, "schema-later-minor-install"
+    )
+    output = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 0, output
+    assert output.count(_NEWER_NOTICE) == 1
+    assert "Unknown top-level key" not in output
+    assert before.diff(after).changed == frozenset()
+    assert "apm.lock.yaml" in before.diff(after).added
+    assert "future_option" in (project / "apm.yml").read_text(encoding="utf-8")
+
+
+def test_install_refuses_an_unsafe_construct_in_a_later_minor_manifest(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#6625: the newer-minor path still refuses what the spec marks unsafe (req-rs-013)."""
+    document = {
+        "$schema": f"{_SCHEMAS}manifest-1.1.0.schema.json",
+        "name": "minor-repro",
+        "version": "0.0.0",
+        "target": "copilot",
+        "dependencies": {"apm": [], "conflict_resolution": "nest"},
+    }
+    result, _project_dir, before, after = _install(
+        apm_binary_path, tmp_path, document, "schema-later-minor-unsafe"
+    )
+    output = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 1, output
+    assert "'dependencies.conflict_resolution: nest'" in output
+    assert after == before
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.1.0-rc.1"])
+def test_install_refuses_an_unknown_major_before_any_write(
+    apm_binary_path: Path, tmp_path: Path, version: str
+) -> None:
+    """#6625 promise 2: an unknown major fails before any write, naming the supported major."""
+    document = {
+        "$schema": f"{_SCHEMAS}manifest-{version}.schema.json",
+        "name": "major-repro",
+        "version": "0.0.0",
+        "target": "copilot",
+    }
+    result, _project_dir, before, after = _install(
+        apm_binary_path, tmp_path, document, f"schema-unknown-major-{version}"
+    )
+    output = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 1, output
+    assert f"It names OpenAPM {version}, major 2; this APM reads OpenAPM major 1" in output
+    assert after == before
+
+
+@pytest.mark.parametrize("identity", [None, "v0.1.48", "1.0.0-rc.1", "0.2.0"])
+def test_install_known_identities_and_zero_x_exact_match(
+    apm_binary_path: Path, tmp_path: Path, identity: str | None
+) -> None:
+    """#6625 promises 3 and 4: known identities install quietly; 0.x matches only exactly."""
+    document = {"name": "identity-repro", "version": "0.0.0", "target": "copilot"}
+    if identity is not None:
+        document["$schema"] = f"{_SCHEMAS}manifest-{identity}.schema.json"
+    result, _project_dir, before, after = _install(
+        apm_binary_path, tmp_path, document, f"schema-identity-install-{identity}"
+    )
+    output = " ".join((result.stdout + result.stderr).split())
+
+    if identity == "0.2.0":
+        assert result.returncode == 1, output
+        assert "Unsupported apm.yml $schema contract" in output
+        assert after == before
+        return
+    assert result.returncode == 0, output
+    assert "newer than OpenAPM" not in output
+    assert "apm.lock.yaml" in before.diff(after).added
