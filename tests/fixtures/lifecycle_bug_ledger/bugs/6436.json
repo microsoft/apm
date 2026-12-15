@@ -1,0 +1,19 @@
+{
+  "issue": 6436,
+  "pr": 6436,
+  "fixed_in": "Unreleased",
+  "summary": "Install and audit stayed silent when a Claude Code managed marketplace allowlist blocked APM's plugins.",
+  "why_missed": "The engine never reads managed (admin) settings.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_managed_marketplace_policy.py::test_install_and_audit_report_the_block_with_exit_codes_unchanged",
+    "tests/integration/test_claude_managed_marketplace_policy.py::test_without_a_blocking_allowlist_the_output_is_unchanged",
+    "tests/integration/test_claude_managed_marketplace_policy.py::test_user_scope_reports_the_exact_directory_entry"
+  ],
+  "negative_control": "tests/integration/test_claude_managed_marketplace_policy.py::test_install_and_audit_report_the_block_with_exit_codes_unchanged"
+}

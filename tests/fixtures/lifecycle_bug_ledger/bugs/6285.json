@@ -1,0 +1,19 @@
+{
+  "issue": 6285,
+  "pr": 6285,
+  "fixed_in": "0.41.0",
+  "summary": "Without a lockfile, a transitive marketplace plugin accepted a moved ref pin a locked project refuses.",
+  "why_missed": "The ref-pin cells always started from a lockfile.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_ref_pin_same_commit_lifecycle.py::test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does",
+    "tests/integration/test_marketplace_ref_pin_same_commit_lifecycle.py::test_refresh_still_accepts_a_moved_ref_with_or_without_a_lockfile",
+    "tests/integration/test_marketplace_ref_pin_same_commit_lifecycle.py::test_an_explicit_update_without_a_lockfile_accepts_a_moved_ref"
+  ],
+  "negative_control": "tests/integration/test_marketplace_ref_pin_same_commit_lifecycle.py::test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does"
+}

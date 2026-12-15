@@ -1,0 +1,20 @@
+{
+  "issue": 6485,
+  "pr": 6487,
+  "fixed_in": "Unreleased",
+  "summary": "Declining an interactive apm update still synced .gitattributes after printing No changes applied.",
+  "why_missed": "The .gitattributes cells never declined an update.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_update_from_a_subdirectory_keeps_the_project_block",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_update_without_a_project_reaches_self_update_despite_a_damaged_file",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_declined_update_leaves_gitattributes_untouched",
+    "tests/integration/test_gitattributes_block_owner.py::test_escaped_entries_match_only_their_exact_path_in_git"
+  ],
+  "negative_control": "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_declined_update_leaves_gitattributes_untouched"
+}

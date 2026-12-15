@@ -97,7 +97,7 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "I8": OracleLaw(
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)
     ),
-    "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -1109,6 +1109,14 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
                 repeated[line.strip()] = None
             seen.add(line.strip())
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
+    # A warning about one condition prints once per command, however many
+    # targets or servers share it (#6368): any repeated [!] line is noise.
+    warnings = [line.strip() for line in lines if line.lstrip().startswith("[!]")]
+    found.extend(
+        Violation("I9", f"repeated warning: {line!r}")
+        for line in dict.fromkeys(warnings)
+        if warnings.count(line) > 1 and line not in consecutive
+    )
     # A duplicate that a strict known output cell owns is reported by the global
     # output hook on the same command; the family law does not report it twice.
     from tests.utils.lifecycle_evidence import owned_duplicate_lines

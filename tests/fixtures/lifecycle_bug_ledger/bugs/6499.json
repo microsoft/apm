@@ -1,0 +1,17 @@
+{
+  "issue": 6499,
+  "pr": 6506,
+  "fixed_in": "Unreleased",
+  "summary": "The non-answering askpass folder of the commit probe outlived the probe until process exit.",
+  "why_missed": "The write-set check runs after the CLI process exits, when the exit hook has already removed it.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "filesystem.open_world_observation"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ref_resolver.py::TestCommitExists::test_no_askpass_folder_outlives_the_probe"
+  ],
+  "negative_control": "tests/integration/test_ref_resolver.py::TestCommitExists::test_no_askpass_folder_outlives_the_probe"
+}

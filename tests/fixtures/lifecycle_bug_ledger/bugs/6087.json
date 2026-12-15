@@ -1,0 +1,20 @@
+{
+  "issue": 6087,
+  "pr": 6087,
+  "fixed_in": "0.41.0",
+  "summary": "audit said nothing when a declared MCP entry APM wrote to a shared user-wide config was removed.",
+  "why_missed": "The audit cells judged only project-scoped configs.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config",
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_project_audit_reports_an_unusable_shared_config",
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_fresh_home_never_reports_entries_this_machine_never_wrote",
+    "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_install_gives_main_s_verdict_on_a_removed_or_edited_shared_entry"
+  ],
+  "negative_control": "tests/integration/test_shared_user_mcp_audit_lifecycle.py::test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config"
+}
