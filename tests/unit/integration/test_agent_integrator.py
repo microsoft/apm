@@ -1175,7 +1175,7 @@ class TestCodexAgentIntegration:
         assert data["developer_instructions"] == "Do something useful."
 
     def test_agent_md_to_toml_without_frontmatter(self):
-        """Agent .md without frontmatter uses filename as name."""
+        """Agent .md without frontmatter uses filename as name and description."""
         import toml
 
         source = self.root / "helper.agent.md"
@@ -1187,7 +1187,7 @@ class TestCodexAgentIntegration:
 
         data = toml.loads(target.read_text(encoding="utf-8"))
         assert data["name"] == "helper"
-        assert data["description"] == ""
+        assert data["description"] == "helper"
         assert "Instructions for the helper agent." in data["developer_instructions"]
 
     @pytest.mark.parametrize(
@@ -1294,7 +1294,7 @@ class TestCodexAgentIntegration:
 
         assert tomllib.loads(target.read_text(encoding="utf-8")) == {
             "name": "reviewer",
-            "description": "",
+            "description": "reviewer",
             "developer_instructions": "Review changes.",
         }
         warnings = diagnostics.by_category().get(CATEGORY_AGENT_LOSSY_COMPILATION, [])
@@ -1343,7 +1343,7 @@ class TestCodexAgentIntegration:
 
         assert tomllib.loads(target.read_text(encoding="utf-8")) == {
             "name": "reviewer",
-            "description": "",
+            "description": "reviewer",
             "developer_instructions": "Review changes.",
             "model": "gpt-5.6-sol",
             "model_reasoning_effort": "high",
