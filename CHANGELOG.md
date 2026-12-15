@@ -55,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm install` and `apm audit` warn when Claude Code managed settings (`strictKnownMarketplaces`) block APM's local plugin marketplace, instead of plugins silently not loading. (#6436)
 - `apm install -g <bundle>` now names a harness that reads a skill from two folders, and retires an identical earlier `~/.config/opencode/skills` copy. (#6437)
 - `apm prune` keeps `apm.lock.yaml` stable for the next install: kept dependencies get their recorded depth, declared packages stay direct, and deep chains no longer crash. (#6445, #6551)
-- After upgrading from 0.39.x, `apm install --frozen` and `apm audit --ci` treat older-rendered Copilot hooks as stale, with one notice, not failing drift. (#6446, #6504)
+- After upgrading from 0.39.x, `apm install --frozen` and `apm audit --ci` treat older-rendered Copilot hooks as stale, with one notice, not failing drift; run `apm install --no-frozen` once and commit to adopt the current hook format. (#6446, #6504)
 - `apm install` and `apm audit` say which checkout Claude Code loads when another checkout owns the project's marketplace entry, with a remedy. (#6450)
 - `apm install` notes once that Claude Code loads project plugins only in sessions started at the project root, on the install that first registers them. (#6451)
 - `apm install` now rolls back on one SIGTERM even when the signal lands during garbage collection, instead of finishing the install. (#6465)
