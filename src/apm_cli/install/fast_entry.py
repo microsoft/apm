@@ -77,6 +77,7 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         from apm_cli.cache.deploy_store import process_umask
         from apm_cli.cache.paths import read_only_caches
         from apm_cli.install import diff_apply
+        from apm_cli.install.errors import NonRegularPackageFileError
         from apm_cli.install.locking import lifecycle_operation
         from apm_cli.install.service import InstallService
         from apm_cli.install.transaction import ApplyRestoreIncomplete
@@ -108,6 +109,12 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
                 logger.error(str(exc))
                 for path, reason in exc.issues:
                     logger.error(f"Deploy restore path {path}: {reason}")
+                current.exit(1)
+            except NonRegularPackageFileError as exc:
+                from apm_cli.core.command_logger import InstallLogger
+
+                # Nothing was written: refuse by name, never run the pipeline over it (#6397).
+                InstallLogger(verbose=False, dry_run=False, partial=False).error(str(exc))
                 current.exit(1)
         if decide:
             current.exit(DECIDE_EXIT)

@@ -710,6 +710,7 @@ def try_apply(
 ) -> bool:
     """Apply the verified diff and return True; False (with a trace reason) runs the full pipeline."""
     from apm_cli.install import noop_diff
+    from apm_cli.install.errors import NonRegularPackageFileError
     from apm_cli.install.transaction import ApplyRestoreIncomplete
 
     if not noop_diff.eligible(options, argv):
@@ -856,6 +857,8 @@ def try_apply(
         return False
     except ApplyRestoreIncomplete:
         raise  # the tree is not the pre-run tree: never run the full pipeline on it
+    except NonRegularPackageFileError:
+        raise  # refused by name, before any write (#6397)
     except _AttestedCommitted as committed:
         # Committed: as below, the held output is printed outside the fallback.
         return verdict_attest.release_attested(committed.args[0])

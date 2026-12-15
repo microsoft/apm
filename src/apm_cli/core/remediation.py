@@ -2015,6 +2015,10 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
 )
+# A FIFO, socket or device in an installed package copy is never read (#6397).
+PACKAGE_FILE_NOT_REGULAR = _entry(
+    "package-file-not-regular", "apm install", "finish the install", before="remove it"
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
 
