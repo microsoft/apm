@@ -168,6 +168,29 @@ def test_git_internals_are_never_claimed(tmp_path: Path) -> None:
     assert deployed_paths(_lock(".git", ".GIT/config", ".git/hooks/"), tmp_path) == []
 
 
+def test_a_nested_git_component_is_refused_with_one_named_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: .git at any depth never becomes a walk root nor a marked file."""
+    from apm_cli.utils.console import EMITTED
+
+    _files(tmp_path, "sub/.git/config", "sub/.git/hooks/pre-commit", "sub/SKILL.md")
+    claims = ("sub/.git", "sub/.GIT/hooks/", "sub/.git/config")
+    start = len(EMITTED)
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(_lock(*claims), tmp_path) == []
+    assert deployed_paths(_lock(*claims), tmp_path) == []
+    assert calls["scandir"] == []
+    warned = [m for m in EMITTED[start:] if "lockfile entry" in m]
+    # One warning per refused entry, naming it, even across repeated syncs.
+    assert sorted(warned) == sorted(
+        f"Not marking generated files for the lockfile entry '{claim}': "
+        "it names the project root or git internals"
+        for claim in claims
+    ), warned
+
+
 def test_a_nested_gitattributes_is_never_marked(tmp_path: Path) -> None:
     """#6489: no .gitattributes at any depth or case is marked, nor a nested .git."""
     _files(tmp_path, "a/SKILL.md", "a/.gitattributes", "a/sub/.GITATTRIBUTES", "a/sub/.git/x")

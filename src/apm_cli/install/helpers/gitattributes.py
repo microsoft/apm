@@ -232,14 +232,15 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
 def _claim_path(value: str, *, warn: bool = True) -> str | None:
     """*value* as a normalized project-relative path, or None when it is never marked.
 
-    The project root itself and anything under ``.git`` (in any case) would mark
-    every file or git internals, so they are refused with one warning (#6489).
+    The project root itself and any path through a ``.git`` component (in any
+    case, at any depth) would mark every file or a repository's internals, so
+    they are refused with one warning (#6489).
     """
     raw = value.replace("\\", "/")
     if not raw.strip("/") or raw.startswith(("/", "~")) or ".." in raw.split("/"):
         return None
     claim = posixpath.normpath(raw)
-    if claim == "." or claim.split("/")[0].lower() == ".git":
+    if claim == "." or any(part.lower() == ".git" for part in claim.split("/")):
         if warn and value not in _WARNED_CLAIMS:
             _WARNED_CLAIMS.add(value)
             printable = value.encode("ascii", "backslashreplace").decode("ascii")
