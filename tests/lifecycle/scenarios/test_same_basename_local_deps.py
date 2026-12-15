@@ -124,7 +124,8 @@ def test_a_case_only_basename_collision_is_refused_identically(
 def _assert_refused(world: World, first: str, second: str) -> None:
     manifest = (world.project / "apm.yml").read_bytes()
     before = _snapshot(world)
-    for argv in (("install",), ("install", "--frozen")):
+    # --frozen without a lock refuses earlier; the lock cell below covers it.
+    for argv in (("install",), ("install", "--no-frozen")):
         result = driver.run(world, argv)
         out = result.stdout + result.stderr
         # Main installed one package and dropped the other behind exit 0.
@@ -145,25 +146,24 @@ def test_a_lock_an_older_apm_wrote_for_the_shared_slot_is_refused_too(
     """Rows an older APM recorded on one slot replay to the same refusal, never a silent drop."""
     world = lifecycle_world
     _world(world)
-    _declare(world, _A)
+    _declare(world, _A, {"path": _B, "alias": "review-b"})
     assert driver.run(world, ("install",)).returncode == 0
-    # The older build's shape: a second row with the same repo_url and slot.
+    # The older build's shape: both rows on _local/review, each with its own content hash.
     lock = _lock(world)
-    (row,) = lock["dependencies"]
-    twin = {k: v for k, v in row.items() if k not in ("deployed_files", "deployed_file_hashes")}
-    twin.update(local_path=_B, name="pkg-b")
-    lock["dependencies"].append(twin)
+    for row in lock["dependencies"]:
+        row.pop("alias", None)
     (world.project / "apm.lock.yaml").write_text(
         yaml.safe_dump(lock, sort_keys=False), encoding="utf-8"
     )
     _declare(world, _A, _B)
     before = _snapshot(world)
 
-    for argv in (("install",), ("install", "--frozen")):
+    for argv in (("install", "--frozen"), ("install", "--no-frozen")):
         result = driver.run(world, argv)
         out = result.stdout + result.stderr
         assert result.returncode == 1, (argv, out)
         assert _A in out and _B in out, (argv, out)
+        assert "set 'alias:' on one" in out, (argv, out)
         assert _snapshot(world) == before, argv
 
 

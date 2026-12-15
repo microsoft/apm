@@ -421,9 +421,23 @@ def test_distinct_packages_cannot_claim_one_directory(tmp_path: Path) -> None:
     assert "would both install to apm_modules/shared" in (slots.claim(second) or "")
 
 
-def test_local_sources_keep_sharing_their_slot(tmp_path: Path) -> None:
-    """#3401: local sources sharing a ``_local/<name>`` slot are not a collision."""
+def test_two_root_local_directories_cannot_claim_one_slot(tmp_path: Path) -> None:
+    """#6544: ./a/pkg and ./b/Pkg are two packages; one ``_local/pkg`` slot would drop one."""
     slots = MaterializationSlots(tmp_path / "apm_modules")
 
     assert slots.claim(DependencyReference.parse("./a/pkg")) is None
-    assert slots.claim(DependencyReference.parse("./b/pkg")) is None
+    assert slots.claim(DependencyReference.parse("./a/pkg")) is None
+    assert slots.claim(DependencyReference.parse("./b/Pkg")) == (
+        "./a/pkg and ./b/Pkg are different packages that would both install to "
+        "apm_modules/_local/Pkg. Remove one of them, or set 'alias:' on one so it "
+        "installs to its own directory."
+    )
+
+
+def test_a_transitive_local_source_keeps_sharing_its_slot(tmp_path: Path) -> None:
+    """#3401: a local source a package declares may share a root local's slot."""
+    slots = MaterializationSlots(tmp_path / "apm_modules")
+    mid = DependencyReference.parse("acme/mid")
+
+    assert slots.claim(DependencyReference.parse("./a/pkg")) is None
+    assert slots.claim(DependencyReference.parse("../pkg"), mid) is None

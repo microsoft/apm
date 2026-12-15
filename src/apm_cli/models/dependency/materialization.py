@@ -256,8 +256,10 @@ class MaterializationSlots:
     dependencies with the same ``alias:``) map to one directory. Resolution
     claims each package's directory before fetching it; a second, distinct
     identity on a claimed directory is a manifest error, not a race (#3696).
-    Local sources keep sharing their slots (#3401): two local claimants are
-    never a collision. Comparison is case-folded like the nesting check.
+    Local sources keep sharing their slots (#3401), except two root-declared
+    local directories: different local paths with one directory name are two
+    packages, and sharing ``_local/<name>`` would silently drop one (#6544).
+    Comparison is case-folded like the nesting check.
     """
 
     def __init__(self, apm_modules_dir: Path) -> None:
@@ -279,11 +281,10 @@ class MaterializationSlots:
             return None
         claimants = self._claims.setdefault(path.as_posix().casefold(), [])
         identity = dependency.get_unique_key()
-        is_local = dependency.ownership_reference.is_local
         for other, other_parent in claimants:
             if other.get_unique_key() == identity:
                 return None
-            if not (is_local and other.ownership_reference.is_local):
+            if not _local_claimants_share(dependency, parent, other, other_parent):
                 relative = PurePosixPath(
                     "apm_modules", *_relative_parts(path, self._modules_dir)
                 ).as_posix()
@@ -295,6 +296,22 @@ class MaterializationSlots:
                 )
         claimants.append((dependency, parent))
         return None
+
+
+def _local_claimants_share(
+    dependency: DependencyReference,
+    parent: DependencyReference | None,
+    other: DependencyReference,
+    other_parent: DependencyReference | None,
+) -> bool:
+    """Return whether two different local identities may share one slot.
+
+    Root spellings of one directory are refused earlier (#5455), so two root
+    claimants with different identities are two directories.
+    """
+    if not (dependency.ownership_reference.is_local and other.ownership_reference.is_local):
+        return False
+    return parent is not None or other_parent is not None
 
 
 def _declaration_label(dependency: DependencyReference, parent: DependencyReference | None) -> str:
