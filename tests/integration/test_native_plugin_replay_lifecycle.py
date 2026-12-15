@@ -278,3 +278,22 @@ def test_a_changed_plugin_approval_takes_the_full_install(
 
     _assert_full_run_converged(world, "native plugin admission")
     assert "Parked native plugin test/kit" in _install(world, APM_INSTALL_FAST_PATH="0").stdout
+
+
+def test_a_target_without_native_support_takes_the_full_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A target that cannot load the plugin natively gets its skills loose, which only
+    the full run deploys: adding one is never replayed (#6376 review)."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    assert _HIT in _install(world).stderr  # converged: a hit is proven first
+    manifest = world.project / "apm.yml"
+    data = load_yaml(manifest)
+    data["targets"] = ["claude", "copilot", "cursor"]
+    dump_yaml(data, manifest)
+
+    _assert_full_run_converged(world, "native plugin loose target")
+    loose = world.project / ".agents/skills/alpha/SKILL.md"  # cursor reads .agents/skills
+    assert loose.is_file(), "the full run deploys it loose"

@@ -732,6 +732,9 @@ def project_replay_refusal(
     for key, own in owned.items():
         locked = lockfile.dependencies[key]
         allowed = record_harnesses(locked.package_type, path)
+        if frozenset(run_targets) - allowed:
+            # A target that cannot load it natively gets its skills loose: a full-run write.
+            return "native plugin loose target"
         admitted = allowed & frozenset(run_targets) & frozenset(locked.target_subset or allowed)
         evaluated = allowed & frozenset(run_targets)
         kept = {h for h in HARNESSES if own.record.name in observed[h] and h not in evaluated}
