@@ -1289,12 +1289,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1358,12 +1359,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
