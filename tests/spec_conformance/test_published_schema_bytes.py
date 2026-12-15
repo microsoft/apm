@@ -29,7 +29,7 @@ from tests.spec_conformance.published_schemas import (
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-SPEC-schema-bytes-immortal")]
 
 
-LF_RULE = "text eol=lf"
+LF_RULE = f"{SCHEMA_DIR.as_posix()}/*.json text eol=lf"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -52,7 +52,7 @@ def repo(tmp_path: Path) -> Path:
     shutil.copytree(REPO_ROOT / SCHEMA_DIR, root / SCHEMA_DIR)
     (root / LEDGER).parent.mkdir(parents=True)
     shutil.copy(REPO_ROOT / LEDGER, root / LEDGER)
-    (root / ".gitattributes").write_text(f"{SCHEMA_DIR.as_posix()}/*.json {LF_RULE}\n", "utf-8")
+    shutil.copy(REPO_ROOT / ".gitattributes", root / ".gitattributes")
     _git(root, "init", "-q", "-b", "main")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "publish")
@@ -147,6 +147,25 @@ def test_a_crlf_checkout_keeps_the_published_bytes(
 
     assert b"\r" not in target.read_bytes()
     assert (code, out.err) == (0, "")
+
+
+def test_without_the_shipped_eol_rule_a_crlf_checkout_changes_the_bytes(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attributes = repo / ".gitattributes"
+    lines = attributes.read_text(encoding="utf-8").splitlines(keepends=True)
+    attributes.write_text("".join(line for line in lines if line.strip() != LF_RULE), "utf-8")
+    _git(repo, "commit", "-q", "-am", "drop the eol rule")
+    target = repo / SCHEMA_DIR / "lockfile-v0.1.schema.json"
+    target.unlink()
+    _git(repo, "-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout", "--", ".")
+
+    code, out = _run(repo, capsys)
+
+    assert LF_RULE in "".join(lines)
+    assert b"\r\n" in target.read_bytes()
+    assert code == 1
+    assert out.err == f"[x] lockfile-v0.1.schema.json: published schema bytes changed. {REMEDY}\n"
 
 
 def test_a_committed_crlf_schema_fails_as_a_byte_change(
