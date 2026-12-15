@@ -63,6 +63,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "codex-native-loose-files": _CODEX,
     "root-context-compile": _HINT,
     "user-root-context-compile": _HINT,
+    "user-root-context-declare": "executed as printed by journey J10 step 7 (#6572): add the "
+    "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
