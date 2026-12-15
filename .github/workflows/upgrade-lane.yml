@@ -1,0 +1,117 @@
+name: Upgrade Lane
+
+# Lane 2 of the release-proof design (#6277, #5515 O17): state written by the
+# previous release must be accepted by the candidate. Each cell builds a
+# hermetic world with a pinned previous-release wheel (sha256 in
+# tests/lifecycle/upgrade/producers.json), runs install, install --frozen,
+# update, audit --ci and list --format json under the candidate, compares a
+# fresh-install control, and runs the previous release back on the
+# candidate's state (N-1 -> N -> N-1). Oracles U1 to U4 in
+# tests/lifecycle/upgrade/oracles.py; reviewed deltas in allowed_deltas.yaml.
+#
+# - PR tier: N-1 on the `home` world (run from HOME, no git on PATH) plus its
+#   seeded negative control, Linux only.
+# - Nightly: every producer x world on Linux, macOS and Windows, plus the kept
+#   expected-red pair (0.40.1 -> 0.40.2 skills change) and its fix.
+#
+# Cost: PR about 3 runner-minutes; nightly about 20 runner-minutes per night
+# (Linux 4, macOS 6, Windows 10), each job capped at 60 minutes.
+#
+# Not a required check yet. No cache is saved: each run downloads the pinned
+# wheels, verifies their sha256 and resolves dependencies as of each wheel's
+# upload time (uv --exclude-newer) into a run-local cache.
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/**
+      - tests/lifecycle/upgrade/**
+      - tests/utils/skill_selection_world.py
+      - tests/utils/apm_lifecycle_runner.py
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/upgrade-lane.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.12'
+  APM_UPGRADE_LANE: '1'
+
+jobs:
+  pr-tier:
+    name: Upgrade Lane PR tier (Linux)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        timeout-minutes: 5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run the PR-tier upgrade cells
+        env:
+          APM_UPGRADE_CACHE: ${{ runner.temp }}/apm-upgrade-cache
+        run: |
+          uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
+            --durations=10 -m "upgrade_cell and not slow" tests/lifecycle/upgrade
+
+  nightly:
+    name: Upgrade Lane matrix (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        timeout-minutes: 5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run every upgrade cell
+        env:
+          APM_UPGRADE_CACHE: ${{ runner.temp }}/apm-upgrade-cache
+        run: |
+          uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
+            -n 4 --durations=20 -m "upgrade_cell" tests/lifecycle/upgrade

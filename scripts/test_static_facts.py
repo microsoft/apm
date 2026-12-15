@@ -55,9 +55,10 @@ HELPER_ASSERTION = re.compile(r"^_?(assert|expect|verify|check)")
 # Names that drive the installed CLI. ``lifecycle_world`` and ``lifecycle_template``
 # are the lifecycle family's world fixtures: every command a test runs in them goes
 # through tests/lifecycle/driver.py, so a module taking them drives the installed CLI
-# even when its oracles read the lockfile or the model in process. The crash
-# grid's ``run_kill_cell`` runs every command through ApmLifecycleRunner
-# (tests/lifecycle/crash/seam.py).
+# even when its oracles read the lockfile or the model in process. The upgrade
+# lane's ``run_upgrade_cell`` (tests/lifecycle/upgrade/lane.py) and the crash
+# grid's ``run_kill_cell`` (tests/lifecycle/crash/seam.py) run every command
+# through ApmLifecycleRunner.
 DRIVER_NAMES = frozenset(
     {
         "apm_binary",
@@ -68,6 +69,7 @@ DRIVER_NAMES = frozenset(
         "lifecycle_template",
         "lifecycle_world",
         "run_kill_cell",
+        "run_upgrade_cell",
     }
 )
 DRIVER_STRINGS = frozenset({"APM_BINARY_PATH", "APM_LIFECYCLE_DRIVER"})

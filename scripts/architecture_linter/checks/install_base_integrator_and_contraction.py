@@ -1587,7 +1587,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "src/apm_cli/integration/cleanup.py": (
                 "    evidence: DeploymentEvidence,\n    recorded_hashes",
                 "verdict = evidence.verdict(stale_path, stale_target)",
-                "if evidence.verdict(child_rel, child) != AUTHORIZED:",
+                "evidence.verdict(child_rel, child) != AUTHORIZED:",
             ),
             _BASE_INTEGRATOR_OWNER: (
                 "from apm_cli.integration.cleanup import remove_synced_files",
