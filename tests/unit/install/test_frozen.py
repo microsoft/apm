@@ -912,6 +912,11 @@ class TestResolveFrozen:
         assert resolve_frozen(None, intent, False, root, environ={"CI": "true"}) is False
 
 
+def _printed_restore(tip: str) -> str:
+    """The command the frozen restore tip prints, exactly as printed."""
+    return tip.split("then run '", 1)[1].rsplit("' to restore the locked content", 1)[0]
+
+
 @pytest.mark.parametrize(
     ("user_scope", "root", "argv"),
     [
@@ -924,7 +929,6 @@ class TestResolveFrozen:
 def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, argv):
     """RA-020: the printed restore names --no-frozen in the invocation's scope, so run as
     printed it restores the deployment the frozen install judged (-g or --root DIR)."""
-    import re
     import shlex
 
     from apm_cli.install.local_edits import frozen_deployed_tip
@@ -937,7 +941,5 @@ def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, arg
         root=Path(root) if root else None,
     )
 
-    printed = re.search(r"then run '([^']+)' to restore the locked content", tip)
-    assert printed is not None, tip
-    assert shlex.split(printed.group(1)) == argv
+    assert shlex.split(_printed_restore(tip)) == argv
     assert tip.endswith("then commit the result")
