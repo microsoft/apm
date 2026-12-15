@@ -406,44 +406,63 @@ amendment via this namespace.
 > [Appendix E](#appendix-e-editorial-reconciliation-notes).
 
 <a id="req-mf-030"></a>
-**[req-mf-030]** A conforming **consumer** implementation MUST accept
-an empty list under `targets:` in a project manifest as a declared,
-empty team target set: the team commits no harness files, and every
-harness is the individual developer's own. The consumer MUST NOT read
-the empty list as an omitted field: it MUST NOT select a team target
-from auto-detection, from the expansion of `all`, or from the
-`minimal` fallback ([req-tg-001](#req-tg-001)). A lockfile the
-consumer writes for the project MUST NOT add a deployed harness output
-record that the prior lockfile does not hold, and a writer omits such
-a field when it would be empty; dependency resolution and integrity
-state are recorded as for any other project. Deployed harness output
-is every lockfile field that records a deployed file or a deployed
-root: at this revision `deployed_files`, `local_deployed_files`,
-`deployed_file_hashes`, `local_deployed_file_hashes` and
-`native_plugin`; `mcp_servers`, `mcp_configs`, `target_subset` and
-every other field are resolution and integrity state. A record the
-prior lockfile holds is preserved, with its hash entry, as a path
-whose governing target the consumer cannot determine under
-[req-lk-020](#req-lk-020), and its file is deleted only under
-[req-lk-024](#req-lk-024); the consumer MUST NOT deploy or restore a
-path as team output because a prior lockfile records it.
-Deployment for a harness that the individual developer selects (for
-example one the consumer detects in that developer's environment) is
-personal output: the consumer MUST NOT record it in the lockfile, and
-MUST NOT write it to a path that the project's version control tracks
-or would list as a new untracked file: the path is eligible only once
-a rule that is not itself version-controlled excludes it (a project
-without version control tracks no path). When the consumer cannot
-establish that state, it MUST NOT write the path and MUST emit a
-diagnostic naming it. Notwithstanding [req-na-002](#req-na-002), the
-consumer MUST NOT natively activate a plugin at project scope for such
-a project unless it records the req-na-002 root digest in a local
+**[req-mf-030]** A conforming **consumer** implementation MUST accept an
+empty list under `targets:` in a project manifest as a declared, empty
+team target set: the team commits no harness files, and every harness is
+the individual developer's own. For such a project the consumer MUST
+meet clauses (a) to (f); clause (g) governs user scope. (a) It MUST NOT
+read the empty list as an omitted field: it MUST NOT select a team
+target from auto-detection, from the expansion of `all`, or from the
+`minimal` fallback ([req-tg-001](#req-tg-001)); a manifest with neither
+`targets:` nor `target:` keeps its omitted-field meaning, and a null
+`targets:` value stays invalid under [req-tg-008](#req-tg-008). (b) A
+lockfile it writes MUST NOT add a deployed harness output record that
+the prior lockfile does not hold, and MUST omit such a field when it
+would be empty ([req-lk-011](#req-lk-011)); dependency resolution and
+integrity state are recorded as for any other project. Deployed harness
+output is every lockfile field that records a deployed file or a
+deployed root: at this revision `deployed_files`,
+`local_deployed_files`, `deployed_file_hashes`,
+`local_deployed_file_hashes` and `native_plugin`; `mcp_servers`,
+`mcp_configs`, `target_subset` and every other field are resolution and
+integrity state. (c) It MUST preserve unchanged a deployed harness
+output record the prior lockfile holds (a path with its hash entry, a
+`native_plugin` mapping byte for byte) as one whose governing target it
+cannot determine under [req-lk-020](#req-lk-020), and MUST treat a
+consumer-owned merge-based hook entry or ownership record that a prior
+install wrote for a team target as indeterminate under
+[req-lk-021](#req-lk-021). It MUST NOT deploy, restore or natively
+activate anything, or write a [req-na-004](#req-na-004) enable value, as
+team output because a prior lockfile records it, and MUST NOT delete or
+modify the file of a preserved record except under clause (d) or, when
+the owning dependency itself is removed, under
+[req-lk-024](#req-lk-024). (d) The conforming migration of preserved
+records is an explicit, user-invoked operation that removes the last
+declared team target or, for a manifest that already declares the empty
+list, the team targets the lockfile still records. That operation MUST
+leave the empty list declared; MUST delete a team output file only when
+the evidence of [req-lk-024](#req-lk-024), never a lockfile hash alone,
+shows that the bytes on disk are the ones the consumer deployed; MUST
+keep every other such file and name each kept file once with its manual
+resolution; MUST apply [req-lk-021](#req-lk-021) to the merge-based hook
+state that clause (c) preserved as for a removed target; and MUST drop
+every deployed harness output record, with its hash entry, from the
+lockfile. (e) Deployment for a harness that the individual developer
+selects (for example one the consumer detects in that developer's
+environment) is personal output: the consumer MUST NOT record it in the
+lockfile, and MUST write it only to a path that the project's version
+control does not track and that a rule which is not itself
+version-controlled excludes (a version-controlled rule does not qualify,
+because a later commit can withdraw it; in a project without version
+control every path is eligible). When a path is not eligible, or the
+consumer cannot establish that it is, the consumer MUST NOT write it and
+MUST emit a diagnostic naming it. (f) Notwithstanding
+[req-na-002](#req-na-002), it MUST NOT natively activate a plugin at
+project scope unless it records the req-na-002 root digest in a local
 deployment record outside version control and applies the req-na-002
-drift check against that record. A manifest with neither `targets:`
-nor `target:` keeps its omitted-field meaning, and a null `targets:`
-value stays invalid under [req-tg-008](#req-tg-008). In a user-scope
-manifest, the consumer MUST reject an empty `targets:` list before any
-write, with a diagnostic naming the declaration.
+drift check against that record. (g) In a user-scope manifest, the
+consumer MUST reject an empty `targets:` list before any write, with a
+diagnostic naming the declaration.
 
 > **Compatibility note (non-normative).** Before amendment 0.1.89,
 > [req-tg-008](#req-tg-008) required a consumer to reject an empty
@@ -459,7 +478,11 @@ write, with a diagnostic naming the declaration.
 > consumer refuses every project that depends on it. Because an empty
 > list in a dependency adds no package-side restriction, a package meant
 > to install on older consumers omits the field, which has the same
-> effect.
+> effect. Omitting the field also restores its omitted-field meaning,
+> auto-detection included, for the package's own repository, so a
+> package that also declares no team harness for its own contributors
+> cannot do both until those contributors run a consumer that admits
+> the empty list.
 
 #### 4.2.2 `type` (advisory)
 
@@ -1399,6 +1422,9 @@ produce) and a file edited since its entry was written do not disprove
 the path, and the consumer MUST preserve it and its hash entry. Removing
 such a path never removes or modifies the file at it; the consumer MUST
 name each removed path once with its manual resolution.
+For a project manifest that declares an empty `targets:` list, prior
+records are preserved and migrated under clauses (c) and (d) of
+[req-mf-030](#req-mf-030).
 
 <a id="req-lk-021"></a>
 **[req-lk-021]** When a non-frozen install, compile, or update
@@ -1421,6 +1447,10 @@ activation is outside the manifest target field. It MUST preserve
 every entry that does not carry the consumer's own ownership
 attribution, regardless of target, and every consumer-owned entry for
 a target that remains attributable under (a)-(c).
+For a project manifest that declares an empty `targets:` list, clause
+(c) of [req-mf-030](#req-mf-030) treats merge-based hook state that a
+prior install wrote for a team target as indeterminate, and clause (d)
+retires it.
 
 A well-formed ownership attribution to a foreign or unresolvable owner
 identity does not identify an entry as consumer-owned and MUST be
@@ -4321,6 +4351,9 @@ version-control ignore file. For a schema-bearing Agent Plugins v1
 dependency activated under this subsection, the deployed plugin root takes
 the place of the materialized package beneath the resolved dependency root
 in the in-place reference obligation of [req-tg-013](#req-tg-013).
+For a project manifest that declares an empty `targets:` list, clause
+(f) of [req-mf-030](#req-mf-030) replaces the `native_plugin` lock-entry
+record with a local deployment record outside version control.
 
 > **Editorial note.** The root digest is computed over raw bytes, so a
 > checkout filter that rewrites line endings in a committed project-scope
@@ -5764,13 +5797,14 @@ The schemas below define this specification's normative structural contract.
 
 Consumers checking the structural constraints for [req-mf-025](#req-mf-025)
 can use the 0.1.41 resources (noting their known rejections of valid dependency
-forms described below) or the corrected 0.1.48 manifest candidate.
+forms described below) or the selected 0.1.89 manifest resource, the corrected 0.1.48 contract
+that also admits an empty `targets` list ([req-mf-030](#req-mf-030)).
 The latter checks Git subpaths, registry identities and the MCP forms already
 defined in Sections 4.3.2 and 4.3.6, including [req-mf-011](#req-mf-011) and
 [req-mf-012](#req-mf-012), in both dependency blocks. Consumers checking
 dependency source-identity constraints under req-mf-011 and MCP transport
-obligations under req-mf-012 should validate against the 0.1.48 resource or
-the prose directly; the older resources reject valid forms for those
+obligations under req-mf-012 should validate against the 0.1.89 resource (or the 0.1.48 resource, which
+additionally rejects an empty `targets` list) or the prose directly; the older resources reject valid forms for those
 requirements. Changing prose or upgrading a CLI does not change a cached
 schema's bytes. Adopting the new explicit identity requires its publication
 and a supporting CLI.
@@ -6086,7 +6120,7 @@ uninstall the user explicitly consents to on that invocation.
 | 0.1.84 (proposed) | 2026-12-12 | Amendment for accepted issue #3188 (scope record https://github.com/microsoft/apm/issues/3188#issuecomment-7660387113) (files of a removed package orphaned after a git pull). Revised [req-lk-024](#req-lk-024) (Section 5.2, consumer MUST) in place: beside lockfile-driven deletion, a consumer MAY delete a deployed file that no current lockfile entry claims, but only when a local deployment record this installation wrote for the same project root lists the path, the file still holds exactly the recorded bytes, the record attributes the file to a dependency (not the project or a local bundle), the file is not a hook or extension of a dependency still in the lockfile, neither a current lockfile entry nor a file the operation itself deploys claims the path, and the operation is a complete, successful install or prune of the whole manifest that started from a lockfile, never one narrowed to selected dependencies (a manifest declaring no dependency included; without a lockfile such files are reported, never deleted). Candidates are only paths where a target the operation deploys reads native input, legacy locations included, with no recursive directory sweep; a target the operation does not deploy keeps its files; a configuration file several dependencies merge into is never deleted whole, and a file such a kept configuration references counts as claimed. A lockfile, a copied or moved checkout, or a record written for another project root never authorizes the deletion. A file that differs from its record is kept with its record and named, with the manual resolution, in a diagnostic; an audit reports such a file as orphaned without modifying it or the record. Under Section 9.2, a consumer that leaves an unclaimed, unedited file it recorded deploying conforms as before, because the deletion is permitted, not required; a consumer that deletes an unclaimed file on other evidence, keeps it silently when it differs, or lets an audit modify it no longer conforms. Section 10.7, the requirements manifest and conformance coverage are updated; schema bytes and `lockfile_version` are unchanged. Pending editor decision; the number is provisional. |
 | 0.1.85 (proposed) | 2026-12-14 | Amendment for accepted issue #5547 (scope record https://github.com/microsoft/apm/issues/5547#issuecomment-7713060807) (operator-selected policy source). Revised [req-pl-001](#req-pl-001), [req-pl-021](#req-pl-021) and [req-pl-022](#req-pl-022) (Section 6.1, governance MUST) in place: an implementation MAY offer an operator-selected policy source; for project operations it takes the place of the discovery providers, after an explicit `--policy` and before any provider, with no provider invoked and no policy request derived from the project's git remote, and it is named as the active source. It fails closed like an explicit source, a pin mismatch included, and a cache entry past its freshness window does not count as resolved for it. Install and update compose an explicit `--policy` on top of it; the manifest `policy.hash` pin covers it. Section 6.1 introduction, the requirements manifest and conformance coverage are updated; the statement count is unchanged. Pending editor decision; the number is provisional. |
 | 0.1.86  | 2026-12-15 | Amendment for accepted issue #5865 (scope record https://github.com/microsoft/apm/issues/5865#issuecomment-7729257593) (install keeps lockfile entries for files it cannot show it deployed). Proposed 2026-12-14 in pull request #6375; adopted by the editor, 2026-12-15, before 1.0. Revised [req-lk-020](#req-lk-020) (Section 5.2, consumer MUST) in place: a prior `deployed_files` or `local_deployed_files` path that a target attribution would preserve, and that the install neither deploys nor keeps in place of a deployment it declined, MAY leave the entry with its hash only when the [req-lk-024](#req-lk-024) evidence disproves that the consumer deployed it: the local deployment records were read without error and hold nothing for the path, the render of the locked version of every owning dependency was produced for the current install target the path is attributable to and does not produce the path, and the file, when the entry records a hash for it, still matches that hash. A path attributable only to another declared target or an implementation-recognized target (clause (b) or (c)) is not rendered, so it is not disproved and keeps its hash entry. Inconclusive evidence (an unreadable or unparsable record store, a render that could not be produced) and a file edited since its entry was written keep the path and its hash entry. The file is never removed or modified on this evidence, and each removed path is named once with its manual resolution. Under Section 9.2 this relaxes a preserve obligation only on a clean disproof: a consumer that keeps such a path conforms as before, a consumer that removes it on that evidence now conforms, and a consumer that removes it on inconclusive evidence, or that removes or modifies the file, does not. Deletion verdicts under req-lk-024 are unchanged. The requirements manifest note and conformance coverage are updated; Appendix C, schema bytes and `lockfile_version` are unchanged. No requirement ID, keyword or statement count changes. |
-| 0.1.89 (proposed) | 2026-12-15 | Amendment for accepted issue #6615 (scope record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966; part of epic #6609, team model: the lockfile is the team's, your harness is yours). Pending editor decision; the number is provisional. Added [req-mf-030](#req-mf-030) (Section 4.2.1, consumer MUST): `targets: []` in a project manifest is a declared, empty team target set; the team commits no harness files and every harness is the individual developer's own. The consumer does not read it as an omitted field (no team target from auto-detection, `all` or `minimal`). Its lockfile adds no deployed harness output record (`deployed_files`, `local_deployed_files`, `deployed_file_hashes`, `local_deployed_file_hashes` and `native_plugin`; `mcp_servers`, `mcp_configs` and `target_subset` stay resolution and integrity state), omits such a field when it would be empty, and preserves a record a prior lockfile holds under the [req-lk-020](#req-lk-020) indeterminate branch without redeploying it as team output. Personal output stays out of the lockfile and is written only to a path a rule that is not itself version-controlled excludes, else withheld with a diagnostic; project-scope native activation needs a local root-digest record with the [req-na-002](#req-na-002) drift check; a user-scope `targets: []` is rejected. An absent field keeps its auto-detection meaning. Revised [req-tg-008](#req-tg-008) (Section 8.5.3) in place: an empty `targets:` list is no longer rejected in a dependency package's declaration and adds no package-side restriction there, and for the legacy hook filename inference it counts as no explicit field; a null or empty-string `targets:` value and an empty singular `target:` stay rejected. The Section 4.2 field table drops the non-empty constraint on `targets`, and Appendix A selects a distinct manifest resource, `manifest-v0.1.89.schema.json` (the 0.1.48 contract without `minItems` on the `targets` list); the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still reject the empty list. This change is not in the Section 9.2 non-breaking list: it relaxes a fail-closed rejection and adds a consumer MUST; it is proposed within the v0.1 working draft before 1.0 under Section 9.3, and the version skew (consumers built to the earlier text, APM 0.41.0 and earlier, refuse a project or dependency that declares the empty list, before any write) is named by the Section 4.2.1 compatibility note. Appendix C, Sections 4.9 and 11.3.2, Appendix E.5, the requirements manifest and conformance coverage are updated; the statement count rises to 154 (149 MUST, 5 SHOULD). `lockfile_version` is unchanged. |
+| 0.1.89 (proposed) | 2026-12-15 | Amendment for accepted issue #6615 (scope record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966; part of epic #6609, team model: the lockfile is the team's, your harness is yours). Pending editor decision; the number is provisional. Added [req-mf-030](#req-mf-030) (Section 4.2.1, consumer MUST, one statement with lettered clauses): `targets: []` in a project manifest is a declared, empty team target set; the team commits no harness files and every harness is the individual developer's own. (a) It is never read as an omitted field (no team target from auto-detection, `all` or `minimal`); an absent field keeps its auto-detection meaning and null stays invalid. (b) The lockfile adds no deployed harness output record (`deployed_files`, `local_deployed_files`, `deployed_file_hashes`, `local_deployed_file_hashes`, `native_plugin`) and omits such a field when empty; `mcp_servers`, `mcp_configs` and `target_subset` stay resolution and integrity state. (c) Prior records are preserved unchanged (paths with hash entries, `native_plugin` byte for byte) under the [req-lk-020](#req-lk-020) indeterminate branch, and merge-hook state under [req-lk-021](#req-lk-021); nothing is deployed, restored, natively activated or enabled as team output from a prior record, and a preserved file is deleted or modified only by the migration or by removal of its dependency. (d) The conforming migration is the explicit, user-invoked operation that removes the last declared team target, or the recorded team targets of a manifest that already declares the empty list: it deletes only files the [req-lk-024](#req-lk-024) evidence proves unchanged, keeps and names edited ones, retires merge-hook state and drops every harness output record. (e) Personal output stays out of the lockfile and is written only to an untracked path excluded by a rule that is not itself version-controlled, else withheld with a diagnostic naming the path. (f) Project-scope native activation needs a local root-digest record with the [req-na-002](#req-na-002) drift check. (g) A user-scope `targets: []` is rejected before any write. Revised [req-tg-008](#req-tg-008) (Section 8.5.3) in place: an empty `targets:` list is no longer rejected in a dependency package's declaration and adds no package-side restriction there, and for the legacy hook filename inference it counts as no explicit field; a null or empty-string `targets:` value and an empty singular `target:` stay rejected. In-place back-references in [req-lk-020](#req-lk-020), [req-lk-021](#req-lk-021) and [req-na-002](#req-na-002) point to clauses (c), (d) and (f). The Section 4.2 field table drops the non-empty constraint on `targets`, and Appendix A selects a distinct manifest resource, `manifest-v0.1.89.schema.json` (the 0.1.48 contract without `minItems` on the `targets` list), named in its validator paragraph and in E.5; the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still reject the empty list. This change is not in the Section 9.2 non-breaking list: it relaxes a fail-closed rejection and adds a consumer MUST; it is proposed within the v0.1 working draft before 1.0 under Section 9.3, and the version skew (consumers built to the earlier text, APM 0.41.0 and earlier, refuse a project or dependency that declares the empty list, before any write) is named by the Section 4.2.1 compatibility note. Appendix C, Sections 4.9 and 11.3.2, the requirements manifest and conformance coverage are updated; the statement count rises to 154 (149 MUST, 5 SHOULD). `lockfile_version` is unchanged. |
 
 In the Date column, a row marked (proposed) gives its proposal date and any other row gives the date its change took effect in this working draft; for 0.1.61, 0.1.62, 0.1.63, 0.1.65 and 0.1.69 that is the adoption date, and each of those rows states its proposal date.
 Version 0.1.74 is reserved for a concurrently proposed amendment (open pull request #4559) and has no row in this working draft.
@@ -6140,4 +6174,4 @@ is excluded from canonical-emission stability checks per
 trip conformance ([req-cf-001](#req-cf-001)) treats this field as
 permitted-to-vary.
 
-**E.5 Legacy target aliases.** [Section 4.2.1](#421-target) admits two legacy aliases. `agents` is admitted under `target:` only and is normalised to `copilot` on manifest rewrite. `vscode` is deprecated by amendment 0.1.61 (adopted 2026-11-19): it is admitted under `target:` and `targets:`, it denotes `copilot` with no MCP configuration destination of its own, it is recorded as `copilot` in lock state, and on rewrite it is replaced in place with `copilot`, a resulting duplicate being dropped. Some implementations accept further spellings, such as `agy` for `antigravity`; this specification does not yet register them, and a normative alias table is planned for a later 0.1.x revision. The manifest JSON Schema `targets` pattern is intentionally permissive: a value that validates against the schema is not therefore accepted under [req-tg-008](#req-tg-008), which also rejects any `targets:` token that is not canonical, `vscode`, or `all` (for example `agents`). The `targets` description in the published manifest JSON Schemas ("Canonical target restriction set or all sentinel") predates the `vscode` alias and is not normative; the schema bytes are unchanged, and a later schema revision may mark `vscode` with a deprecation annotation. Amendment 0.1.89 adds the empty-list meaning ([req-mf-030](#req-mf-030)) to the `targets` description of its own manifest resource, `manifest-v0.1.89.schema.json`; the earlier resources keep their bytes and still reject an empty `targets` list.
+**E.5 Legacy target aliases.** [Section 4.2.1](#421-target) admits two legacy aliases. `agents` is admitted under `target:` only and is normalised to `copilot` on manifest rewrite. `vscode` is deprecated by amendment 0.1.61 (adopted 2026-11-19): it is admitted under `target:` and `targets:`, it denotes `copilot` with no MCP configuration destination of its own, it is recorded as `copilot` in lock state, and on rewrite it is replaced in place with `copilot`, a resulting duplicate being dropped. Some implementations accept further spellings, such as `agy` for `antigravity`; this specification does not yet register them, and a normative alias table is planned for a later 0.1.x revision. The manifest JSON Schema `targets` pattern is intentionally permissive: a value that validates against the schema is not therefore accepted under [req-tg-008](#req-tg-008), which also rejects any `targets:` token that is not canonical, `vscode`, or `all` (for example `agents`). The `targets` description in the published manifest JSON Schemas ("Canonical target restriction set or all sentinel") predates the `vscode` alias and is not normative; the schema bytes are unchanged, and a later schema revision may mark `vscode` with a deprecation annotation. Amendment 0.1.89 adds the empty-list meaning ([req-mf-030](#req-mf-030)) to the `targets` description of its own manifest resource, `manifest-v0.1.89.schema.json`; the earlier resources keep their bytes and still reject an empty `targets` list. The 0.1.89 resource admits an empty `targets` list in every manifest; rejecting that list in a user-scope manifest (clause (g) of [req-mf-030](#req-mf-030)) is a prose-only check.

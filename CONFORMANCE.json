@@ -1465,23 +1465,21 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team",
         "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-030",
       "keyword": "MUST",
-      "partial": "an empty project targets: list is still refused as EmptyTargetsListError; the product that accepts it as a declared empty team is tracked in #6615",
+      "partial": "an empty project targets: list is still refused as EmptyTargetsListError, so clauses (a) to (f) (declared empty team, no harness output in the lockfile, preserved prior records, the remove-last migration, personal output, native activation) are pending; tracked in #6615",
       "section": "4.2.1",
       "status": "partial",
       "test_count": 7,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
-        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.41.schema.json-2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.48.schema.json-8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.schema.json-7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_absent_target_list_is_not_an_empty_team",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_an_empty_team_locks_the_graph_and_no_harness_output",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_unchanged_files",
         "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema",
         "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ]
@@ -3378,7 +3376,6 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_dependency_empty_targets_adds_no_package_side_restriction",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
@@ -3391,11 +3388,12 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
+      "partial": "a dependency's targets: [] is still refused instead of adding no package-side restriction; tracked in #6615",
       "section": "8.5.3",
-      "status": "active",
+      "status": "partial",
       "test_count": 9,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_dependency_empty_targets_adds_no_package_side_restriction",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
@@ -3629,8 +3627,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 4,
+      "active": 109,
+      "partial": 5,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

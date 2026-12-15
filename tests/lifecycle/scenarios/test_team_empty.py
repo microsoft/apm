@@ -1,0 +1,183 @@
+"""``targets: []``: the team commits no harness files (OpenAPM req-mf-030, #6615).
+
+Every harness is the developer's own. The team lockfile records the dependency
+graph and no harness output; a hand edit to ``[]`` preserves what the lockfile
+already records, and removing the last team harness is the explicit migration
+that retires its unchanged files. An absent ``targets:`` keeps its inferred
+meaning and is never an empty team.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+
+_HARNESS_OUTPUT = (
+    "deployed_files",
+    "local_deployed_files",
+    "deployed_file_hashes",
+    "native_plugin",
+)
+
+_EMPTY_TEAM = KnownFailure(
+    "#6615",
+    "targets: [] is refused instead of declaring a team with no harness files",
+    r"empty team set",
+    kind="deferred-design",
+)
+
+
+def _skill(name: str) -> str:
+    return f"---\nname: {name}\ndescription: {name}\n---\nDo {name}.\n"
+
+
+def _team(world: TeamWorld, targets: str | None) -> Dev:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    for name in ("review", "lint"):
+        ana.write(f"packages/{name}/SKILL.md", _skill(name))
+    declared = "" if targets is None else f"targets: {targets}\n"
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\n{declared}"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n    - path: ./packages/lint\n",
+    )
+    return ana
+
+
+def _evidence(who: str, result) -> tuple:
+    return (
+        who,
+        result.command[-3:],
+        result.returncode,
+        result.stdout[-1500:],
+        result.stderr[-800:],
+    )
+
+
+@pytest.mark.req("req-mf-030")
+@_EMPTY_TEAM.mark()
+def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> None:
+    """req-mf-030 (a)(b): no team target is selected, and the lockfile records the
+    dependencies with no deployed harness output field."""
+    ana = _team(TeamWorld(tmp_path), "[]")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, f"empty team set refused: {args}"
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "packages/review" in lock and "packages/lint" in lock, f"empty team set: {args}"
+    recorded = [field for field in _HARNESS_OUTPUT if f"{field}:" in lock]
+    assert recorded == [], f"empty team set lock records harness output {recorded}: {args}"
+    assert not (ana.project / ".claude" / "skills").exists(), f"empty team set deployed: {args}"
+
+
+@pytest.mark.req("req-mf-030")
+@_EMPTY_TEAM.mark()
+def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
+    """req-mf-030 (c), negative control for the migration: editing apm.yml to []
+    keeps every deployed file and the records the lockfile already holds."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team on claude")
+    lock_before = world.lock_bytes(ana)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    before = {k: v for k, v in ana.snapshot().items() if k != "apm.yml"}
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, f"empty team set refused: {args}"
+    after = {k: v for k, v in ana.snapshot().items() if k != "apm.yml"}
+    assert after == before, f"empty team set hand edit changed files: {args}"
+    assert world.lock_bytes(ana) == lock_before, f"empty team set hand edit moved the lock: {args}"
+
+
+@pytest.mark.req("req-mf-030")
+@_EMPTY_TEAM.mark()
+def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Path) -> None:
+    """req-mf-030 (d): removing the last team harness declares [], deletes the team
+    files whose bytes are unchanged, keeps and names an edited one, and leaves a
+    lockfile with no harness output records."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team on claude")
+    edited = ana.project / ".claude" / "skills" / "lint" / "SKILL.md"
+    assert edited.is_file()
+    edited.write_text(_skill("lint") + "My local note.\n", encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, f"empty team set refused: {args}"
+    assert "targets: []" in (ana.project / "apm.yml").read_text(encoding="utf-8"), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    recorded = [field for field in _HARNESS_OUTPUT if f"{field}:" in lock]
+    assert recorded == [], f"empty team set migration kept records {recorded}: {args}"
+    unchanged = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert not unchanged.exists(), f"empty team set migration kept an unchanged file: {args}"
+    assert edited.is_file(), f"empty team set migration deleted an edited file: {args}"
+    assert output.count(".claude/skills/lint/SKILL.md") == 1, f"empty team set: {args}"
+
+
+@pytest.mark.req("req-mf-030")
+@_EMPTY_TEAM.mark()
+def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_path: Path) -> None:
+    """#6615 scope: CI and --frozen verify the locked graph, deploy no harness file,
+    and say so in one line."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]")
+    assert ana.apm("install").returncode == 0, "empty team set refused at setup"
+    ana.commit_push("team with no harness files")
+    ci = world.ci()
+    before = ci.snapshot()
+
+    result = ci.apm("install", "--frozen")
+
+    args = _evidence("ci", result)
+    assert result.returncode == 0, f"empty team set refused in CI: {args}"
+    oracles.no_foreign_harness_writes(before, ci.snapshot(), own=[], team=[], args=args)
+    lines = [line for line in (result.stdout + result.stderr).splitlines() if "no harness" in line]
+    assert len(lines) == 1, f"empty team set not named once: {args}"
+
+
+@pytest.mark.req("req-mf-030")
+def test_an_absent_target_list_is_not_an_empty_team(tmp_path: Path) -> None:
+    """req-mf-030 (a), negative control: without targets: the team set is inferred
+    from the tracked CLAUDE.md, so claude receives the skills."""
+    ana = _team(TeamWorld(tmp_path), None)
+    ana.commit_push("team without a declared target list")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
+@pytest.mark.req("req-tg-008")
+@_EMPTY_TEAM.mark()
+def test_a_dependency_with_an_empty_team_installs_like_an_undeclared_one(tmp_path: Path) -> None:
+    """req-tg-008: a dependency whose own team declares targets: [] adds no
+    package-side restriction, so the consumer's claude team receives its skill."""
+    ana = _team(TeamWorld(tmp_path), "[claude]")
+    ana.write("packages/review/apm.yml", "name: review\nversion: 1.0.0\ntargets: []\n")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, f"empty team set refused in a dependency: {args}"
+    assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args

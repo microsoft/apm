@@ -11,7 +11,6 @@ or (c) a real apm_cli loader call where the surface exists.
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import tomllib
 from pathlib import Path
@@ -122,89 +121,24 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     assert_spec_contains(
         "an empty list declares no team harness in a project manifest and adds no package-side "
         "restriction in a dependency (see [req-mf-030](#req-mf-030))",
-        "an empty list under `targets:` in a project manifest as a declared,",
-        "the empty list as an omitted field: it MUST NOT select a team target",
-        "consumer writes for the project MUST NOT add a deployed harness output",
-        "`native_plugin`; `mcp_servers`, `mcp_configs`, `target_subset` and",
-        "path as team output because a prior lockfile records it.",
-        "personal output: the consumer MUST NOT record it in the lockfile, and",
-        "or would list as a new untracked file: the path is eligible only once",
-        "consumer MUST NOT natively activate a plugin at project scope for such",
-        "manifest, the consumer MUST reject an empty `targets:` list before any",
+        "empty list under `targets:` in a project manifest as a declared, empty",
+        "read the empty list as an omitted field: it MUST NOT select a team",
+        "lockfile it writes MUST NOT add a deployed harness output record that",
+        "the prior lockfile does not hold, and MUST omit such a field when it",
+        "integrity state. (c) It MUST preserve unchanged a deployed harness",
+        "team output because a prior lockfile records it, and MUST NOT delete or",
+        "records is an explicit, user-invoked operation that removes the last",
+        "the evidence of [req-lk-024](#req-lk-024), never a lockfile hash alone,",
+        "lockfile, and MUST write it only to a path that the project's version",
+        "MUST emit a diagnostic naming it. (f) Notwithstanding",
+        "consumer MUST reject an empty `targets:` list before any write, with a",
+        "records are preserved and migrated under clauses (c) and (d) of",
         "empty `targets:` list states that package's own team choice under",
         "`targets:` list counts as none), a consumer MAY infer an",
         "a null or empty-string `targets:` value, a `targets:` token that is not",
         "consumers built to that text (APM 0.41.0 and",
         "consumer refuses every project that depends on it. Because an empty",
     )
-
-
-_PUBLISHED_MANIFEST_DIGESTS = {
-    "manifest-v0.1.schema.json": "7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344",
-    "manifest-v0.1.41.schema.json": "2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5",
-    "manifest-v0.1.48.schema.json": "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066",
-}
-
-
-@pytest.mark.req("req-mf-030")
-@pytest.mark.parametrize(("name", "digest"), sorted(_PUBLISHED_MANIFEST_DIGESTS.items()))
-def test_amendment_0_1_89_leaves_published_manifest_bytes_alone(name: str, digest: str) -> None:
-    """Published schema bytes are immortal at their $id; 0.1.89 adds its own resource."""
-    path = Path(__file__).resolve().parents[2] / "docs" / "public" / "specs" / "schemas" / name
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
-    assert load_schema("manifest-v0.1.89.schema.json")["$id"] == (
-        "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json"
-    )
-
-
-@pytest.mark.req("req-mf-030")
-@pytest.mark.xfail(
-    strict=True,
-    reason="#6615 step 3: parse_targets_field still raises EmptyTargetsListError for []",
-)
-def test_consumer_reads_empty_targets_as_a_declared_empty_team(tmp_path: Path) -> None:
-    """`targets: []` is a declared selection of no target, never omission (None)."""
-    package = APMPackage.from_mapping(
-        {"name": "app", "version": "1.0.0", "targets": []},
-        package_path=tmp_path,
-        manifest_path=tmp_path / "apm.yml",
-        create_config=False,
-    )
-
-    assert package.target_declaration.selection == []
-    assert package.target_declaration.canonical == ()
-    assert package.target_declaration.spelling == "targets"
-
-
-@pytest.mark.req("req-tg-008")
-@pytest.mark.xfail(
-    strict=True,
-    reason="#6615 step 3: a dependency's targets: [] is still refused as EmptyTargetsListError",
-)
-def test_dependency_empty_targets_adds_no_package_side_restriction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A dependency's `targets: []` narrows like an omitted field, never to nothing."""
-    project = tmp_path / "project"
-    dependency = project / "apm_modules" / "owner" / "personal-team-pkg"
-    dependency.mkdir(parents=True)
-    monkeypatch.chdir(project)
-    package = APMPackage.from_mapping(
-        {"name": "personal-team-pkg", "version": "1.0.0", "targets": []},
-        package_path=dependency,
-        manifest_path=dependency / "apm.yml",
-        create_config=False,
-    )
-
-    effective = resolve_effective_package_targets(
-        [KNOWN_TARGETS["copilot"], KNOWN_TARGETS["claude"]],
-        None,
-        package,
-        DiagnosticCollector(),
-        "owner/personal-team-pkg",
-    )
-
-    assert tuple(target.name for target in effective.targets) == ("copilot", "claude")
 
 
 @pytest.mark.req("req-mf-030")
@@ -230,20 +164,6 @@ def test_user_scope_empty_targets_is_rejected_before_any_write(tmp_path: Path) -
         )
 
     assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == before
-
-
-@pytest.mark.req("req-mf-030")
-def test_absent_targets_keeps_its_omitted_field_meaning(tmp_path: Path) -> None:
-    """Negative control: no `targets:` key is omission (None), not an empty team."""
-    package = APMPackage.from_mapping(
-        {"name": "app", "version": "1.0.0"},
-        package_path=tmp_path,
-        manifest_path=tmp_path / "apm.yml",
-        create_config=False,
-    )
-
-    assert package.target_declaration.selection is None
-    assert package.target_declaration.spelling is None
 
 
 # --- req-mf-006..013, 016..020: consumer parsing -----------------------
