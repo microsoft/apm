@@ -774,12 +774,17 @@ def _replay_scope_refusal(
     from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
     from apm_cli.native_plugins.layout import (
         CATALOG_RELATIVE,
+        NativeLayoutError,
+        _checked,
         attributes_settled,
         catalog_document,
     )
 
     marketplace, path = binding
-    catalog = root / CATALOG_RELATIVE
+    try:
+        catalog = _checked(root, root / CATALOG_RELATIVE)  # write_catalog's own guard
+    except (NativeLayoutError, ValueError):  # a link, or a path escaping the root
+        return "native plugin catalog"
     if not catalog.is_file() or catalog.read_bytes() != catalog_document(
         marketplace, harnesses
     ).encode("utf-8"):

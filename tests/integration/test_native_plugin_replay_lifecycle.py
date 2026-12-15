@@ -14,6 +14,7 @@ DEPLOYED=intact|root-deleted|entry-edited|entry-removed|release-pending|codex-ow
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -115,6 +116,12 @@ def test_a_repeat_install_with_native_plugins_replays_and_writes_nothing(
         ("copilot-entry-removed", "native plugin settings entry"),
         ("registry-entry-removed", "claude marketplace registration"),
         ("catalog-crlf", "native plugin catalog"),
+        # The full run's layout guard refuses a linked catalog; a byte-equal one too (#6376).
+        pytest.param(
+            "catalog-symlink",
+            "native plugin catalog",
+            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX symlink"),
+        ),
     ],
 )
 def test_a_changed_registration_takes_the_full_install(
@@ -144,12 +151,19 @@ def test_a_changed_registration_takes_the_full_install(
     elif change == "catalog-crlf":
         catalog = world.project / ".agents/plugins/.claude-plugin/marketplace.json"
         catalog.write_bytes(catalog.read_bytes().replace(b"\n", b"\r\n"))
+    elif change == "catalog-symlink":
+        catalog = world.project / ".agents/plugins/.claude-plugin/marketplace.json"
+        twin = tmp_path / "linked-marketplace.json"
+        twin.write_bytes(catalog.read_bytes())
+        catalog.unlink()
+        catalog.symlink_to(twin)
     else:
         known = world.isolated.home / ".claude/plugins/known_marketplaces.json"
         known.write_text("{}\n", encoding="utf-8")
 
     _assert_full_run_converged(world, reason)
-    if change != "claude-binding-edited":  # APM never rewrites a binding it did not write
+    if change not in {"claude-binding-edited", "catalog-symlink"}:
+        # APM never rewrites a binding it did not write, nor writes through a link.
         assert _state(world) == converged
 
 

@@ -150,12 +150,14 @@ def render(
     services = run_services(
         project_root, manifest, lock, logger, policy_fetch, frozen_disposition=frozen_disposition
     )
-    from apm_cli.install.native_replay import route_notice
+    from apm_cli.install.native_replay import policy_warnings, route_notice
 
     for dep in locked:
         if dep.native_plugin is not None:
             # The claude_plugins phase's notice, after services (install/pipeline.py).
             logger.diagnostics.warn(route_notice(project_root, dep), package=dep.get_unique_key())
+    for line in policy_warnings(project_root, lock):
+        logger.diagnostics.warn(line)  # then its managed-policy check, read on every run
     result = render_post_install_summary(
         logger=logger,
         apm_count=installed,

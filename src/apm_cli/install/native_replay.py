@@ -70,3 +70,14 @@ def route_notice(project_root: Path, dep: Any) -> str:
         source_root=dep.to_dependency_ref().get_install_path(project_root / APM_MODULES_DIR),
     )
     return native_route_notice(loose_route=has_loose_route(plugin, user_scope=False))
+
+
+def policy_warnings(project_root: Path, lock: Any) -> list[str]:
+    """The managed-policy warnings the full run's claude_plugins phase prints (#6411)."""
+    from apm_cli.claude_plugins.registrar import native_ownership
+    from apm_cli.native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from apm_cli.native_plugins.layout import plugins_root
+    from apm_cli.native_plugins.scopes import CLAUDE
+
+    plugins = [own.record.name for own in native_ownership(lock).values() if CLAUDE in own.declared]
+    return marketplace_policy_warnings(plugins_root(project_root), plugins, user_scope=False)
