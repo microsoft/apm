@@ -563,10 +563,10 @@ def test_a_user_scope_source_behind_a_junction_names_its_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``~/.agents/skills`` as a Windows junction to ``~/.claude/skills``: os.path.islink
-    misses a junction, the path-security owner's is_link_stat does not. Faked on any OS."""
+    misses a junction (a name-surrogate reparse point), the lstat attributes do not.
+    The junction is faked at the I/O boundary (its lstat), on any OS."""
     import os
-
-    from apm_cli.utils import path_security
+    from types import SimpleNamespace
 
     home = tmp_path / "home"
     (home / ".apm").mkdir(parents=True)
@@ -578,20 +578,26 @@ def test_a_user_scope_source_behind_a_junction_names_its_source(
     )
     junction = home / ".agents" / "skills"
     junction.mkdir(parents=True)  # a plain directory standing in for the junction
-    junction_ino = junction.lstat().st_ino
-    real_is_link, real_realpath = path_security.is_link_stat, os.path.realpath
-    monkeypatch.setattr(
-        path_security,
-        "is_link_stat",
-        lambda info: info.st_ino == junction_ino or real_is_link(info),
-    )
-    monkeypatch.setattr(
-        os.path,
-        "realpath",
-        lambda path, **kw: (
-            str(source.parent) if str(path) == str(junction) else real_realpath(path, **kw)
-        ),
-    )
+    real_lstat, real_realpath = os.lstat, os.path.realpath
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(junction):
+            return SimpleNamespace(
+                st_mode=real_lstat(path).st_mode,
+                st_file_attributes=0x400,  # FILE_ATTRIBUTE_REPARSE_POINT
+                st_reparse_tag=0xA0000003,  # IO_REPARSE_TAG_MOUNT_POINT, a name surrogate
+            )
+        return real_lstat(path, *args, **kwargs)
+
+    def realpath(path, **kwargs):
+        return (
+            str(source.parent)
+            if os.fspath(path) == str(junction)
+            else real_realpath(path, **kwargs)
+        )
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os.path, "realpath", realpath)
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("APM_HOME", str(home / ".apm"))
