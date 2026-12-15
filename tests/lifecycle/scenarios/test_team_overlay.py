@@ -311,9 +311,6 @@ def test_a_dry_run_with_a_home_harness_spawns_and_writes_nothing(tmp_path: Path)
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert "BUG" not in result.stdout + result.stderr, args
-    # The preview tells the truth: the home harness is listed as this developer's.
-    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
-    assert any("codex yours, installed in your home folder" in line for line in selection), args
     assert bob.snapshot() == before, args
     git_after = sorted(
         p.relative_to(bob.project).as_posix() for p in (bob.project / ".git").rglob("*")

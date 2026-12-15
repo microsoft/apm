@@ -47,7 +47,7 @@ _SESSION_MARKERS: Mapping[str, tuple[str, ...]] = {
 }
 # Folders that are never one harness's own: shared skill roots and the GitHub folder.
 _NOT_A_HARNESS_DIR = frozenset({".agents", ".github"})
-_STATE_FILE = "harness-overlay.json"
+_STATE_NAME = "harness-overlay"
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -144,13 +144,20 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     git there is no personal state at all: no file and no write under APM_HOME
     (#5955, I5).
     """
-    own = git_dir(project_root)
-    if own is None:
+    from apm_cli.personal.store import checkout_state_file
+
+    checkout = _checkout(project_root)
+    return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
+
+
+def _checkout(project_root: Path):
+    """This project's checkout, read without running git; ``None`` outside git or on a link."""
+    from apm_cli.personal.store import ProfileError, find_checkout
+
+    try:
+        return find_checkout(project_root)
+    except ProfileError:
         return None
-    folder = own / "apm"
-    if create:
-        folder.mkdir(parents=True, exist_ok=True)
-    return folder / _STATE_FILE
 
 
 def _read_state(project_root: Path) -> dict:
@@ -340,18 +347,13 @@ def new_harness_hints(
     ]
 
 
-def _mode(split: TargetSplit) -> str:
-    """``declared``, ``inferred`` or ``legacy``; the overlay is off only in legacy mode."""
-    return split.mode
-
-
 def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoice:
     """The personal harnesses of one run: ``--target`` beyond the team set wins, minus team.
 
     The overlay exists when the team set is declared (apm.yml ``targets:``,
     ``[]`` included) or inferred; in legacy mode nothing is personal.
     """
-    if _mode(split) == "legacy":
+    if split.mode == "legacy":
         return PersonalChoice((), choice.source)
     team_set = set(split.team)
     requested = tuple(name for name in split.outside if name not in team_set)
@@ -737,13 +739,18 @@ def remove_personal_target(
 
 
 def _run_split(ctx) -> TargetSplit | None:
+    from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return None
-    return split_declared_targets(package_target_selection(package), ctx.target_override)
+    return split_declared_targets(
+        package_target_selection(package),
+        ctx.target_override,
+        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
+    )
 
 
 def merged_config_files(project_root: Path, harness: str) -> list[str]:
@@ -786,14 +793,30 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
             kind = "hooks" if path.endswith(_hook_file(name, _MERGE_HOOK_TARGETS)) else "mcp"
             withheld[name] = withheld.get(name, frozenset()) | {kind}
             if ctx.logger:
-                noun = "hooks" if kind == "hooks" else "MCP servers"
-                ctx.logger.warning(
-                    f"Not writing your {name} {noun}: git tracks {path}, and APM never "
-                    f"writes your entries into a shared file. To share {name} with the "
-                    f"team, run: apm targets add {name}"
-                )
+                _record_withheld(ctx, name, path, kind)
     ctx.personal_withheld = withheld
     return harnesses
+
+
+def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
+    """Hand a withheld merge to the install transcript as a fact (its renderer
+    words it); a logger without that API prints the one [!] line itself."""
+    record = getattr(ctx.logger, "record_withheld", None)
+    if record is not None:
+        package = getattr(ctx, "apm_package", None)
+        servers = package.get_mcp_dependencies() if package is not None else ()
+        record(name, path, kind, len(servers))
+        return
+    noun = "hooks" if kind == "hooks" else "MCP servers"
+    ctx.logger.warning(
+        f"Not writing your {name} {noun}: git tracks {path}, and APM never "
+        f"writes your entries into a shared file. To share {name} with the "
+        f"team, run: apm targets add {name}"
+    )
+
+
+def _record_hint(ctx, text: str) -> None:  # the transcript keeps it through compaction
+    getattr(ctx.logger, "record_hint", ctx.logger.info)(text)
 
 
 def _hook_file(name: str, registry) -> str:
@@ -845,10 +868,10 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     from apm_cli.integration.write_seam import is_previewing
 
     split = _run_split(ctx)
-    if user_scope or split is None or _mode(split) == "legacy":
+    if user_scope or split is None or split.mode == "legacy":
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
-    if git_dir(ctx.project_root) is None:
+    if _checkout(ctx.project_root) is None:
         return ()
     if is_previewing():
         return _preview_personal(ctx, split)
@@ -860,7 +883,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             ctx.project_root, saved, split.team, detected_choice(ctx.project_root)
         )
         for hint in hints:
-            ctx.logger.info(hint)
+            _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:
@@ -879,7 +902,7 @@ def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
     process and writes nothing (no save, hint, promotion or tracked-file probe)."""
     choice = personal_choice(ctx.project_root, probe_untracked=False)
     if choice.source == NOT_CHECKED_IN_DRY_RUN and ctx.logger:
-        ctx.logger.info(NOT_CHECKED_IN_DRY_RUN)
+        _record_hint(ctx, NOT_CHECKED_IN_DRY_RUN)
     personal = personal_targets(split, choice)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source if personal.harnesses else ""

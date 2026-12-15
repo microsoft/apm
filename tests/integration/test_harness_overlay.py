@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -350,3 +351,68 @@ def test_outside_git_there_is_no_personal_state_and_no_home_write(
     with pytest.raises(ValueError, match="git checkout"):
         overlay.save_choice(project, ["cursor"])
     assert not (home / ".apm" / "projects").exists()
+
+
+def test_a_dry_run_previews_the_home_harness_as_personal_and_spawns_nothing(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.write_seam import previewing
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "host-home" / ".codex").mkdir(parents=True)
+    project = _repo(tmp_path / "p")
+    (project / ".cursor").mkdir()  # an untracked project folder: not probed in a dry run
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    hints: list[str] = []
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        logger=SimpleNamespace(info=hints.append),
+    )
+    before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*"))
+
+    with previewing():  # any process spawn or unseamed write raises here
+        chosen = overlay.select_personal_targets(ctx, user_scope=False)
+
+    assert chosen == ("codex",)
+    assert ctx.personal_source == overlay.SOURCE_HOME
+    assert sorted(p.relative_to(project).as_posix() for p in project.rglob("*")) == before
+    assert overlay.state_path(project) is not None and not overlay.state_path(project).exists()
+
+
+def test_a_linked_worktree_keeps_overlay_and_profile_state_side_by_side(
+    tmp_path: Path, home: Path
+) -> None:
+    from apm_cli.personal import store
+
+    project = _repo(tmp_path / "p")
+    _commit(project, "README.md")
+    env = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a"}
+    subprocess.run(
+        ["git", "-C", str(project), "commit", "--quiet", "-m", "init"],
+        check=True,
+        env={**os.environ, **env, "GIT_COMMITTER_EMAIL": "a@x"},
+    )
+    linked = tmp_path / "linked"
+    subprocess.run(
+        ["git", "-C", str(project), "worktree", "add", "--quiet", str(linked)], check=True
+    )
+    checkout = store.find_checkout(linked)
+
+    saved = overlay.save_choice(linked, ["cursor"])
+    record = checkout.record_path
+    record.write_text("{}\n", encoding="utf-8")  # the profile record, same folder
+    store.write_record(checkout, store.Record())  # reset: the record goes, overlay state stays
+
+    assert saved == store.checkout_state_file(checkout, "harness-overlay")
+    assert saved.parent == checkout.git_dir / store.RECORD_DIRNAME
+    assert "worktrees" in saved.parts and not record.exists()
+    assert overlay.read_saved_choice(linked) == ("cursor",)
+    assert overlay.read_saved_choice(project) is None  # the main worktree has its own

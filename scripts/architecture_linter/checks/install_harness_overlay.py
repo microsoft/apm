@@ -5,8 +5,9 @@
 * (a) no code names git's ``info/exclude`` file, the one APM keeps personal
   files out of git with, so a second writer cannot rewrite the managed block
   or another worktree's lines;
-* (d) no code names the per-clone personal receipt or choice file, so no
-  other path can treat personal files as team files or delete them.
+* (d) no code but the per-clone state store (``personal/store.py``) names the
+  overlay's state file, so no other path can treat personal files as team
+  files or delete them.
 
 The owner must still name both, so gutting it is caught too.
 """
@@ -22,7 +23,8 @@ from scripts.architecture_linter.models import Violation
 
 GUARD_HARNESS_OVERLAY = "install-deployment-harness-overlay-owner"
 _OWNER = "src/apm_cli/install/harness_overlay.py"
-_STATE_FILES = frozenset({"'harness-overlay.json'"})
+_STATE_FILES = frozenset({"'harness-overlay'"})
+_STATE_STORE = "src/apm_cli/personal/store.py"
 
 
 def _exclude_scopes(facts) -> dict[str, int]:
@@ -47,10 +49,11 @@ def check_harness_overlay_owner(provider: FactsProvider) -> tuple[Violation, ...
     for path in _python_paths(provider, "src/apm_cli/"):
         facts = provider.file_facts(path)
         exclude = _exclude_scopes(facts)
+        # personal/store.py owns the per-clone state folder and lists its file names.
         state = [
             literal
             for literal in getattr(facts, "literals", ())
-            if literal.value_repr in _STATE_FILES
+            if literal.value_repr in _STATE_FILES and path != _STATE_STORE
         ]
         if path == _OWNER:
             owner_names_exclude = bool(exclude)
@@ -80,7 +83,7 @@ def check_harness_overlay_owner(provider: FactsProvider) -> tuple[Violation, ...
             violation(
                 GUARD_HARNESS_OVERLAY,
                 _OWNER,
-                "the personal harness owner must name info/exclude and harness-overlay.json",
+                "the personal harness owner must name info/exclude and its harness-overlay state",
                 line=1,
             )
         )

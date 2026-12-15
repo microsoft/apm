@@ -4722,6 +4722,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The Build ID owner loses its canonical verification entry point.",
     ),
     MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/install/harness_overlay.py",
+        old="    checkout = _checkout(project_root)\n    return None if checkout is None",
+        new=(
+            "    checkout = _checkout(project_root)\n"
+            "    if checkout is not None:\n"
+            '        (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    return None if checkout is None"
+        ),
+        intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
         rule_id="registry_delegation.cli_startup_imports",
         path="src/apm_cli/cli.py",
