@@ -156,7 +156,8 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). SARIF does not report them.
+a clean run). By default SARIF does not report them; `--sarif-include-warnings`
+adds each one as a SARIF result at level `warning`.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
