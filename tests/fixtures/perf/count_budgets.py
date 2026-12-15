@@ -58,7 +58,17 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS + CLAUDE_JOURNEYS
+# A converged project whose lock records one native plugin (a git Claude plugin,
+# claude + copilot), installed again: the no-op replay serves it (#6361).
+NATIVE_JOURNEYS = ("install-noop-native-plugin",)
+JOURNEYS = (
+    TREE_JOURNEYS
+    + SKILL_JOURNEYS
+    + PLUGIN_JOURNEYS
+    + LIST_JOURNEYS
+    + CLAUDE_JOURNEYS
+    + NATIVE_JOURNEYS
+)
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",

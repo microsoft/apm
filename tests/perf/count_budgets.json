@@ -1528,6 +1528,80 @@
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       }
+    },
+    "install-noop-native-plugin": {
+      "fs.files_written": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 8; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.hash_objects": {
+        "budget": 32,
+        "measured": 30,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 37; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.hashed_bytes": {
+        "budget": 1838,
+        "measured": 1750,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 3008; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.lockfile_reads": {
+        "budget": 14,
+        "measured": 13,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 17; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.lstat_calls": {
+        "budget": 404,
+        "measured": 384,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 431; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.open_reads": {
+        "budget": 122,
+        "measured": 116,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 152; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.realpath_calls": {
+        "budget": 70,
+        "measured": 66,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 74; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.scandir_calls": {
+        "budget": 79,
+        "measured": 75,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 115; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "fs.stat_calls": {
+        "budget": 616,
+        "measured": 586,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 960; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "git.remote": {
+        "budget": 5,
+        "measured": 4,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 4; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree on main 1e5107b38, Linux",
+        "pr": "#6376"
+      }
     }
   },
   "imports": {
