@@ -825,6 +825,8 @@ def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
 
 
 _DEPTH_PASS = "apm_cli.commands.prune._depths_from_recorded_parents"
+# Fixed seeds whose prune main wrote with a depth inconsistent with its parent (#6421).
+_MAIN_WRONG_SEEDS = (0, 22, 93, 161, 175, 180)
 
 
 def _row_blocks(lock_bytes: bytes) -> tuple[list[bytes], dict[str, list[bytes]]]:
@@ -922,11 +924,12 @@ def test_prune_changes_only_the_depth_main_wrote_wrong(
     """#6421: on the 200 fixed seeds, prune's lock differs from main's only in wrong depths.
 
     Main's prune is this prune without the depth pass, so a row main already
-    wrote consistently comes out byte-identical.
+    wrote consistently comes out byte-identical. Valid only while the sole
+    ``src`` difference from main is ``_depths_from_recorded_parents`` and its call.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    failures, compared = [], 0
+    failures, compared, corrected = [], 0, set()
     for seed in range(chunk * _CHUNK, (chunk + 1) * _CHUNK):
         locks = []
         for label, depth_pass in (("main", False), ("fixed", True)):
@@ -944,9 +947,14 @@ def test_prune_changes_only_the_depth_main_wrote_wrong(
         compared += 1
         if broken := _depth_only_diff(seed, *locks):
             failures.append(broken)
+        elif locks[0] != locks[1]:
+            corrected.add(seed)
 
     assert not failures, "\n".join(failures)
     assert compared * 4 >= _CHUNK * 3, compared
+    # Non-vacuous: the seeds main got wrong reached prune and had a depth corrected.
+    expected = {seed for seed in _MAIN_WRONG_SEEDS if seed // _CHUNK == chunk}
+    assert expected <= corrected, (sorted(expected), sorted(corrected))
 
 
 def _diamond(project: Path, order: tuple[str, str]) -> None:
