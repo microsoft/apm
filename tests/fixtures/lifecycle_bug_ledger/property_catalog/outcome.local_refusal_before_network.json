@@ -1,6 +1,6 @@
 {
   "id": "outcome.local_refusal_before_network",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "open-world",
   "law": "A refusal APM can decide locally (invalid manifest, disabled target, bad flags) happens before any network request."
 }
