@@ -155,6 +155,7 @@ from tests.lifecycle.world.scopes import use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import DURABLE_ENVIRONMENT_ROOTS
+from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_scripted_https_proxy import ScriptedResponse
 
@@ -188,6 +189,16 @@ _STEP_KEYS = {
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
     "promises", "hint", "seam", "user_writes",
 }  # fmt: skip
+_KILL_AFTER_SEAL = (
+    "import os\n"
+    "import apm_cli.install.manifest_journal as m\n"
+    "_seal = m.ManifestJournal.seal\n"
+    "def seal(self):\n"
+    "    _seal(self)\n"
+    "{torn}"
+    "    os._exit(137)\n"
+    "m.ManifestJournal.seal = seal\n"
+)
 # Named faults a step's apm commands run under (``seam: <name>``), as Python the
 # engine child runs first (driver.run preload): a race no input can produce. A
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
@@ -210,7 +221,15 @@ _SEAMS: Mapping[str, str] = {
         "    return _apply(plan, record)\n"
         "m.apply_plan = apply_plan\n"
     ),
+    # Killed (SIGKILL-like, exit 137) right after the install sealed the apm.yml
+    # it wrote, before its lock commits: the record a real kill leaves (#6383).
+    "killed-after-manifest-seal": _KILL_AFTER_SEAL.format(torn=""),
+    # ... and the record itself torn by the kill, so it cannot be read.
+    "killed-record-torn": _KILL_AFTER_SEAL.format(torn="    open(self.path, 'wb').write(b'{')\n"),
 }
+# A command a killing seam ended has no exit or output contract (exit 137);
+# the next step's recovery carries the laws.
+_KILLED_EXIT = 137
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
 _O_LAWS = _O_IDS | {"KEY", "FORBID"}
@@ -236,8 +255,9 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     ),
     "experimental": ("config.json",),
     "config": ("config.json",),
-    # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md).
-    "install": ("logs/scripts.log", "logs/scripts.log.lock"),
+    # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md);
+    # an install replays and retires the journal a killed install left (#6383, J32).
+    "install": ("logs/scripts.log", "logs/scripts.log.lock", "install-snapshots"),
     # Saved personal selections live in the user home (reference/cli/profile.md).
     "profile": ("profiles",),
 }
@@ -320,6 +340,8 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
                 for line in omitted_commands(entry, spec, list(step.get("run") or ()))
             ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _hint_problems(step)]
+        if _KILLED_EXIT in _exits(step) and not str(step.get("seam", "")).startswith("killed-"):
+            problems.append(f"{jid} step {step.get('n')}: exit 137 needs a killing seam")
         if step.get("user_writes") and not step.get("seam"):
             problems.append(
                 f"{jid} step {step.get('n')}: user_writes needs a seam that writes them"
@@ -485,6 +507,7 @@ class _Command:
     result: CommandResult
     stdout: str  # normalized
     stderr: str
+    killed: bool = False  # ended by a killing seam: no exit or output contract
 
 
 @dataclass
@@ -535,7 +558,7 @@ class _StepFacts:
 
     @property
     def apm(self) -> list[_Command]:
-        return [c for c in self.commands if c.line.split()[0] == "apm"]
+        return [c for c in self.commands if c.line.split()[0] == "apm" and not c.killed]
 
     @property
     def text(self) -> str:
@@ -759,6 +782,21 @@ class JourneyRun:
         )
         return CommandResult(args, done.returncode, done.stdout, done.stderr, world.project)
 
+    def _killed(self, line: str) -> _Command:
+        """Run *line* under its killing seam: a killed process has no output contract.
+
+        The runner's I8 and the global output hook (as scenarios/_kit.py lifts it)
+        are suspended for this one command; the next step's recovery is checked.
+        """
+        hooks = list(driver.OUTPUT_HOOKS)
+        driver.OUTPUT_HOOKS.clear()
+        try:
+            with expect_output_violation("I8", reason="a killing seam ends the command (#6617)"):
+                command = self._execute(line)
+        finally:
+            driver.OUTPUT_HOOKS.extend(hooks)
+        return replace(command, killed=command.result.returncode == _KILLED_EXIT)
+
     def _execute(self, line: str, world=None, scope: str = "project") -> _Command:
         world = world or self.world
         line = _sub(line)
@@ -807,8 +845,8 @@ class JourneyRun:
                 hinted += [("KEY", missing)] if missing else []
                 step = {**step, "run": [printed or step["run"][0], *step["run"][1:]]}
             for line, code in zip(step["run"], _exits(step), strict=True):
-                if line.split()[0] != "apm":
-                    command = self._execute(line)
+                if line.split()[0] != "apm" or code == _KILLED_EXIT:
+                    command = self._killed(line) if code == _KILLED_EXIT else self._execute(line)
                     commands.append(command)
                     exits.append((command, code))
                     continue

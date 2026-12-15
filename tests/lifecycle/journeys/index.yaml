@@ -3583,3 +3583,98 @@ journeys:
     - O3
     - O6
     - O9
+- id: J32
+  persona: consumer
+  title: Interrupted install recovery
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-packages.md
+  fixtures:
+  - a local package ./pkg
+  steps:
+  - n: 1
+    cmd: 'apm install ./pkg (killed after it wrote apm.yml)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm list (stops on the record)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 3
+    cmd: 'apm install <packages> (step 2''s printed rerun)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 4
+    cmd: 'apm install ./pkg2 (killed; its record torn)'
+    argv:
+    - - apm
+      - install
+      - ./pkg2
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 5
+    cmd: 'apm list (stops on the unreadable record)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 6
+    cmd: 'apm install (step 5''s printed continue)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9

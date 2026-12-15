@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 879,
+  "unmapped_ceiling": 878,
   "ceiling_history": [
     {
       "from": 848,
@@ -3967,7 +3967,9 @@
       ],
       "catalog": [
         "interrupted-add-retry"
-      ]
+      ],
+      "step": "J32:3",
+      "outcome": "after an install killed past its apm.yml write, the printed rerun installs and locks the package: .claude/skills/s1/SKILL.md is deployed and apm.lock.yaml records _local/pkg"
     },
     {
       "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm update",
