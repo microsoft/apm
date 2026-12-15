@@ -758,3 +758,22 @@ def test_a_declined_update_leaves_gitattributes_untouched(
     accepted = _interactive_update(world, b"y")
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + (before or b"")
+
+
+def test_a_dotfiles_repository_at_home_is_never_marked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A `~/.git` dotfiles repository is not the project's repository (utils.paths owner)."""
+    world = _World(tmp_path, apm_binary_path)
+    shutil.rmtree(world.root / ".git")
+    home = world.root.parent  # the project lives under this HOME
+    subprocess.run(["git", "init", "-q", str(home)], check=True)
+    env = {**world.env, "HOME": str(home)}
+    world.depend(world.alpha)
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert not (home / ".gitattributes").exists()
+    assert not world.attributes.exists()
+    assert "generated" not in installed.stdout, _evidence(installed)

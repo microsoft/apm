@@ -75,11 +75,14 @@ class _Parsed:
 
 
 def find_repository_root(start: Path) -> Path | None:
-    """The nearest directory at or above *start* that holds ``.git``, without git."""
-    for directory in (start, *start.parents):
-        if (directory / ".git").exists():
-            return directory
-    return None
+    """The repository holding *start*, through the one owner of that walk.
+
+    A dotfiles repository at the home directory or above never counts, so a
+    project under ``~`` never marks ``~/.gitattributes``.
+    """
+    from ...utils.paths import repository_root
+
+    return repository_root(start)
 
 
 def outside_attributes_file(project_root: Path) -> str | None:
