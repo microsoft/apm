@@ -147,12 +147,16 @@ def test_discover_declare_install_rerun_state_machine(
         original,
         onboarding.artifacts(),
         {
-            "project": {"apm.yml"},
+            # Apply declares and pins the skill in place (#6550); nothing is deployed.
+            "project": {"apm.yml", "apm.lock.yaml"},
             "home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS},
         },
     )
     assert _declared_local_paths(onboarding.root) == [_REFERENCE]
-    assert declared.lockfile_bytes is None
+    pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert pinned is not None
+    assert [row.local_path for row in pinned.dependencies.values()] == [_REFERENCE]
+    assert all(not row.deployed_files for row in pinned.dependencies.values())
     assert declared.deployment_records == ()
     if existing_manifest:
         assert declared.manifest_bytes.startswith(b"# Preserve this author's metadata\n")
@@ -367,11 +371,9 @@ def test_install_package_locks_declared_local_dependency_and_reports_adoption(
     assert not any(line.lstrip().startswith(("[!]", "[x]")) for line in lines), installed.stdout
     lock = LockFile.read(onboarding.root / "apm.lock.yaml")
     local = lock.dependencies[_REFERENCE]
-    assert set(local.deployed_files) == {
-        ".claude/skills/review",
-        ".claude/skills/review/SKILL.md",
-        ".claude/skills/review/resources/sample.bin",
-    }
+    # Init pinned the skill in place (#6550); installing another package keeps that row.
+    assert local.local_path == _REFERENCE
+    assert not local.deployed_files
     assert ".claude/skills/tools-skill/SKILL.md" in lock.dependencies[_TOOLS].deployed_files
     _assert_lock_claims_deployed(onboarding.root, lock)
     assert copy.read_bytes() == _TOOLS_SKILL

@@ -42,11 +42,13 @@ WRITER_ENTRY_POINTS = (
     ("src/apm_cli/commands/prune.py", "prune", "PRUNE"),
     ("src/apm_cli/commands/compile/cli.py", "_run_compilation", "COMPILE"),
     ("src/apm_cli/commands/pack.py", "unpack_cmd", "UNPACK"),
+    ("src/apm_cli/adopt/materialize.py", "pin_applied", "INIT"),
 )
 
 # Every function that hands a lockfile to LockFile.write/save (innermost def).
 COMMIT_SITES = frozenset(
     {
+        ("src/apm_cli/adopt/materialize.py", "pin_applied"),
         ("src/apm_cli/install/bundle_admission.py", "record_unpacked_files"),
         ("src/apm_cli/commands/prune.py", "prune"),
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),

@@ -81,7 +81,7 @@ def run_discover(
             report = apply_report(report)
         logger.report(report, output_format)
         if write:
-            pin_applied(report, verbose=verbose)
+            pin_applied(report)
     except (ValueError, OSError, yaml.YAMLError) as exc:
         logger.error(
             "Discovery refused invalid metadata or unsafe paths. Repair the input and retry."

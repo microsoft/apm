@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install.locking import lifecycle_operation
 
 from .discovery import discover
-from .manifest_edit import read_manifest, write_manifest
+from .manifest_edit import local_directory, read_manifest, write_manifest
 
 
 def apply_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -32,32 +33,33 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
-def pin_applied(report: dict[str, Any], *, verbose: bool = False) -> None:
-    """Pin the skills a consented project apply recorded, in place, deploying nothing.
+@lockfile_writer(LockfileWriter.INIT)
+def pin_applied(report: dict[str, Any]) -> None:
+    """Pin the skills a consented project apply recorded, in place (#6550).
 
-    Runs the lock pipeline over exactly the recorded entries, so each gets a
-    ``local_path`` lock entry and no other declared dependency is fetched,
-    resolved or deployed (#6550). User scope is not pinned in this slice.
+    Each recorded local entry gets a lock row through the lockfile owner's
+    constructor and save path, with ``content_hash`` over the source where it
+    lives. Nothing is resolved, fetched, copied or deployed, and no other
+    declared dependency is read. User scope is not pinned in this slice.
     """
     if report["scope"] != "project" or not report.get("applied"):
         return
-    from apm_cli.cache.paths import read_only_caches
-    from apm_cli.commands.install import _install_apm_dependencies
-    from apm_cli.core.command_logger import InstallLogger
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.install.summary import exit_unless_install_result_allows_success
-    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.utils.content_hash import compute_package_hash
 
-    logger = InstallLogger(verbose=verbose)
-    package = APMPackage.from_apm_yml(Path(report["manifest"]))
-    # Local entries need no download, so no cache is created or refreshed.
-    with read_only_caches():
-        result = _install_apm_dependencies(
-            package,
-            verbose=verbose,
-            only_packages=[str(entry["path"]) for entry in report["additions"]],
-            scope=InstallScope.PROJECT,
-            logger=logger,
-            lockfile_only=True,
-        )
-    exit_unless_install_result_allows_success(logger=logger, result=result)
+    root = Path(report["root"])
+    lock_path = get_lockfile_path(root)
+    with lifecycle_operation():
+        existing = LockFile.read(lock_path)
+        lock = LockFile.read(lock_path) or LockFile()
+        for entry in report["additions"]:
+            reference = DependencyReference.parse_from_dict(dict(entry))
+            locked = LockedDependency.from_dependency_ref(
+                reference, resolved_commit=None, depth=1, resolved_by=None
+            )
+            locked.content_hash = compute_package_hash(
+                local_directory(reference, root), framed=lock.framed_content_hashes
+            )
+            lock.add_dependency(locked)
+        lock.save(lock_path, existing_lockfile=existing)

@@ -266,13 +266,9 @@ def _setup_downloader(ctx: InstallContext) -> None:
     # WS3 (#1116): attach persistent cross-run git cache unless disabled
     # via APM_NO_CACHE; a --dry-run preview never writes the cache.
     from apm_cli.cache.git_cache import attach_persistent_git_cache
-    from apm_cli.cache.paths import cache_writes_allowed
 
     if not ctx.dry_run:
-        # Inside read_only_caches() (init's in-place pin) the cache is read, never created.
-        attach_persistent_git_cache(
-            downloader, refresh=ctx.refresh, read_only=not cache_writes_allowed()
-        )
+        attach_persistent_git_cache(downloader, refresh=ctx.refresh)
 
     # Perf #1433: attach the InstallLogger so the subdir download path
     # can emit verbose-only [perf] lines (subdir cache state, bare
