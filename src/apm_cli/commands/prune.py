@@ -1146,14 +1146,23 @@ def _reparent_survivors(lockfile, decision) -> None:
             lockfile.dependencies[key].resolved_by = parent
 
 
+def _recorded_parent(row, declaring: dict, resolving: dict):
+    """The lock row *row* records as its parent, or None (direct, unknown or ambiguous)."""
+    parent = declaring.get(row.declaring_parent) if row.declaring_parent is not None else None
+    if parent is None and row.resolved_by is not None:
+        parent = resolving.get(row.resolved_by)
+    return parent
+
+
 def _depths_from_recorded_parents(lockfile) -> None:
     """Each row prune writes sits one below the parent it records (#6421).
 
-    One pass over the rows in memory: a row's depth becomes its recorded
-    parent's depth plus one (a direct row counts as 1), cascading top-down.
-    The recorded parent is never changed; which parent wins stays install's
-    (#5435). A row whose depth already agrees is left untouched, and so is one
-    whose recorded parent identity several rows share (ambiguous).
+    A row's depth becomes its recorded parent's depth plus one (a direct row
+    counts as 1), cascading top-down. The recorded parent is never changed;
+    which parent wins stays install's (#5435). A row whose depth already agrees
+    is left untouched, and so is one whose recorded parent identity several
+    rows share (ambiguous), or that closes a cycle. The walk is iterative and
+    memoized: one parent lookup per row, no recursion limit (#6484).
     """
     from ..deps.lockfile import lockfile_parent_identity
     from ..deps.reachability import parent_identity_counts
@@ -1168,26 +1177,25 @@ def _depths_from_recorded_parents(lockfile) -> None:
         if shared[identity := lockfile_parent_identity(row, lockfile.replacements)] == 1
     }
     settled: dict[int, int] = {}
-
-    def depth_of(row, trail: frozenset[int]) -> int:
-        if id(row) in settled:
-            return settled[id(row)]
-        parent = None
-        if row.declaring_parent is not None:
-            parent = declaring.get(row.declaring_parent)
-        if parent is None and row.resolved_by is not None:
-            parent = resolving.get(row.resolved_by)
-        if parent is None or parent is row or id(parent) in trail:
-            depth = row.depth or 1
-        else:
-            depth = depth_of(parent, trail | {id(row)}) + 1
+    for start in rows:
+        # Climb to a settled row or a chain top, then settle the climbed rows top-down.
+        trail: list = []
+        on_trail: set[int] = set()
+        row = start
+        while id(row) not in settled:
+            parent = _recorded_parent(row, declaring, resolving)
+            if parent is None or parent is row or id(parent) in on_trail:
+                settled[id(row)] = row.depth or 1
+                break
+            trail.append(row)
+            on_trail.add(id(row))
+            row = parent
+        depth = settled[id(row)]
+        for row in reversed(trail):
+            depth += 1
             if row.depth != depth:
                 row.depth = depth
-        settled[id(row)] = depth
-        return depth
-
-    for row in rows:
-        depth_of(row, frozenset())
+            settled[id(row)] = depth
 
 
 def _native_ownership(lockfile, lockfile_path):
