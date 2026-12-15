@@ -8,8 +8,9 @@ owner: policy/required_graph.py required_presence_graph
 from __future__ import annotations
 
 import shutil
-import time
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -75,15 +76,51 @@ def test_a_repo_path_parent_on_two_hosts_attaches_no_child() -> None:
     assert "acme/base" in _names(required_presence_graph([ghes], lock=only))
 
 
+class _CountedRow(LockedDependency):
+    """A lock row that counts the walk's work on it: emitted into the graph, and keyed
+    or linked (its unique key computed, or its ``resolved_by`` parent link read)."""
+
+    emitted: Counter[str]
+    touched: Counter[str]
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "resolved_by":
+            state = object.__getattribute__(self, "__dict__")
+            if "touched" in state:
+                state["touched"][state["repo_url"]] += 1
+        return object.__getattribute__(self, name)
+
+    def to_dependency_ref(self, *, effective: bool = True) -> DependencyReference:
+        self.emitted[self.repo_url] += 1
+        return super().to_dependency_ref(effective=effective)
+
+    def get_unique_key(self) -> str:
+        self.touched[self.repo_url] += 1
+        return super().get_unique_key()
+
+
 def test_a_thousand_row_chain_is_walked_once() -> None:
-    rows = [_row("acme/n0")]
-    rows += [_row(f"acme/n{i}", parent=f"acme/n{i - 1}", depth=i + 1) for i in range(1, 1000)]
+    """Each row is emitted once, and keyed or linked a bounded number of times however
+    long the chain: a second walk emits every row twice, and a scan of the lock per row
+    touches each row about a thousand times (#6432; counted work, not wall-clock time)."""
+    emitted: Counter[str] = Counter()
+    touched: Counter[str] = Counter()
+
+    def counted(repo: str, **fields: Any) -> _CountedRow:
+        row = _CountedRow(**vars(_row(repo, **fields)))
+        row.emitted, row.touched = emitted, touched
+        return row
+
+    rows = [counted("acme/n0")]
+    rows += [counted(f"acme/n{i}", parent=f"acme/n{i - 1}", depth=i + 1) for i in range(1, 1000)]
     lock = _lock(*reversed(rows))
-    start = time.perf_counter()
+    touched.clear()
+
     graph = required_presence_graph([DependencyReference.parse("acme/n0")], lock=lock)
-    elapsed = time.perf_counter() - start
-    assert len(graph) == 1000
-    assert elapsed < 1.0, elapsed
+
+    assert _names(graph) == [f"acme/n{i}" for i in range(1000)]
+    assert emitted == Counter({f"acme/n{i}": 1 for i in range(1000)})
+    assert max(touched.values()) <= 10, touched.most_common(3)
 
 
 def test_a_bare_default_host_parent_key_is_ambiguous_on_a_legacy_lock() -> None:
