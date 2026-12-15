@@ -144,7 +144,7 @@ def test_a_looping_shared_config_parent_is_unverifiable_not_absent(
     folder = config.parent
     folder.parent.mkdir(parents=True)
     try:
-        folder.symlink_to(folder)
+        folder.symlink_to(folder, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not available")
 

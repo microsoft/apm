@@ -346,7 +346,10 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         Read-only, for ``apm audit`` (#4792): ``None`` when there is no usable
         obsolete file. An unusable canonical file holds no names.
         """
-        legacy_path_value = self.get_legacy_config_path()
+        try:
+            legacy_path_value = self.get_legacy_config_path()
+        except PathTraversalError:  # a looping config folder (#6472): nothing usable
+            return None
         if legacy_path_value is None:
             return None
         legacy_path = Path(legacy_path_value)

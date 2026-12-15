@@ -43,7 +43,7 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     return None if inside else config
 
 
-def _written_here(project_root: Path) -> dict[str, set[str]]:
+def _written_here(project_root: Path) -> dict[str, dict[str, str]]:
     """Servers this machine's install of the project recorded writing to the config each
     runtime selects now, by runtime; a record of another profile's config proves nothing.
 
@@ -92,6 +92,7 @@ def _shared_entry_findings(
     from ..core.receipt_root import profile_mcp_entries
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
+    from ..utils.path_security import PathTraversalError
     from ..utils.paths import lexists_or_unreadable
 
     stored = lock.mcp_configs or {}
@@ -109,12 +110,16 @@ def _shared_entry_findings(
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
             continue
-        config = _shared_config(client, project_root)
-        present = lexists_or_unreadable(config) if config is not None else False
-        if config is None or present is False:
-            continue
-        names = (_deployed_for(view, project_root, runtime) & written[runtime]) - omitted
-        if not names:
+        names = (_deployed_for(view, project_root, runtime) & set(written[runtime])) - omitted
+        try:
+            config = _shared_config(client, project_root)
+        except PathTraversalError:
+            # Containment refuses the lookup itself (a looping config folder, #6472):
+            # the config this project recorded writing is unverifiable, not absent.
+            config, present = Path(next(iter(written[runtime].values()))), None
+        else:
+            present = lexists_or_unreadable(config) if config is not None else False
+        if config is None or present is False or not names:
             continue
         shown = config.as_posix()
         entries = profile_mcp_entries(client, config) if present else None
@@ -159,11 +164,13 @@ def _remedy(
     """*fix*, run for the findings' runtimes: plain install redeploys the project's own
     targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it,
     and plain install deselects one the lock claims, so the command names every such
-    claim too (#6481)."""
+    claim too (#6481). A named --target set replaces the project's own targets for that
+    run, so it keeps them as well: dropping one would deselect it, or fail the LSP
+    preflight when only it configures LSP."""
     runtimes = {runtime for runtime, _ in findings} | _claimed_mcp_only(lock)
     if runtimes <= set(targets):
         return fix
-    return fix.with_command(f"apm install --target {','.join(sorted(runtimes))}")
+    return fix.with_command(f"apm install --target {','.join(sorted(runtimes | set(targets)))}")
 
 
 def check_shared_mcp_entries(
