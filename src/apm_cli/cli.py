@@ -636,7 +636,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         unfinished_install_advice,
     )
 
-    stops = verb != "audit"  # audit reports what it finds, so it is not told it stopped
+    stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
     advice = next(
         (
             found
@@ -649,11 +649,16 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     from apm_cli.utils.console import _rich_error, _rich_info
 
-    if verb == "audit":  # audit reports what it finds; the advice is one more line
+    if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
     _rich_error(advice)
     ctx.exit(1)
+
+
+def _audit_writes(raw_args: list[str]) -> bool:
+    """``apm audit --strip`` rewrites files: on a half-applied project it stops instead."""
+    return "--strip" in raw_args and "--dry-run" not in raw_args
 
 
 def _audit_reports_unfinished(advice: str, info) -> None:

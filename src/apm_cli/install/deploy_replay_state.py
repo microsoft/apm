@@ -563,18 +563,20 @@ def unfinished_deploy(
     root: Path,
     workspace: Path,
     committed: Callable[[], str | None],
-) -> bool:
-    """Whether a killed install left a deploy journal for *root* that replay would act on.
+) -> list[Path]:
+    """The deploy journals for *root* a killed install left that replay would act on.
 
     Not settled by its exact commit evidence (:func:`settles`), or an aborted
-    rollback, or unreadable: only an install entry may handle it (#6383).
+    rollback, or unreadable: only an install entry may handle it (#6383). The
+    caller asks whether each one's owner still runs.
     """
     from apm_cli.install import deploy_snapshot as journal
 
     try:
         stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
     except OSError:
-        return False
+        return []
+    left: list[Path] = []
     for store in stores:
         # Replay's own filter (#6383): the stores replay would act on for this root.
         if store.is_symlink() or not store.is_dir():
@@ -591,9 +593,9 @@ def unfinished_deploy(
             if marks.get("abort") is None and settles(header, marks, committed):
                 continue
         except Exception:  # unknown, unreadable or unprovable: an install entry reports it
-            return True
-        return True
-    return False
+            pass
+        left.append(store)
+    return left
 
 
 def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:

@@ -4,10 +4,11 @@ A crash record (the manifest record ``apm install <package>`` keeps until its
 lockfile commits) is also on disk while that install is alive, held at its
 commit point. A gate that stops a reader on the record must not stop it then:
 the one answer to "is the install that owns this record still alive" is
-``install/locking.py::try_lifecycle_lock`` (a non-blocking try of the lifecycle
-locks). Closed world: every function under ``src/apm_cli`` that calls a
-gate-advice function in :data:`GATE_ADVICE` must also call that owner. Readers
-reach both through ``install/unfinished_install.py::unfinished_install_advice``.
+``install/locking.py::record_owner_alive`` (a non-blocking try of that record's
+own owner lock, never the lifecycle locks shared across projects). Closed world:
+every function under ``src/apm_cli`` that calls a gate-advice function in
+:data:`GATE_ADVICE` must also call that owner. Readers reach both through
+``install/unfinished_install.py::unfinished_install_advice``.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from scripts.architecture_linter.models import Violation
 GUARD_UNFINISHED_GATE_LIVENESS = "install-deployment-unfinished-gate-liveness"
 # The functions whose advice stops a reader on an unfinished install's record.
 GATE_ADVICE = frozenset({"unfinished_manifest_advice", "unfinished_deploy"})
-_LIVENESS_OWNER = "try_lifecycle_lock"
+_LIVENESS_OWNER = "record_owner_alive"
 
 
 def _callee(qualname: str) -> str:

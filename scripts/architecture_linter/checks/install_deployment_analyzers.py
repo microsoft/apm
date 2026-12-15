@@ -401,7 +401,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         GUARD_UNFINISHED_GATE_LIVENESS,
-        "A reader gate on a crash record asks try_lifecycle_lock whether its install still runs.",
+        "A reader gate on a crash record asks record_owner_alive whether its own install still runs.",
         check_unfinished_gate_liveness,
     ),
     _rule(

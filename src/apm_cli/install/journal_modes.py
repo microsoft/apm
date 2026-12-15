@@ -14,6 +14,7 @@ import contextlib
 import errno
 import functools
 import os
+import shutil
 import stat
 import sys
 import weakref
@@ -626,3 +627,25 @@ def for_destination(path: Path, mode: int | dict[str, int], copy: Path) -> int |
         else bits & (_NEW_DIR if not rel or (copy / rel).is_dir() else _NEW_FILE) & ~umask
         for rel, bits in mode.items()
     }
+
+
+def own_store(store: Path) -> None:
+    """Hold *store*'s owner lock for as long as this process journals into it (#6383)."""
+    from apm_cli.install.locking import hold_record_owner
+
+    hold_record_owner(store)
+
+
+def release_store(store: Path) -> None:
+    """Before a deploy journal store is renamed or deleted: drop its proofs and its owner."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.utils.realpath_win import release_held
+
+    release_held(store)
+    release_record_owner(store)
+
+
+def remove_store(store: Path) -> None:
+    """Delete a deploy journal store, and its owner lock file beside it (#6383)."""
+    release_store(store)
+    shutil.rmtree(store, ignore_errors=True)

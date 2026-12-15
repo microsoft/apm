@@ -53,6 +53,11 @@ def _record_path(workspace: Path) -> Path:
     return get_apm_home() / "install-snapshots" / f"{_PREFIX}{key}.json"
 
 
+def manifest_record_path(workspace: Path) -> Path:
+    """Where the install record of *workspace* lives, whether or not one exists."""
+    return _record_path(workspace)
+
+
 def _write(path: Path, record: dict[str, Any]) -> None:
     from apm_cli.install.journal_modes import private_dir
     from apm_cli.utils.atomic_io import atomic_write_text
@@ -71,6 +76,9 @@ def _remove(path: Path) -> None:
 
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
+    from apm_cli.install.locking import release_record_owner
+
+    release_record_owner(path)
     with contextlib.suppress(OSError):
         release_held(path.parent)
         path.parent.rmdir()
@@ -213,6 +221,11 @@ class ManifestJournal:
             "resolved": str(_resolved(self.manifest_path)),
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
+        from apm_cli.install.journal_modes import private_dir
+        from apm_cli.install.locking import hold_record_owner
+
+        private_dir(self.path.parent)
+        hold_record_owner(self.path)  # before the record exists: a reader sees its owner live
         _write(self.path, self._record)
         _ACTIVE = self
 

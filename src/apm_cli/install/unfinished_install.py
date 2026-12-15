@@ -19,16 +19,16 @@ def unfinished_install_advice(
     """The reason to stop and the command to run, or ``None`` when nothing is left.
 
     *workspace* is the metadata workspace (the lockfile directory) to check; by
-    default the one *scope* resolves from the current directory. A record is
-    decided only while no install runs: while one holds the lifecycle locks it
-    owns what it left, so readers wait or read as they always did (``None``).
+    default the one *scope* resolves from the current directory. A record or
+    deploy journal counts only once the process that wrote it is dead (its own
+    owner lock): while it runs, readers wait or read as they always did.
     ``stops=False`` words the advice for ``apm audit``, which reports instead.
     """
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
     from apm_cli.core.scope import get_apm_home, get_modules_dir
     from apm_cli.install.deploy_replay_state import unfinished_deploy
-    from apm_cli.install.locking import LifecycleBusyError, try_lifecycle_lock
-    from apm_cli.install.manifest_journal import unfinished_manifest_advice
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
     from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
 
     if workspace is None:
@@ -38,31 +38,24 @@ def unfinished_install_advice(
         workspace = Path(os.path.abspath(workspace))
         modules = workspace / "apm_modules"
     stopped = ", so this command stopped without reading them" if stops else ""
-    held = None
-    try:
-        while True:  # decide once without the lock; when something is left, once more under it
-            advice = unfinished_manifest_advice(workspace, stops=stops)
-            if advice is None and unfinished_deploy(
-                get_apm_home() / "install-snapshots",
-                _deploy_root_of(modules),
-                workspace,
-                lambda: _committed_lockfile(workspace),
-            ):
-                advice = (
-                    "An interrupted install left deployed files its lockfile does not "
-                    f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
-                )
-            if advice is None or held is not None:
-                return advice
-            try:
-                held = try_lifecycle_lock()
-            except LifecycleBusyError:
-                return None  # the locks cannot be taken here: wait or read as before
-            if held is None:
-                return None  # a running install owns what it left
-    finally:
-        if held is not None:
-            held.release()
+    manifest = unfinished_manifest_advice(workspace, stops=stops)
+    # Only a record whose own install is dead counts: a running one owns it (#6383).
+    if manifest is not None and record_owner_alive(manifest_record_path(workspace)):
+        manifest = None
+    if manifest is not None:
+        return manifest
+    stores = unfinished_deploy(
+        get_apm_home() / "install-snapshots",
+        _deploy_root_of(modules),
+        workspace,
+        lambda: _committed_lockfile(workspace),
+    )
+    if any(not record_owner_alive(store) for store in stores):
+        return (
+            "An interrupted install left deployed files its lockfile does not "
+            f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
+        )
+    return None
 
 
 def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path | None]]:

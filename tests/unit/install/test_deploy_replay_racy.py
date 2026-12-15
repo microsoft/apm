@@ -10,9 +10,13 @@ keep the journal and put nothing back. Nanosecond filesystems keep the strict
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from apm_cli.install import deploy_replay_state
+from apm_cli.deps.lockfile import get_lockfile_path
 from apm_cli.install.deploy_replay_state import LockUnknown, settles
 
 pytestmark = [
@@ -22,12 +26,28 @@ pytestmark = [
 
 _S = 1_000_000_000
 _BASE = 1_700_000_000 * _S  # an even second
+_WORKSPACE = Path(os.path.abspath("/racy-workspace"))
+_LOCKFILE = get_lockfile_path(_WORKSPACE)
 
 
 def _settles_with(monkeypatch: pytest.MonkeyPatch, stamp: list[int], opened: int) -> bool:
-    """Replay a journal that opened at *opened* over a lockfile whose stat is *stamp*."""
-    monkeypatch.setattr(deploy_replay_state, "lock_stat", lambda workspace: list(stamp))
-    header = {"workspace": "/w", "lock_stat": list(stamp), "opened_ns": opened}
+    """Replay a journal that opened at *opened* over a lockfile whose stat is *stamp*.
+
+    The filesystem is faked at the ``os.stat`` boundary; the owner runs as shipped.
+    """
+    real_stat = os.stat
+    dev, ino, size, mtime, ctime = stamp
+    found = SimpleNamespace(
+        st_dev=dev, st_ino=ino, st_size=size, st_mtime_ns=mtime, st_ctime_ns=ctime
+    )
+
+    def fake_stat(path, *args, **kwargs):
+        if Path(path) == _LOCKFILE:
+            return found
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    header = {"workspace": str(_WORKSPACE), "lock_stat": list(stamp), "opened_ns": opened}
     return settles(header, {}, lambda: None)
 
 
@@ -37,24 +57,14 @@ def _stamp(mtime: int, ctime: int) -> list[int]:
 
 @pytest.mark.parametrize(
     "opened",
-    [_BASE, _BASE + _S // 2, _BASE + _S - 1],
-    ids=["at-the-second", "mid-second", "end-of-second"],
+    [_BASE, _BASE + _S // 2, _BASE + _S - 1, _BASE + _S, _BASE + 2 * _S - 1],
+    ids=["at-the-second", "mid-second", "end-of-second", "2s-next-second", "2s-end-of-window"],
 )
-def test_a_whole_second_stamp_in_the_opening_second_is_never_trusted(
+def test_a_coarse_stamp_within_two_seconds_of_the_opening_is_never_trusted(
     monkeypatch: pytest.MonkeyPatch, opened: int
 ) -> None:
-    """A rewrite after the opening, stamped back to the start of its second."""
-    with pytest.raises(LockUnknown):
-        _settles_with(monkeypatch, _stamp(_BASE, _BASE), opened)
-
-
-@pytest.mark.parametrize(
-    "opened", [_BASE + _S, _BASE + 2 * _S - 1], ids=["next-second", "end-of-window"]
-)
-def test_a_two_second_stamp_before_the_opening_is_never_trusted(
-    monkeypatch: pytest.MonkeyPatch, opened: int
-) -> None:
-    """FAT and exFAT: a rewrite after the opening, stamped back up to two seconds."""
+    """A rewrite after the opening, stamped back to the start of its second (or of
+    its 2-second step on FAT and exFAT)."""
     with pytest.raises(LockUnknown):
         _settles_with(monkeypatch, _stamp(_BASE, _BASE), opened)
 

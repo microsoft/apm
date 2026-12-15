@@ -3903,8 +3903,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-unfinished-gate-liveness",
         rule_id="install-deployment-unfinished-gate-liveness",
         path="src/apm_cli/install/unfinished_install.py",
-        old="                held = try_lifecycle_lock()\n",
-        new="                held = None\n",
+        old="    if manifest is not None and record_owner_alive(manifest_record_path(workspace)):\n",
+        new="    if manifest is not None and False:\n",
         intent="The reader gate stops on a crash record without asking whether its install runs.",
     ),
     MutationCase(

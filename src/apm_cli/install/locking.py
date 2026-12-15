@@ -145,28 +145,87 @@ def _acquire_or_wait(
         ) from wait_exc
 
 
-def try_lifecycle_lock() -> LifecycleLockHandle | None:
-    """The locks :func:`acquire_lifecycle_lock` takes, if both are free now (#6383).
+_OWNER_SUFFIX = ".owner"
+_owned: dict[Path, int] = {}
 
-    ``None`` while another process holds either: an APM operation is alive.
-    The one answer to whether the install that owns a crash record still
-    runs. Never waits and prints nothing; release the handle when done.
-    """
-    deployment = deployment_root_lock()
-    metadata = lifecycle_lock()
-    home = Path.home().absolute()
-    if not _try_acquire(deployment, lambda path: _reject_symlinked_lock(home, path)):
-        return None
+
+def _lock_fd(fd: int) -> bool:
+    """Take an exclusive lock on *fd* without waiting; ``False`` while another process holds it."""
     try:
-        ensure_apm_home()
-        held = _try_acquire(metadata, _validate_lifecycle_lock_path)
-    except BaseException:
-        deployment.release()
-        raise
-    if not held:
-        deployment.release()
-        return None
-    return LifecycleLockHandle(deployment, metadata)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock_fd(fd: int) -> None:
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def hold_record_owner(record: Path) -> None:
+    """Hold *record*'s owner lock from before its first write until it is removed (#6383).
+
+    The kernel drops the lock when this process dies, however it dies, so
+    :func:`record_owner_alive` answers for this record alone: never for another
+    project's operation that holds the lifecycle locks shared across APM homes.
+    """
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    if path in _owned:
+        return
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _lock_fd(fd):
+        os.close(fd)
+        raise LifecycleBusyError(f"Another APM process owns the install record {record}")
+    _owned[path] = fd
+
+
+def release_record_owner(record: Path) -> None:
+    """Drop *record*'s owner lock (held here) and its lock file, once the record is gone."""
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    fd = _owned.pop(path, None)
+    if fd is not None:
+        _unlock_fd(fd)
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def record_owner_alive(record: Path) -> bool:
+    """Whether the process that wrote *record* still runs: one open and one lock try (#6383).
+
+    The one answer to "is the install that owns this crash record alive". A
+    record with no owner lock file (left by an older APM) has no live owner.
+    Never creates a file, never waits, prints nothing.
+    """
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    if path in _owned:
+        return True
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    try:
+        if not _lock_fd(fd):
+            return True
+        _unlock_fd(fd)
+        return False
+    finally:
+        os.close(fd)
 
 
 def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> LifecycleLockHandle:
