@@ -42,7 +42,6 @@ from .local_identity import (
     with_declaring_edge,
 )
 from .local_identity import root_local_dirs as collect_root_local_dirs
-from .root_declarations import root_declarations_refused
 from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
@@ -940,6 +939,8 @@ class APMDependencyResolver:
         root_local_dirs = collect_root_local_dirs(
             [item[0] for item in processing_queue], consumer_root
         )
+        from .root_declarations import root_declarations_refused
+
         if root_declarations_refused(tree, [item[0] for item in processing_queue], modules_dir):
             # Structural manifest error: report it before fetching anything, even
             # if other root declarations would also fail during the walk.
