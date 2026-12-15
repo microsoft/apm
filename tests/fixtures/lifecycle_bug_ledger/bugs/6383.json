@@ -1,0 +1,11 @@
+{
+  "issue": 6383,
+  "summary": "A kill at the journal commit marks or before the rollback of a failed mark left deployed files with no lockfile, and a kill after apm.yml changed let audit read the half-applied project.",
+  "failure_modes": ["transaction"],
+  "properties": ["transaction.failed_command_preserves_state"],
+  "regression_tests": [
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun"
+  ]
+}
