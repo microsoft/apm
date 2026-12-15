@@ -684,7 +684,8 @@ class TestEnforceFrozenDeployedHashes:
         _write_lockfile(tmp_path, [dep])
         return _make_request(project_dir=tmp_path, manifest_deps=[])
 
-    def test_drifted_deployed_file_fails_naming_both_envelopes(self, tmp_path: Path):
+    def test_drifted_deployed_file_names_the_rerender_remedy(self, tmp_path: Path):
+        """After deploy, drift is a rendering change: an edit is refused before deploy (#6377)."""
         from apm_cli.utils.content_hash import compute_file_hash
 
         req = self._project(tmp_path, b"edited\n", recorded=None)
@@ -696,8 +697,31 @@ class TestEnforceFrozenDeployedHashes:
         assert exc.value.reasons == [
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
-        assert "--no-frozen" in exc.value.tip
-        assert "apm export-patch" in exc.value.tip
+        assert exc.value.tip == (
+            "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
+            "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root "
+            "DIR or --global if specified), then commit the result"
+        )
+        assert "apm export-patch" not in exc.value.tip
+
+    def test_unresolved_deployed_path_keeps_the_repair_tip(self):
+        from apm_cli.install.local_edits import frozen_deployed_tip
+
+        tip = frozen_deployed_tip([object()], ["../outside"], repair="Tip: repair.")
+
+        assert tip.startswith("Tip: repair. To keep local edits, first run 'apm export-patch'")
+        assert tip.endswith(", or move them aside.")
+        assert "adopt the new rendering" not in tip
+
+    def test_edited_file_before_deploy_gets_the_edit_advice(self, tmp_path: Path):
+        req = self._project(tmp_path, b"edited\n", recorded=None)
+
+        with pytest.raises(FrozenInstallError, match="do not match the hashes") as exc:
+            InstallService._enforce_frozen_deployed_hashes(req, deployed=False)
+
+        assert exc.value.tip.startswith("Tip: nothing was deployed. ")
+        assert "Move the edited files aside" in exc.value.tip
+        assert "adopt the new rendering" not in exc.value.tip
 
     def test_matching_deployed_file_passes(self, tmp_path: Path):
         from apm_cli.utils.content_hash import compute_file_hash
