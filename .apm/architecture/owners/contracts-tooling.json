@@ -277,6 +277,13 @@
       "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
       "selectors": ["tests/lifecycle/journeys/effective.py"],
       "guards": ["contracts-tests-journey-oracle-owner"]
+    },
+    {
+      "id": "mutating-command-set",
+      "decision": "Whether an APM command line may change durable state (manifest, lock, deployed files, stores): for the I-laws (operation_for), the journey runner and the journey O6/O9 predicate",
+      "owner": "tests/lifecycle/oracles.py (mutates, MUTATING_COMMANDS)",
+      "selectors": ["tests/lifecycle/oracles.py"],
+      "guards": ["contracts-tests-mutating-command-owner"]
     }
   ]
 }
