@@ -619,3 +619,77 @@ def test_a_user_scope_source_behind_a_deep_link_survives(
 
     assert result.returncode == 0, _evidence(result)
     assert _tree(source) == original, _evidence(result)
+
+
+@pytest.mark.parametrize("command", ["uninstall", "switch"])
+def test_a_user_source_behind_a_link_in_a_config_dir_outside_home_survives(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """CLAUDE_CONFIG_DIR outside HOME: its claims are absolute. The deployed skill folder
+    there becomes a link to the declared source; no -g cleanup deletes through it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "u", base_env=dict(os.environ))
+    source = isolated.home / "src" / "review"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"---\nname: review\ndescription: Review\n---\nBody\n")
+    (source / "notes.txt").write_bytes(b"keep me\n")
+    config = tmp_path / "claude-config"
+    config.mkdir()
+    manifest = isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+
+    def declare(targets: str) -> None:
+        manifest.write_text(
+            f"name: user\nversion: 1.0.0\ntargets: [{targets}]\n"
+            "dependencies:\n  apm:\n    - path: ~/src/review\n",
+            encoding="ascii",
+        )
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    env = {**isolated.subprocess_env(), "CLAUDE_CONFIG_DIR": str(config)}
+    declare("claude, copilot")
+    installed = runner.run(("install", "-g", "--no-policy"), cwd=isolated.work_root, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    deployed = config / "skills" / "review"
+    assert (deployed / "SKILL.md").is_file(), _evidence(installed)
+    shutil.rmtree(deployed)
+    deployed.symlink_to(source, target_is_directory=True)
+    original = _tree(source)
+
+    if command == "uninstall":
+        argv = ("uninstall", "-g", "~/src/review")
+    else:
+        declare("copilot")
+        argv = ("install", "-g", "--no-policy")
+    result = runner.run(argv, cwd=isolated.work_root, env=env)
+
+    # uninstall -g may refuse the absolute claims outright (no writes); either way the
+    # source is never deleted through the link.
+    assert result.returncode == 0 or command == "uninstall", _evidence(result)
+    assert _tree(source) == original, _evidence(result)
+
+
+def test_a_nested_packages_sibling_dependency_keeps_the_folder_it_adopts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A local package nested in a linked folder declares ``../review``, a deployed folder:
+    its source anchors at the declaring package, not at the project root."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed before it is adopted"
+    outside = tmp_path / "outside" / "parent"
+    outside.mkdir(parents=True)
+    (outside / "apm.yml").write_text(
+        "name: parent\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ../review\n",
+        encoding="ascii",
+    )
+    (tmp_path / "outside" / "review").symlink_to(deployed, target_is_directory=True)
+    (world.root / ".claude" / "skills" / "parent").symlink_to(outside, target_is_directory=True)
+
+    world.manifest("copilot", path=f"./{_SOURCE.rsplit('/', 1)[0]}/parent")
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert _tree(deployed) == original, _evidence(switched)

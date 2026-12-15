@@ -70,7 +70,11 @@ def _canonical(reference, anchor: Path) -> str:
     from apm_cli.deps.lockfile import LockedDependency
     from apm_cli.deps.path_anchoring import resolve_local_dep_dir
 
+    anchored = getattr(reference, "anchored_local_path", None)
     try:
+        if anchored:  # a transitive edge: anchored at its declaring package, root-relative
+            expanded = os.path.expanduser(anchored)
+            return _key(os.path.realpath(os.path.join(anchor, expanded)))
         locked = LockedDependency.from_dependency_ref(
             reference, resolved_commit=None, depth=1, resolved_by=None
         )
@@ -258,6 +262,9 @@ def protected_source(project_root: Path, rel_path: str, user_scope: bool = False
     rel = rel_path.replace("\\", "/").rstrip("/")
     if Path(rel).is_absolute():
         candidates = {_key(rel)}
+        anchor_text = Path(rel).anchor  # a configured root outside HOME (CLAUDE_CONFIG_DIR)
+        if user_scope and (physical := _physical(Path(anchor_text), rel[len(anchor_text) :])):
+            candidates.add(physical)
     else:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
         if user_scope and (physical := _physical(project_root, rel)):

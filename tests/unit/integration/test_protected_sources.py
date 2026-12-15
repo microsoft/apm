@@ -368,3 +368,46 @@ def test_the_next_command_sees_a_lock_changed_between_commands(tmp_path: Path) -
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_absolute_user_scope_claim_through_a_link_names_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim under a configured root outside HOME (absolute) resolves through a link."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    source = home / "src" / "review"
+    source.mkdir(parents=True)
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ~/src/review\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "claude-config" / "skills"
+    config.mkdir(parents=True)
+    (config / "review").symlink_to(source, target_is_directory=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    clear_apm_yml_cache()
+
+    with invocation_scope():
+        assert protected_source(home, (config / "review" / "SKILL.md").as_posix(), True)
+
+
+def test_a_transitive_source_canonicalizes_at_its_declaring_package(tmp_path: Path) -> None:
+    """A transitive ``../review`` edge anchors at its declaring package (the resolver's
+    root-relative anchored_local_path), so a link on that path still names the source."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import note_resolved_sources
+
+    root = _project(tmp_path)
+    (root / "vendor").symlink_to(root / ".claude" / "skills", target_is_directory=True)
+    edge = SimpleNamespace(
+        is_local=True, local_path="../review", anchored_local_path="vendor/review"
+    )
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[edge])
+
+    with invocation_scope():
+        note_resolved_sources(ctx)
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
