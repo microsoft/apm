@@ -118,3 +118,24 @@ def test_adding_a_present_harness_is_a_named_no_op(tmp_path: Path) -> None:
     assert (ana.project / "apm.yml").read_bytes() == manifest, args
     assert ana.status() == [], args
     assert "claude" in again.stdout + again.stderr, args
+
+
+def test_removing_a_harness_keeps_and_names_a_team_output_the_user_edited(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude, cursor]")
+    edited = ana.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert edited.is_file()
+    edited.write_text(_SKILL + "Local note.\n", encoding="utf-8")
+    edited_bytes = edited.read_bytes()
+
+    removed = ana.apm("targets", "remove", "cursor")
+    assert removed.returncode == 0, _args(ana, removed)
+
+    installed = ana.apm("install")
+
+    args = _args(ana, installed)
+    assert installed.returncode == 0, args
+    assert edited.read_bytes() == edited_bytes, args
+    assert ".agents/skills/review" in installed.stdout + installed.stderr, args
