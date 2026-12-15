@@ -7,6 +7,8 @@ and never sealed.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -348,7 +350,8 @@ def lock_stat(workspace: Any) -> list[int] | None:
     POSIX ``utime`` cannot set ctime, so an in-place rewrite that keeps size,
     mtime and inode still changes the signature. Windows residual: there
     ``st_ctime_ns`` is the creation time, so such a rewrite keeps it; the
-    ledger vouching that follows (and the racy guard) still applies.
+    racy guard still applies, and a commit that names its lockfile settles only
+    on those exact bytes.
     """
     from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -360,25 +363,137 @@ def lock_stat(workspace: Any) -> list[int] | None:
 
 
 class LockUnknown(Exception):
-    """The lockfile's signature matches, but it may have changed in the same instant."""
+    """The lockfile cannot be shown to be the one a journal opened with or committed."""
 
 
-def committed_unmarked(
-    header: Mapping[str, Any],
-    units: Sequence[Any],
-    root: Path,
-    ledger: Mapping[str, str | None],
-    committed: Callable[[], str | None],
-) -> bool:
-    """Whether a journal was killed after its lockfile reached disk, before naming it (#6383).
+class LedgerUnavailable(Exception):
+    """The deployment ledger exists but cannot be read; replay proves nothing."""
 
-    The lockfile is written before the journal's commit mark. ``False`` (roll
-    back) only while the lockfile is exactly the one the journal opened with.
-    ``True`` (settle) when it changed and records, with its hash, the bytes now
-    at every journaled deploy-root file it claims (and at least one): that
-    lockfile committed this deployment. Anything else raises
-    :class:`LockUnknown`: replay then puts nothing back.
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(reason)
+        self.issue = (str(path), reason)
+
+
+MARK_KEYS = ("commit", "intent", "abort")
+PRIOR_LOCK = "lock.prior"  # an aborted commit's copy of the lockfile it replaced
+
+
+def lockfile_identity(text: str) -> str:
+    """Identify a lockfile by content: other line endings keep the on-disk identity."""
+    import yaml
+
+    from apm_cli.deps.lockfile_container import parse_lockfile_text
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    try:
+        try:  # Owner's memoized parse; refused or non-JSON-native text keeps the old identity.
+            canonical = json.dumps(parse_lockfile_text(text), sort_keys=True)
+        except Exception:
+            canonical = json.dumps(load_yaml_str(text), sort_keys=True, default=str)
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+        canonical = text.replace("\r\n", "\n")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def is_lockfile(path: Path, workspace: Path) -> bool:
+    """Whether *path* is the lockfile of *workspace*."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+
+    return os.path.abspath(path) == os.path.abspath(get_lockfile_path(Path(workspace)))
+
+
+def lock_digest(workspace: Any) -> str | None:
+    """sha256 of the exact bytes of *workspace*'s lockfile; ``None`` when there is none."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+
+    try:
+        data = read_lockfile_bytes(get_lockfile_path(Path(workspace)))
+    except FileNotFoundError:
+        return None
+    except (OSError, TypeError, ValueError) as exc:
+        raise LockUnknown(f"the lockfile cannot be read: {exc}") from None
+    return hashlib.sha256(data).hexdigest()
+
+
+def take_mark(line: Mapping[str, Any], marks: dict[str, Any]) -> bool:
+    """Keep a ``commit``, ``intent`` or ``abort`` line in *marks*; ``False`` for a write event."""
+    for key in MARK_KEYS:
+        if key in line:
+            prior = line.get("prior")
+            if not isinstance(line[key], str) or not isinstance(prior, str | None):
+                raise ValueError(f"journal manifest holds a malformed {key} mark")
+            marks[key] = dict(line) if key == "abort" else line[key]
+            return True
+    return False
+
+
+def abort_line(intent: str | None, workspace: Path, prior: bytes | None) -> dict:
+    """The ``abort`` line of a failed commit, written after the store's copy of *prior* (#6383).
+
+    It names the lockfile the commit wrote (sha256 of its bytes) and the one it
+    replaced (``prior``; ``None`` when there was none).
     """
+    written = intent or lock_digest(workspace)
+    digest = hashlib.sha256(prior).hexdigest() if prior is not None else None
+    return {"abort": written, "prior": digest}
+
+
+def aborted_commit(header: Mapping[str, Any], abort: Mapping[str, Any], store: Path):
+    """``(put the lockfile back?, its prior bytes)`` of a rollback a kill cut short (#6383).
+
+    The lockfile must be the one the failed commit wrote, or the one it replaced
+    (already put back); anything else raises :class:`LockUnknown`.
+    """
+    from apm_cli.install.deploy_snapshot import _read_no_follow
+
+    recorded, prior = abort.get("prior"), None
+    if recorded is not None:
+        try:
+            prior = _read_no_follow(store / PRIOR_LOCK)
+        except OSError as exc:
+            raise LockUnknown(f"the journal copy of the lockfile is unreadable: {exc}") from None
+        if hashlib.sha256(prior).hexdigest() != recorded:
+            raise LockUnknown("the journal copy of the lockfile does not match its hash")
+    now = lock_digest(header.get("workspace"))
+    if now == abort["abort"]:
+        return True, prior
+    if now == recorded:
+        return False, prior
+    raise LockUnknown(
+        "the lockfile is neither the one the interrupted install wrote nor the one it replaced"
+    )
+
+
+def put_back_lock(workspace: Any, prior: bytes | None) -> None:
+    """Put the lockfile an aborted commit replaced back, byte for byte (or remove it)."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import forget_lockfile_read, restore_lockfile_bytes
+
+    path = get_lockfile_path(Path(workspace))
+    if prior is not None:
+        restore_lockfile_bytes(path, prior)
+        return
+    path.unlink(missing_ok=True)
+    forget_lockfile_read(path)
+
+
+def settles(
+    header: Mapping[str, Any], marks: Mapping[str, Any], committed: Callable[[], str | None]
+) -> bool:
+    """Whether a killed install's lockfile reached disk (#6383): settle, never roll back.
+
+    ``True`` when the lockfile holds exactly the bytes the journal named before
+    the write (``intent``) or after it (``commit``). ``False`` (roll back) only
+    while the lockfile is exactly the one the journal opened with. Anything
+    else raises :class:`LockUnknown`: replay then puts nothing back.
+    """
+    commit, intent = marks.get("commit"), marks.get("intent")
+    if commit is not None or intent is not None:
+        if lock_digest(header.get("workspace")) in {commit, intent} - {None}:
+            return True
+        if commit is not None and commit == committed():  # a commit named by identity
+            return True
     if "lock_stat" not in header:
         return False  # a journal from before #6383: replay as it did
     now = lock_stat(header.get("workspace"))
@@ -389,59 +504,52 @@ def committed_unmarked(
         if now is not None and (not isinstance(opened, int) or now[3] >= opened):
             raise LockUnknown("the lockfile may have changed as the interrupted install began")
         return False  # the lockfile the journal opened with: this install never committed
-    if committed() is not None and _vouches(units, root, ledger):
-        return True
     raise LockUnknown(
-        "the lockfile changed after the interrupted install began and does not record what it "
-        "deployed"
+        "the lockfile changed after the interrupted install began and is not the one it wrote"
     )
 
 
-def _vouches(units: Sequence[Any], root: Path, ledger: Mapping[str, str | None]) -> bool:
-    """The ledger records the bytes now at every journaled deploy-root file it claims (>= 1)."""
-    from apm_cli.install.deploy_snapshot import _inside
-    from apm_cli.install.deploy_state import tree_hashes
-    from apm_cli.utils.content_hash import compute_file_hash
-    from apm_cli.utils.path_security import has_symlink_component
+def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
+    """Each deployed path the lockfile in *apm_dir* claims, mapped to its recorded hash.
 
-    vouched = False
-    for line in units:
-        rel = line.get("path") if isinstance(line, dict) and line.get("base") == "root" else None
-        claimed = {
-            key: digest
-            for key, digest in ledger.items()
-            if isinstance(rel, str) and (key == rel or key.startswith(f"{rel}/")) and digest
-        }
-        if not claimed:
-            continue
-        try:
-            path = _inside(rel, root)
-        except PathTraversalError:
-            return False
-        if path.is_symlink() or has_symlink_component(root, path.parent):
-            return False
-        if path.is_dir():
-            current = {f"{rel}/{name}": digest for name, digest in tree_hashes(path).items()}
+    *prior*, when given, holds the bytes of the lockfile to read instead of the one
+    on disk (``None``: no lockfile): the one a failed commit replaced (#6383).
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile_regular import decode_lockfile_bytes
+
+    path = get_lockfile_path(apm_dir)
+    try:
+        if not prior:
+            lockfile = LockFile.read(path)
+        elif prior[0] is None:
+            lockfile = None
         else:
-            current = {rel: compute_file_hash(path)} if path.is_file() else {}
-        if any(current.get(key) != digest for key, digest in claimed.items()):
-            return False
-        vouched = True
-    return vouched
+            text = decode_lockfile_bytes(prior[0])
+            lockfile = DeploymentLedgerCodec.adopt_lockfile_rows(LockFile.from_yaml(text), path)
+    except Exception as exc:
+        # Unreadable evidence is not "nothing claimed": replay keeps the journal.
+        raise LedgerUnavailable(path, f"the lockfile cannot be read: {exc}") from None
+    if lockfile is None:
+        return {}
+    ledger: dict[str, str | None] = dict.fromkeys(
+        DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+    )
+    ledger.update(DeploymentLedgerCodec.deployed_file_hashes(lockfile))
+    return ledger
 
 
 def unfinished_deploy(
     store_parent: Path,
     root: Path,
     workspace: Path,
-    ledger: Callable[[], Mapping[str, str | None]],
     committed: Callable[[], str | None],
 ) -> bool:
-    """Whether a killed install left a deploy journal for *root* its lockfile never committed.
+    """Whether a killed install left a deploy journal for *root* that replay would act on.
 
-    The journal replay would roll back (#6383): no commit mark naming the
-    lockfile on disk, and no new lockfile that vouches for what is deployed. A
-    journal that cannot be read counts too: only an install entry handles it.
+    Not settled by its exact commit evidence (:func:`settles`), or an aborted
+    rollback, or unreadable: only an install entry may handle it (#6383).
     """
     from apm_cli.install import deploy_snapshot as journal
 
@@ -459,12 +567,10 @@ def unfinished_deploy(
             continue
         try:
             header, body = journal._read_manifest(store, allow_group_home=True)
-            lines, _seals, commit = journal._parse(body)
-            if commit is not None and commit == committed():
+            marks = journal._parse(body)[2]
+            if marks.get("abort") is None and settles(header, marks, committed):
                 continue
-            if commit is None and committed_unmarked(header, lines, root, ledger(), committed):
-                continue
-        except Exception:  # unreadable or unprovable: an install entry reports it
+        except Exception:  # unknown, unreadable or unprovable: an install entry reports it
             return True
         return True
     return False

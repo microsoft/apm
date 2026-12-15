@@ -105,7 +105,7 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
 @contextlib.contextmanager
 def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
-    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
+    from apm_cli.deps import lockfile_write_authority as authority
     from apm_cli.install.deploy_snapshot import DeployJournal
     from apm_cli.integration import write_seam
 
@@ -123,7 +123,7 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         journal.record(path, contents=contents, expected=expected, size=size)
 
     def settle() -> None:  # the lockfile is on disk before the journal names it (#6383)
-        committed = _committed_lockfile(workspace)
+        committed = journal.intent or _committed_lockfile(workspace)
         if journal.store is not None and committed is not None:
             journal.mark_commit(committed)
         journal.discard()
@@ -133,8 +133,9 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         yield
     finally:
         write_seam.stop_listening(seam)
-        unless_lockfile_commits(journal.discard)
-        after_lockfile_commit(settle, first=True)
+        authority.unless_lockfile_commits(journal.discard)
+        authority.before_lockfile_write(journal._note_intent)
+        authority.after_lockfile_commit(settle, first=True)
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
@@ -164,27 +165,6 @@ def _committed_lockfile(apm_dir: Path) -> str | None:
         return None
 
 
-def _ledger_hashes(apm_dir: Path) -> dict[str, str | None]:
-    """Each deployed path the lockfile in *apm_dir* claims, mapped to its recorded hash."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-    from apm_cli.install.deploy_snapshot import LedgerUnavailable
-
-    path = get_lockfile_path(apm_dir)
-    try:
-        lockfile = LockFile.read(path)
-    except Exception as exc:
-        # Unreadable evidence is not "nothing claimed": replay keeps the journal.
-        raise LedgerUnavailable(path, f"the lockfile cannot be read: {exc}") from None
-    if lockfile is None:
-        return {}
-    ledger: dict[str, str | None] = dict.fromkeys(
-        DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
-    )
-    ledger.update(DeploymentLedgerCodec.deployed_file_hashes(lockfile))
-    return ledger
-
-
 def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: Path) -> None:
     """Replay the deploy journal and manifest record a killed install left (#4863, #5454).
 
@@ -195,22 +175,27 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     ``InstallFailureAlreadyRendered``.
     """
     from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.deploy_replay_state import PRIOR_LOCK, ledger_hashes
     from apm_cli.install.deploy_snapshot import JournalReplayError, replay_abandoned_journals
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest
 
     apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
-    # apm.yml first: the command reads it next (#5454).
-    replay_abandoned_manifest(apm_dir, logger, manifest_path)
     store_parent = get_apm_home() / "install-snapshots"
-    if not any(store_parent.glob("deploy-*")):
+    stores = list(store_parent.glob("deploy-*"))
+    # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
+    # short, the lockfile goes back first: the manifest record is bound to it (#6398).
+    aborted = any(os.path.lexists(store / PRIOR_LOCK) for store in stores)
+    if not aborted:
+        replay_abandoned_manifest(apm_dir, logger, manifest_path)
+    if not stores:
         return
     try:
         root = _deploy_root_of(apm_modules_dir)
         outcome = replay_abandoned_journals(
             store_parent,
             root,
-            lambda: _ledger_hashes(apm_dir),
+            lambda *prior: ledger_hashes(apm_dir, *prior),
             receipts=_receipts_directory(root),
             committed=lambda: _committed_lockfile(apm_dir),
             workspace=apm_dir,
@@ -218,6 +203,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     except JournalReplayError as exc:
         _report_kept_journal(exc, logger)
         raise InstallFailureAlreadyRendered(str(exc)) from None
+    if aborted:
+        replay_abandoned_manifest(apm_dir, logger, manifest_path)
     if logger is None:
         return
     from apm_cli.core.remediation import kept_note
@@ -373,6 +360,8 @@ class InstallTransaction:
         self._deploy_journal: DeployJournal | None = None
         self._journal_released = False
         self._journal_held_until_commit = False
+        self._manifest_waits = False  # the manifest record settles after the deploy mark
+        self._manifest_settle: Callable[[], None] | None = None
         self._created_target_roots: list[Path] = []
         self._migrated_lockfile: tuple[Path, Path, bytes] | None = None
         self._materialization_moves: tuple[tuple[Path, Path, tuple[Path, ...]], ...] = ()
@@ -450,7 +439,7 @@ class InstallTransaction:
             after_lockfile_commit,
             unless_lockfile_commits,
         )
-        from apm_cli.install.manifest_journal import publish_staged_manifest
+        from apm_cli.install.manifest_journal import publish_now
 
         journal = self._manifest_journal
         if journal is None:
@@ -467,12 +456,12 @@ class InstallTransaction:
             if self._manifest_restored():
                 journal.discard()
 
-        def published() -> None:  # nothing staged for the lockfile: publish apm.yml now
-            publish_staged_manifest(journal)
-            journal.discard()
-
         staged = unless_lockfile_commits(abandoned)
-        after_lockfile_commit(settle if staged else published, first=True)
+        if staged and self._manifest_waits:
+            # After the deploy journal's mark, so a failed mark restores apm.yml too (#6398).
+            self._manifest_settle = settle
+        else:
+            after_lockfile_commit(settle if staged else publish_now(journal), first=True)
 
     def _manifest_restored(self) -> bool:
         """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""
@@ -755,19 +744,29 @@ class InstallTransaction:
 
     def release_deploy_targets(self) -> None:
         """Every gate that scans deployed bytes passed: keep the journal until the lock commits."""
-        from apm_cli.deps.lockfile_write_authority import (
-            after_lockfile_commit,
-        )
+        from apm_cli.deps import lockfile_write_authority as authority
 
         with self._lock:
-            if self._deploy_journal is None or self._journal_released:
+            journal = self._deploy_journal
+            if journal is None or self._journal_released:
                 return
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # The journal is marked once the lockfile is on disk (#6383).
+        # The journal names the exact lockfile bytes just before they are
+        # written, and marks the commit once they are on disk (#6383).
+        authority.before_lockfile_write(journal._note_intent)
         # Settle at the durable commit, before any fallible post-commit action.
-        after_lockfile_commit(self._settle_deploy_journal, first=True)
+        self._manifest_waits = True
+        authority.after_lockfile_commit(self._settle_deploy_then_manifest, first=True)
+
+    def _settle_deploy_then_manifest(self) -> None:
+        """Settle the deploy journal, then the manifest record that waited for it (#6398)."""
+        self._manifest_waits = False
+        self._settle_deploy_journal()
+        settle, self._manifest_settle = self._manifest_settle, None
+        if settle is not None:
+            settle()
 
     def _settle_at_lockfile_commit(self) -> bool:
         """Keep a released journal until the staged lockfile reaches disk (#4664).
@@ -804,27 +803,43 @@ class InstallTransaction:
     def _settle_deploy_journal(self) -> None:
         """The lockfile records what was written: drop the pre-write copies.
 
-        The journal first names the lockfile on disk, so a kill before the
-        copies are gone settles it too (#4863). A mark that fails puts every
-        journaled path back, then the lockfile owner puts back the lockfile its
-        commit replaced, as a failed commit leaves both (#6383).
+        The journal first names the lockfile on disk (the bytes its intent
+        named before the write, else the lockfile read back), so a kill before
+        the copies are gone settles it too (#4863). A mark that fails rolls the
+        attempt back (:meth:`_abort_commit`), as a failed commit does (#6383).
         """
         journal = self._take_deploy_journal()
         if journal is None:
             return
         if journal.store is not None:
-            committed = _committed_lockfile(self.apm_modules_dir.parent)
+            committed = journal.intent or _committed_lockfile(self.apm_modules_dir.parent)
             if committed is not None:
                 try:
                     journal.mark_commit(committed)
                 except BaseException:
-                    from apm_cli.deps.lockfile import get_lockfile_path
-                    from apm_cli.deps.lockfile_write_authority import put_back_replaced_lockfile
-
-                    journal.restore()
-                    put_back_replaced_lockfile(get_lockfile_path(self.apm_modules_dir.parent))
+                    self._abort_commit(journal)
                     raise
         journal.discard()
+
+    def _abort_commit(self, journal: DeployJournal) -> None:
+        """Put back the journaled paths, the lockfile the commit replaced, then apm.yml.
+
+        The journal is kept, with a durable record of both lockfiles, until both are back (#6398).
+        """
+        from apm_cli.deps import lockfile_write_authority as authority
+        from apm_cli.deps.lockfile import get_lockfile_path
+
+        lock = get_lockfile_path(self.apm_modules_dir.parent)
+        written, prior = authority.replaced_lockfile(lock)
+        if written:
+            journal._note_abort(prior)
+        issues = journal.restore(keep=written)
+        authority.put_back_replaced_lockfile(lock)
+        self._restore_manifest()
+        if self._manifest_restored():
+            self._discard_manifest_journal()
+        if not issues:
+            journal.discard()
 
     def _restore_deploy_targets(self) -> None:
         """Put every journaled path back and discard the lockfile this attempt staged."""
@@ -897,23 +912,14 @@ class InstallTransaction:
         return False
 
     def _restore_manifest(self) -> None:
-        """Atomically restore the byte-exact manifest snapshot when present.
-
-        An apm.yml this attempt only staged (#6383) never reached disk: dropping
-        the staged bytes is its restore, reported as one.
-        """
-        journal = self._manifest_journal
-        if journal is not None and journal.staged is not None:
-            journal.discard()
-            self._manifest_journal = None
-            if self._logger is not None:
-                self._logger.progress("apm.yml restored to its previous state.")
+        """Atomically restore the byte-exact manifest snapshot when present (or drop a staged one)."""
         _maybe_rollback_manifest(
             self.manifest_path,
             self._manifest_snapshot,
             self._logger,
             self._manifest_existed,
             link=getattr(self, "_manifest_link", None),
+            journal=self._manifest_journal,
         )
 
     def _release_workspace_lock(self) -> None:

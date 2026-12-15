@@ -31,7 +31,7 @@ import os
 import shlex
 import tempfile
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -298,6 +298,30 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
         _write_manifest(*staged)
         _STAGED.pop(staged[0], None)
         _forget_manifest_reads()
+
+
+def publish_now(journal: ManifestJournal) -> Callable[[], None]:
+    """Nothing staged for the lockfile: publish the staged apm.yml now, then drop the record."""
+
+    def publish() -> None:
+        publish_staged_manifest(journal)
+        journal.discard()
+
+    return publish
+
+
+def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
+    """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
+
+    Dropping the staged bytes is its restore, reported as one. ``False`` when
+    nothing was staged (the caller restores the file from its snapshot).
+    """
+    if journal is None or journal.staged is None:
+        return False
+    journal.discard()
+    if logger is not None:
+        logger.progress("apm.yml restored to its previous state.")
+    return True
 
 
 def _write_manifest(path: Path, text: str, exact: bool) -> None:
@@ -606,14 +630,17 @@ def rollback_manifest(
     logger: Any,
     manifest_existed: bool | None = None,
     link: tuple[str | None, str | None] | None = None,
+    journal: ManifestJournal | None = None,
 ) -> None:
     """Best-effort restore or removal of the attempt's manifest.
 
     *link* is :func:`manifest_link_identity` at snapshot time. A link re-pointed
     since then is never followed: its new referent stays byte-identical and
     the snapshot is kept as recovery data (#5707), as replay does with
-    :func:`_same_link`.
+    :func:`_same_link`. An apm.yml *journal* only staged is dropped instead (#6383).
     """
+    if drop_staged_manifest(journal, logger):
+        return
     if manifest_existed is None:
         manifest_existed = snapshot is not None or manifest_path.exists()
     if not manifest_existed:

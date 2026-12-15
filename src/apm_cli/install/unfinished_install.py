@@ -23,7 +23,7 @@ def unfinished_install_advice(scope: Any, workspace: Path | None = None) -> str 
     from apm_cli.core.scope import get_apm_home, get_modules_dir
     from apm_cli.install.deploy_replay_state import unfinished_deploy
     from apm_cli.install.manifest_journal import unfinished_manifest_advice
-    from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of, _ledger_hashes
+    from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
 
     if workspace is None:
         modules = get_modules_dir(scope)
@@ -38,7 +38,6 @@ def unfinished_install_advice(scope: Any, workspace: Path | None = None) -> str 
         get_apm_home() / "install-snapshots",
         _deploy_root_of(modules),
         workspace,
-        lambda: _ledger_hashes(workspace),
         lambda: _committed_lockfile(workspace),
     ):
         return (

@@ -43,6 +43,8 @@ from typing import Any, Literal
 
 from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
+from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
+from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
@@ -127,6 +129,7 @@ class DeployJournal:
         # Names this journal in the config file records' first-touch digests (#5051).
         self.token = secrets.token_hex(16)
         self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
+        self.intent: str | None = None  # sha256 of the lockfile bytes about to be written
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
 
@@ -282,14 +285,31 @@ class DeployJournal:
         with self._lock:
             self._event("sealed", Path(os.path.abspath(path)))
 
+    def _note_intent(self, path: Path, data: bytes) -> None:
+        """Name the exact lockfile bytes about to be written (#6383): replay settles after it."""
+        if self.store is not None and _links.is_lockfile(path, self.workspace):
+            self.intent = hashlib.sha256(data).hexdigest()
+            self._durable_mark({"intent": self.intent})
+
     def mark_commit(self, lockfile_identity: str) -> None:
         """Name the committed lockfile, once on disk (#6383): replay then settles, never rolls back."""
+        self._durable_mark({"commit": lockfile_identity})
+
+    def _note_abort(self, prior: bytes | None) -> None:
+        """Name the lockfile a failed commit wrote and the one it replaced, before any restore."""
+        self._durable_mark(_links.abort_line(self.intent, self.workspace, prior), prior or b"")
+
+    def _durable_mark(self, line: dict[str, Any], copy: bytes | None = None) -> None:
+        """The one writer of a commit mark: *copy* (the prior lockfile), then *line*, synced."""
         with self._lock:
             if self.root is not None and self.store is not None:
-                self._append_line({"commit": lockfile_identity})
+                if copy is not None:
+                    _modes.write_synced(self.store / _links.PRIOR_LOCK, copy)
+                self._append_line(line)
+                _modes.sync_held(self, self.store / _MANIFEST)
 
-    def restore(self) -> list[tuple[Path, str]]:
-        """Put every recorded path back; return the paths that could not be restored."""
+    def restore(self, *, keep: bool = False) -> list[tuple[Path, str]]:
+        """Put every recorded path back (*keep*: and keep the store); return those not restored."""
         issues: list[tuple[Path, str]] = []
         with self._lock:
             units = list(reversed(self._units))
@@ -305,7 +325,7 @@ class DeployJournal:
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         if issues and self.store is not None:
             issues.append((self._retain(), "pre-install copies retained here for recovery"))
-        else:
+        elif not keep:
             self.discard()
         return issues
 
@@ -367,23 +387,6 @@ class DeployJournal:
             store.parent.rmdir()
 
 
-def lockfile_identity(text: str) -> str:
-    """Identify a lockfile by content: other line endings keep the on-disk identity."""
-    import yaml
-
-    from apm_cli.deps.lockfile_container import parse_lockfile_text
-    from apm_cli.utils.yaml_io import load_yaml_str
-
-    try:
-        try:  # Owner's memoized parse; refused or non-JSON-native text keeps the old identity.
-            canonical = json.dumps(parse_lockfile_text(text), sort_keys=True)
-        except Exception:
-            canonical = json.dumps(load_yaml_str(text), sort_keys=True, default=str)
-    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
-        canonical = text.replace("\r\n", "\n")
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 @dataclass(frozen=True)
 class ReplayOutcome:
     """What replay restored, the paths it kept because they changed, and where."""
@@ -391,14 +394,6 @@ class ReplayOutcome:
     restored: int = 0
     kept: tuple[tuple[str, str], ...] = ()
     retained: tuple[Path, ...] = ()
-
-
-class LedgerUnavailable(Exception):
-    """The deployment ledger exists but cannot be read; replay proves nothing."""
-
-    def __init__(self, path: Path, reason: str) -> None:
-        super().__init__(reason)
-        self.issue = (str(path), reason)
 
 
 class JournalReplayError(Exception):
@@ -463,18 +458,13 @@ def _read_manifest(
     return header, lines[1:]
 
 
-def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], str | None]:
-    """Split manifest lines into units, each unit's last write events and the commit mark."""
+def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict[str, Any]]:
+    """Split manifest lines into units, each unit's last write events and the commit marks."""
     units = [line for line in lines if not (isinstance(line, dict) and line.keys() & _MARKS)]
     events: dict[int, dict[str, Any]] = {}
-    commit: str | None = None
+    marks: dict[str, Any] = {}
     for line in lines:
-        if not (isinstance(line, dict) and line.keys() & _MARKS):
-            continue
-        if "commit" in line:
-            if not isinstance(line["commit"], str):
-                raise ValueError("journal manifest holds a malformed commit mark")
-            commit = line["commit"]
+        if not (isinstance(line, dict) and line.keys() & _MARKS) or _links.take_mark(line, marks):
             continue
         pending = "pending" in line
         index, sub = line.get("pending" if pending else "sealed"), line.get("sub")
@@ -502,7 +492,7 @@ def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], str 
         ):
             raise ValueError("journal manifest holds a malformed write event")
         events.setdefault(index, {})[sub] = state
-    return units, events, commit
+    return units, events, marks
 
 
 def _pending(line: dict[str, Any]) -> tuple[str, str | None, Any, int | None]:
@@ -516,7 +506,7 @@ def _pending(line: dict[str, Any]) -> tuple[str, str | None, Any, int | None]:
     return ("pending", expected, None, size)
 
 
-_MARKS = frozenset({"pending", "sealed", "commit"})
+_MARKS = frozenset({"pending", "sealed", *_links.MARK_KEYS})
 
 
 def _inside(rel: Any, root: Path) -> Path:
@@ -821,33 +811,38 @@ def _decide(units: list[_Replay]) -> tuple[list[_Replay], list[tuple[str, str]]]
 def _replay_store(
     store: Path,
     bases: _Bases,
-    ledger: Callable[[], Mapping[str, str | None]],
+    ledger: Callable[..., Mapping[str, str | None]],
     committed: Callable[[], str | None],
 ) -> ReplayOutcome:
-    """Replay one abandoned store, or raise ``JournalReplayError`` after keeping it."""
+    """Replay one abandoned store, or raise ``JournalReplayError`` after keeping it.
+
+    An ``abort`` mark (a rollback a kill cut short) is finished against the lockfile it replaced.
+    """
     try:
         header, body = _read_manifest(store)
-        lines, seals, commit = _parse(body)
+        lines, seals, marks = _parse(body)
     except _modes.HomeGroupWritable as exc:
         # Left as it is, never retained: it replays once the group write is removed.
         issues = [(rel, str(exc)) for rel in _deploy_paths(store)] or [(str(store), str(exc))]
         raise JournalReplayError(store, issues, applied=False, home=exc.home) from None
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
+    put_back, prior, abort = False, None, marks.get("abort")
     try:
-        vouched = {} if commit is not None and commit == committed() else ledger()
-        settled = (commit is not None and commit == committed()) or (
-            commit is None
-            and _links.committed_unmarked(header, lines, bases.root, vouched, committed)
-        )
+        if abort is not None:
+            put_back, prior = _links.aborted_commit(header, abort, store)
+            vouched = ledger(prior)
+        elif _links.settles(header, marks, committed):
+            # The killed install's lockfile reached disk: its deployment is committed.
+            release_held(store)
+            shutil.rmtree(store, ignore_errors=True)
+            return ReplayOutcome()
+        else:
+            vouched = ledger()
     except LedgerUnavailable as exc:
         raise JournalReplayError(_keep(store), [exc.issue], applied=False) from None
     except _links.LockUnknown as exc:  # fail safe: put nothing back (#6383)
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
-    if settled:  # The killed install's lockfile reached disk: its deployment is committed.
-        release_held(store)
-        shutil.rmtree(store, ignore_errors=True)
-        return ReplayOutcome()
     token = header.get("token")
     bases = replace(bases, journal=token if isinstance(token, str) else None)
     units, issues = _validated(lines, seals, store, bases, vouched)
@@ -860,6 +855,11 @@ def _replay_store(
         except OSError as exc:
             issues.append((unit.rel, f"could not restore: {exc}"))
     remove_empty_directories(a for unit in apply for a in unit.ancestors)
+    if put_back:
+        try:
+            _links.put_back_lock(header["workspace"], prior)
+        except OSError as exc:
+            issues.append((str(header["workspace"]), f"could not restore the lockfile: {exc}"))
     if issues:
         raise JournalReplayError(_keep(store), issues, applied=True)
     if kept:
@@ -950,7 +950,7 @@ def _replays_for(store: Path, root: Path, workspace: Path | None) -> bool:
 def replay_abandoned_journals(
     store_parent: Path,
     root: Path,
-    ledger: Callable[[], Mapping[str, str | None]],
+    ledger: Callable[..., Mapping[str, str | None]],
     *,
     receipts: Path,
     committed: Callable[[], str | None] = lambda: None,

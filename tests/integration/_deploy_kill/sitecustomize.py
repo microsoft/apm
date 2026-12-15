@@ -31,6 +31,8 @@ before or right after the first call of one journal phase, and
 ``APM_TEST_RAISE_PHASE=<module>:<Class.method>`` raises ``OSError`` after its first
 call, so a scenario reaches rollback; ``APM_TEST_FAIL_PHASE`` raises it instead
 of the call (``<module>:<function>`` works too); all compose with each other.
+A private method works too: ``DeployJournal._note_intent:after`` exits once the
+journal durably named the lockfile bytes about to be written, before the write.
 ``APM_TEST_MARK_BEFORE_LOCK=1`` brings back the pre-#6383 order, the deploy
 journal named before the lockfile reaches disk: the seeded negative control.
 

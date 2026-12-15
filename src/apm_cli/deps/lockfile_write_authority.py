@@ -123,9 +123,11 @@ class _WriteScope:
     # False while only provisional corrections are staged: a failure then
     # commits nothing, because the command has not changed state yet.
     changed_state: bool = False
-    # The text each committed write replaced (None: no lockfile was there), read
-    # once by the commit itself to compare, so a later failure can put it back (#6383).
-    replaced: dict[Path, str | None] = field(default_factory=dict)
+    # The exact bytes each committed write replaced (None: no lockfile was there), read
+    # once by the commit itself to compare, so a later failure can put them back (#6383).
+    replaced: dict[Path, bytes | None] = field(default_factory=dict)
+    # Run with each path and the exact bytes about to be written there (#6383).
+    before_write: list[Callable[[Path, bytes], None]] = field(default_factory=list)
 
 
 @dataclass
@@ -331,6 +333,15 @@ def _disk_text(path: Path) -> str | None:
         return None
 
 
+def _disk_bytes(path: Path) -> bytes | None:
+    from .lockfile_regular import read_lockfile_bytes
+
+    try:
+        return read_lockfile_bytes(path)
+    except FileNotFoundError:
+        return None
+
+
 def staged_lockfile_text(path: Path) -> str | None:
     """Return the document this command staged for *path*, else its on-disk text.
 
@@ -422,8 +433,20 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
     forget_lockfile_read(path)
 
 
+def replaced_lockfile(path: Path) -> tuple[bool, bytes | None]:
+    """``(written, prior)``: whether this command's commit wrote *path*, and the bytes it replaced.
+
+    *prior* is ``None`` when no lockfile was there.
+    """
+    scope = _scope()
+    key = _key(path)
+    if scope is None or key not in scope.replaced:
+        return False, None
+    return True, scope.replaced[key]
+
+
 def put_back_replaced_lockfile(path: Path) -> bool:
-    """Put back the lockfile this command's commit replaced at *path* (#6383).
+    """Put back the lockfile this command's commit replaced at *path*, byte for byte (#6383).
 
     The bytes are the ones the commit read to compare before it wrote; nothing
     is read again. ``False`` when this command's commit did not write *path*.
@@ -434,7 +457,7 @@ def put_back_replaced_lockfile(path: Path) -> bool:
         return False
     prior = scope.replaced.pop(key)
     if prior is not None:
-        restore_lockfile_bytes(path, prior.encode("utf-8"))
+        restore_lockfile_bytes(path, prior)
     else:
         path.unlink(missing_ok=True)
         forget_lockfile_read(path)
@@ -522,6 +545,18 @@ def before_lockfile_commit(action: Callable[[], None]) -> None:
         scope.before_commit.append(action)
 
 
+def before_lockfile_write(action: Callable[[Path, bytes], None]) -> None:
+    """Run *action* with each path and the exact bytes about to be written there (#6383).
+
+    The deploy journal makes durable there which lockfile it is about to
+    commit, so replay can tell a kill after the write from one before it.
+    With nothing staged, nothing is about to be written.
+    """
+    scope = _scope()
+    if scope is not None and scope.pending:
+        scope.before_write.append(action)
+
+
 def unless_lockfile_commits(action: Callable[[], None]) -> bool:
     """Run *action* if what this command staged never reaches disk (#4664).
 
@@ -567,6 +602,7 @@ def discard_staged_lockfile_writes() -> None:
     scope.pending.clear()
     scope.after_commit.clear()
     scope.before_commit.clear()
+    scope.before_write.clear()
     scope.if_uncommitted.clear()
     scope.changed_state = False
 
@@ -583,11 +619,13 @@ def flush_lockfile_writes() -> None:
 
 
 def _commit(scope: _WriteScope) -> None:
-    from ..utils.atomic_io import atomic_write_text, umask_file_mode
+    from ..utils.atomic_io import atomic_write_text, normalize_crlf_to_lf, umask_file_mode
     from .lockfile import ensure_lockfile_writable
     from .lockfile_document import holds_document, same_document
+    from .lockfile_regular import decode_lockfile_bytes
 
     marks, scope.before_commit = scope.before_commit, []
+    notes, scope.before_write = scope.before_write, []
     if scope.pending:
         for mark in marks:
             mark()
@@ -598,17 +636,26 @@ def _commit(scope: _WriteScope) -> None:
         key = next(iter(scope.pending))
         document = scope.pending[key]
         prior = None
-        if isinstance(document, StagedDocument):
-            prior = _disk_text(key)
-            on_disk = holds_document(prior, document.document)
-            document = document.text()
-        elif not isinstance(document, _Removed):
-            prior = _disk_text(key)
-            on_disk = same_document(prior, document)
+        if not isinstance(document, _Removed):
+            prior = _disk_bytes(key)  # one read: compared as text, put back as bytes
+            text = None if prior is None else decode_lockfile_bytes(prior)
+            if isinstance(document, StagedDocument):
+                on_disk = holds_document(text, document.document)
+                document = document.text()
+            else:
+                on_disk = same_document(text, document)
         if not isinstance(document, _Removed) and not on_disk:
             ensure_lockfile_writable(key)
+            document = normalize_crlf_to_lf(document)
+            for note in notes:
+                note(key, document.encode("utf-8"))
             try:
-                atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
+                atomic_write_text(
+                    key,
+                    document,
+                    new_file_mode=umask_file_mode(key),
+                    normalize_line_endings=False,
+                )
             except OSError as exc:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
             scope.replaced[key] = prior
