@@ -897,7 +897,18 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         # policy this audit evaluated and reports; it has nothing to enforce.
         if auto_discovered or fetch_result.policy is None:
             fetch_result = None
+    if fetch_result is not None and fetch_result.policy is not None:
+        _announce_policy_load_notices(fetch_result)
     return fetch_result
+
+
+def _announce_policy_load_notices(fetch_result) -> None:
+    """The newer-minor notice and unknown nested keys, once, on stderr (#6626, #6638)."""
+    from ..policy.parser import nested_key_warnings, schema_notice
+
+    notice = schema_notice(fetch_result.warnings)
+    for line in ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings):
+        click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
 
 
 def _echo_replay_summary(verbose: bool) -> None:

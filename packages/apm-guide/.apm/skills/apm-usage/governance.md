@@ -38,11 +38,25 @@ environment-only so redirecting binary downloads remains invocation-scoped.
 
 ## Policy schema overview
 
-Unknown top-level keys are reported as warnings. Known fields with the wrong
+Unknown top-level keys, and unknown keys inside a known block, are reported as warnings. Known fields with the wrong
 native YAML type are rejected; for example, `cache` must be a mapping and
 `dependencies.allow` must be a list.
 
+`$schema` (optional) pins the published policy schema the file targets. This
+APM reads policy major 0 (`policy-v0.1`). With no `$schema`, or
+`policy-v0.1`, the policy is enforced exactly as without the pin. A later 0.x
+minor is enforced under v0.1 rules, and every command that enforces policy warns once. Any
+other major, or a value that is not a published OpenAPM policy schema URL,
+gives outcome `unsupported_schema`, which always blocks. The message names
+the supported major. `apm policy status` shows the pin as `Schema pin`
+(`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
+minor: an older APM refuses the policy (`unsupported_schema`, always blocks,
+offline) and names the APM release to install, and any unknown top-level or
+nested key refuses the policy. Without it, unknown keys at any level warn
+(`Unknown policy key: 'mcp.transpot'`); `x-` keys stay silent.
+
 ```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 name: "Contoso Engineering Policy"
 version: "1.0.0"
 extends: org                             # inherit from parent policy
@@ -903,10 +917,10 @@ with at least one violation (exit `1`) and `hash_mismatch` (always exit
 Discovery outcomes APM can emit (see `PolicyFetchResult.outcome`):
 `found`, `absent`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`,
 `malformed`, `disabled`, `no_git_remote`, `empty`, `hash_mismatch`,
-`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`. `install`, `audit --ci`, `approve` and `update` handle
+`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`, `unsupported_schema`. `install`, `audit --ci`, `approve` and `update` handle
 each outcome the same way:
 
-- `hash_mismatch` and `incomplete_chain` always block.
+- `hash_mismatch`, `incomplete_chain` and `unsupported_schema` always block.
 - `cached_stale` enforces the cached policy; it blocks when that policy sets
   `fetch_failure: block`.
 - `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`,

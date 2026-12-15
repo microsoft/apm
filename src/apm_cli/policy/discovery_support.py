@@ -294,3 +294,13 @@ def _detect_garbage(
         )
 
     return None  # Not garbage -- proceed with normal parsing
+
+
+def _unsupported_schema(error: str, source_label: str, exc: Exception) -> PolicyFetchResult:
+    """The always-blocking result for a policy contract this APM cannot read (#6626)."""
+    from .outcome_routing import UNSUPPORTED_SCHEMA_OUTCOME
+
+    warnings = list(getattr(exc, "warnings", ()) or ())
+    return PolicyFetchResult(
+        error=error, source=source_label, outcome=UNSUPPORTED_SCHEMA_OUTCOME, warnings=warnings
+    )

@@ -42,6 +42,7 @@
     "P-DOC-gitattributes-generated-marking": "#3207 and docs: project-scope install, update, uninstall and prune keep one managed block at the top of the repository-root .gitattributes marking exactly the files apm.lock.yaml records as deployed linguist-generated; user bytes survive; damaged markers refuse and change nothing; '# apm: generated-marking off' opts out",
     "P-DOC-journey-index": "journey index: tests/lifecycle/journeys/index.yaml names every consumer, producer and enterprise journey, its steps and the output oracles and normalizers it uses, as the release-acceptance skill and the journey runner read them",
     "P-DOC-json-output-shapes": "JSON output contract: every JSON document the CLI prints (--json, --format json, -o json), success and error payloads alike, keeps its top-level type, its keys and their value types, as the compatibility guarantees page promises",
+    "P-DOC-policy-schema-pin": "apm-policy.yml may name the OpenAPM policy schema it targets in $schema: unpinned and known pins enforce exactly as before, a later minor enforces with one notice, an unknown major blocks naming the supported major, and apm policy status shows the pin (#6626)",
     "P-INV-I1": "cross-cutting lifecycle invariant I1: lock-deployed consistency",
     "P-INV-I2": "cross-cutting lifecycle invariant I2: idempotence",
     "P-INV-I3": "cross-cutting lifecycle invariant I3: frozen/audit agreement",
