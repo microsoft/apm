@@ -71,6 +71,11 @@ def test_collect_environment_variables_does_not_prompt_optional_without_value(
                                 "is_required": False,
                             },
                             {
+                                "name": "CAMEL_OPTIONAL",
+                                "description": "v0.1 camelCase optional marker (#6634)",
+                                "isRequired": False,
+                            },
+                            {
                                 "name": "REQUIRED_TOKEN",
                                 "description": "Required token",
                                 "required": True,
@@ -90,6 +95,32 @@ def test_collect_environment_variables_does_not_prompt_optional_without_value(
         }
     }
     assert result == {"REQUIRED_TOKEN": "required-value"}
+
+
+@pytest.mark.parametrize(
+    ("field", "required"),
+    [
+        ({"isRequired": False}, False),
+        ({"is_required": False}, False),
+        ({"required": False}, False),
+        ({"isRequired": True}, True),
+        ({}, True),
+    ],
+    ids=[
+        "camelCase-optional",
+        "snake_case-optional",
+        "required-key-optional",
+        "camelCase",
+        "absent",
+    ],
+)
+def test_every_registry_spelling_of_the_required_marker_is_read(
+    field: dict[str, Any], required: bool
+) -> None:
+    """#6634: the one owner reads isRequired, is_required and required alike."""
+    from apm_cli.adapters.client.base import registry_field_is_required
+
+    assert registry_field_is_required({"name": "X", **field}) is required
 
 
 def test_base_env_resolver_omits_optional_env_when_no_value_provided(monkeypatch) -> None:

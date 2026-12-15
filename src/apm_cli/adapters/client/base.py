@@ -205,8 +205,13 @@ class _MCPLauncherArgumentGroup:
 
 
 def registry_field_is_required(field: dict[str, Any]) -> bool:
-    """Return True unless registry metadata explicitly marks a field optional."""
-    return field.get("required", field.get("is_required", True)) is not False
+    """Return True unless registry metadata explicitly marks a field optional.
+
+    Every registry spelling counts: ``required``, ``is_required`` and the v0.1
+    schema's camelCase ``isRequired`` (#6634).
+    """
+    marker = field.get("required", field.get("is_required", field.get("isRequired", True)))
+    return marker is not False
 
 
 def _translate_env_placeholder(value):

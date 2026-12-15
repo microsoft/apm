@@ -475,6 +475,8 @@ class MCPServerOperations:
         Returns:
             Dictionary mapping environment variable names to their values
         """
+        from ..adapters.client.base import registry_field_is_required
+
         # Only the built-in registry vouches for the GitHub MCP server's name.
         name_eligible = (
             token_eligible
@@ -526,16 +528,14 @@ class MCPServerOperations:
                         for env_var in env_vars:
                             if isinstance(env_var, dict) and "name" in env_var:
                                 var_name = env_var["name"]
+                                required = registry_field_is_required(env_var)
                                 var_info = {
                                     "description": env_var.get("description", ""),
-                                    "required": env_var.get(
-                                        "required", env_var.get("is_required", True)
-                                    ),
+                                    "required": required,
                                 }
                                 default_value = env_var.get("value", "")
                                 if default_value:
                                     var_info["value"] = default_value
-                                required = var_info["required"] is not False
                                 existing_value = os.getenv(var_name)
                                 if required or existing_value or default_value:
                                     declared_by.setdefault(var_name, set()).add(declarer)
