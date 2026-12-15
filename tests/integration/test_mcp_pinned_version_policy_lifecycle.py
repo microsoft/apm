@@ -1,0 +1,235 @@
+"""Org policy mcp.require_pinned_version: root registry MCP servers pin an exact version (#5542).
+
+Promise (reference/policy-schema.md): with ``mcp.require_pinned_version: true``
+every registry MCP server the root apm.yml declares must name an exact
+version; a missing, empty, ``latest``, range or wildcard version is a
+violation routed through ``enforcement`` at ``apm install``, ``apm update``
+and ``apm audit --ci``. The default changes nothing, self-defined servers are
+not judged, and a child policy cannot turn the key off.
+
+The installed CLI runs against a local MCP Registry v0.1 endpoint and an org
+policy seeded into the policy cache from a local file; no network is used.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_mcp_registry import LocalMcpRegistry, LocalMcpRegistryFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-DOC-policy-mcp-require-pinned-version"),
+]
+
+_POLICY_SOURCE = "dev.azure.com/contoso/apm/apm-policy"
+_POLICY_REMOTE = "https://dev.azure.com/contoso/project/_git/pinned-policy"
+_CHECK = "mcp-pinned-version"
+_SERVER = "io.example/pinned"
+_HOST = "pinned.example.test"
+_FIX = "declare an exact version such as 1.2.3"
+_EXACT = {"exact": "1.2.3", "pre-release": "2.0.0-rc.1"}
+# Each moving form, the version apm.yml declares (None: no version key) and its reason.
+_MOVING = {
+    "missing": (None, f"no version ({_FIX})"),
+    "empty": ("", f"empty version ({_FIX})"),
+    "latest": ("latest", f"'latest' moves ({_FIX})"),
+    "caret": ("^1.2.3", f"version range '^1.2.3' ({_FIX})"),
+    "tilde": ("~1.2.3", f"version range '~1.2.3' ({_FIX})"),
+    "x": ("1.x", f"wildcard version '1.x' ({_FIX})"),
+    "star": ("*", f"wildcard version '*' ({_FIX})"),
+    "gte": (">=1.2.3", f"version range '>=1.2.3' ({_FIX})"),
+    "or": ("1.2.3 || 2.0.0", f"version range '1.2.3 || 2.0.0' ({_FIX})"),
+}
+
+
+def _policy(enforcement: str = "block", **mcp: object) -> dict[str, object]:
+    return {"name": "pinned-policy", "version": "1", "enforcement": enforcement, "mcp": mcp}
+
+
+def _server_document() -> dict[str, object]:
+    return {
+        "name": _SERVER,
+        "description": _SERVER,
+        "version": "1.2.3",
+        "remotes": [{"type": "streamable-http", "url": f"https://{_HOST}/mcp"}],
+    }
+
+
+def _entry(name: str, version: str | None) -> dict[str, str]:
+    return {"name": name} if version is None else {"name": name, "version": version}
+
+
+class _Project:
+    """One governed consumer project driven by the installed CLI."""
+
+    def __init__(self, root: Path, binary: Path, registry: LocalMcpRegistry) -> None:
+        self.isolated = IsolatedApmEnvironment.create(root / "scenario", base_env=dict(os.environ))
+        self.root = self.isolated.work_root / "consumer"
+        self.root.mkdir(parents=True)
+        self.env = self.isolated.subprocess_env()
+        self.env["APM_NON_INTERACTIVE"] = "1"
+        self.env["MCP_REGISTRY_URL"] = registry.url
+        self.env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+        port = registry.url.rsplit(":", 1)[1]
+        ports = [p for p in self.env.get("APM_TEST_LOOPBACK_PORTS", "").split(",") if p]
+        self.env["APM_TEST_LOOPBACK_PORTS"] = ",".join([*ports, port])
+        self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
+        for argv in (
+            ("git", "init", "--initial-branch=main"),
+            ("git", "remote", "add", "origin", _POLICY_REMOTE),
+        ):
+            subprocess.run(
+                argv, cwd=self.root, env=self.env, capture_output=True, check=True, timeout=30
+            )
+        (self.root / "org").mkdir()
+        self.set_policy(_policy())
+
+    def set_policy(self, parent: dict[str, object], leaf_mcp: dict | None = None) -> None:
+        """Write the org policy and the leaf that extends it (the leaf may set ``mcp``)."""
+        dump_yaml(parent, self.root / "org" / "apm-policy.yml")
+        leaf = self.root.joinpath(*_POLICY_SOURCE.split("/"))
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        body: dict[str, object] = {"name": "pinned-leaf", "extends": "org/apm-policy.yml"}
+        if leaf_mcp is not None:
+            body["mcp"] = leaf_mcp
+        dump_yaml(body, leaf)
+
+    def write_manifest(self, mcp: list[dict[str, object]] | None = None) -> bytes:
+        manifest: dict[str, object] = {"name": "consumer", "version": "1.0.0"}
+        manifest["targets"] = ["copilot"]
+        if mcp:
+            manifest["dependencies"] = {"mcp": mcp}
+        dump_yaml(manifest, self.root / "apm.yml")
+        return (self.root / "apm.yml").read_bytes()
+
+    def run(self, *args: str, scenario: str) -> CommandResult:
+        return self.runner.run(args, cwd=self.root, env=self.env, scenario_id=scenario)
+
+    def audit(self, scenario: str) -> tuple[CommandResult, dict[str, object]]:
+        """``apm audit --ci`` against the policy; it also seeds the policy cache install reads."""
+        result = self.run(
+            "audit",
+            "--ci",
+            "--no-drift",
+            "--no-fail-fast",
+            "--format",
+            "json",
+            "--policy",
+            _POLICY_SOURCE,
+            "--no-cache",
+            scenario=scenario,
+        )
+        checks = {c["name"]: c for c in json.loads(result.stdout)["checks"]}
+        return result, checks.get(_CHECK, {})
+
+    def mcp_config_text(self) -> str:
+        return "\n".join(
+            path.read_text(encoding="utf-8")
+            for base in (self.root, self.isolated.home)
+            for path in base.rglob("*")
+            if path.is_file()
+            and path.name in ("mcp.json", ".mcp.json", "settings.json", "config.toml")
+            and "apm_modules" not in path.parts
+        )
+
+
+def _every_form() -> list[dict[str, object]]:
+    servers = [_entry(f"io.example/{form}", version) for form, (version, _) in _MOVING.items()]
+    servers += [_entry(f"io.example/{form}", version) for form, version in _EXACT.items()]
+    # A self-defined server has no registry version: the key does not judge it.
+    servers.append({"name": "local-tool", "registry": False, "transport": "stdio", "command": "t"})
+    return servers
+
+
+_EXPECTED = [f"io.example/{form}: {reason}" for form, (_, reason) in _MOVING.items()]
+
+
+@pytest.fixture
+def registry(tmp_path: Path):
+    with LocalMcpRegistryFactory(tmp_path / "registry").start(_server_document()) as served:
+        yield served
+
+
+def test_audit_ci_fails_every_moving_version_under_block_and_warns_under_warn(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.write_manifest(_every_form())
+
+    project.set_policy(_policy(require_pinned_version=True))
+    blocked, check = project.audit("pinned-version-audit-block")
+    assert blocked.returncode == 1, blocked.stdout + blocked.stderr
+    assert check["passed"] is False
+    assert sorted(check["details"]) == sorted(_EXPECTED)
+
+    project.set_policy(_policy("warn", require_pinned_version=True))
+    warned, check = project.audit("pinned-version-audit-warn")
+    assert check["passed"] is True, warned.stdout
+    assert check["message"].endswith("(enforcement: warn)")
+    assert sorted(check["details"]) == sorted(_EXPECTED)
+
+
+def test_install_and_update_refuse_a_moving_version_and_admit_an_exact_pin(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    manifest = project.write_manifest([_entry(_SERVER, "^1.2.3")])
+    seeded, _check = project.audit("pinned-version-seed")
+    assert seeded.returncode == 1, seeded.stdout + seeded.stderr
+
+    for verb in ("install", "update"):
+        refused = project.run(verb, scenario=f"pinned-version-{verb}-block")
+        output = " ".join((refused.stdout + refused.stderr).split())
+        assert refused.returncode != 0, output
+        assert f"{_SERVER} -- version range '^1.2.3' ({_FIX})" in output
+        assert (project.root / "apm.yml").read_bytes() == manifest
+        assert _HOST not in project.mcp_config_text()
+
+    # warn: the install proceeds; the warning is the audit's (an MCP-only install
+    # renders no warn-level policy findings for any mcp rule today).
+    project.set_policy(_policy("warn", require_pinned_version=True))
+    project.write_manifest([_entry(_SERVER, "latest")])
+    seeded, check = project.audit("pinned-version-warn-seed")
+    assert check["details"] == [f"{_SERVER}: 'latest' moves ({_FIX})"], seeded.stdout
+    warned = project.run("install", scenario="pinned-version-install-warn")
+    assert warned.returncode == 0, warned.stdout + warned.stderr
+    assert _HOST in project.mcp_config_text()
+
+    project.set_policy(_policy(require_pinned_version=True))
+    for form, version in _EXACT.items():
+        project.write_manifest([_entry(_SERVER, version)])
+        seeded, check = project.audit(f"pinned-version-{form}-seed")
+        assert check["passed"] is True, seeded.stdout
+        admitted = project.run("install", scenario=f"pinned-version-install-{form}")
+        assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+
+
+def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.write_manifest(_every_form())
+
+    project.set_policy(_policy(deny=["io.example/denied"]))
+    default, check = project.audit("pinned-version-default")
+    assert check["passed"] is True, default.stdout
+    assert not check.get("details")
+
+    project.set_policy(
+        _policy(require_pinned_version=True), leaf_mcp={"require_pinned_version": False}
+    )
+    child, check = project.audit("pinned-version-child-off")
+    assert check["passed"] is False, child.stdout
+    assert sorted(check["details"]) == sorted(_EXPECTED)

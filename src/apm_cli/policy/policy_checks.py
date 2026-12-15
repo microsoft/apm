@@ -25,6 +25,7 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
+from .mcp_version_pinning import check_mcp_pinned_version
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -1822,6 +1823,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
+        mcp_checks.append(check_mcp_pinned_version(mcp_list, policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
     if effective_target is not None:
