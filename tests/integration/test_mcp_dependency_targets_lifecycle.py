@@ -538,7 +538,13 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     assert "root-srv" not in result.stdout + result.stderr, result.stdout
     written = _changed(before, _tree(chain.project))
     assert ".agents/skills/plain/SKILL.md" in written, written
-    allowed = {".agents/skills/plain/SKILL.md", ".gitignore", "apm.lock.yaml", "apm.yml"}
+    allowed = {
+        ".agents/skills/plain/SKILL.md",
+        ".gitattributes",
+        ".gitignore",
+        "apm.lock.yaml",
+        "apm.yml",
+    }
     stray = {
         path for path in written - allowed if not path.startswith(("apm_modules/", ".apm-local/"))
     }

@@ -108,7 +108,8 @@ apm install
 git add apm.yml apm.lock.yaml
 ```
 
-Commit the deployed files too if your repository tracks them. CI also needs credentials for
+Commit the deployed files the install changed too
+([what to commit](../concepts/how-apm-works/#what-to-commit)). CI also needs credentials for
 private sources. See [Run in CI](../consumer/run-in-ci/).
 
 ## Policy blocked my install

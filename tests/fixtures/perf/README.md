@@ -48,7 +48,9 @@ on Windows). The journeys are:
   unpack path: a fresh project runs `apm install <bundle>`; `apm unpack` refuses
   bundles that carry hooks)
 
-It writes `journeys-<sha>.json` and `.md`. Each cell reports wall p50 and p90,
+It writes `journeys-<sha>.json` and `.md`. Each cell reports wall p50 and p90
+(`perf_counter_ns` from each `apm` spawn to its blocking reap; the report names
+the clock and its measured step),
 CPU p50 (user + sys of the `apm` child and every descendant it waited for; on
 Windows, every process of its Job Object; so the mirror's server-side work is
 excluded), request, round-trip and connect

@@ -191,6 +191,19 @@ def validate_contracts(
     return {CONTRACT_ID: row}
 
 
+# Annotation fields a legacy record may gain; every field it had stays unchanged.
+_ADDITIVE_FIELDS = frozenset({"pr", "why_missed", "negative_control"})
+
+
+def _kept(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """*row* survives unchanged, or gains only additive annotation fields."""
+    return any(
+        all(key in other and other[key] == value for key, value in row.items())
+        and set(other) - set(row) <= _ADDITIVE_FIELDS
+        for other in rows
+    )
+
+
 def candidate_contract(
     root: Path, base: str, inventory: dict[str, click.Command]
 ) -> dict[str, Any]:
@@ -199,7 +212,7 @@ def candidate_contract(
     current = load_ledger(root)
     for field in ("property_catalog", "bugs", "known_gaps"):
         for row in previous.get(field, []):
-            _require(row in current[field], f"Removed/changed legacy {field} record")
+            _require(_kept(row, current[field]), f"Removed/changed legacy {field} record")
     return validate_contracts(current, inventory)[CONTRACT_ID]
 
 

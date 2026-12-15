@@ -21,4 +21,5 @@ $ apm install microsoft/apm-sample-package#v1.0.0
 [i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
 
 [*] Installed 2 APM dependencies in <DUR>.
+[i] Marked deployed files as generated in .gitattributes. To opt out, add the line '# apm: generated-marking off' to it. See https://microsoft.github.io/apm/consumer/install-packages/#mark-deployed-files-as-generated
 --- stderr

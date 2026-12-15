@@ -81,13 +81,18 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
         write_attributes(root, enabled=False)
         prune_empty(root)
         return
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(catalog, catalog_document(marketplace, names))
+
+
+def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:
+    """The catalog text :func:`write_catalog` writes for *plugins*."""
     document = {
         "name": marketplace,
         "owner": {"name": CATALOG_OWNER},
-        "plugins": [{"name": name, "source": f"./{name}"} for name in names],
+        "plugins": [{"name": name, "source": f"./{name}"} for name in sorted(set(plugins))],
     }
-    catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, json.dumps(document, indent=2) + "\n")
+    return json.dumps(document, indent=2) + "\n"
 
 
 _ATTRIBUTE_NAME = re.compile(r"[A-Za-z0-9_.][-A-Za-z0-9_.]*\Z")
@@ -248,6 +253,20 @@ def write_attributes(root: Path, *, enabled: bool) -> None:
         _require_pinning(root, attributes)
     elif not enabled and ours:
         attributes.unlink()
+
+
+def attributes_settled(root: Path) -> bool:
+    """Whether ``write_attributes(root, enabled=True)`` would write nothing and refuse nothing."""
+    attributes = _checked(root, root / ATTRIBUTES_RELATIVE)
+    if not attributes.exists():
+        return False
+    if attributes.is_file() and attributes.read_bytes() == ATTRIBUTES_TEXT.encode():
+        return True
+    try:
+        _require_pinning(root, attributes)
+    except (NativeLayoutError, OSError, UnicodeDecodeError):
+        return False
+    return True
 
 
 def attributes_enabled(root: Path) -> bool:

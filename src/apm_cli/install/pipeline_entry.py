@@ -113,11 +113,47 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
     return preview if isinstance(preview, PipelinePreview) else None
 
 
-def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
+def verified_marketplace_sources(ctx: Any) -> dict[tuple[str, str], DependencyReference]:
+    """The verified source each ``(marketplace, package)`` declaration resolved to (#6321).
+
+    A resolved dependency carries the label the lockfile phase records for it:
+    this resolution's provenance, else its lock row's. The lockfile owner's
+    association rule indexes them; a label two resolved sources share is
+    ambiguous and proves neither, so it maps to nothing.
+    """
+    from apm_cli.deps.lockfile import index_marketplace_labels
+
+    graph = getattr(ctx, "dependency_graph", None)
+    resolved = (
+        graph.flattened_dependencies.get_installation_list()
+        if graph is not None
+        else ctx.deps_to_install
+    )
+    by_key = {dep.get_unique_key(): dep for dep in resolved}
+    labels: dict[str, tuple[Any, Any]] = {}
+    lock = getattr(ctx, "existing_lockfile", None)
+    for key, row in getattr(lock, "dependencies", {}).items():
+        labels[key] = (row.discovered_via, row.marketplace_plugin_name)
+    for key, prov in (getattr(ctx, "marketplace_provenance", None) or {}).items():
+        labels[key] = (prov.get("discovered_via"), prov.get("marketplace_plugin_name"))
+    sources = index_marketplace_labels(
+        (label, by_key[key]) for key, label in labels.items() if key in by_key
+    )
+    return {pair: dep for pair, dep in sources.items() if dep is not None}
+
+
+def declared_policy_subjects(
+    project_root: Any,
+    apm_deps: list,
+    verified_sources: Any = None,
+) -> Any:
     """The declared dependencies, with the graph ``require`` is judged against.
 
     No pipeline ran, so nothing was resolved: the lock the declared roots reach is
     the graph (#5991). It is built only when a policy judges ``require`` (#6018).
+    ``dependencies.allow`` and ``deny`` judge a marketplace declaration as the
+    verified source it resolved to, as install does, when *verified_sources*
+    holds one (#6321).
     """
     from apm_cli.policy.install_preflight import RequiredGraphSubjects
 
@@ -133,7 +169,17 @@ def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
-    return RequiredGraphSubjects(tuple(apm_deps), graph)
+    verified = verified_sources or {}
+    sources = tuple(
+        verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
+        if dep.is_marketplace
+        else dep
+        for dep in apm_deps
+    )
+    # Only allow/deny judge the verified source; the pin and require checks
+    # keep judging the authored declarations.
+    changed = any(source is not dep for source, dep in zip(sources, apm_deps, strict=True))
+    return RequiredGraphSubjects(tuple(apm_deps), graph, sources if changed else None)
 
 
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
@@ -155,14 +201,20 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 
 
 def enforce_declared_policy(
-    project_root: Any, apm_deps: list, mcp_deps: list | None, logger: Any, *, dry_run: bool
+    project_root: Any,
+    apm_deps: list,
+    mcp_deps: list | None,
+    logger: Any,
+    *,
+    dry_run: bool,
+    verified_sources: Any = None,
 ) -> None:
     """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(
         project_root=project_root,
-        apm_deps=declared_policy_subjects(project_root, apm_deps),
+        apm_deps=declared_policy_subjects(project_root, apm_deps, verified_sources),
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,
@@ -180,7 +232,7 @@ def enforce_explicit_policy_without_deps(
     """
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
-    if not explicit_source_needs_standalone_check(apm_package):
+    if not explicit_source_needs_standalone_check(apm_package, project_root):
         return
     enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run)
 

@@ -1,0 +1,6 @@
+{
+  "id": "transaction.committed_command_finishes",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Once a command's lockfile commit is durable, an interrupt never rolls it back: the command finishes with lockfile, manifest and deployed files in agreement, and exits as interrupted."
+}

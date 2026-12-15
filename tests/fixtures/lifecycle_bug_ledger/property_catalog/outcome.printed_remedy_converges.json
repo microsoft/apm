@@ -1,0 +1,6 @@
+{
+  "id": "outcome.printed_remedy_converges",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Running a remedy APM prints reaches the outcome it states and removes nothing healthy."
+}

@@ -33,6 +33,7 @@ from ..deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
     InstalledPaths,
@@ -445,6 +446,7 @@ def _preflight_prune_survivors(
 )
 @click.pass_context
 @serialized_lifecycle_unless("dry_run")
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.PRUNE)
 def prune(ctx, dry_run):
     """Remove orphaned packages and repair stale deployment ownership.
@@ -812,6 +814,7 @@ def prune(ctx, dry_run):
             rekey = _apply_ledger_and_rekey(
                 reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
             )
+            _depths_from_recorded_parents(lockfile)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
                 lockfile,
@@ -1141,6 +1144,59 @@ def _reparent_survivors(lockfile, decision) -> None:
     for key, parent in resolved.items():
         if key in lockfile.dependencies and parent is not None:
             lockfile.dependencies[key].resolved_by = parent
+
+
+def _recorded_parent(row, declaring: dict, resolving: dict):
+    """The lock row *row* records as its parent, or None (direct, unknown or ambiguous)."""
+    key = row.declaring_parent
+    parent = declaring.get(key) if key is not None else None
+    if parent is None and row.resolved_by is not None:
+        parent = resolving.get(row.resolved_by)
+    return parent
+
+
+def _depths_from_recorded_parents(lockfile) -> None:
+    """Each row prune writes sits one below the parent it records (#6421).
+
+    A row's depth becomes its recorded parent's depth plus one (a direct row
+    counts as 1), cascading top-down. The recorded parent is never changed;
+    which parent wins stays install's (#5435). A row whose depth already agrees
+    is left untouched, and so is one whose recorded parent identity several
+    rows share (ambiguous), or that closes a cycle. The walk is iterative and
+    memoized: one parent lookup per row, no recursion limit (#6484).
+    """
+    from ..deps.lockfile import lockfile_parent_identity
+    from ..deps.reachability import parent_identity_counts
+    from .uninstall.local_reanchor import _declaring_identity
+
+    rows = list(lockfile.dependencies.values())
+    declaring = {_declaring_identity(row): row for row in rows}
+    shared = parent_identity_counts(lockfile)
+    resolving = {
+        identity: row
+        for row in rows
+        if shared[identity := lockfile_parent_identity(row, lockfile.replacements)] == 1
+    }
+    settled: dict[int, int] = {}
+    for start in rows:
+        # Climb to a settled row or a chain top, then settle the climbed rows top-down.
+        trail: list = []
+        on_trail: set[int] = set()
+        row = start
+        while id(row) not in settled:
+            parent = _recorded_parent(row, declaring, resolving)
+            if parent is None or parent is row or id(parent) in on_trail:
+                settled[id(row)] = row.depth or 1
+                break
+            trail.append(row)
+            on_trail.add(id(row))
+            row = parent
+        depth = settled[id(row)]
+        for row in reversed(trail):
+            depth += 1
+            if row.depth != depth:
+                row.depth = depth
+            settled[id(row)] = depth
 
 
 def _native_ownership(lockfile, lockfile_path):

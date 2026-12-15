@@ -42,7 +42,13 @@ from apm_cli.integration.mcp_config_view import (
     _get_server_configs,
     _get_server_provenance,
 )
-from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
+from apm_cli.integration.user_config_reader import (
+    _cleanup_failure_message,
+    _reject_symlink_config,
+    _shown,
+    parse_user_json,
+    parse_user_toml,
+)
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
 from apm_cli.mcp_env_reference import (
     DECLARED_BY_INFO_KEY,
@@ -68,69 +74,6 @@ if TYPE_CHECKING:
     from apm_cli.integration.mcp_integrator_install import ResolvedMcpTargets
 
 _log = logging.getLogger(__name__)
-
-
-def _reject_symlink_config(
-    config_path: Path,
-    label: str,
-    logger: CommandLogger | None,
-    *,
-    fail_on_write_error: bool,
-) -> bool:
-    """Reject MCP cleanup through a symlink without reading its target."""
-    protected_markers = {".claude", ".config", ".cursor", ".vscode"}
-    symlink_candidates = {config_path, config_path.parent}
-    parts = config_path.parts
-    for index, part in enumerate(parts):
-        if part in protected_markers:
-            current = Path(*parts[: index + 1])
-            symlink_candidates.add(current)
-            for child in parts[index + 1 :]:
-                current = current / child
-                symlink_candidates.add(current)
-            break
-    from apm_cli.utils.path_security import followed_user_link
-
-    try:
-        # -g writes through a link the user owns (#5578); the writer keeps it.
-        has_symlink = any(
-            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
-        )
-    except OSError:
-        has_symlink = True
-    if not has_symlink:
-        return False
-    from apm_cli.integration.hook_ownership import named_link
-
-    message = (
-        f"Refusing to clean symlinked MCP config: {label} "
-        f"({named_link(config_path, str(config_path))}). "
-        "Replace the symlink with a regular file or directory, then retry."
-    )
-    if fail_on_write_error:
-        from apm_cli.install.errors import RequiredIntegrationError
-
-        raise RequiredIntegrationError(message)
-    if logger is not None:
-        logger.warning(message)
-    else:
-        _rich_warning(message, symbol="warning")
-    return True
-
-
-def _shown(config_path: Path, label: str) -> str:
-    """A refusal names the file: a descriptive label gives way to the full path (#5596)."""
-    return str(config_path) if " " in label else label
-
-
-def _cleanup_failure_message(label: str, exc: Exception) -> str:
-    """Return an ASCII-safe cleanup failure with the underlying cause."""
-    cause = str(exc) or exc.__class__.__name__
-    ascii_cause = cause.encode("ascii", "backslashreplace").decode("ascii")
-    return (
-        f"MCP cleanup failed for {label}: {ascii_cause}. "
-        "Check the config path and permissions, then retry."
-    )
 
 
 def _is_vscode_available(project_root: Path | str | None = None) -> bool:
@@ -2039,10 +1982,12 @@ class MCPIntegrator:
             Number of MCP servers newly configured or updated.
         """
         from apm_cli.core.command_logger import library_output
+        from apm_cli.core.null_logger import NullCommandLogger
         from apm_cli.integration.mcp_integrator_install import run_mcp_install
 
-        # Client adapters emit through the command's logger (#4089).
-        with library_output(logger):
+        # Client adapters emit through the command's logger (#4089); without one,
+        # a single fallback spans the whole integration so once-per-run warnings hold.
+        with library_output(logger or NullCommandLogger()):
             return run_mcp_install(
                 mcp_deps,
                 runtime=runtime,
