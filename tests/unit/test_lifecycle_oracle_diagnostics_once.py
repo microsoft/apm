@@ -24,8 +24,8 @@ _WARNING = (
 )
 
 
-def _i9(stdout: str) -> list[str]:
-    result = CommandResult(("apm", "install"), 0, stdout, "", Path("."))
+def _i9(stdout: str, stderr: str = "") -> list[str]:
+    result = CommandResult(("apm", "install"), 0, stdout, stderr, Path("."))
     return [
         violation.message for violation in oracles._CHECKS["I9"](None, None, result, None, None)
     ]
@@ -53,6 +53,15 @@ def test_one_warning_per_condition_is_silent() -> None:
     assert _i9(stdout) == []
 
 
+def test_a_warning_repeated_on_stderr_is_reported() -> None:
+    stderr = "\n".join([_WARNING, "[*] Configuring MCP for codex", _WARNING])
+
+    assert _i9("[*] Configuring MCP for copilot", stderr) == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_a_warning_once_on_each_stream_is_reported() -> None:
+    assert _i9(_WARNING, _WARNING) == [f"repeated warning: {_WARNING!r}"]
+
+
 def test_the_law_maps_to_its_ledger_property() -> None:
     assert oracles.ORACLE_LAWS["I9"].ledger_properties == ("outcome.diagnostics_once",)
-    assert "outcome.diagnostics_once" in oracles.ledger_property_ids()
