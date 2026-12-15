@@ -942,14 +942,29 @@ class InstructionIntegrator(BaseIntegrator):
         raw_description = metadata.get("description")
         description = "" if raw_description is None else str(raw_description).strip()
 
-        # Generate description from first content sentence if missing
+        # Generate description from first content sentence if missing,
+        # skipping HTML comments and fenced code blocks.
         if not description:
+            fence = ""
+            in_comment = False
             for line in body.splitlines():
-                stripped = line.strip().lstrip("#").strip()
+                text = line.strip()
+                if fence:
+                    fence = "" if text.startswith(fence) else fence
+                    continue
+                if text[:3] in ("```", "~~~"):
+                    fence = text[:3]
+                    continue
+                if in_comment or text.startswith("<!--"):
+                    in_comment = "-->" not in text
+                    continue
+                stripped = text.lstrip("#").strip()
                 if stripped:
-                    # End the sentence at a period followed by a space or the
-                    # line end, so "package.json" and "3.12" stay whole.
-                    description = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
+                    # End a non-heading sentence at a period followed by a space
+                    # or the line end, so "package.json" and "3.12" stay whole.
+                    if not text.startswith("#"):
+                        stripped = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
+                    description = stripped
                     break
 
         # Build Cursor Rules frontmatter
