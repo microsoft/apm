@@ -355,8 +355,9 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
         assert world.attributes.read_bytes() == f"{_OPT_OUT}\n".encode()
 
 
+@pytest.mark.parametrize("form", [(), ("--format", "json")], ids=["text", "json"])
 def test_update_from_a_subdirectory_keeps_the_project_block(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, form: tuple[str, ...]
 ) -> None:
     world = _World(tmp_path, apm_binary_path)
     world.depend(world.alpha)
@@ -368,7 +369,8 @@ def test_update_from_a_subdirectory_keeps_the_project_block(
     # apm update discovers the project above the working directory; the block
     # follows that project's lock, not one keyed by the subdirectory.
     world.attributes.write_bytes(b"*.md text\n")
-    result = world.runner.run(("update", "--yes"), cwd=subdir, env=world.env)
+    # A no-op JSON update finalizes the block exactly like text mode.
+    result = world.runner.run(("update", "--yes", *form), cwd=subdir, env=world.env)
     assert result.returncode == 0, _evidence(result)
     assert world.attributes.read_bytes() == block + b"*.md text\n"
     assert not (subdir / ".gitattributes").exists()
