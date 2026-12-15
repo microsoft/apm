@@ -978,13 +978,15 @@ def argument_variable_notice(adapter: Any, name: object, names: str) -> str:
 
     target = _safe(getattr(adapter, "target_name", ""))
     config = portable_relpath(Path(adapter.get_config_path()), adapter.project_root)
+    server = printable_ascii_text(str(name))
+    # The remedy runs as printed: it declares the server in the user manifest too.
     return (
-        f"Skipping MCP server '{printable_ascii_text(str(name))}' for {target}: its argument "
+        f"Skipping MCP server '{server}' for {target}: its argument "
         f"variable {names} is secret or read from the environment, and {harness_label(target)} "
         f"expands no reference in a project file's args; nothing was written for it, and any "
         f"entry APM wrote for it in {_safe(config)} is removed. Declare the server in apm.yml "
         "with 'registry: false' and the argument as a literal, or install it at user scope "
-        "with 'apm install -g'."
+        f"with 'apm install -g --mcp {server} --target {target}'."
     )
 
 

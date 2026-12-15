@@ -171,7 +171,8 @@ def _notice(target: str, label: str, config: str) -> str:
         f"or read from the environment, and {label} expands no reference in a project file's "
         f"args; nothing was written for it, and any entry APM wrote for it in {config} is "
         "removed. Declare the server in apm.yml with 'registry: false' and the argument as a "
-        "literal, or install it at user scope with 'apm install -g'."
+        f"literal, or install it at user scope with 'apm install -g --mcp {_SERVER} "
+        f"--target {target}'."
     )
 
 
@@ -212,9 +213,11 @@ def test_a_project_file_without_argument_references_skips_the_server_once(
     assert _files_holding(scene.home, _MARK) == []
 
 
-@pytest.mark.parametrize("target", ["codex", "pi"])
+@pytest.mark.parametrize(
+    ("target", "config"), [("codex", ".codex/config.toml"), ("pi", ".pi/mcp.json")]
+)
 def test_the_printed_user_scope_remedy_installs_the_skipped_server(
-    scene: HarnessScene, target: str
+    scene: HarnessScene, target: str, config: str
 ) -> None:
     """The skip notice's user-scope command, run exactly as printed, installs the server
     the project file could not hold (Refs #6617)."""
@@ -227,13 +230,9 @@ def test_the_printed_user_scope_remedy_installs_the_skipped_server(
 
     assert printed.split()[0] == "apm", printed
     assert remedy.returncode == 0, describe(remedy)
-    assert [name for name in scene.servers(target, user=True) if name.endswith("argsrv")], describe(
-        remedy
-    )
-    assert (
-        _entries(scene, scene.config_path(target, user=False).relative_to(scene.project).as_posix())
-        == {}
-    )
+    installed = [name for name in scene.servers(target, user=True) if name.endswith("argsrv")]
+    assert installed, describe(remedy)
+    assert _entries(scene, config) == {}
 
 
 # Preloaded into the shipped apm command: the previous release's rendering, which
