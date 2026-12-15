@@ -5,13 +5,17 @@ file it reads, at any ``extends:`` depth and through a remote parent, and every
 local file a cached merged policy was built from when it re-checks that file.
 The install replay record keys exactly this set by content, so an edited or
 removed policy file re-checks the policy instead of replaying an old verdict.
-Remote policies are keyed through the policy cache. Cost: one content hash per
-local policy file; none when no policy is in use.
+Remote policies are keyed through the policy cache. Cost: one open + full read
++ SHA-256 per opened local policy file per run (replays included), bounded by
+the extends chain, so O(total policy bytes); no network; none when no policy is
+in use. A stat-gated variant was rejected: an mtime-preserving edit would reuse
+a stale policy.
 """
 
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 
 _OPENED: dict[str, None] = {}
@@ -28,13 +32,22 @@ def opened_policy_files() -> list[str]:
 
 
 def content_identity(path: Path | str) -> str:
-    """The SHA-256 of *path*'s bytes, read as a regular file; ``""`` when unreadable."""
-    from apm_cli.utils.path_security import read_regular_file
+    """The SHA-256 of *path*'s bytes, read as a regular file; ``""`` when unreadable.
+
+    Reads at most the policy cache cap. A larger file gets an identity no later
+    run repeats, so it is re-checked every run instead of replayed.
+    """
+    from apm_cli.utils.path_security import open_regular_file
+
+    from ._cache_verify import MAX_CACHE_FILE_BYTES
 
     try:
-        data = read_regular_file(Path(path), follow_links=True)
+        with open_regular_file(Path(path), follow_links=True) as handle:
+            data = handle.read(MAX_CACHE_FILE_BYTES + 1)
     except OSError:
         return ""
+    if len(data) > MAX_CACHE_FILE_BYTES:
+        return f"oversize:{time.time_ns()}"
     return hashlib.sha256(data).hexdigest()
 
 
