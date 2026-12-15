@@ -95,6 +95,36 @@ def _files(root: Path) -> dict[str, bytes]:
     }
 
 
+# What main printed for the issue's reproduction (the mirror message, with no cause).
+_MAIN_OUTPUT = (
+    "  [x] 1 package failed:\n"
+    "    +- source-pkg -- Failed to download dependency org/source: Failed to clone "
+    "repository: Failed to clone repository org/source via Git URL rewrite (file). "
+    "The configured local Git mirror failed. Verify that its path exists and is readable.\n"
+)
+
+
+def _clear_refusal(output: str) -> bool:
+    """The oracle: the failure names the dependency and the unsupported object format,
+    with no misleading mirror diagnosis and no traceback."""
+    return (
+        "Failed to download dependency org/source" in output
+        and "SHA-256 repositories are not supported yet" in output
+        and "'path' dependency" in output
+        and "local Git mirror failed" not in output
+        and "Traceback" not in output
+    )
+
+
+def test_the_clear_refusal_oracle_rejects_the_mirror_message() -> None:
+    """Negative control: the oracle fails on main's recorded run of this case."""
+    main = subprocess.CompletedProcess(["apm", "install"], 1, stdout="", stderr=_MAIN_OUTPUT)
+
+    assert main.returncode == 1
+    assert not _clear_refusal(main.stdout + main.stderr)
+    assert "local Git mirror failed" in main.stderr
+
+
 def _install(apm: Path, consumer: Path, env: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(apm), "install"],
@@ -118,10 +148,8 @@ def test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing(
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert "SHA-256 repositories are not supported yet" in output, output
-    assert "'path' dependency" in output, output
-    assert "Traceback" not in output, output
-    assert "local Git mirror failed" not in output, output
+    assert "Failed to download dependency org/source" in output, output
+    assert _clear_refusal(output), output
     assert _files(consumer) == before
 
 
