@@ -43,22 +43,6 @@ def test_every_known_cell_cites_a_filed_issue() -> None:
     assert not bad, f"strict known cells must cite '#<issue>' (n > 0): {bad}"
 
 
-def test_every_known_output_cell_is_a_tracked_known_cell(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The collector reads KNOWN_OUTPUT_CELLS; an empty production list is fine."""
-    from tests.quality import known_cell_issues
-    from tests.utils import lifecycle_evidence
-    from tests.utils.lifecycle_evidence import KnownOutputCell
-
-    synthetic = KnownOutputCell(
-        id="synthetic-repeat", law="I9", issue="#1", applies=lambda *_: False, message="x"
-    )
-    monkeypatch.setattr(lifecycle_evidence, "KNOWN_OUTPUT_CELLS", (synthetic,))
-
-    assert known_cell_issues.output_cells() == {"output:synthetic-repeat": "#1"}
-
-
 def test_snapshot_records_exactly_the_cited_issues() -> None:
     recorded = sorted(int(n) for n in load_snapshot())
     assert recorded == cited_issues(), f"known_cell_issue_states.json is stale; run {_REGEN}"

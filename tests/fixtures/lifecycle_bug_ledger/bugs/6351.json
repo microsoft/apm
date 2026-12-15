@@ -11,7 +11,8 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_context_deprecation_lifecycle.py::test_the_documented_migration_keeps_skill_links_working"
+    "tests/integration/test_context_deprecation_lifecycle.py::test_compile_warns_once_for_every_context_file",
+    "tests/integration/test_context_deprecation_lifecycle.py::test_install_warns_once_naming_the_dependencies"
   ],
-  "negative_control": "tests/integration/test_context_deprecation_lifecycle.py::test_the_documented_migration_keeps_skill_links_working"
+  "negative_control": "mutation: restore the pre-#6351 primitive-context warning text (src/apm_cli/core/deprecations.py and src/apm_cli/primitives/context_deprecation.py at 706bd57a^1) -> test_compile_warns_once_for_every_context_file and test_install_warns_once_naming_the_dependencies fail (4 of 6 cells; the none cells expect no warning)"
 }
