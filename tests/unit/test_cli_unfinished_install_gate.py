@@ -247,3 +247,40 @@ def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
             checked += 1
 
     assert checked > 50
+
+
+@pytest.mark.parametrize("unfinished", [True, False], ids=["unfinished", "clean"])
+def test_a_watch_recompile_off_the_command_thread_is_gated(
+    tmp_path, monkeypatch, unfinished: bool
+) -> None:
+    """#6467 review: ``compile --watch`` recompiles on the observer's thread, which has
+    no Click context; each recompile still runs the command's gate under the lock."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from apm_cli.commands.compile.watcher import APMFileHandler
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    monkeypatch.chdir(tmp_path)
+    checks: list[str] = []
+
+    def gate() -> None:
+        checks.append(threading.current_thread().name)
+        if unfinished:
+            raise SystemExit(1)
+
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), warning=MagicMock()
+    )
+    with click.Context(click.Command("compile")) as ctx:
+        ctx.meta["apm.lifecycle_recheck"] = gate
+        handler = APMFileHandler("AGENTS.md", None, False, False, logger)
+    observer = threading.Thread(target=handler._recompile, args=("apm.yml",), name="observer")
+    observer.start()
+    observer.join(60)
+
+    assert checks == ["observer"]
+    recompiled = any("File changed" in str(c) for c in logger.progress.call_args_list)
+    assert recompiled is not unfinished

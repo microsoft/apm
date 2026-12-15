@@ -1382,8 +1382,9 @@ def test_every_project_reader_is_gated(
     [
         ("compile", "--single-agents", "--output", "-g"),
         ("run", "start", "--param", "--root=/clean"),
+        ("run", "start", "--param", "--help"),
     ],
-    ids=["output-value", "param-value"],
+    ids=["output-value", "param-value", "param-help"],
 )
 def test_an_option_value_never_selects_a_workspace(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
@@ -1399,3 +1400,30 @@ def test_an_option_value_never_selects_a_workspace(
     assert result.returncode == 1, evidence(result)
     assert retry in output, evidence(result)
     assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+@pytest.mark.parametrize(
+    ("audit", "stops"),
+    [
+        (("audit", "--strip", "--file", "--dry-run"), True),
+        (("audit", "--strip", "--file", "--dry-run", "--dry-run"), False),
+    ],
+    ids=["file-named-dry-run", "dry-run"],
+)
+def test_audit_strip_writes_nothing_over_an_unfinished_install(
+    tmp_path: Path, apm_binary_path: Path, audit: tuple[str, ...], stops: bool
+) -> None:
+    """#6467 review: ``--file --dry-run`` names a file, so ``audit --strip`` would rewrite
+    it: the gate stops it. A real ``--dry-run`` only reports, with the advice."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    hidden = world.project / "--dry-run"
+    hidden.write_bytes("hello\u200bworld\n".encode())
+    half = _state(world)
+
+    result = world.apm(*audit)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "audit --strip rewrote a file of the half-applied project"
+    assert ("would be modified" in output) is not stops, evidence(result)
