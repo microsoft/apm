@@ -200,3 +200,22 @@ def test_two_unnamed_conflicting_arguments_get_distinct_non_empty_labels() -> No
     assert labels == ["@acme/mcp package argument 1", "@acme/mcp package argument 2"]
     assert all(label.strip() for label in labels)
     assert not any("s3cr3t" in label for label in labels)
+
+
+def test_a_conflict_label_never_prints_an_argument_value_hint() -> None:
+    """#6685 review (security): a legacy value_hint is the launcher argument itself and
+    may carry a credential; arguments are labelled by package, kind and index only."""
+    server = {
+        "packages": [
+            {
+                "identifier": "@acme/mcp",
+                "runtimeArguments": [{"value_hint": "--api-key=s3cr3t", **OPTIONAL}],
+                "environmentVariables": [{"name": "LOG_LEVEL", **OPTIONAL}],
+            }
+        ]
+    }
+
+    labels = required_marker_conflicts(server)
+
+    assert labels == ["LOG_LEVEL", "@acme/mcp runtime argument 1"]
+    assert not any("s3cr3t" in label or "--api-key=" in label for label in labels)
