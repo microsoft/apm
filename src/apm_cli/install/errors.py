@@ -85,6 +85,7 @@ def reject_manifest_before_write(
     *,
     cli_target: str | list[str] | None = None,
     create_config: bool = True,
+    scope: Any = None,
 ) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 

@@ -69,6 +69,42 @@ def test_a_one_off_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     assert not [path for path in oracles.changed(before, bob.snapshot()) if path == "apm.yml"], args
 
 
+def _kit(dev: Dev) -> Path:
+    kit = dev.user_cwd / "kit"
+    kit.mkdir()
+    (kit / "SKILL.md").write_text(_SKILL.replace("review", "kit"), encoding="utf-8")
+    return kit
+
+
+def test_a_user_scope_target_is_never_a_team_refusal(tmp_path: Path) -> None:
+    """Team targets are a project-manifest concept: `apm install -g --target claude`
+    installs even when ~/.apm/apm.yml declares other targets:."""
+    dev = TeamWorld(tmp_path).dev("ana", harness=("claude", "copilot"))
+    (dev.home / ".apm" / "apm.yml").write_text(
+        "name: me\nversion: 1.0.0\ntargets: [copilot]\n", encoding="utf-8"
+    )
+
+    result = dev.apm("install", str(_kit(dev)), "--target", "claude", scope="user")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert "not a team target" not in result.stdout + result.stderr, args
+    assert (dev.home / ".claude" / "skills" / "kit" / "SKILL.md").is_file(), args
+
+
+def test_a_project_without_a_manifest_takes_any_target(tmp_path: Path) -> None:
+    """No apm.yml means no team set: `apm install <pkg> --target claude` installs."""
+    dev = TeamWorld(tmp_path).dev("ana", harness="claude")
+    assert not (dev.project / "apm.yml").exists()
+
+    result = dev.apm("install", str(_kit(dev)), "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert "not a team target" not in result.stdout + result.stderr, args
+    assert (dev.project / ".claude" / "skills" / "kit" / "SKILL.md").is_file(), args
+
+
 def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> None:
     """Negative control: --target naming a declared team target installs and locks it."""
     ana = _team(TeamWorld(tmp_path), "[claude, copilot]")

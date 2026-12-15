@@ -976,15 +976,20 @@ def split_declared_targets(
     manifest_target: str | list[str] | None,
     explicit_target: str | list[str] | None,
     inferred: object | None = None,
+    *,
+    user_scope: bool = False,
 ) -> TargetSplit:
     """Split *explicit_target* against the team set; pure, no filesystem.
 
     *inferred* is ``core.team_inference``'s ``InferredTeam`` (``team``, ``source``)
     when apm.yml declares no ``targets:``; without it the run is legacy and the
-    request is kept as-is.
+    request is kept as-is. A team set is a project-manifest concept: at user
+    scope (``-g``) the run is always legacy, whatever ``~/.apm/apm.yml`` declares.
     """
     requested = _target_tokens(explicit_target)
     flag_source = FLAG_TARGET_SOURCE if requested else None
+    if user_scope:
+        return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
     if manifest_target is not None:
         declared = _target_tokens(manifest_target)
         team, outside = _split_against(declared, requested)

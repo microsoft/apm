@@ -44,7 +44,9 @@ def team_split(ctx) -> TargetSplit | None:
 
         inferred = infer_team_set(*gather_team_inputs(project_root))
     ctx.inferred_team = inferred
-    ctx.target_split = split_declared_targets(manifest_target, explicit, inferred=inferred)
+    ctx.target_split = split_declared_targets(
+        manifest_target, explicit, inferred=inferred, user_scope=_user_scope(ctx)
+    )
     return ctx.target_split
 
 
