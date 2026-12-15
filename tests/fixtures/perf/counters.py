@@ -26,6 +26,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.utils.apm_launcher import guarded_env
+
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
 _TABLES = ("spawns", "git_verbs", "fs", "calls")
 
@@ -51,7 +53,7 @@ def counted_env(
         counted["APM_PERF_COUNT_CALLS"] = "1"
     if journal:  # opt-in: only the journal journeys budget it (#6383)
         counted["APM_PERF_COUNT_JOURNAL"] = "1"
-    return counted
+    return guarded_env(counted)
 
 
 def read_spawn_log(path: Path | None) -> dict:
