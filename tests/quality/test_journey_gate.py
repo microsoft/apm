@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -442,26 +443,76 @@ def test_the_cross_journey_cell_runs_in_the_pr_smoke_lane() -> None:
     assert "lifecycle_smoke" in {mark.name for mark in cell.pytestmark}
 
 
-def _cache_selected_policy(cache: Path, project: Path, policy: str) -> None:
-    """Cache *policy* where an ``APM_POLICY_SOURCE`` selection resolves (discovery._get_cache_dir)."""
-    from apm_cli.policy.discovery_support import _cache_key
+def _cache_selected_policy(cache: Path, project: Path, policy: str, source: str) -> None:
+    """Cache *policy* as discovery does for an ``APM_POLICY_SOURCE`` URL (selected-source/)."""
+    from apm_cli.policy import discovery
+    from apm_cli.policy.parser import load_policy
 
-    key = gate.hashlib.sha256(str(project.resolve()).encode("utf-8")).hexdigest()[:16]
-    directory = cache / "policy_v1" / key / "selected-source"
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{_cache_key(_SELECTED)}.yml").write_text(policy, encoding="utf-8")
+    token = discovery._SELECTED_CHAIN.set(True)
+    try:
+        with mock.patch.dict("os.environ", {"APM_CACHE_DIR": str(cache)}):
+            parsed = load_policy(policy)[0]
+            discovery._write_cache(source, parsed, project, chain_refs=[source], raw_content=policy)
+    finally:
+        discovery._SELECTED_CHAIN.reset(token)
 
 
-_SELECTED = "https://policy.example/apm-policy.yml"
+_ALLOW_URL = "https://policy.example/allow.yml"  # its cache key sorts before _DENY_URL's
+_DENY_URL = "https://policy.example/deny.yml"
+_RECOMMEND = "enforcement: warn\nexecutables: {recommend: [acme/kit]}\n"
+_EXEC_DENY = "enforcement: warn\nexecutables: {recommend: [acme/kit], deny: [acme/kit]}\n"
+_BLOCK_ALL = "enforcement: block\ndependencies: {allow: []}\n"
 
 
-def test_a_selected_policy_source_governs_through_its_own_cache(tmp_path: Path) -> None:
-    """APM_POLICY_SOURCE: the blocking policy under selected-source/ forbids acme/kit."""
+def test_a_selected_url_governs_through_its_own_cache_entry(tmp_path: Path) -> None:
+    """APM_POLICY_SOURCE: the selected URL's entry under selected-source/ forbids acme/kit."""
     project = _project(tmp_path / "p", "name: p\n")
     cache = tmp_path / "cache"
-    _cache_selected_policy(cache, project, "enforcement: block\ndependencies: {allow: []}\n")
+    _cache_selected_policy(cache, project, _BLOCK_ALL, _DENY_URL)
     _cache_policy(cache, project, "enforcement: warn\n")  # Git-remote discovery: replaced
-    deployed, allowed = gate.observe(project, tmp_path / "home", cache, policy_source=_SELECTED)
+    deployed, allowed = gate.observe(project, tmp_path / "home", cache, policy_source=_DENY_URL)
+    assert deployed == {_HOOK, _MCP, _STRAY}
+    assert allowed == frozenset()
+
+
+def test_the_second_of_two_cached_urls_governs_when_it_is_selected(tmp_path: Path) -> None:
+    """Two cached selections: only the selected URL's executables deny applies."""
+    project = _project(tmp_path / "p", "name: p\n")
+    cache = tmp_path / "cache"
+    _cache_selected_policy(cache, project, _RECOMMEND, _ALLOW_URL)
+    _cache_selected_policy(cache, project, _EXEC_DENY, _DENY_URL)
+    _deployed, allowed = gate.observe(project, tmp_path / "home", cache, policy_source=_DENY_URL)
+    assert not {_HOOK, _MCP} & allowed
+
+
+def test_the_first_of_two_cached_urls_governs_when_it_is_selected(tmp_path: Path) -> None:
+    """Negative control: the other cached URL's deny never governs a selection."""
+    project = _project(tmp_path / "p", "name: p\n")
+    cache = tmp_path / "cache"
+    _cache_selected_policy(cache, project, _RECOMMEND, _ALLOW_URL)
+    _cache_selected_policy(cache, project, _BLOCK_ALL, _DENY_URL)
+    _deployed, allowed = gate.observe(project, tmp_path / "home", cache, policy_source=_ALLOW_URL)
+    assert {_HOOK, _MCP} <= allowed
+
+
+def test_a_selected_local_policy_file_and_its_chain_govern(tmp_path: Path) -> None:
+    """A selected local file (no cache entry) governs with its extends: parent."""
+    project = _project(tmp_path / "p", "name: p\n")
+    (project / "base.yml").write_text(_EXEC_DENY, encoding="utf-8")
+    (project / "org.yml").write_text("extends: ./base.yml\nenforcement: warn\n", encoding="utf-8")
+    _deployed, allowed = gate.observe(
+        project, tmp_path / "home", tmp_path / "cache", policy_source="./org.yml"
+    )
+    assert not {_HOOK, _MCP} & allowed
+    assert not (tmp_path / "cache").exists(), "observing wrote a policy cache"
+
+
+def test_an_unusable_selection_admits_nothing(tmp_path: Path) -> None:
+    """A selected URL with no usable entry fails closed, as install does."""
+    project = _project(tmp_path / "p", "name: p\n")
+    deployed, allowed = gate.observe(
+        project, tmp_path / "home", tmp_path / "cache", policy_source=_DENY_URL
+    )
     assert deployed == {_HOOK, _MCP, _STRAY}
     assert allowed == frozenset()
 
@@ -470,7 +521,7 @@ def test_a_selected_source_cache_never_governs_without_the_selection(tmp_path: P
     """Negative control: with no APM_POLICY_SOURCE, discovery's own cache governs."""
     project = _project(tmp_path / "p", "name: p\n")
     cache = tmp_path / "cache"
-    _cache_selected_policy(cache, project, "enforcement: block\ndependencies: {allow: []}\n")
+    _cache_selected_policy(cache, project, _BLOCK_ALL, _DENY_URL)
     deployed, allowed = gate.observe(project, tmp_path / "home", cache)
     assert allowed == deployed == {_HOOK, _MCP, _STRAY}
 
