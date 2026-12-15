@@ -201,6 +201,23 @@ def compose_origins(levels: Sequence[RuleOrigins | None]) -> RuleOrigins | None:
     return RuleOrigins(size=len(levels), rules={key: tuple(v) for key, v in rules.items()})
 
 
+def extend_origins(
+    base: RuleOrigins | None, added: RuleOrigins | None, *, added_size: int
+) -> RuleOrigins | None:
+    """Append *added* (one ``--policy-add`` layer of *added_size* policies) after *base*.
+
+    Positions of *added* shift by ``base.size``, mirroring how the layer's
+    sources follow the base in ``policy.chain``. Missing or mismatched
+    evidence on either side leaves the whole composition unproven.
+    """
+    if base is None or added is None or added.size != added_size:
+        return None
+    rules: dict[str, list[tuple[int, Any]]] = {k: list(v) for k, v in base.rules.items()}
+    for key, pairs in added.rules.items():
+        rules.setdefault(key, []).extend((base.size + pos, value) for pos, value in pairs)
+    return RuleOrigins(size=base.size + added.size, rules={k: tuple(v) for k, v in rules.items()})
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, tuple):
         return [_jsonable(item) for item in value]

@@ -147,9 +147,15 @@ def compose_explicit_policy(
             return discovered
         return _compose_one(discovered, resolve(source), f"--policy {_redact_policy_ref(source)}")
 
+    from .attribution import RuleOrigins, extend_origins
+
     chain = list(discovered.chain_sources)
     if not chain and discovered.found:
         chain.append(_redact_policy_ref(discovered.source))
+    # Attribution evidence follows the chain layer by layer (#6000).
+    origins = discovered.rule_origins if discovered.found else RuleOrigins(size=0, rules={})
+    if origins is not None and origins.size != len(chain):
+        origins = None
     for source in additive_sources:
         try:
             explicit = resolve(source)
@@ -159,8 +165,10 @@ def compose_explicit_policy(
         if not explicit.found:
             # A later layer must never mask a failed required source.
             return discovered
-        chain.extend(explicit.chain_sources or [_redact_policy_ref(explicit.source)])
-    return replace(discovered, chain_sources=chain)
+        layer = explicit.chain_sources or [_redact_policy_ref(explicit.source)]
+        chain.extend(layer)
+        origins = extend_origins(origins, explicit.rule_origins, added_size=len(layer))
+    return replace(discovered, chain_sources=chain, rule_origins=origins)
 
 
 def _compose_one(
