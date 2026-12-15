@@ -145,7 +145,9 @@ class DeployJournal:
     def _store(self) -> Path:
         if self.store is None:
             _modes.private_dir(self.store_parent)
+            _modes.mark_workspace(self)  # before the store: a reader stats it first
             self.store = Path(tempfile.mkdtemp(prefix=_STORE_PREFIX, dir=self.store_parent))
+            _modes.own_store(self.store)  # a reader asks this lock whether its install runs
             if self.root is not None:
                 header = {
                     "format": _FORMAT,
@@ -345,6 +347,7 @@ class DeployJournal:
             "Pre-install copies kept after a failed restore.\n", encoding="ascii"
         )
         retained = self.store.with_name(_RETAINED_PREFIX + self.store.name[len(_STORE_PREFIX) :])
+        _modes.release_store_owner(self.store)
         release_held(self.store)
         try:
             self.store.rename(retained)
@@ -380,11 +383,11 @@ class DeployJournal:
         store, self.store = self.store, None
         if store is None:
             return
-        release_held(store)
-        shutil.rmtree(store, ignore_errors=True)
+        _modes.remove_store(store)
         with contextlib.suppress(OSError):
             release_held(store.parent)
             store.parent.rmdir()
+        _modes.clear_workspace(self)
 
 
 @dataclass(frozen=True)
@@ -765,6 +768,7 @@ def _keep(store: Path) -> Path:
             encoding="ascii",
         )
     retained = store.with_name(_RETAINED_PREFIX + store.name[len(_STORE_PREFIX) :])
+    _modes.release_store_owner(store)
     release_held(store)
     try:
         store.rename(retained)
@@ -834,8 +838,7 @@ def _replay_store(
             vouched = ledger(prior)
         elif _links.settles(header, marks, committed):
             # The killed install's lockfile reached disk: its deployment is committed.
-            release_held(store)
-            shutil.rmtree(store, ignore_errors=True)
+            _modes.remove_store(store)
             return ReplayOutcome()
         else:
             vouched = ledger()
@@ -865,8 +868,7 @@ def _replay_store(
     if kept:
         # The copies of what was kept stay available for recovery.
         return ReplayOutcome(len(apply), tuple(kept), (_keep(store),))
-    release_held(store)
-    shutil.rmtree(store, ignore_errors=True)
+    _modes.remove_store(store)
     return ReplayOutcome(len(apply))
 
 
@@ -982,8 +984,7 @@ def replay_abandoned_journals(
         if not os.path.lexists(store / _MANIFEST):
             # An in-memory journal (a fast apply, or an older APM) recorded
             # nothing replay can prove: reclaim it, as every install did before.
-            release_held(store)
-            shutil.rmtree(store, ignore_errors=True)
+            _modes.remove_store(store)
             continue
         if not _replays_for(store, root, workspace):
             continue

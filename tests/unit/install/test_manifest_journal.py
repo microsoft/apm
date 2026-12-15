@@ -14,10 +14,13 @@ import pytest
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
+    drop_staged_manifest,
+    publish_staged_manifest,
     replay_abandoned_manifest,
     restore_manifest_from_snapshot,
     shell_words,
 )
+from apm_cli.utils.yaml_io import sealed_bytes
 
 pytestmark = [
     pytest.mark.component,
@@ -34,6 +37,12 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     (root / "apm.yml").write_bytes(_PRIOR)
     return root
+
+
+def _served(path: Path) -> bytes:
+    """apm.yml as this command reads it: staged until the commit point (#6383), else disk."""
+    staged = sealed_bytes(path)
+    return staged if staged is not None else path.read_bytes()
 
 
 def _killed_add(workspace: Path, packages: list[str]) -> ManifestJournal:
@@ -211,6 +220,7 @@ def _other_source_record(tmp_path: Path) -> tuple[ManifestJournal, Path, Path]:
         source / "apm.yml", deploy, _PRIOR, ["./x"], (["--root", str(deploy)], [])
     )
     journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    publish_staged_manifest(journal)  # apm.yml reaches disk only at the commit point (#6383)
     return journal, source, deploy
 
 
@@ -346,7 +356,8 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
     transaction = _live_update(workspace)
     try:
         rewrite_manifest(manifest, [_subdir_migration()])
-        assert b'path: "packages/tool"' in manifest.read_bytes()
+        assert b'path: "packages/tool"' in _served(manifest)
+        assert manifest.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
@@ -354,7 +365,7 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
         # The advice repeats the interrupted update, never a blank install (#5676).
         message = logger.warning.call_args.args[0]
         assert message.startswith("An interrupted 'apm update' never locked what it changed in")
-        assert "restored to its state before that update." in message
+        assert "kept its bytes from before that update." in message  # staged, never written (#6383)
         assert message.endswith("Run 'apm update' to apply it again.")
         assert "apm install" not in message
     finally:
@@ -388,7 +399,8 @@ def test_a_failed_migrating_update_rolls_back_through_a_linked_manifest(
     transaction = _live_update(workspace)
 
     rewrite_manifest(manifest, [_subdir_migration()])
-    assert b'path: "packages/tool"' in referent.read_bytes()
+    assert b'path: "packages/tool"' in _served(referent)
+    assert referent.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
     transaction.rollback()  # the pipeline's rollback, then the update's own restore
     restore_manifest(
         manifest,
@@ -428,7 +440,8 @@ def test_a_migration_is_restored_when_the_update_lock_never_commits(
     with pytest.raises((KeyboardInterrupt, OSError)), monkeypatch.context() as patched:
         with lockfile_write_scope(LockfileWriter.UPDATE):
             rewrite_manifest(manifest, [_subdir_migration()])
-            assert b'path: "packages/tool"' in manifest.read_bytes()
+            assert b'path: "packages/tool"' in _served(manifest)
+            assert manifest.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
             stage_lockfile(lock, "lockfile_version: '1'\n")
             transaction.commit(InstallResult())
             if abandon == "interrupt":
@@ -487,12 +500,13 @@ def test_a_pin_written_after_the_migration_is_journaled_too(workspace: Path) -> 
         apply_revision_pin_updates(
             manifest, [RevisionPinUpdate("org/pkg", old, new, "v2.0.0", "org/pkg")]
         )
-        assert new.encode() in manifest.read_bytes()
+        assert new.encode() in _served(manifest)
+        assert manifest.read_bytes() == before  # disk untouched before the commit
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
         assert manifest.read_bytes() == before
-        assert "was restored to its state before that update" in logger.warning.call_args.args[0]
+        assert "kept its bytes from before that update" in logger.warning.call_args.args[0]
     finally:
         transaction.rollback()
 
@@ -550,3 +564,62 @@ def test_a_rolled_back_apm_yml_keeps_its_file_mode(tmp_path: Path, mode: int) ->
 
     assert manifest.read_bytes() == _PRIOR
     assert stat.S_IMODE(manifest.stat().st_mode) == mode
+
+
+def test_a_failed_publish_keeps_the_staged_apm_yml_for_the_rollback_to_drop(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6467 review: the overlay stays named until its write succeeds, so the rollback
+    drops it: no later read in this process sees bytes that never reached disk."""
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_PRIOR)
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    staged = _PRIOR.decode() + "dependencies:\n  apm: [./x]\n"
+    journal.publish(staged)
+    replace = os.replace
+
+    def read_only(source, destination):
+        if Path(destination).name == "apm.yml":
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", read_only)
+    with pytest.raises(PermissionError):
+        publish_staged_manifest(journal)
+    served = sealed_bytes(manifest)
+    monkeypatch.setattr(os, "replace", replace)
+
+    assert served == staged.encode("utf-8")  # still staged, still named for the rollback
+    assert drop_staged_manifest(journal, None) is True
+    assert sealed_bytes(manifest) is None
+    assert manifest.read_bytes() == _PRIOR
+
+
+@pytest.mark.parametrize("change", ["edited", "relinked"])
+def test_an_apm_yml_changed_during_the_install_is_never_overwritten(
+    workspace: Path, change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6467 review: the user edits apm.yml (or points it elsewhere) while the install
+    resolves; the commit point keeps their file and stops, and the rollback drops the
+    staged bytes without restoring anything over it."""
+    manifest = workspace / "apm.yml"
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    if change == "edited":
+        manifest.write_bytes(b"name: proj\nversion: 2.0.0\n")
+    else:
+        (workspace / "elsewhere.yml").write_bytes(_PRIOR)
+        manifest.unlink()
+        manifest.symlink_to("elsewhere.yml")
+    user = (manifest.is_symlink(), manifest.read_bytes())
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_staged_manifest(journal)
+    rolled_back = drop_staged_manifest(journal, None)
+
+    assert rolled_back is True
+    assert (manifest.is_symlink(), manifest.read_bytes()) == user
+    assert sealed_bytes(manifest) is None
+    output = " ".join(capsys.readouterr().err.split())
+    assert "apm.yml changed while this install ran" in output
+    assert "apm install ./x" in output

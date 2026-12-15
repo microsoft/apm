@@ -1,0 +1,267 @@
+"""The project-local marker of an unsettled install journal (#6383).
+
+A reader stats it before it reads APM home. The install creates it before its
+first journal reaches APM home and removes it only once none of the workspace's
+journals is left.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from apm_cli.install.deploy_snapshot import DeployJournal
+from apm_cli.install.manifest_journal import ManifestJournal, manifest_record_path
+from apm_cli.install.unfinished_marker import MARKER
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+]
+
+_PRIOR = b"name: proj\nversion: 1.0.0\n"
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "apm.yml").write_bytes(_PRIOR)
+    return root
+
+
+def _marker(workspace: Path) -> Path:
+    return workspace / "apm_modules" / MARKER
+
+
+def _deploy(workspace: Path, home: Path) -> DeployJournal:
+    journal = DeployJournal(home / "install-snapshots", root=workspace)
+    target = workspace / ".github" / "prompts" / "p.prompt.md"
+    journal.record(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"new\n")
+    journal.after_write(target)
+    assert journal.store is not None
+    return journal
+
+
+def test_the_marker_reaches_disk_before_the_install_record(workspace: Path, tmp_path: Path):
+    """A crash between the two writes leaves a marker and no record, never the reverse."""
+    snapshots = tmp_path / "home" / "install-snapshots"
+    snapshots.parent.mkdir(parents=True)
+    snapshots.write_bytes(b"")  # the record cannot be written: the crash window
+
+    with pytest.raises(OSError):
+        ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    assert _marker(workspace).is_file()
+    assert not manifest_record_path(workspace).exists()
+
+
+def test_the_marker_reaches_disk_before_the_deploy_store(workspace: Path, tmp_path: Path):
+    home = tmp_path / "home"
+    journal = _deploy(workspace, home)
+
+    assert _marker(workspace).is_file()
+    assert journal.store is not None and journal.store.is_dir()
+
+
+def test_a_settled_install_leaves_no_marker(workspace: Path, tmp_path: Path):
+    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    deploy = _deploy(workspace, tmp_path / "home")
+
+    deploy.discard()
+    record.discard()
+
+    assert not _marker(workspace).exists()
+    assert not manifest_record_path(workspace).exists()
+
+
+@pytest.mark.parametrize("first", ["record", "deploy"])
+def test_the_first_journal_to_settle_leaves_the_marker_for_the_other(
+    workspace: Path, tmp_path: Path, first: str
+):
+    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    deploy = _deploy(workspace, tmp_path / "home")
+    settle = [record.discard, deploy.discard]
+    if first == "deploy":
+        settle.reverse()
+
+    settle[0]()
+    kept = _marker(workspace).is_file()
+    settle[1]()
+
+    assert kept, f"the {first} journal settled first and removed the marker"
+    assert not _marker(workspace).exists()
+
+
+def test_the_next_install_clears_a_marker_a_crash_left(workspace: Path):
+    """Killed after its journals settled and before the marker went: the next install,
+    once its own journal settles, leaves none."""
+    _marker(workspace).parent.mkdir(parents=True)
+    _marker(workspace).write_bytes(b"")
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
+
+    assert not _marker(workspace).exists()
+
+
+@pytest.mark.parametrize("existed", [False, True], ids=["created-by-the-marker", "pre-existing"])
+def test_a_settled_install_leaves_apm_modules_as_it_found_it(workspace: Path, existed: bool):
+    """A project with no apm_modules (zero dependencies) keeps none; an existing empty
+    folder is kept."""
+    if existed:
+        (workspace / "apm_modules").mkdir()
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
+
+    assert (workspace / "apm_modules").is_dir() is existed
+    assert not _marker(workspace).exists()
+
+
+def test_apm_modules_the_install_filled_is_kept(workspace: Path):
+    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    (workspace / "apm_modules" / "pkg").mkdir()
+
+    record.discard()
+
+    assert (workspace / "apm_modules" / "pkg").is_dir()
+    assert not _marker(workspace).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A crash keeps the record only with its marker: the workspace's entry for the new
+    apm_modules, the marker and its entry are all flushed before the record exists."""
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    record = manifest_record_path(workspace)
+    opened: dict[int, str] = {}
+    events: list[str] = []
+    real_open, real_fsync = os.open, os.fsync
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        opened[fd] = os.path.abspath(path)
+        return fd
+
+    def recording_fsync(fd):
+        events.append(opened.get(fd, "?"))
+        events.append(f"record:{record.exists()}")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    marker = _marker(workspace)
+    flushed = events[: events.index(str(marker.parent)) + 2]
+    assert flushed == [
+        str(workspace),
+        "record:False",
+        str(marker),
+        "record:False",
+        str(marker.parent),
+        "record:False",
+    ], events
+    assert record.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_marker_that_cannot_be_flushed_stops_the_record(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An I/O error flushing the marker's folder leaves no record without a durable
+    marker: the journal is never written."""
+    import errno
+    import stat
+
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    real_fsync = os.fsync
+
+    def failing_fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, "injected")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+
+    with pytest.raises(OSError):
+        ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    assert not manifest_record_path(workspace).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from apm_cli.install.unfinished_marker import mark
+
+    opened: dict[int, str] = {}
+    flushed: list[str] = []
+    real_open, real_fsync = os.open, os.fsync
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        opened[fd] = os.path.abspath(path)
+        return fd
+
+    def recording_fsync(fd):
+        flushed.append(opened.get(fd, "?"))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    workspace = tmp_path / "a" / "b"
+
+    mark(workspace)
+
+    modules = workspace / "apm_modules"
+    assert flushed == [
+        str(tmp_path),
+        str(tmp_path / "a"),
+        str(workspace),
+        str(modules / MARKER),
+        str(modules),
+    ]
+
+
+def test_another_projects_abandoned_store_never_keeps_this_projects_marker(
+    workspace: Path, tmp_path: Path
+):
+    other = tmp_path / "other"
+    other.mkdir()
+    _deploy(other, tmp_path / "home")  # left behind, never settled
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
+
+    assert not _marker(workspace).exists()
+    assert _marker(other).is_file()
+
+
+def test_a_record_naming_the_apm_yml_keeps_its_folders_marker(tmp_path: Path, monkeypatch):
+    """Two ``--root`` installs from S: D2's settles while D1's record still names
+    S/apm.yml, so S stays marked until D1's settles too."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source = tmp_path / "S"
+    source.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    first, second = tmp_path / "D1", tmp_path / "D2"
+    first.mkdir()
+    second.mkdir()
+    killed = ManifestJournal(source / "apm.yml", first, _PRIOR, ["./x"])
+
+    ManifestJournal(source / "apm.yml", second, _PRIOR, ["./y"]).discard()
+    kept = _marker(source).is_file()
+    killed.discard()
+
+    assert kept, "S lost its marker while D1's record still names S/apm.yml"
+    assert not _marker(source).exists()

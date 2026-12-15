@@ -301,11 +301,32 @@ def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> Lifecy
     return LifecycleLockHandle(deployment, metadata)
 
 
+# The click context key the CLI's reader gate leaves for the lock owner (#6383): an
+# install that held or awaited the lifecycle lock may have died while this command
+# waited for it, so the gate runs again each time this process holds the lock.
+_LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
+
+
+def lifecycle_recheck() -> Callable[[], None] | None:
+    """The reader gate's check for the running command, else ``None`` (#6383).
+
+    A thread with no Click context (``compile --watch``'s observer) takes it
+    from the command's thread and passes it to :func:`lifecycle_operation`.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    return None if ctx is None else ctx.meta.get(_LIFECYCLE_RECHECK)
+
+
 @contextlib.contextmanager
-def lifecycle_operation() -> Iterator[None]:
-    """Serialize one complete APM state mutation."""
+def lifecycle_operation(recheck: Callable[[], None] | None = None) -> Iterator[None]:
+    """Serialize one complete APM state mutation, gated again once the lock is held."""
     lock = acquire_lifecycle_lock()
     try:
+        check = recheck or lifecycle_recheck()
+        if check is not None:
+            check()
         yield
     finally:
         lock.release()

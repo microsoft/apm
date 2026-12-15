@@ -38,7 +38,7 @@ from typing import Any
 import yaml
 
 from apm_cli.core.scope import manifest_file
-from apm_cli.utils.yaml_io import load_yaml_str
+from apm_cli.utils.yaml_io import load_yaml_str, read_served_text
 
 _VALID_FETCH_FAILURE_DEFAULT = {"warn", "block"}
 _DEFAULT = "warn"
@@ -100,7 +100,7 @@ def _read_or_default(project_root: Path, default: str) -> str:
     if not apm_yml.is_file():
         return default
     try:
-        raw = apm_yml.read_text(encoding="utf-8")
+        raw = read_served_text(apm_yml)
         data = load_yaml_str(raw)
     except (OSError, yaml.YAMLError):
         return default
@@ -203,7 +203,7 @@ def read_project_policy_hash_pin(
     if not apm_yml.is_file():
         return None
     try:
-        raw_text = apm_yml.read_text(encoding="utf-8")
+        raw_text = read_served_text(apm_yml)
         data = load_yaml_str(raw_text)
     except (OSError, yaml.YAMLError):
         return None
