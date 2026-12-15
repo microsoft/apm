@@ -13,11 +13,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from apm_cli.core.remediation import Remediation
     from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.policy.attribution import RuleHit
     from apm_cli.security.content_scanner import ScanFinding
     from apm_cli.security.file_scanner import CoverageEntry
 
 # Check name -> most relevant artifact for SARIF locations.
 _CHECK_ARTIFACT_MAP: dict[str, str] = {
+    "generated-marking": ".gitattributes",
     "lockfile-exists": "apm.lock.yaml",
     "ref-consistency": "apm.lock.yaml",
     "deployment-ledger-owners": "apm.lock.yaml",
@@ -137,6 +139,9 @@ class CheckResult:
     # still names its subjects (#3994). JSON adds ``"warned": true`` and counts it
     # in ``summary.warned`` (#6305); ``passed`` keeps its gate meaning.
     warned: bool = False
+    # A WARN-level check that never fails (#3207 generated-marking): SARIF
+    # reports it at level "warning"; JSON marks it warned like any warned check.
+    advisory: bool = False
     # Structured advice that clears this failure, first one primary; serialized
     # by ``apm audit --format json`` as ``remediation`` and ``remediations``.
     remediations: tuple[Remediation, ...] = ()
@@ -147,6 +152,9 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
+    # The rule behind each violation, for ``apm audit --ci`` JSON
+    # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
+    rule_hits: tuple[RuleHit, ...] = ()
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -171,6 +179,24 @@ class CheckResult:
         if field_fix is None:
             return (PolicySubject(ref=self.name, reason=reason, remedy=None),)
         return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
+
+
+def _advisory_sarif_result(check: CheckResult) -> dict:
+    """One warning-level SARIF result for an advisory check, on its artifact."""
+    return {
+        "ruleId": check.name,
+        "level": "warning",
+        "message": {"text": check.message},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml"),
+                    },
+                },
+            }
+        ],
+    }
 
 
 @dataclass
@@ -242,7 +268,9 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if not check.passed:
+            if check.advisory:
+                results.append(_advisory_sarif_result(check))
+            elif not check.passed:
                 artifact = _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
                 content_details = {
                     f"unicode: {finding.location}" for finding in check.content_findings
@@ -296,7 +324,7 @@ class CIAuditResult:
                                     "shortDescription": {"text": check.message},
                                 }
                                 for check in self.checks
-                                if not check.passed
+                                if not check.passed or check.advisory
                             ],
                         },
                     },

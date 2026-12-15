@@ -90,7 +90,8 @@
         "src/apm_cli/core/receipt_orphans.py",
         "src/apm_cli/integration/skill_support.py",
         "src/apm_cli/install/pipeline.py",
-        "src/apm_cli/install/run_memos.py"
+        "src/apm_cli/install/run_memos.py",
+        "src/apm_cli/install/helpers/gitattributes.py"
       ],
       "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history"]
     },
@@ -162,6 +163,7 @@
       "owner": "install/pipeline_entry.py (pipeline_preview, PipelinePreview, record_preview_resolution): run_install_pipeline is entered only through install/service.py InstallService, from a closed list of _install_apm_dependencies callers (commands/install.py, update.py, lock.py, deps/cli.py); dry_run=True stops before the first write and the preview projects its plan; install --mcp and apm mcp install hand their server to install/service_integration.py run_service_integrations, whose run_mcp_integration installs and records only that entry (install/mcp/entry_integration.py), so the command keeps no integrator or lockfile writes",
       "selectors": [
         "src/apm_cli/install/diff_apply.py",
+        "src/apm_cli/install/fast_edges.py",
         "src/apm_cli/install/fast_entry.py",
         "src/apm_cli/install/fast_output.py",
         "src/apm_cli/install/noop_diff.py",
@@ -478,9 +480,9 @@
     },
     {
       "id": "explicit-policy-source",
-      "decision": "Explicit install/update --policy binding and ordered audit --ci --policy-add sources: tighten-only composition over the selected base and per-source fetch_failure_default routing of a source that cannot be loaded",
+      "decision": "Explicit install/update --policy binding, ordered audit --ci --policy-add sources and the operator-selected APM_POLICY_SOURCE (selected_source.py: replaces discovery, fails closed): tighten-only composition over the selected base and per-source fetch_failure_default routing of a source that cannot be loaded",
       "owner": "policy/explicit_source.py (explicit_policy_scope, active_explicit_policy_source, compose_explicit_policy) composed by policy/discovery.py (discover_policy_with_chain) and routed by policy/outcome_routing.py (route_discovery_outcome)",
-      "selectors": ["src/apm_cli/policy/explicit_source.py"],
+      "selectors": ["src/apm_cli/policy/explicit_source.py", "src/apm_cli/policy/selected_source.py"],
       "guards": ["install-deployment-explicit-policy-source-owner"]
     },
     {
@@ -508,6 +510,17 @@
       "owner": "policy/models.py (CheckResult.violation_subjects, PolicySubject) reported only through policy/install_preflight.py (emit_check_violations)",
       "selectors": ["src/apm_cli/policy/install_preflight.py"],
       "guards": ["install-deployment-policy-violation-subjects"]
+    },
+    {
+      "id": "policy-violation-attribution",
+      "decision": "Which composed policy authored the rule behind each failed or warned apm audit --ci policy violation (checks[].policy_attribution), from rule hits the checks record and evidence the policy merge composes and the cache binds to its exact composition",
+      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py and policy/trust_transitive_check.py record their hits like policy/policy_checks.py",
+      "selectors": [
+        "src/apm_cli/policy/attribution.py",
+        "src/apm_cli/policy/registry_source_check.py",
+        "src/apm_cli/policy/trust_transitive_check.py"
+      ],
+      "guards": ["install-deployment-policy-violation-attribution"]
     },
     {
       "id": "skills-root-derivation",

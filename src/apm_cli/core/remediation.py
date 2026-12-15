@@ -157,6 +157,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A legacy skill folder reached through a link: APM never deletes through it (#6254).
+KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
@@ -670,6 +672,13 @@ MARKETPLACE_INVALID_SUBDIR = _entry(
     "marketplace-invalid-subdir",
     "apm uninstall {plugin}",
     "drop it until its catalog entry is fixed",
+)
+MARKETPLACE_SHARED_SOURCE = _entry(
+    "marketplace-shared-source",
+    "apm install",
+    "record the one you keep in apm.lock.yaml",
+    before="keep one of them in apm.yml",
+    then="run 'apm update'",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --
@@ -2014,6 +2023,10 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
 )
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
+)
+# A FIFO, socket or device in an installed package copy is never read (#6397).
+PACKAGE_FILE_NOT_REGULAR = _entry(
+    "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

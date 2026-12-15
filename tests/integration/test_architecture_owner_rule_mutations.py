@@ -2421,6 +2421,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-journey-oracle-owner",
+        rule_id="contracts-tests-journey-oracle-owner",
+        path="tests/lifecycle/obligation_space.py",
+        old="for oracle in sorted(obligation_oracles(journey, step))",
+        new='for oracle in step.get("oracles", ())',
+        intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
         rule_id="contracts-tests-taxonomy-classification",
         path="tests/quality/taxonomy_inventory_plugin.py",
@@ -3629,6 +3637,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second git-remote origin read appears outside the single canonical reader.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-violation-attribution",
+        rule_id="install-deployment-policy-violation-attribution",
+        path="src/apm_cli/commands/audit.py",
+        old="                            rule_hits=check.rule_hits,\n",
+        new="",
+        intent="The enforcement: warn downgrade drops the rule hits, so warned checks lose attribution.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-violation-subjects",
         rule_id="install-deployment-policy-violation-subjects",
         path="src/apm_cli/install/phases/policy_target_check.py",
@@ -4433,6 +4449,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         ),
         new="                self._discard_deploy_evidence()\n                try:",
         intent="A rolled-back install keeps its staged ref pins for a later commit.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-shared-source",
+        rule_id="marketplace-integrations-shared-source",
+        path="src/apm_cli/marketplace/catalog_origin.py",
+        old="                    raise MarketplaceProvenanceError(\n                        shared_source_message(",
+        new="                    raise MarketplaceProvenanceError(\n                        str(",
+        intent="Update reports a stuck shared-source project with a message the owner does not render.",
     ),
     MutationCase(
         guard_id="marketplace-integrations-source-admission",

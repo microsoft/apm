@@ -130,7 +130,7 @@ recorded hashes. See
 
 | Flag | Default | Description |
 |---|---|---|
-| `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. |
+| `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. With `APM_POLICY_SOURCE` set, a usage error (exit 2). |
 | `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
 | `--audit <off\|warn\|block>` | (config/policy) | Run a content audit over the files this install deploys. `warn` records findings in the summary; `block` halts the install on critical findings and restores the files it deployed to their previous bytes. Overrides your `audit-on-install` config but cannot relax an org policy floor. Requires the `external-scanners` experimental flag. |
 | `--no-audit` | off | Disable the install-time audit for this invocation (equivalent to `--audit off`). Cannot relax an org policy `block` floor. |
@@ -425,7 +425,10 @@ still cleans up its managed files, subject to the usual user-edit protections.
   exactly the source files it can deploy for hidden Unicode, tag-character, and
   bidi-override patterns. Critical findings block the package and make install
   exit `1`; fix the reported files in the package source and reinstall. Use
-  `--force` only after reviewing the findings.
+  `--force` only after reviewing the findings. A FIFO, socket or device in an
+  installed package copy under `apm_modules/` is never read or deployed. When
+  install re-checks an unchanged copy, it names the file and exits `1` without
+  changing the project; remove it, then run `apm install` again.
 - **Diagnostic summary.** Output is grouped at the end (collisions, replacements, warnings, errors) instead of inline. Use `--verbose` to expand individual file paths.
 - **Malformed hook events.** A deployed hook config (for example `.claude/settings.json`) whose event is not a list of entries, such as `"PreToolUse": null`, is left as written. When a package must merge hooks into that event, install fails naming the file and the event; fix or remove the event, then run `apm install` again.
 - **Removed or deselected MCP servers.** APM deletes a runtime's MCP entry only when it matches what the lockfile records APM wrote. An entry you edited afterwards (an added header, a changed type) is kept byte for byte, and install exits `1` with "Preserved MCP connection(s)". A registry server installed by APM 0.25 to 0.34 has no such record: on most runtimes its first removal keeps the entry, warns that it is still configured, exits `0` and stops tracking it, so delete it by hand if you no longer want it. Claude Code, Codex and project-scope Copilot refuse it instead. Running `apm install` once while the server is still declared records the baseline.

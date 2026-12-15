@@ -251,6 +251,7 @@ def _gitlab_ancestry_cached_result(
     chain = list(cache_entry.chain_refs) or [ancestry_ref]
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=f"org:{chain[-1]}",
         cache_ref=ancestry_ref,
         cached=True,
@@ -487,6 +488,7 @@ def _gitlab_cached_policy_result(
 
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=cache_entry.source,
         expected_hash=expected_hash,
         warnings=cache_entry.warnings,
