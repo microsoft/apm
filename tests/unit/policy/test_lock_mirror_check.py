@@ -48,8 +48,12 @@ def test_a_local_mirror_matching_its_deployments_passes() -> None:
             f"local_deployed_file_hashes:\n  {_RULE}: {_LEDGER}\n  extra.md: {_OTHER}\n",
             f"extra.md: local_deployed_file_hashes has {_OTHER}, deployments has (absent)",
         ),
+        (
+            f"local_deployed_file_hashes:\n  {_RULE}: {_LEDGER}\n  extra.md: (absent)\n",
+            "extra.md: local_deployed_file_hashes has (absent), deployments has (absent)",
+        ),
     ],
-    ids=["edited-hash", "dropped-row", "added-row"],
+    ids=["edited-hash", "dropped-row", "added-row", "added-row-spelled-absent"],
 )
 def test_a_local_mirror_that_disagrees_with_its_deployments_fails(mirror: str, detail: str) -> None:
     result = _check(_V4 + mirror)
@@ -68,3 +72,16 @@ def test_a_lock_without_a_deployments_ledger_is_not_compared() -> None:
     )
 
     assert _check(legacy).passed is True
+
+
+def test_a_service_row_needs_no_mirror_hash() -> None:
+    """The owner's projection skips MCP service rows; the check must not demand them."""
+    service = (
+        "- kind: uri\n  target: mcp\n  value: remote-srv\n  runtime: codex\n  scope: project\n"
+        f"  owners: ['.']\n  active_owner: '.'\n  content_hash: {_OTHER}\n"
+    )
+    text = _V4.replace("local_deployed_files:", service + "local_deployed_files:")
+
+    result = _check(text + f"local_deployed_file_hashes:\n  {_RULE}: {_LEDGER}\n")
+
+    assert (result.passed, result.details) == (True, [])

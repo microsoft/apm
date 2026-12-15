@@ -7,12 +7,14 @@ that mirror, so a mirror edited away from the ledger must fail the audit, not
 pass because only the ledger was verified. A lockfile without a ledger has no
 mirror to compare: its hashes are the record.
 
-``ci_checks.run_baseline_checks`` is the only caller; the expected mirror is
-the projection ``DeploymentLedgerCodec.apply_to_lockfile`` writes.
+``ci_checks.run_baseline_checks`` is the only caller. The expected mirror is
+computed by the owner itself: ``DeploymentLedgerCodec.apply_to_lockfile`` runs
+on a copy of the lock, so the projection rules have one spelling.
 """
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING
 
 from .models import CheckResult
@@ -28,43 +30,38 @@ _REMEDY = (
 )
 
 
-def _expected_mirror(lock: LockFile) -> dict[str, dict[str, str]]:
-    """Per owner, the ``path -> hash`` mirror the ledger projects (``"."`` = local)."""
-    from ..core.deployment_ledger import DeploymentLedgerCodec
-
-    expected: dict[str, dict[str, str]] = {_SELF: {}}
-    expected.update({owner: {} for owner in lock.dependencies if owner != _SELF})
-    for record in lock.deployment_ledger.records.values():
-        locator = record.locator
-        if record.content_hash is None or (locator.target in ("mcp", "lsp") and locator.runtime):
-            continue
-        path = DeploymentLedgerCodec.legacy_value(locator)
-        for owner in record.owners:
-            if owner in expected:
-                expected[owner][path] = record.content_hash
-    return expected
-
-
-def _recorded_mirror(lock: LockFile) -> dict[str, dict[str, str]]:
-    recorded = {
+def _mirror(lock: LockFile) -> dict[str, dict[str, str]]:
+    """Per owner, the ``path -> hash`` mirror *lock* holds (``"."`` = local)."""
+    mirror = {
         owner: dict(dependency.deployed_file_hashes)
         for owner, dependency in lock.dependencies.items()
         if owner != _SELF
     }
-    recorded[_SELF] = dict(lock.local_deployed_file_hashes)
-    return recorded
+    mirror[_SELF] = dict(lock.local_deployed_file_hashes)
+    return mirror
+
+
+def _expected_mirror(lock: LockFile) -> dict[str, dict[str, str]]:
+    """The mirror the owner projects from the ledger, on a copy so *lock* is untouched."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+
+    projected = copy.deepcopy(lock)
+    DeploymentLedgerCodec.apply_to_lockfile(projected.deployment_ledger, projected)
+    return _mirror(projected)
 
 
 def _disagreements(lock: LockFile) -> list[str]:
-    expected, recorded = _expected_mirror(lock), _recorded_mirror(lock)
+    expected, recorded = _expected_mirror(lock), _mirror(lock)
     details: list[str] = []
-    for owner in sorted(expected):
-        want, have = expected[owner], recorded.get(owner, {})
+    for owner in sorted(expected.keys() | recorded.keys()):
+        want, have = expected.get(owner, {}), recorded.get(owner, {})
         field = "local_deployed_file_hashes" if owner == _SELF else f"{owner} deployed_file_hashes"
         for path in sorted(want.keys() | have.keys()):
-            mirror, ledger = have.get(path, "(absent)"), want.get(path, "(absent)")
-            if mirror != ledger:
-                details.append(f"{path}: {field} has {mirror}, deployments has {ledger}")
+            if path in want and path in have and want[path] == have[path]:
+                continue
+            mirror = have.get(path, "(absent)")
+            ledger = want.get(path, "(absent)")
+            details.append(f"{path}: {field} has {mirror}, deployments has {ledger}")
     return details
 
 
