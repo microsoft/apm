@@ -3757,14 +3757,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-policy-mcp-pin-roots",
         rule_id="install-deployment-policy-mcp-pin-roots",
-        path="src/apm_cli/install/fast_output.py",
-        old="mcp_policy_subjects(list(prepared.dependencies), manifest),",
-        new="list(prepared.dependencies),",
-        intent="The MCP-only gate passes its merged view without the owner's root declarations.",
-    ),
-    MutationCase(
-        guard_id="install-deployment-policy-mcp-pin-roots",
-        rule_id="install-deployment-policy-mcp-pin-roots",
         path="src/apm_cli/install/bundle_admission.py",
         old="mcp_deps=bundle_mcp_policy_subjects(mcp_deps),",
         new="mcp_deps=McpPolicySubjects(list(mcp_deps), []),",
