@@ -2,5 +2,5 @@
   "id": "transaction.refusal_runs_no_user_script",
   "phase": 1,
   "oracle_tier": "outcome",
-  "law": "An install refused from apm.yml or its root catalogs runs no user pre-install script, fetches no package and writes no hook before the refusal."
+  "law": "An install refused from apm.yml or its root catalogs runs no user pre-install script and fetches no package before the refusal."
 }

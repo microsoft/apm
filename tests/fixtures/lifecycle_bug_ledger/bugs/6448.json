@@ -8,7 +8,8 @@
   ],
   "properties": [
     "transaction.refusal_runs_no_user_script",
-    "outcome.status_matches_state"
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
     "tests/integration/test_nested_package_declaration_lifecycle.py::test_nested_declarations_refuse_before_any_pre_install_script",
