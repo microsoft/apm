@@ -159,6 +159,17 @@ class SkillIntegrationResult:
         if self.target_paths is None:
             self.target_paths = []
 
+    @classmethod
+    def skipped(cls) -> "SkillIntegrationResult":
+        """A package whose skill routes deploy nothing (plugin bins may still merge in)."""
+        return cls(
+            skill_created=False,
+            skill_updated=False,
+            skill_skipped=True,
+            skill_path=None,
+            references_copied=0,
+        )
+
 
 def skills_integrated(result: SkillIntegrationResult) -> int:
     """Skills one package integrated: changed skills plus adopted ones.

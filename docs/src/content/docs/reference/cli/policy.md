@@ -69,6 +69,7 @@ The table and JSON renderers expose the same fields:
 | `source` | Resolved source label (e.g. `org:owner/repo`, `url:https://...`, `file:./path`). |
 | `enforcement` | Effective enforcement mode: `block`, `warn`, or `off`. |
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
+| `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |
