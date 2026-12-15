@@ -231,9 +231,8 @@ def _parse_registries_block(
     ``{name: url}`` and *default_name* is the value of ``default:`` (or
     ``None``). Absent block returns ``(None, None)``.
     """
-    from .manifest_contract import ManifestContract
 
-    if manifest_contract is ManifestContract.OPENAPM_V01:
+    if manifest_contract.uses_openapm_registries:
         return _parse_v01_registries_block(data, apm_yml_path)
 
     from ..deps.registry.url_scheme import registry_url_error
@@ -775,9 +774,16 @@ class APMPackage:
         source_manifest = manifest_path or manifest_file(package_path)
         resolved_source = resolve_path(source_path) if source_path is not None else None
 
-        from .manifest_contract import negotiate_manifest_contract
+        from .manifest_contract import (
+            announce_newer_manifest_contract,
+            negotiate_manifest_contract,
+        )
 
         manifest_contract = negotiate_manifest_contract(data)
+        if announce_newer_manifest_contract(data, source_manifest):
+            # A newer OpenAPM minor may define keys this APM does not know;
+            # forward compatibility ignores and keeps them without a warning.
+            warning_handler = None
 
         # Required fields
         if "name" not in data:

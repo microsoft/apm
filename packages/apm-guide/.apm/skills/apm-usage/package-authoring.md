@@ -80,6 +80,12 @@ forms in both dependency blocks while retaining alias and connection checks.
 The older v0.1 and 0.1.41 URLs keep their bytes and their erroneous rejections.
 Omit `$schema` for APM's current working draft; do not silently assign this
 subset to schema-less manifests. Unknown identities still fail closed.
+OpenAPM 1.0.0-rc.1 uses
+`https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json`
+(the 0.1.48 constraints; no compatibility guarantee). A `$schema` naming a later
+version of the same major installs with one `[i]` line under the newest version
+APM knows, unknown fields ignored and kept; an unknown major fails before any
+write; `0.x` identities match only exactly.
 
 Populate both descriptions when you ship a HYBRID package. `apm pack`
 warns when `apm.yml.description` is missing so listings do not
