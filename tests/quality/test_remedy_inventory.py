@@ -150,7 +150,7 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
 
 def test_a_mapped_remedy_needs_a_durable_outcome() -> None:
     row = {"id": "x", "command": "apm uninstall {package}", "step": "J1:2", "outcome": "gone"}
-    red = {"exit": 1, "_oracles": frozenset({"O8a"})}
+    red = {"run": ["apm install"], "exit": 1, "_oracles": frozenset({"O8a"})}
     bare = {"J1:2": {**red, "remediate": [{"advice": "apm uninstall a/b"}]}}
     assert inventory._mapping_problems(row, bare) == [
         "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
@@ -171,9 +171,19 @@ def test_advice_the_runner_never_executes_earns_no_credit() -> None:
     row = {"id": "x", "command": "apm uninstall {package}", "step": "J1:2", "outcome": "gone"}
     remediate = [{"advice": "apm uninstall a/b", "outcome": {"lacks": {"apm.yml": ["a/b"]}}}]
     never = "step J1:2 executes no advice matching 'apm uninstall {package}'"
-    green = {"exit": 0, "_oracles": frozenset({"O8a"}), "remediate": remediate}
+    green = {
+        "run": ["apm install"],
+        "exit": 0,
+        "_oracles": frozenset({"O8a"}),
+        "remediate": remediate,
+    }
     assert inventory._mapping_problems(row, {"J1:2": green}) == [never]
-    unselected = {"exit": 1, "_oracles": frozenset({"O5"}), "remediate": remediate}
+    unselected = {
+        "run": ["apm install"],
+        "exit": 1,
+        "_oracles": frozenset({"O5"}),
+        "remediate": remediate,
+    }
     assert inventory._mapping_problems(row, {"J1:2": unselected}) == [never]
     in_place = {**green, "_in_place": True}  # a later step's remediate_from runs it
     assert inventory._mapping_problems(row, {"J1:2": in_place}) == []
@@ -272,3 +282,36 @@ def test_a_known_exemption_counts_as_unmapped_and_fails(tmp_path: Path) -> None:
         "1 unmapped remedies exceed the ratchet (0): map each new remedy to the journey "
         "step that executes it",
     ]
+
+
+def test_a_shell_only_failure_runs_no_remediation_and_maps_nothing() -> None:
+    """The runner's red step needs a failing apm command; a failing shell line is not one."""
+    advice = {"advice": "apm install", "outcome": {"absent": ["stale"]}}
+    base = {"_oracles": frozenset({"O8a"}), "remediate": [advice]}
+    shell_only = {**base, "run": ["apm list", "false"], "exit": [0, 1]}
+    assert inventory.step_advice(shell_only) == []
+    apm_failed = {**base, "run": ["apm list", "false"], "exit": [1, 0]}
+    assert inventory.step_advice(apm_failed) == [("apm install", True)]
+    scalar = {**base, "run": ["apm install --frozen"], "exit": 1}
+    assert inventory.step_advice(scalar) == [("apm install", True)]
+
+
+def test_an_absent_outcome_sees_a_dangling_symlink(tmp_path: Path) -> None:
+    """``absent`` proves the entry is gone: a symlink to nothing is still there."""
+    from types import SimpleNamespace
+
+    from tests.lifecycle.journeys.test_journeys import _outcome_problems
+
+    link = tmp_path / ".github" / "hooks" / "deny.json"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(tmp_path / "missing.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    world = SimpleNamespace(project=tmp_path, apm_home=tmp_path / "apm-home")
+    outcome = {"absent": [".github/hooks/deny.json"]}
+    assert _outcome_problems(world, outcome, "apm install") == [
+        "after 'apm install' .github/hooks/deny.json still exists"
+    ]
+    link.unlink()
+    assert _outcome_problems(world, outcome, "apm install") == []

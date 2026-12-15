@@ -1648,7 +1648,7 @@ def _outcome_problems(world, outcome: Mapping | None, advice: str) -> list[str]:
     found = [
         f"after {advice!r} {path} still exists"
         for path in outcome.get("absent") or ()
-        if resolve(path).exists()
+        if os.path.lexists(resolve(path))  # a dangling symlink is still an entry
     ]
     for path, lines in (outcome.get("has") or {}).items():
         target = resolve(path)

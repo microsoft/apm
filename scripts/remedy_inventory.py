@@ -505,7 +505,7 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
     for diagnose, O8b's snapshot of every durable root.
     """
     oracles = step.get("_oracles") or frozenset()
-    red = any(code for code in _exit_codes(step))
+    red = _apm_failed(step)
     advice = []
     if (red and "O8a" in oracles) or step.get("_in_place"):
         advice += [
@@ -522,6 +522,16 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
         durable = bool(file_lines or files or asserts_outcome(hint.get("outcome")))
         advice.append((str(hint["advice"]), durable))
     return advice
+
+
+def _apm_failed(step: Mapping) -> bool:
+    """The runner's red step: an ``apm`` command, not a shell line, exits non-zero."""
+    runs = [str(line) for line in step.get("run") or ()]
+    codes = _exit_codes(step)
+    codes = codes * len(runs) if len(codes) == 1 else codes
+    return any(
+        code and line.split()[:1] == ["apm"] for line, code in zip(runs, codes, strict=False)
+    )
 
 
 def _exit_codes(step: Mapping) -> list[int]:
