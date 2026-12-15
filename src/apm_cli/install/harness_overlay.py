@@ -26,6 +26,10 @@ import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.core.target_detection import TargetSplit
 
 # Where a personal harness choice came from, in the order they are consulted.
 SOURCE_FLAG = "--target"
@@ -200,18 +204,20 @@ def personal_choice(
     if saved is not None:
         return PersonalChoice(saved, SOURCE_SAVED)
     env = os.environ if env is None else env
-    names = _known_harnesses()
-    session = tuple(
-        name for name in names if any(env.get(var) for var in _SESSION_MARKERS.get(name, ()))
-    )
-    if session:
-        return PersonalChoice(session, SOURCE_SESSION)
     home = Path.home() if home is None else home
+    names = _known_harnesses()
     in_home = tuple(
         name
         for name in names
         if (folder := _harness_home_dir(name)) is not None and (home / folder).is_dir()
     )
+    # A session marker counts only for a harness installed here: a stray
+    # environment variable alone never adds a personal target.
+    session = tuple(
+        name for name in in_home if any(env.get(var) for var in _SESSION_MARKERS.get(name, ()))
+    )
+    if session:
+        return PersonalChoice(session, SOURCE_SESSION)
     if in_home:
         return PersonalChoice(in_home, SOURCE_HOME)
     present = {
@@ -224,12 +230,16 @@ def personal_choice(
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
-def personal_targets(
-    team: Iterable[str], outside: Iterable[str], choice: PersonalChoice
-) -> PersonalChoice:
-    """The personal harnesses of one run: ``--target`` beyond the team set wins, minus team."""
-    team_set = set(team)
-    requested = tuple(name for name in outside if name not in team_set)
+def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoice:
+    """The personal harnesses of one run: ``--target`` beyond the team set wins, minus team.
+
+    The overlay exists only when apm.yml declares ``targets:`` (``[]`` included).
+    Without it the project runs in legacy mode and nothing is personal.
+    """
+    if split.declared is None:
+        return PersonalChoice((), choice.source)
+    team_set = set(split.team)
+    requested = tuple(name for name in split.outside if name not in team_set)
     if requested:
         return PersonalChoice(requested, SOURCE_FLAG)
     return PersonalChoice(
@@ -314,3 +324,120 @@ def plan_personal(
 def _visible_to(harness: str, team_output: PlannedOutput) -> bool:
     """Whether *harness* reads the folder a team skill was deployed to."""
     return any(_under(team_output.destination, root) for root in team_read_roots([harness]))
+
+
+# --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
+
+BLOCK_START = "# >>> apm personal harness: "
+BLOCK_END = "# <<< apm personal harness: "
+_PATTERN_SPECIALS = frozenset("*?[\\")
+
+
+def _rev_parse(project_root: Path, *flags: str) -> Path | None:
+    done = _git(project_root, "rev-parse", *flags)
+    if done is None or done.returncode != 0:
+        return None
+    text = done.stdout.decode("utf-8").strip()
+    return (project_root / text).resolve() if text else None
+
+
+def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
+    """``(info/exclude path, worktree root)``, or ``None`` outside git.
+
+    The exclude file lives in the COMMON git dir, so every worktree of a
+    repository shares it; each worktree keeps its own block.
+    """
+    common = _rev_parse(project_root, "--git-common-dir")
+    top = _rev_parse(project_root, "--show-toplevel")
+    if common is None or top is None:
+        return None
+    return common / "info" / "exclude", top
+
+
+def exclude_pattern(relative: str) -> str:
+    """An exact, anchored gitignore pattern for one repository-relative file."""
+    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
+    if escaped.endswith(" "):
+        escaped = escaped[:-1] + "\\ "
+    return "/" + escaped
+
+
+def _block_key(worktree: Path) -> str:
+    text = worktree.as_posix()
+    return "".join(char if " " <= char <= "~" else "?" for char in text)
+
+
+def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
+    """*existing* with this worktree's block set to *files*; every other byte kept.
+
+    An empty *files* removes the block. Sibling worktrees' blocks and lines
+    APM did not write are never rewritten.
+    """
+    key = _block_key(worktree)
+    start, end = BLOCK_START + key, BLOCK_END + key
+    lines = existing.splitlines(keepends=True)
+    stripped = [line.rstrip("\r\n") for line in lines]
+    first = next((i for i, line in enumerate(stripped) if line == start), None)
+    last = (
+        next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
+        if first is not None
+        else None
+    )
+    patterns = sorted({exclude_pattern(path) for path in files})
+    block = [f"{start}\n", *(f"{p}\n" for p in patterns), f"{end}\n"] if patterns else []
+    if first is not None and last is not None:
+        return "".join(lines[:first] + block + lines[last + 1 :])
+    if not block:
+        return existing
+    prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
+    return prefix + "".join(block)
+
+
+def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
+    """Set this worktree's managed block to exactly *files*; ``None`` outside git.
+
+    *files* are paths relative to *project_root*; they are written relative to
+    the worktree root. The file is rewritten only when its bytes change.
+    """
+    located = exclude_target(project_root)
+    if located is None:
+        return None
+    exclude, worktree = located
+    offset = project_root.resolve().relative_to(worktree).as_posix()
+    rooted = [path if offset == "." else f"{offset}/{path}" for path in files]
+    try:
+        existing = exclude.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = ""
+    updated = render_exclude(existing, worktree, rooted)
+    if updated != existing:
+        from apm_cli.utils.atomic_io import atomic_write_text
+
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(exclude, updated)
+    return exclude
+
+
+# --- What the developer is told ---------------------------------------------
+
+_WITHHELD_FIX = {
+    WITHHELD_TRACKED: "git tracks it; to share it, run: apm targets add {harness}",
+    WITHHELD_TEAM: "the team's output is kept there",
+    WITHHELD_SHARED_ROOT: "a team harness reads that folder; to share it, "
+    "run: apm targets add {harness}",
+    WITHHELD_IGNORED: "{harness} does not load git-ignored files; to share it, "
+    "run: apm targets add {harness}",
+}
+
+
+def withheld_lines(plan: PersonalPlan) -> list[str]:
+    """One line per (harness, reason): what was not written and how to get it."""
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for item in plan.withheld:
+        grouped.setdefault((item.output.harness, item.reason), []).append(item.output.destination)
+    lines = []
+    for (harness, reason), paths in sorted(grouped.items()):
+        names = ", ".join(sorted(dict.fromkeys(paths)))
+        fix = _WITHHELD_FIX[reason].format(harness=harness)
+        lines.append(f"Not written for your {harness}: {names} ({fix})")
+    return lines
