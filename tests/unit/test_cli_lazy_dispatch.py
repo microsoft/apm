@@ -264,7 +264,10 @@ _INSTALL_FORBIDDEN_PREFIXES = (
     "apm_cli.marketplace.builder",
 )
 # Recorded on CPython 3.12 for #5838: 272 apm_cli modules (main before: 377).
-_INSTALL_APM_MODULE_BUDGET = 290
+# +1 (#6619): core/remediation_install_policy.py, the install/policy catalog split out
+# of core/remediation.py for length. Install needs it at import: 13 install-path
+# modules import its entries at module scope, so it cannot load lazily.
+_INSTALL_APM_MODULE_BUDGET = 291
 
 
 def test_importing_the_install_verb_stays_within_its_import_budget():
