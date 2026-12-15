@@ -29,7 +29,8 @@ and sets ``APM_TEST_DEPLOY_FAULT``:
 ``APM_TEST_KILL_PHASE=<module>:<Class.method>:<before|after>`` (#6383) exits right
 before or right after the first call of one journal phase, and
 ``APM_TEST_RAISE_PHASE=<module>:<Class.method>`` raises ``OSError`` after its first
-call, so a scenario reaches rollback; both compose with each other.
+call, so a scenario reaches rollback; ``APM_TEST_FAIL_PHASE`` raises it instead
+of the call (``<module>:<function>`` works too); all compose with each other.
 ``APM_TEST_MARK_BEFORE_LOCK=1`` brings back the pre-#6383 order, the deploy
 journal named before the lockfile reaches disk: the seeded negative control.
 
@@ -142,9 +143,11 @@ def _phase(spec):
     import importlib
 
     module, qualname = spec.rsplit(":", 1)
-    owner_name, method = qualname.split(".")
-    owner = getattr(importlib.import_module(module), owner_name)
-    return owner, method, getattr(owner, method)
+    owner = importlib.import_module(module)
+    if "." in qualname:  # Class.method; else a module function
+        owner_name, qualname = qualname.split(".")
+        owner = getattr(owner, owner_name)
+    return owner, qualname, getattr(owner, qualname)
 
 
 _RAISE_PHASE = os.environ.get("APM_TEST_RAISE_PHASE", "")
@@ -160,6 +163,15 @@ if _RAISE_PHASE:
         return result
 
     setattr(_raise_owner, _raise_method, _call_then_raise)
+
+_FAIL_PHASE = os.environ.get("APM_TEST_FAIL_PHASE", "")
+if _FAIL_PHASE:
+    _fail_owner, _fail_name, _ = _phase(_FAIL_PHASE)
+
+    def _fail_instead(*args, **kwargs):
+        raise OSError(5, "injected failure instead of " + _FAIL_PHASE)
+
+    setattr(_fail_owner, _fail_name, _fail_instead)
 
 _KILL_PHASE = os.environ.get("APM_TEST_KILL_PHASE", "")
 if _KILL_PHASE:

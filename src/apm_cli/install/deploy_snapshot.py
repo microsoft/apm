@@ -35,6 +35,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -150,6 +151,7 @@ class DeployJournal:
                     "workspace": str(self.workspace),
                     "token": self.token,
                     "lock_stat": _links.lock_stat(self.workspace),  # replay's proof (#6383)
+                    "opened_ns": time.time_ns(),  # its racy-stat guard
                 }
                 self._append_line(header)
         return self.store
@@ -834,11 +836,15 @@ def _replay_store(
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
     try:
         vouched = {} if commit is not None and commit == committed() else ledger()
+        settled = (commit is not None and commit == committed()) or (
+            commit is None
+            and _links.committed_unmarked(header, lines, bases.root, vouched, committed)
+        )
     except LedgerUnavailable as exc:
         raise JournalReplayError(_keep(store), [exc.issue], applied=False) from None
-    if (commit is not None and commit == committed()) or (
-        commit is None and _links.committed_unmarked(header, lines, bases.root, vouched, committed)
-    ):  # The killed install's lockfile reached disk: its deployment is committed.
+    except _links.LockUnknown as exc:  # fail safe: put nothing back (#6383)
+        raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
+    if settled:  # The killed install's lockfile reached disk: its deployment is committed.
         release_held(store)
         shutil.rmtree(store, ignore_errors=True)
         return ReplayOutcome()

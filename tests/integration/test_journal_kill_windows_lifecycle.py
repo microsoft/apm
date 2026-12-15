@@ -216,3 +216,46 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
     world.assert_converges()
+
+
+def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Between the kill and recovery, the lockfile is rewritten in place keeping size,
+    mtime and inode. Recovery must not put the pre-install bytes back: it stops and
+    names the next step (QL R-O18 hardening, #6383)."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    assert world.install().returncode == 0
+    skill = "alpha-skill-0/SKILL.md"
+    source = world.project / "packages" / "alpha" / ".apm" / "skills" / skill
+    source.write_text(source.read_text(encoding="ascii") + "updated body\n", encoding="ascii")
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE="apm_cli.deps.lockfile_write_authority:_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    deployed = world.project / ".claude" / "skills" / skill
+    written = deployed.read_bytes()
+    assert b"updated body" in written, "the kill came before the new bytes were deployed"
+
+    lock = world.project / "apm.lock.yaml"
+    held = os.stat(lock)
+    text = lock.read_text(encoding="utf-8")
+    at = text.index("sha256:") + len("sha256:")
+    flipped = text[:at] + ("0" if text[at] != "0" else "1") + text[at + 1 :]
+    with open(lock, "r+", encoding="utf-8", newline="") as handle:  # in place: same inode
+        handle.write(flipped)
+    os.utime(lock, ns=(held.st_atime_ns, held.st_mtime_ns))
+    rewritten = os.stat(lock)
+    assert (rewritten.st_ino, rewritten.st_size, rewritten.st_mtime_ns) == (
+        held.st_ino,
+        held.st_size,
+        held.st_mtime_ns,
+    )
+
+    recovery = world.install()
+    output = " ".join(f"{recovery.stdout} {recovery.stderr}".split())
+    assert recovery.returncode == 1, evidence(recovery)
+    assert "run the command again" in output, evidence(recovery)
+    assert deployed.read_bytes() == written, "recovery put the pre-install bytes back"
+    assert lock.read_text(encoding="utf-8") == flipped
