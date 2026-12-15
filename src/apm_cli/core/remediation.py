@@ -213,6 +213,17 @@ RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files 
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
 )
+# A file an older apm rendered in a shape this release retired (#6382).
+STALE_RENDER_REFRESH = _entry(
+    "stale-render-refresh", "apm install", "render it in the current shape"
+)
+# Adopt the current shape where a frozen install keeps a stale render (#6382).
+STALE_RENDER_ADOPT = _entry(
+    "stale-render-adopt",
+    "apm install --no-frozen",
+    "render it in the current shape",
+    then="commit the result",
+)
 # A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
 KEPT_HOOK_ENTRY_REMOVE = _entry(
     "kept-hook-entry-remove",
@@ -695,6 +706,19 @@ MARKETPLACE_SHARED_SOURCE = _entry(
     "record the one you keep in apm.lock.yaml",
     before="keep one of them in apm.yml",
     then="run 'apm update'",
+)
+# #5763: 'apm pack' found a catalog commit apm.lock.yaml does not record.
+PACK_LOCK_COMMIT_RELOCK = _entry(
+    "pack-lock-commit-relock",
+    "apm install",
+    "record it in apm.lock.yaml",
+    before="review {change} and point the apm.yml dependency at {commit}",
+)
+PACK_LOCK_COMMIT_UNVERIFIED = _entry(
+    "pack-lock-commit-unverified",
+    "apm install",
+    "record exactly one lock row for it",
+    before="declare it in apm.yml dependencies",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --
@@ -1548,6 +1572,12 @@ FROZEN_VCS_METADATA_DEPLOYED = _entry(
     "apm install --no-frozen",
     "remove the deployed .git metadata and update apm.lock.yaml",
     then="commit apm.lock.yaml",
+)
+FROZEN_RENDERING_CHANGED = _entry(
+    "frozen-rendering-changed",
+    "apm install --no-frozen",
+    f"adopt the new rendering ({_KEEP_SCOPE})",
+    then="commit the result",
 )
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",

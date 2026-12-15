@@ -189,6 +189,7 @@
       "guards": [
         "install-deployment-install-entry-routing",
         "install-deployment-replay-allowlists",
+        "install-deployment-shell-bookkeeping-env",
         "install-deployment-verdict-core-owner",
         "install-deployment-verdict-core-owner-annotated-rebinding",
         "install-deployment-verdict-core-owner-module-control-flow",
@@ -348,6 +349,8 @@
         "src/apm_cli/integration/skill_bytecode.py",
         "src/apm_cli/integration/cleanup_support.py",
         "src/apm_cli/integration/cleanup_kept_links.py",
+        "src/apm_cli/integration/cleanup_link_outcomes.py",
+        "src/apm_cli/integration/disproved_claims.py",
         "src/apm_cli/integration/cleanup_verdict.py",
         "src/apm_cli/integration/protected_sources.py",
         "src/apm_cli/integration/command_integrator.py",
@@ -451,6 +454,13 @@
       "owner": "install/drift_claims.py (ReplayClaims.unclaimed)",
       "selectors": ["src/apm_cli/install/drift_claims.py"],
       "guards": ["install-deployment-drift-claim-classification"]
+    },
+    {
+      "id": "retired-render-stale",
+      "decision": "Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
+      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check)",
+      "selectors": ["src/apm_cli/install/retired_renders.py"],
+      "guards": ["install-deployment-retired-render-stale"]
     },
     {
       "id": "ci-audit-scratch-materialization",
