@@ -1015,6 +1015,7 @@ def _safe_remove_skill_directory(
     # True while every blocking entry is user content: nothing APM-owned remains, so release.
     user_content_only = True
     linked_members = False
+    disproved = set(result.disproved)  # fixed for this walk; a set keeps it linear
 
     for child in skill_dir.rglob("*"):
         relative_child = child.relative_to(skill_dir)
@@ -1043,9 +1044,9 @@ def _safe_remove_skill_directory(
                 blocking.append(child_rel)  # Never tracked by APM, nor rendered: user content.
                 continue
         # Tracked but present: deletion needs evidence; a disproved one is user content (#5865).
-        elif child_rel in result.disproved or evidence.verdict(child_rel, child) != AUTHORIZED:
+        elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:
             blocking.append(child_rel)
-            user_content_only = user_content_only and child_rel in result.disproved
+            user_content_only = user_content_only and child_rel in disproved
             continue
         proven.append((child_rel, child))
 

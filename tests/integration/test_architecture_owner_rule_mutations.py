@@ -729,8 +729,8 @@ def test_lockfile_load_row_projection_routes_through_ledger_codec(
     ("original", "replacement"),
     [
         pytest.param(
-            "elif child_rel in result.disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
-            "elif child_rel in result.disproved:",
+            "elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
+            "elif child_rel in disproved:",
             id="member-verdict-deleted",
         ),
     ],
