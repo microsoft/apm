@@ -979,21 +979,31 @@ def test_a_linked_git_marker_never_reaches_another_checkout(lifecycle_world: Wor
     assert _tree(c_root) == before
 
 
-def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) -> None:
-    """Every policy gate install applies also applies to apply: content_types blocks."""
-    a, _b, personal = _two_checkouts(lifecycle_world)
-    org = "ct-personal"
-    tree = a.root / "policy-src-ct-personal"
+def _serve_content_types_policy(world: World, org: str, enforcement: str) -> None:
+    tree = world.root / f"policy-src-{org}"
     tree.mkdir()
     document = {
         "name": "ct",
         "version": "1.0",
-        "enforcement": "block",
+        "enforcement": enforcement,
         "manifest": {"content_types": {"allow": ["instruction"]}},
     }
     (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
-    a.services.publish(f"{org}/.github", tree, tag=None)
-    _git(a, a.project, "remote", "set-url", "origin", f"https://github.com/{org}/consumer.git")
+    world.services.publish(f"{org}/.github", tree, tag=None)
+    _git(
+        world,
+        world.project,
+        "remote",
+        "set-url",
+        "origin",
+        f"https://github.com/{org}/consumer.git",
+    )
+
+
+def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) -> None:
+    """Every policy gate install applies also applies to apply: content_types blocks."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal", "block")
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     _run(a, "profile", "save", "mine-a", str(pkg))
     before = _tree(a.project)
@@ -1001,3 +1011,56 @@ def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) 
     assert refused.returncode != 0
     assert "manifest.content_types allows only: instruction" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_warn_content_types_policy_warns_once_and_deploys(lifecycle_world: World) -> None:
+    """Warn mode: one warning line, as install prints, and the skill deploys (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal-warn", "warn")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    applied = _run(a, "profile", "apply", "mine-a")
+    lines = [
+        line
+        for line in (applied.stdout + applied.stderr).splitlines()
+        if "content_types" in line or "content type" in line
+    ]
+    assert len(lines) == 1, applied.stdout + applied.stderr
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+
+
+def test_a_recorded_credential_from_an_earlier_build_is_never_listed(
+    lifecycle_world: World,
+) -> None:
+    """A record written before save-time redaction still prints no userinfo (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    secret = "s3cr3t-old-record-6500"
+    seeded = f"https://alice:{secret}@github.com/acme/review#v1"
+    data["profiles"]["mine-a"]["skills"]["my-a"]["source"] = seeded
+    record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    text = _run(_offline(a), "list").stdout
+    listed = _run(_offline(a), "list", "--format", "json").stdout
+    assert "personal:mine-a" in text
+    assert secret not in text and secret not in listed
+    assert "alice" not in text and "alice" not in listed
+
+
+def test_reset_honors_a_dot_slash_team_claim(lifecycle_world: World) -> None:
+    """A team claim spelled ./<path> matches <path> (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    lock_path = a.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    dep["deployed_files"] = sorted({*(dep.get("deployed_files") or []), "./.claude/skills/my-a"})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    reset = _run(_offline(a), "profile", "reset", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert "also claimed by the team install" in reset.stdout
