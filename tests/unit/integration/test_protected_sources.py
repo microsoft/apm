@@ -599,3 +599,11 @@ def test_a_user_scope_source_behind_a_junction_names_its_source(
 
     with invocation_scope():
         assert protected_source(home, ".agents/skills/review/SKILL.md", True)
+
+
+def test_a_source_declared_in_another_unicode_normalization(tmp_path: Path) -> None:
+    """NFD and NFC spellings name one folder on a normalization-insensitive volume, so a
+    stale claim in either spelling is a declared source (released, never deleted)."""
+    nfd, nfc = "./.claude/skills/cafe\u0301", ".claude/skills/caf\u00e9/SKILL.md"
+    root = _project(tmp_path, nfd)
+    assert protected_source(root, nfc)

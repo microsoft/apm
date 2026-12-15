@@ -29,7 +29,9 @@ _UNSEEN = object()
 
 
 def _key(path: str) -> str:
-    return posixpath.normpath(path.replace("\\", "/")).casefold()
+    from apm_cli.utils.paths import spelling_key
+
+    return spelling_key(posixpath.normpath(path.replace("\\", "/")))
 
 
 def _lexical(anchor: Path, local_path: str) -> str:
@@ -358,10 +360,15 @@ def _warn_unresolved(diagnostics, project_root: Path, user_scope: bool, names) -
         return
     if memo is not None:
         memo[seen_key] = True
+    from apm_cli.core.remediation import LOCKFILE_LOCAL_UNRESOLVED
+
+    remedy = LOCKFILE_LOCAL_UNRESOLVED
+    if user_scope:
+        remedy = remedy.with_command(f"{remedy.command} -g")
     diagnostics.warn(
         f"Lockfile entry {', '.join(names)} has no resolvable source folder (its parent "
         "is missing), so cleanup keeps any path it cannot prove lies outside a local "
-        "source. Run 'apm install' to repair the lockfile."
+        f"source. {remedy.sentence()}"
     )
 
 

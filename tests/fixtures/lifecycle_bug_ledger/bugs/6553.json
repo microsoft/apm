@@ -47,7 +47,8 @@
     "tests/integration/test_local_source_never_retired_lifecycle.py::test_a_project_source_behind_chained_links_survives_a_switch_away",
     "tests/unit/integration/test_protected_sources.py::test_a_cached_first_read_still_anchors_the_run_start_view",
     "tests/unit/integration/test_protected_sources.py::test_an_unresolvable_lock_entry_keeps_every_other_source_protected",
-    "tests/unit/integration/test_protected_sources.py::test_a_user_scope_source_behind_a_junction_names_its_source"
+    "tests/unit/integration/test_protected_sources.py::test_a_user_scope_source_behind_a_junction_names_its_source",
+    "tests/unit/integration/test_protected_sources.py::test_a_source_declared_in_another_unicode_normalization"
   ],
   "why_missed": "no lifecycle machine or scenario covered the target-switch transition with a local dependency living inside a harness folder: the retarget rule of tests/lifecycle/machines/test_m_source.py, the natural owner, only offers sources outside harness folders, so no cell retired a claim whose path is the dependency's own source; and the first guard keyed on the lock's dependency key, not on what the manifest declares as a source, so replaced remotes, receipt orphans (dep_key \"\"), ../ re-entry and link aliases still deleted it, and the skill-directory pass and a replacement introduced in the same edit bypassed the manifest view.",
   "negative_control": "tests/integration/test_local_source_never_retired_lifecycle.py::test_switching_back_still_cleans_a_deployed_copy"
