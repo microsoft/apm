@@ -2286,6 +2286,14 @@ def _job_shards(
     workflow: str, job_id: str, shard_count: int | None = None
 ) -> tuple[argparse.Namespace, list[tuple[str, ...]]]:
     """Every shard's file list for one sharded job, through the canonical emitter."""
+    args, plan, _durations = _job_plan(workflow, job_id, shard_count)
+    return args, [tuple(shard) for shard in plan.shards]
+
+
+def _job_plan(
+    workflow: str, job_id: str, shard_count: int | None = None
+) -> tuple[argparse.Namespace, ci_sharding.FilePartition, dict[str, float]]:
+    """One sharded job's plan and the durations it balanced, as the emitter computes them."""
     workflow_data = load_workflow(REPO_ROOT / ".github/workflows" / workflow)
     job = workflow_job(workflow_data, job_id)
     raw = shard_file_list_args(workflow_step(job, SHARD_SELECT_STEP))
@@ -2306,7 +2314,7 @@ def _job_shards(
         durations,
         REPO_ROOT,
     )
-    return args, [tuple(shard) for shard in plan.shards]
+    return args, plan, durations
 
 
 def _windows_unit_shards() -> list[tuple[str, ...]]:
@@ -2474,25 +2482,28 @@ INTEGRATION_WORKERS = 4
 INTEGRATION_OVERHEAD_SECONDS = 75
 
 
-def _measured_shard_load(
-    shard: Sequence[str], measured: Mapping[str, float]
-) -> tuple[float, float]:
-    """A shard's measured serial seconds and its longest serial unit (a test or an xdist group)."""
-    entries = set(shard)
-    serial = 0.0
-    tests: list[float] = []
-    groups: dict[str, float] = defaultdict(float)
-    for node, seconds in measured.items():
-        module, _, rest = node.partition("::")
-        top = re.split(r"::|\[", rest, maxsplit=1)[0]
-        if module not in entries and f"{module}::{top}" not in entries:
-            continue
-        serial += seconds
-        if "@" in rest:
-            groups[rest.rsplit("@", 1)[1]] += seconds
-        elif rest:
-            tests.append(seconds)
-    return serial, max([0.0, *tests, *groups.values()])
+def _integration_shard_loads(
+    plan: ci_sharding.FilePartition, durations: Mapping[str, float]
+) -> list[tuple[float, float]]:
+    """Each shard's serial seconds as the planner counts them (split-module residuals
+    and nightly-only weights included) and its longest serial unit: one test, or the
+    tests of one xdist group (node IDs ending ``@<group>``)."""
+    loads = []
+    for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
+        entries = set(shard)
+        tests: list[float] = []
+        groups: dict[str, float] = defaultdict(float)
+        for node, node_seconds in durations.items():
+            module, _, rest = node.partition("::")
+            top = re.split(r"::|\[|@", rest, maxsplit=1)[0]
+            if not rest or (module not in entries and f"{module}::{top}" not in entries):
+                continue
+            if "@" in rest:
+                groups[rest.rsplit("@", 1)[1]] += node_seconds
+            else:
+                tests.append(node_seconds)
+        loads.append((seconds, max([0.0, *tests, *groups.values()])))
+    return loads
 
 
 def _assert_integration_shard_budget(
@@ -2513,16 +2524,14 @@ def _assert_integration_shard_budget(
 
 
 def test_integration_shards_fit_their_timeout() -> None:
-    """#6505: the merge-time plan, weighed by measured shard seconds, fits the step cap."""
+    """#6505: the merge-time plan, weighed by the durations it balanced, fits the step cap."""
     workflow = load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW)
     step = workflow_step(
         workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
     )
-    measured = ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
-    _args, shards = _job_shards("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    _args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
     _assert_integration_shard_budget(
-        [_measured_shard_load(shard, measured) for shard in shards],
-        int(step["timeout-minutes"]),
+        _integration_shard_loads(plan, durations), int(step["timeout-minutes"])
     )
 
 
@@ -2536,6 +2545,43 @@ def test_integration_shards_fit_their_timeout() -> None:
 def test_integration_shard_budget_overrun_fails(loads: list[tuple[float, float]]) -> None:
     with pytest.raises(AssertionError, match="integration shard 24"):
         _assert_integration_shard_budget(loads, 25)
+
+
+_TWO_TESTS = "def test_x():\n    pass\n\n\ndef test_y():\n    pass\n"
+_ONE_TEST = "def test_z():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("nightly", "measured"),
+    [
+        # A split module's folded short tests: only its module total carries their cost.
+        (
+            {},
+            {
+                "tests/integration/test_a.py": 12000.0,
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_b.py::test_z": 1.0,
+            },
+        ),
+        # A module the measured seed does not cover keeps its nightly weight.
+        (
+            {"tests/integration/test_b.py::test_z": 6000.0},
+            {
+                "tests/integration/test_a.py::test_x": 1.0,
+                "tests/integration/test_a.py::test_y": 1.0,
+            },
+        ),
+    ],
+    ids=["split-module-residual", "nightly-only-module"],
+)
+def test_integration_shard_budget_counts_what_the_planner_counts(
+    nightly: dict[str, float], measured: dict[str, float]
+) -> None:
+    durations = ci_sharding.merge_time_durations(nightly, measured)
+    sources = {"tests/integration/test_a.py": _TWO_TESTS, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+    with pytest.raises(AssertionError, match="integration shard"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations), 25)
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
