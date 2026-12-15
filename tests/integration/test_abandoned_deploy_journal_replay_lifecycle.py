@@ -127,7 +127,12 @@ def _kill_mid_refusal(chain: Chain, fault: str, *args: str, **env: str) -> None:
     )
     command = (*driver.driver_command("engine"), "install", *args)
     result = subprocess.run(
-        command, cwd=chain.project, env=env, capture_output=True, text=True, timeout=180
+        command,
+        cwd=chain.project,
+        env=driver.driver_env(env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 

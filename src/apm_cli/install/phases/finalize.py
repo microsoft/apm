@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.remediation import ROOT_CONTEXT_COMPILE, USER_ROOT_CONTEXT_COMPILE
+from apm_cli.core.remediation import (
+    ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_COMPILE,
+    USER_ROOT_CONTEXT_DECLARE,
+)
 from apm_cli.utils.console import _rich_success
 
 if TYPE_CHECKING:
@@ -390,11 +394,57 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     if not target_names:
         return
 
-    if ctx.logger:
-        targets = ", ".join(target_names)
-        advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
-        message = f"Applicable instructions are available. {advice}"
+    covered, undeclared, declaration = _split_by_declaration(target_names, source_root)
+    advice = []
+    if covered:
+        advice.append(USER_ROOT_CONTEXT_COMPILE.bind(targets=", ".join(covered)))
+    if undeclared:
+        from apm_cli.compilation.root_context_protection import _user_display
+        from apm_cli.core.scope import manifest_file
+
+        manifest = _user_display(manifest_file(source_root))
+        targets = ", ".join(undeclared)
+        change: str | None = f"add {targets} to targets:"
+        if declaration is not None and declaration.spelling == "target":
+            # target: and targets: cannot both be declared: the declaration owner
+            # respells it (None: no targets: list deploys the same, so no advice).
+            listed = declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))
+            change = (
+                None if listed is None else f"replace target: with targets: [{', '.join(listed)}]"
+            )
+        if change is not None:
+            advice.append(
+                USER_ROOT_CONTEXT_DECLARE.bind(targets=targets, change=change, manifest=manifest)
+            )
+    for remedy in advice:
+        message = f"Applicable instructions are available. {remedy.sentence()}"
         ctx.logger.info(message, symbol="info")
+
+
+def _split_by_declaration(names: list[str], source_root: Path) -> tuple[list[str], list[str], Any]:
+    """Split hinted targets into those 'apm compile -g' writes and those it skips (#6572).
+
+    ``apm compile -g`` writes only the targets the user manifest declares, or
+    every target when it declares none. A manifest it cannot read leaves the
+    hint unchanged: ``apm compile -g`` then reports the manifest problem itself.
+    Also returns the user manifest's target declaration (``None`` when absent).
+    """
+    import yaml
+
+    from apm_cli.compilation.user_root_context import compile_target_declaration
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models.manifest_io import InvalidManifestError
+
+    try:
+        declared, declaration = compile_target_declaration(source_root)
+    except (OSError, yaml.YAMLError, InvalidManifestError, TargetResolutionError):
+        return names, [], None
+    if declared is None:
+        return names, [], declaration
+    written = {normalize_target_name(name) for name in declared}
+    covered = [name for name in names if normalize_target_name(name) in written]
+    return covered, [name for name in names if name not in covered], declaration
 
 
 def _hint_project_trust(ctx: InstallContext) -> None:

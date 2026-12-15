@@ -92,11 +92,7 @@ def parse_primitive_file(file_path: str | Path, source: str = None) -> Primitive
             or file_path.name.endswith(".memory.md")
             or _is_context_file(file_path)
         ):
-            context = _parse_context(name, file_path, metadata, content, source)
-            from .context_deprecation import note_context_primitives
-
-            note_context_primitives((context,))  # each file, before name conflicts (#6035)
-            return context
+            return _parse_context(name, file_path, metadata, content, source)
         else:
             raise ValueError(f"Unknown primitive file type: {file_path}")
 

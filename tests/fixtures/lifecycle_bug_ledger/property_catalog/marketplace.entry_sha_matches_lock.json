@@ -1,0 +1,6 @@
+{
+  "id": "marketplace.entry_sha_matches_lock",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "apm pack compares each remote Git catalog commit with the one apm.lock.yaml row for the same host, repository and subdirectory: a different commit warns with both commits, missing or ambiguous rows are reported not verified, and --strict-lock fails either before any output changes."
+}

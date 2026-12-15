@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
-version = "0.41.0"
+version = "0.42.0"
 description = "MCP configuration tool"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ dependencies = [
     "llm>=0.28",
     "llm-github-models>=0.18.0",
     "toml>=0.10.2",
-    "tomlkit>=0.13",
+    "tomlkit>=0.15.3",
     "rich>=13.0.0",
     "rich-click>=1.7.0",
     "watchdog>=3.0.0",
@@ -243,5 +243,6 @@ markers = [
     "lifecycle_merge_group: unique lifecycle contracts retained in the full merge-group integration suite",
     "architecture_contract: platform-agnostic architecture-linter contract over repository source (applied to tests/integration/test_architecture_*); runs once on Linux, deselected on macOS, Windows and Linux arm64 release lanes",
     "platform_sensitive: integration behavior that varies by OS, filesystem or shell (symlinks, case folding, permissions, shells); also runs on the macOS release lanes",
+    "upgrade_cell: an upgrade-lane cell that installs pinned previous-release wheels; runs only with APM_UPGRADE_LANE=1 (.github/workflows/upgrade-lane.yml, #5515)",
     "xdist_group(name): assigns HOME-mutating tests to one pytest-xdist loadgroup for process-level serialization",
 ]

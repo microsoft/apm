@@ -1,0 +1,6 @@
+# apm journey golden v1: J01 step 1
+$ apm --version
+[exit 0]
+--- stdout
+Agent Package Manager (APM) CLI version <VER>
+--- stderr

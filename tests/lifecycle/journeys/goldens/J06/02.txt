@@ -1,0 +1,53 @@
+# apm journey golden v1: J06 step 2
+$ apm mcp list
+[exit 0]
+--- stdout
+Registry: https://mcp-registry.lifecycle.test (from MCP_REGISTRY_URL)
+
+MCP Registry Catalog
+Discovering available servers...
+
++ Showing 2 MCP servers
++-----------------------------------------------------------------------------------------+
+| Name                               | Description                             |  Latest  |
+|------------------------------------+-----------------------------------------+----------|
+| io.github.lifecycle/p-registry     | Lifecycle world registry server         |    --    |
+| io.github.github/github-mcp-server | Lifecycle twin of the GitHub MCP server |    --    |
++-----------------------------------------------------------------------------------------+
+
+ Use apm mcp show <name> for detailed information
+   Use apm mcp search <query> to find specific servers
+--- stderr
+$ apm mcp show github-mcp-server
+[exit 0]
+--- stdout
+Registry: https://mcp-registry.lifecycle.test (from MCP_REGISTRY_URL)
+
+MCP Server Details
+Fetching: github-mcp-server
+        MCP Server: io.github.github/github-mcp-server
++------------------------------------------------------------+
+| Property        | Value                                    |
+|-----------------+------------------------------------------|
+| Name            | io.github.github/github-mcp-server       |
+| Version         | 1.0.0                                    |
+| Description     | Lifecycle twin of the GitHub MCP server  |
+| Repository      | Unknown                                  |
+| Registry ID     | ...                                      |
+| Deployment Type |  Remote Streamable HTTP Endpoint         |
++------------------------------------------------------------+
+                                     Remote Endpoints
++----------------------------------------------------------------------------------------+
+| Type             | URL                                      | Features                 |
+|------------------+------------------------------------------+--------------------------|
+| STREAMABLE-HTTP  | https://api.githubcopilot.com/mcp/       | No toolset customization |
++----------------------------------------------------------------------------------------+
+                                      * Installation Guide
++-----------------------------------------------------------------------------------------------+
+| Step  | Action                         | Command/Config                                       |
+|-------+--------------------------------+------------------------------------------------------|
+| 1     | Add to apm.yml dependencies    | mcp: - io.github.github/github-mcp-server            |
+| 2     | Install dependencies           | apm install                                          |
+|       | Or add and install in one step | apm install --mcp io.github.github/github-mcp-server |
++-----------------------------------------------------------------------------------------------+
+--- stderr

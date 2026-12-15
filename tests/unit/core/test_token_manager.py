@@ -206,6 +206,30 @@ class TestResolveCredentialFromGit:
                 f"unexpected stdin: {stdin!r}"
             )
 
+    @pytest.mark.promise("P-LAW-auth.non_interactive_never_prompts")
+    @pytest.mark.parametrize(
+        ("non_interactive", "expected"),
+        [("1", "0"), (None, None)],
+        ids=["apm-non-interactive", "interactive-control"],
+    )
+    def test_apm_non_interactive_disables_gcm_on_a_terminal(
+        self, monkeypatch: pytest.MonkeyPatch, non_interactive: str | None, expected: str | None
+    ) -> None:
+        """APM_NON_INTERACTIVE keeps GCM from prompting even with a terminal and no CI (#6459)."""
+        terminal = MagicMock()
+        terminal.isatty.return_value = True
+        monkeypatch.setattr("sys.stdin", terminal)
+        for name in ("CI", "GCM_INTERACTIVE", "APM_NON_INTERACTIVE"):
+            monkeypatch.delenv(name, raising=False)
+        if non_interactive is not None:
+            monkeypatch.setenv("APM_NON_INTERACTIVE", non_interactive)
+        mock_result = MagicMock(returncode=0, stdout="password=tok\n")
+        with patch("subprocess.run", return_value=mock_result) as mock_run:
+            GitHubTokenManager.resolve_credential_from_git("dev.azure.com")
+        env = mock_run.call_args.kwargs["env"]
+        assert env.get("GCM_INTERACTIVE") == expected
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+
     def test_path_leading_slash_stripped(self):
         """A leading '/' on the path is stripped (git credential helpers expect bare paths)."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
