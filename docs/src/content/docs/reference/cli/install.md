@@ -420,6 +420,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
   of overlapping files instead of restoring a relinquished claim.
   An unreadable or missing expected source directory fails installation rather
   than treating an incomplete scan as a successful replacement.
+- **Same-name agents, prompts and instructions.** When two dependencies ship
+  one that deploys to the same file, the same rule decides on every install:
+  the shallower declaration wins, and at the same depth the first declared
+  one wins. The other package's copy is not written, one warning names both,
+  and `apm.lock.yaml` records the file under the winner only.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh
