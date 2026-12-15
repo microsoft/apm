@@ -86,7 +86,10 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id=_RULE_ID,
         group=GROUP,
-        guard_ids=("registry-delegation-personal-state-readers",),
+        guard_ids=(
+            "registry-delegation-personal-state-readers",
+            "registry-delegation-personal-state-readers-audit",
+        ),
         description=(
             "Personal skill state is read only by apm profile and the apm list personal "
             "layer; install, audit, pack and CI never import it."

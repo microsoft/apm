@@ -1269,6 +1269,7 @@ def test_a_child_targets_list_narrows_a_personal_selection(lifecycle_world: Worl
     _run(a, "profile", "save", "mine", str(pkg))
     _run(a, "profile", "apply", "mine")
     deployed = _deployed_skill_dirs(a.project)
+    assert (a.project / ".claude" / "skills" / "my-claude" / "SKILL.md").is_file()
     assert {d for d in deployed if d.endswith("/my-claude")} == {".claude/skills/my-claude"}
     assert len({d for d in deployed if d.endswith("/my-a")}) > 1  # unnarrowed: every target
 
@@ -1307,6 +1308,7 @@ def test_a_package_without_child_selections_is_unchanged(lifecycle_world: World)
     _run(a, "profile", "save", "mine", str(pkg))
     _run(a, "profile", "apply", "mine")
     names = [path.rsplit("/", 1)[1] for path in _deployed_skill_dirs(a.project)]
+    assert (a.project / ".claude" / "skills" / "my-c2" / "SKILL.md").is_file()
     assert sorted(set(names)) == ["my-a", "my-c1", "my-c2"]
     assert names.count("my-c1") == names.count("my-a") > 1
 
@@ -1334,18 +1336,24 @@ def test_a_child_skills_list_naming_no_skill_refuses_like_a_team_install(
 
 
 def test_the_printed_remedy_for_an_unknown_profile_runs(lifecycle_world: World) -> None:
-    """Applying a profile never saved prints one remedy, and that command runs as printed."""
+    """The printed remedy, its <source> slot filled with a real source, saves the profile,
+    and the command that was refused then succeeds."""
     import re
     import shlex
 
-    a, _b, _personal = _two_checkouts(lifecycle_world)
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     refused = _run(a, "profile", "apply", "never-saved", ok=False)
     assert refused.returncode != 0
     output = refused.stdout + refused.stderr
     printed = re.findall(r"'(apm [^']+)'", output)
-    assert len(printed) == 1, output
-    remedy = _run(a, *shlex.split(printed[0])[1:], ok=False)
-    assert remedy.returncode == 0, (printed[0], remedy.stdout, remedy.stderr)
+    assert printed == ["apm profile save never-saved <source>..."], output
+    command = printed[0].replace("<source>...", shlex.quote(str(pkg)))
+    saved = _run(a, *shlex.split(command)[1:], ok=False)
+    assert saved.returncode == 0, (command, saved.stdout, saved.stderr)
+    applied = _run(a, "profile", "apply", "never-saved", ok=False)
+    assert applied.returncode == 0, (applied.stdout, applied.stderr)
+    assert (a.project / ".claude" / "skills" / "my-a" / "SKILL.md").is_file()
 
 
 # -- T8: audit verdict and output never depend on personal state (#6490) ----------
@@ -1372,6 +1380,8 @@ def test_audit_output_is_identical_with_and_without_personal_state(
     copy = a.project / ".claude" / "skills" / "my-a" / "SKILL.md"
     copy.write_bytes(copy.read_bytes() + _HIDDEN)
     assert _audits(a) == without
+    plain = _run(a, "audit", ok=False)
+    assert (plain.returncode, plain.stdout, plain.stderr) == without[0]
 
 
 def test_audit_still_scans_a_hand_authored_file_beside_a_personal_copy(
@@ -1403,4 +1413,98 @@ def test_an_unreadable_personal_record_excludes_nothing_from_audit(
     record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
     record.write_text("{not json", encoding="ascii")
     flagged = _run(a, "audit", ok=False)
-    assert ".claude/skills/my-a/SKILL.md" in flagged.stdout + flagged.stderr
+    output = flagged.stdout + flagged.stderr
+    assert flagged.returncode == 1
+    assert ".claude/skills/my-a/SKILL.md" in output  # the personal copy IS scanned
+    assert "Traceback" not in output
+    assert "personal" not in output.lower()  # the scanner says nothing about the record
+
+
+def _deployed_bytes(checkout: Path) -> dict[str, bytes]:
+    """Every personal-named deployed skill file, by POSIX path."""
+    return {
+        p.relative_to(checkout).as_posix(): p.read_bytes()
+        for p in checkout.glob("*/skills/my-*/**/*")
+        if p.is_file()
+    }
+
+
+def _apply_and_team_install(a: World, b: World, pkg: Path) -> None:
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    manifest = yaml.safe_load((b.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append(str(pkg))
+    (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(b, "install")
+
+
+def test_a_path_selector_picks_the_same_bundle_member_as_a_team_install(
+    lifecycle_world: World,
+) -> None:
+    """A walked bundle shipping two `my-review` skills: a path selector deploys the one it
+    names, byte for byte the copy a team install of the same manifest deploys."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    bundle = personal / "bundle"
+    for where, text in (("skills/my-review", "DEFAULT"), (".claude/skills/my-review", "PICKED")):
+        (bundle / where).mkdir(parents=True)
+        (bundle / where / "SKILL.md").write_bytes(_skill("my-review", text))
+    pkg = _package(
+        personal,
+        "pa",
+        {"my-a": "MINE-A"},
+        deps=[{"path": str(bundle), "skills": [".claude/skills/my-review"]}],
+    )
+    _apply_and_team_install(a, b, pkg)
+    review = ".claude/skills/my-review/SKILL.md"
+    assert b"PICKED" in (a.project / review).read_bytes()
+    assert b"PICKED" in _deployed_bytes(b.project)[review]
+    assert _deployed_bytes(a.project) == _deployed_bytes(b.project)
+
+
+def test_a_native_child_selected_with_every_skill_applies_like_a_team_install(
+    lifecycle_world: World,
+) -> None:
+    """A child that is one native skill (a root SKILL.md) with `skills: ["*"]` deploys."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    native = personal / "my-native"
+    native.mkdir()
+    (native / "SKILL.md").write_bytes(_skill("my-native", "NATIVE"))
+    pkg = _package(
+        personal, "pa", {"my-a": "MINE-A"}, deps=[{"path": str(native), "skills": ["*"]}]
+    )
+    _apply_and_team_install(a, b, pkg)
+    assert (a.project / ".claude" / "skills" / "my-native" / "SKILL.md").is_file()
+    assert _deployed_bytes(a.project) == _deployed_bytes(b.project)
+
+
+@pytest.mark.parametrize(
+    ("relative", "named"),
+    [
+        (".apm/agents/helper.agent.md", "agent"),
+        (".apm/prompts/do.prompt.md", "prompt"),
+        (".apm/instructions/style.instructions.md", "instruction"),
+        (".apm/hooks/pre.json", "hook"),
+        (None, "MCP server"),
+    ],
+    ids=["agent", "prompt", "instruction", "hook", "mcp"],
+)
+def test_a_non_skill_item_in_a_selection_refuses_before_any_write(
+    lifecycle_world: World, relative: str | None, named: str
+) -> None:
+    """Personal profiles are skills only (1.0): another primitive or an MCP server refuses."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    if relative is None:
+        manifest = yaml.safe_load((pkg / "apm.yml").read_text(encoding="utf-8"))
+        manifest["dependencies"] = {"mcp": ["io.github.acme/helper"]}
+        (pkg / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    else:
+        (pkg / relative).parent.mkdir(parents=True)
+        (pkg / relative).write_text("---\ndescription: x\n---\nx\n", encoding="ascii")
+    _run(a, "profile", "save", "mine", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine", ok=False)
+    assert refused.returncode != 0
+    output = refused.stdout + refused.stderr
+    assert f"ships {named}" in output and "personal profiles deploy skills only" in output
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}

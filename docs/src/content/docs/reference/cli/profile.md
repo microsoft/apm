@@ -87,6 +87,10 @@ dependencies:
 ```
 
 A `skills:` entry that matches no skill of its package refuses the apply.
+
+Profiles carry skills only. A package in the selection that ships an agent,
+prompt, instruction, hook or any other primitive, or declares an MCP server,
+refuses the apply before anything is written.
 Credentials in a source URL are never stored or shown: `save` strips them,
 and `apm list` hides any a record from an earlier build still holds. Use
 `apm auth` for private hosts.
@@ -140,7 +144,8 @@ verdict and output of `apm audit` (with or without `--ci`) never depend on
 personal state: it reads this checkout's record only to leave out exactly the
 personal copies the team lock does not record, and still scans every other
 file, hand-authored ones included. Personal copies are content-scanned when
-they are applied. If the record cannot be read, audit scans them too.
+they are applied. The one exception: if the record cannot be read, audit
+excludes nothing and scans the personal copies like any other file.
 
 ## Related
 

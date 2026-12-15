@@ -16,7 +16,6 @@ Two scopes, because the two signals need different ones:
 from __future__ import annotations
 
 import errno
-import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -708,17 +707,13 @@ def _personal_copies(project_root: Path, claims: Mapping[str, object]) -> frozen
     """The exact paths this checkout's personal record claims and the team lock does not.
 
     Audit's verdict and output never depend on personal state (#6490). A CI run
-    reads no personal state; an unreadable record excludes nothing, named once.
+    reads no personal state; an unreadable record excludes nothing, the one named
+    exception: its copies are then scanned like any other file.
     """
     from ..lens.ci_scope import is_ci
     from ..personal.store import audit_exclusions
 
     if is_ci():
         return frozenset()
-    excluded, unreadable = audit_exclusions(project_root, claims)
-    if unreadable:
-        sys.stderr.write(
-            "[!] The personal skill record of this checkout cannot be read; "
-            "its copies are scanned like any other file.\n"
-        )
-    return excluded
+    excluded, _unreadable = audit_exclusions(project_root, claims)
+    return excluded  # an unreadable record excludes nothing: audit fails toward scanning

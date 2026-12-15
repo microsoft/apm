@@ -1587,6 +1587,30 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
             "def merge_edge_pairings(edges):\n    return edges\n\n\ndef _pairing_summary(",
             id="second-pairing-owner",
         ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "                seen[key].edges.append(edge)\n",
+            "                pass\n",
+            id="personal-drops-a-deduplicated-edge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "    pairing = merge_edge_selections(pkg.edges).pairing\n",
+            "    pairing = None\n",
+            id="personal-skips-the-selection-merge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "            names = paired_name_filter(None, pairing, sharing[rel])\n",
+            "            names = None\n",
+            id="personal-skips-the-paired-filter",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "        return paired_name_filter(name_filter, skill_pairing, target_names)\n",
+            "        return name_filter\n",
+            id="team-skips-the-paired-filter",
+        ),
     ],
 )
 def test_skill_pairing_cannot_bypass_selection_owner(path: str, old: str, new: str) -> None:
