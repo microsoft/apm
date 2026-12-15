@@ -83,9 +83,10 @@ def test_a_linked_directory_name_with_an_escape_byte_is_rendered_inert(tmp_path:
         deployed_path_entry(root / "sk\x1b[2Jills" / "demo" / "SKILL.md", root, [])
 
     message = str(refused.value)
+    pointer = os.readlink(root / "sk\x1b[2Jills")
     assert "\x1b" not in message
     assert message.startswith(
-        f"Refusing deployment through a symlinked path component: sk?[2Jills -> {os.readlink(root / 'sk\x1b[2Jills')}. "
+        f"Refusing deployment through a symlinked path component: sk?[2Jills -> {pointer}. "
     )
 
 

@@ -875,9 +875,7 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
             f".claude/{kind} at a directory without an apm.yml, or install at project scope "
             "(without -g)."
         )
-    refusal = (
-        f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
-    )
+    refusal = f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
     assert text.count(refusal) == 1, text
 
 
@@ -935,7 +933,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
-    assert text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.") == 1
+    assert (
+        text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.")
+        == 1
+    )
     remedy = (
         f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
         " at a directory without an apm.yml, or install at project scope (without -g)."
