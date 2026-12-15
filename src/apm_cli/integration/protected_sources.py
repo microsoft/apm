@@ -225,7 +225,8 @@ def release_sources(
     """The stale paths left to judge once each declared source among them is released.
 
     A path the install keeps (``evidence.kept``) stays for the cleanup's kept gate.
-    A locked entry that cannot be located is named once per command.
+    A path only an unlocatable locked entry might own is retained with its claim
+    (``skipped_unmanaged``), never released; that entry is named once per command.
     """
     stale_paths = list(stale_paths)
     unresolved = _protected(project_root, result.user_scope)[2] if stale_paths else ()
@@ -233,10 +234,15 @@ def release_sources(
         _warn_unresolved(diagnostics, project_root, result.user_scope, unresolved)
     remaining = []
     for rel_path in stale_paths:
-        if not evidence.kept(rel_path) and protected_source(
-            project_root, rel_path, result.user_scope
-        ):
+        match = (
+            None if evidence.kept(rel_path) else _match(project_root, rel_path, result.user_scope)
+        )
+        if match == "source":
             result.released.append(rel_path)
+        elif match == "unproven":
+            # Refused, not released: the caller keeps the claim (and an orphan's lock
+            # row), so the next command still sees the unlocatable entry.
+            result.skipped_unmanaged.append(rel_path)
         else:
             remaining.append(rel_path)
     return remaining

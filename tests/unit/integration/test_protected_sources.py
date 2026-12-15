@@ -480,8 +480,9 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
             recorded_hashes={path: compute_file_hash(root / path) for path in (stale, unproven)},
         )
 
-    # Fails closed: nothing is provably outside the unlocatable entry's source.
-    assert sorted(result.released) == sorted([stale, unproven]), result
+    # The valid source is released; the unprovable path fails closed and is retained.
+    assert result.released == [stale], result
+    assert unproven in result.retained, result
     assert skill.read_text(encoding="utf-8") == "review\n", result
     assert other.read_text(encoding="utf-8") == "other\n", result
     warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
@@ -528,7 +529,7 @@ def test_an_absolute_alias_with_a_missing_parent_fails_closed(tmp_path: Path) ->
             recorded_hashes={stale: compute_file_hash(skill)},
         )
 
-    assert result.released == [stale], result
+    assert stale in result.retained, result  # fails closed: the claim stays for retry
     assert skill.read_text(encoding="utf-8") == "review\n", result
 
 
