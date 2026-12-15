@@ -74,8 +74,11 @@ class MarketplacePolicy:
 
 
 def _read_document(path: Path) -> tuple[dict | None, str | None]:
+    from apm_cli.utils.path_security import open_regular_file
+
     try:
-        with open(path, "rb") as handle:
+        # Non-blocking and regular files only: a FIFO or device never hangs the command.
+        with open_regular_file(path, follow_links=True) as handle:
             raw = handle.read(_MAX_BYTES + 1)
     except OSError as exc:
         return None, f"{path} cannot be read ({exc.strerror or type(exc).__name__})"
@@ -90,11 +93,19 @@ def _read_document(path: Path) -> tuple[dict | None, str | None]:
     return document, None
 
 
-def _strict_value(document: dict) -> Any:
-    """The file's allowlist: the canonical key wins over the alias in one file."""
-    if document.get(STRICT_KEY) is not None:
-        return document[STRICT_KEY]
-    return document.get(STRICT_ALIAS)
+_ABSENT = object()
+
+
+def _strict_value(document: dict) -> tuple[str, Any]:
+    """``(key, value)`` of the file's allowlist; ``_ABSENT`` when neither key is set.
+
+    The canonical key wins over the alias whenever it is present, even as
+    ``null``; an explicit ``null`` is a value, not an absent key.
+    """
+    for key in (STRICT_KEY, STRICT_ALIAS):
+        if key in document:
+            return key, document[key]
+    return STRICT_KEY, _ABSENT
 
 
 def _present(path: Path) -> bool | None:
@@ -144,11 +155,11 @@ def read_marketplace_policy(directory: Path | None = None) -> MarketplacePolicy 
         if problem is not None:
             problems.append(problem)
             continue
-        value = _strict_value(document)
-        if value is None:
+        key, value = _strict_value(document)
+        if value is _ABSENT:
             continue
         if not isinstance(value, list):
-            problems.append(f"{path} sets {STRICT_KEY} to a value that is not a list")
+            problems.append(f"{path} sets {key} to a value that is not a list")
             continue
         allowlist = [] if allowlist is None else allowlist
         allowlist += [entry for entry in value if entry not in allowlist]

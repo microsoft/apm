@@ -253,3 +253,56 @@ def test_an_unsearchable_directory_is_reported_never_raised(tmp_path: Path) -> N
         f"{managed / 'managed-settings.d'} cannot be listed",
     ]
     assert [path.name for path in tmp_path.iterdir()] == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX only")
+@pytest.mark.parametrize("where", ["managed-settings.json", "managed-settings.d/10-lock.json"])
+def test_a_fifo_is_reported_never_read(tmp_path: Path, where: str) -> None:
+    """A FIFO never blocks install or audit waiting for a writer (#6397 class)."""
+    managed = tmp_path / "managed"
+    (managed / "managed-settings.d").mkdir(parents=True)
+    fifo = managed / where
+    os.mkfifo(fifo)
+
+    lines = marketplace_policy_warnings(
+        _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
+    )
+
+    assert lines == [
+        f"Cannot tell whether Claude Code loads p: managed settings {fifo} cannot be read "
+        "(not a regular file)"
+    ]
+    assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.parametrize("key", ["strictKnownMarketplaces", "allowedMarketplaces"])
+def test_an_explicit_null_allowlist_is_a_non_list_diagnostic(tmp_path: Path, key: str) -> None:
+    managed = _managed(tmp_path, {key: None})
+
+    lines = marketplace_policy_warnings(
+        _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
+    )
+
+    assert lines == [
+        f"Cannot tell whether Claude Code loads p: managed settings "
+        f"{managed / 'managed-settings.json'} sets {key} to a value that is not a list"
+    ]
+    assert (managed / "managed-settings.json").read_text(encoding="utf-8") == json.dumps(
+        {key: None}
+    )
+
+
+def test_a_null_canonical_key_wins_over_a_listed_alias(tmp_path: Path) -> None:
+    allow = [{"source": "pathPattern", "pathPattern": ".*"}]
+    managed = _managed(tmp_path, {"strictKnownMarketplaces": None, "allowedMarketplaces": allow})
+
+    lines = marketplace_policy_warnings(
+        _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
+    )
+
+    assert lines == [
+        f"Cannot tell whether Claude Code loads p: managed settings "
+        f"{managed / 'managed-settings.json'} sets strictKnownMarketplaces to a value that "
+        "is not a list"
+    ]
+    assert [path.name for path in managed.iterdir()] == ["managed-settings.json"]
