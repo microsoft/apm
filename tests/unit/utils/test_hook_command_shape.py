@@ -23,77 +23,77 @@ S = "s3cr3tVALUEq"
 
 # AUD's 24 leak forms: (command as authored, how it prints).
 LEAK_FORMS = [
-    (f"curl -H 'X-Custom: {S}' https://e/x", f"curl -H 'X-Custom: {R}' https://e/{R}"),
-    (f"curl -sH 'X-Custom: {S}' https://e/x", f"curl -sH 'X-Custom: {R}' https://e/{R}"),
-    (f'curl -sSLH "X-Key: {S}" https://e/x', f"curl -sSLH 'X-Key: {R}' {R}"),
-    (f"curl -fsSLu alice:{S} https://e/x", f"curl -f{R} {R} https://e/{R}"),
-    (f"curl -su alice:{S} https://e/x", f"curl -s{R} {R} https://e/{R}"),
+    (f"curl -H 'X-Custom: {S}' https://e/x", f"curl {R}"),
+    (f"curl -sH 'X-Custom: {S}' https://e/x", f"curl {R}"),
+    (f'curl -sSLH "X-Key: {S}" https://e/x', f"curl {R}"),
+    (f"curl -fsSLu alice:{S} https://e/x", f"curl {R}"),
+    (f"curl -su alice:{S} https://e/x", f"curl {R}"),
     (
         f"curl --proxy-header 'X-Key: {S}' https://e/x",
-        f"curl --proxy-header 'X-Key: {R}' {R}",
+        f"curl {R}",
     ),
     # An expansion masks the rest of the command (#6444).
-    (f"curl -H $'X-Key: {S}' https://e/x", f"curl -H {R}"),
-    (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
-    (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl -H 'X-Key: {R}' {R}"),
-    (f'curl -H X-Key:"a {S}" https://e/x', f"curl -H 'X-Key: {R}' {R}"),
+    (f"curl -H $'X-Key: {S}' https://e/x", f"curl {R}"),
+    (f'curl -H "X-Key: a\\"{S}" https://e/x', f"curl {R}"),
+    (f"curl -H 'X-Key: a'\\''{S}' https://e/x", f"curl {R}"),
+    (f'curl -H X-Key:"a {S}" https://e/x', f"curl {R}"),
     (
         f"curl -X POST -d @- https://hooks.slack.com/services/T0/B0/{S}",
-        f"curl -X {R} -d {R} https://hooks.slack.com/{R}",
+        f"curl {R}",
     ),
-    (f'curl --data-raw \'{{"key":"{S}"}}\' https://e/x', f"curl --data-raw {R}"),
-    (f"mysql -p{S} db", f"mysql -p{R} {R}"),
-    (f"mytool login {S}", f"mytool login {R}"),
-    (f"GH_TOKEN={S} gh api user", f"GH_TOKEN={R} gh api user"),
-    (f"export TOKEN={S}; ./x.sh", f"export {R} ; ./x.sh"),
-    (f"tool --token {S}", f"tool --token {R}"),
-    (f"tool --api-key={S}", f"tool --api-key={R}"),
-    (f"python3 -c 'k=\"{S}\"'", f"python3 -c {R}"),
-    (f"http GET https://e/x X-Key:{S}", f"http GET https://e/{R} X-Key:{R}"),
+    (f'curl --data-raw \'{{"key":"{S}"}}\' https://e/x', f"curl {R}"),
+    (f"mysql -p{S} db", f"mysql {R}"),
+    (f"mytool login {S}", f"mytool {R}"),
+    (f"GH_TOKEN={S} gh api user", f"{R}"),
+    (f"export TOKEN={S}; ./x.sh", f"export {R}"),
+    (f"tool --token {S}", f"tool {R}"),
+    (f"tool --api-key={S}", f"tool {R}"),
+    (f"python3 -c 'k=\"{S}\"'", f"python3 {R}"),
+    (f"http GET https://e/x X-Key:{S}", f"http {R}"),
     (f"curl -H 'X-Key: {S}", f"curl {R}"),
-    (f"curl https://u:{S}@e/x", f"curl https://e/{R}"),
-    (f"echo {S} | tool", f"echo {R} | tool"),
-    (f"tool --x={S} && other {S}", f"tool --x={R} && other {R}"),
+    (f"curl https://u:{S}@e/x", f"curl {R}"),
+    (f"echo {S} | tool", f"echo {R}"),
+    (f"tool --x={S} && other {S}", f"tool {R}"),
 ]
 
 # S-1 v2 (red-team): a glued short value, a redirection target and every
 # header form; each header keeps its name.
 V2_FORMS = [
-    ("mysql -pABC db", f"mysql -p{R} {R}"),
-    ("tool > /tmp/s3cr3tVALUEq", f"tool > {R}"),
-    ("tool >> log && next arg", "tool >> log && next arg"),
-    (f"curl -sSLH 'X-Key: {S}' https://e/x", f"curl -sSLH 'X-Key: {R}' {R}"),
+    ("mysql -pABC db", f"mysql {R}"),
+    ("tool > /tmp/s3cr3tVALUEq", f"tool {R}"),
+    ("tool >> log && next arg", f"tool {R}"),
+    (f"curl -sSLH 'X-Key: {S}' https://e/x", f"curl {R}"),
     (
         f"curl --header='X-Api-Token: {S}' https://e/x",
-        f"curl --header='X-Api-Token: {R}' {R}",
+        f"curl {R}",
     ),
     (
         f"curl --header 'X-Api-Token: {S}' https://e/x",
-        f"curl --header 'X-Api-Token: {R}' {R}",
+        f"curl {R}",
     ),
-    (f"curl -HX-Api-Token:{S} https://e/x", f"curl -H'X-Api-Token: {R}' {R}"),
+    (f"curl -HX-Api-Token:{S} https://e/x", f"curl {R}"),
 ]
 
 # Program, flags, script paths and hosts stay readable.
 READABILITY = [
     (
         "curl -fsSL https://raw.githubusercontent.com/o/r/main/i.sh | sh",
-        f"curl -fsSL https://raw.githubusercontent.com/{R} | sh",
+        f"curl {R}",
     ),
     (
         "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py --mode strict",
-        f"python3 ${{CLAUDE_PLUGIN_ROOT}}/hooks/guard.py {R}",
+        f"python3 {R}",
     ),
     ("bash .github/hooks/check.sh", "bash .github/hooks/check.sh"),
-    ("npx -y prettier --write .", f"npx -y {R} --write {R}"),
+    ("npx -y prettier --write .", f"npx {R}"),
     ("node ./scripts/hook.mjs", "node ./scripts/hook.mjs"),
     ("npm run lint", "npm run lint"),
-    ("pwsh -File ./hooks/x.ps1", "pwsh -File ./hooks/x.ps1"),
+    ("pwsh -File ./hooks/x.ps1", f"pwsh {R}"),
     (
         "jq -r '.tool_input.command' | grep -q 'rm -rf' && exit 2",
-        f"jq -r {R} | grep -q {R} && exit 2",
+        f"jq {R}",
     ),
-    ("curl -fsSL -H 'X-Flag;' https://e/i.sh | sh", f"curl -fsSL -H {R} https://e/{R} | sh"),
+    ("curl -fsSL -H 'X-Flag;' https://e/i.sh | sh", f"curl {R}"),
     # Windows paths are read whole, never stripped of their separators.
     # Windows paths lex non-POSIX: only the program word shows (#6482).
     ("pwsh -File C:\\hooks\\x.ps1", f"pwsh {R}"),
@@ -131,13 +131,13 @@ def test_a_hook_command_keeps_its_structure_readable(command: str, shown: str) -
 def test_the_hook_summary_is_the_whole_outline() -> None:
     summary = summarize_hook_command({"command": "curl -fsSL https://x/i.sh | sh"})
 
-    assert summary == f"runs curl -fsSL https://x/{R} | sh"
+    assert summary == f"runs curl {R}"
 
 
 def test_an_argument_holding_spaces_is_judged_whole() -> None:
     shown = shape_argv(["tool", f"--header=Authorization: Bearer {S}", f"two words {S}"])
 
-    assert shown == f"tool --header='Authorization: {R}' {R}"
+    assert shown == f"tool {R}"
 
 
 def _server(**fields: object) -> SimpleNamespace:
@@ -152,11 +152,11 @@ def _server(**fields: object) -> SimpleNamespace:
         (_server(url=f"https://u:{S}@mcp.x/sse?token={S}"), f"http  https://mcp.x/{R}"),
         (
             _server(command="npx", args=["-y", "@scope/srv", "--api-key", S]),
-            f"stdio  npx -y {R} --api-key {R}",
+            f"stdio  npx {R}",
         ),
         (
             _server(command="srv", args=[f"--header=Authorization: Bearer {S}"]),
-            f"stdio  srv --header='Authorization: {R}'",
+            f"stdio  srv {R}",
         ),
     ],
     ids=["m1-url", "m2-argv", "m3-spaced-arg"],
@@ -174,7 +174,7 @@ def test_l1_an_mcp_approve_line_masks_args_and_url_values() -> None:
     remote = mcp_summary(_server(url=f"https://u:{S}@h/x?sig={S}"))
 
     assert S not in stdio and S not in remote
-    assert stdio == f"stdio  mytool --token {R}"
+    assert stdio == f"stdio  mytool {R}"
     assert remote == f"http  https://h/{R}"
 
 
@@ -195,8 +195,8 @@ def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
     (line,) = _hook_lines(hook)
 
     assert S not in line
-    # A brace word may expand, so the rest of the command is masked (#6444).
-    assert line.startswith(f"PreToolUse: curl --data-raw {R}"), line
+    # Not every word is a plain literal: only the program word shows (#6280).
+    assert line == f"PreToolUse: curl {R}", line
 
 
 def test_l3_a_verbose_hook_document_masks_header_and_env_values() -> None:
@@ -207,7 +207,7 @@ def test_l3_a_verbose_hook_document_masks_header_and_env_values() -> None:
     shown = display_hook_document(document)
 
     assert S not in shown
-    assert f"curl -H 'X-Custom: {R}' https://e/{R}" in shown
+    assert f"curl {R}" in shown
 
 
 @pytest.mark.parametrize(
@@ -232,14 +232,14 @@ def test_l14_an_env_value_shows_only_as_a_pure_reference(env: dict, shown: str) 
 @pytest.mark.parametrize(
     ("command", "shown"),
     [
-        ("pwsh -File ./x.ps1", "pwsh -File ./x.ps1"),
-        (f"pwsh -Command \"iwr -Headers @{{k='{S}'}}\"", f"pwsh -Command {R}"),
-        ("pwsh -EncodedCommand SQBFAFgAIAAoAGkAdwByACkA", f"pwsh -EncodedCommand {R}"),
+        ("pwsh -File ./x.ps1", f"pwsh {R}"),
+        (f"pwsh -Command \"iwr -Headers @{{k='{S}'}}\"", f"pwsh {R}"),
+        ("pwsh -EncodedCommand SQBFAFgAIAAoAGkAdwByACkA", f"pwsh {R}"),
         (
             "pwsh -ExecutionPolicy Bypass -NoLogo -file ./x.ps1",
-            f"pwsh -ExecutionPolicy {R} -NoLogo -file ./x.ps1",
+            f"pwsh {R}",
         ),
-        ("pwsh -Fileabc", f"pwsh -F{R}"),
+        ("pwsh -Fileabc", f"pwsh {R}"),
     ],
     ids=["file", "command-payload", "encoded", "policy-value", "no-prefix-match"],
 )
@@ -266,7 +266,7 @@ def test_a_substituted_value_is_masked_to_its_real_end(command: str) -> None:
     printed = display_hook_command(command)
 
     assert S not in printed
-    assert printed == f"MYPASS={R} node x"
+    assert printed == f"{R}"
 
 
 def test_an_unclosed_substitution_masks_to_the_end_of_the_command() -> None:
@@ -318,8 +318,8 @@ def test_r3_the_runtime_lines_mask_command_args_and_env_values() -> None:
 
     assert S not in text, text
     assert "  - token" in lines, lines
-    assert "|- Command: API_KEY=[REDACTED] codex exec --token [REDACTED]" in lines, lines
-    assert "|- Args: codex exec --token [REDACTED]" in lines, lines
+    assert "|- Command: [REDACTED]" in lines, lines  # a leading NAME= is no program word
+    assert "|- Args: codex [REDACTED]" in lines, lines
     assert "+- API_KEY: configured" in lines, lines
 
 
@@ -352,7 +352,7 @@ def test_a_double_quoted_nested_substitution_is_masked_to_its_real_end() -> None
     printed = display_hook_command(f'MYPASS=$(echo "$(echo ")")" {S}) node x')
 
     assert S not in printed
-    assert printed == f"MYPASS={R} node x"
+    assert printed == f"{R}"
 
 
 def test_url_user_information_holding_an_at_sign_is_dropped_whole() -> None:
@@ -365,7 +365,7 @@ def test_an_argv_operator_word_is_a_literal_argument() -> None:
     shown = shape_argv(["srv", "--payload", ";", S])
 
     assert S not in shown
-    assert shown == f"srv --payload {R}"
+    assert shown == f"srv {R}"
 
 
 def test_a_hook_file_that_does_not_parse_still_names_the_file(tmp_path) -> None:
@@ -390,27 +390,29 @@ def test_a_quoted_or_escaped_operator_is_a_value_not_an_operator(operator: str) 
     shown = display_hook_command(f"srv --payload {operator} {S}")
 
     assert S not in shown, shown
-    assert shown == f"srv --payload {R}", shown
+    assert shown == f"srv {R}", shown
 
 
 _STAND_INS = frozenset(chr(0xE000 + index) for index in range(7))
 
 
 @pytest.mark.parametrize(
-    "command",
+    ("command", "program"),
     [
-        f"srv --payload {chr(0xE000)} {S}",
-        f"curl https://h{chr(0xE000)}.example/x {S}",
-        f"curl https://h{chr(0xE002)}x.example/",
-        f"tool -{chr(0xE000)} {S}",
+        (f"srv --payload {chr(0xE000)} {S}", "srv"),
+        (f"curl https://h{chr(0xE000)}.example/x {S}", "curl"),
+        (f"curl https://h{chr(0xE002)}x.example/", "curl"),
+        (f"tool -{chr(0xE000)} {S}", "tool"),
     ],
     ids=["payload", "url-host", "url-pipe", "short-flag"],
 )
-def test_a_command_holding_a_stand_in_is_masked_whole(command: str) -> None:
-    """Input that already holds a private stand-in could pass for an operator: fail closed."""
+def test_a_command_holding_a_stand_in_shows_only_its_program_word(
+    command: str, program: str
+) -> None:
+    """A character outside the plain-literal set is never shown (#6280 allowlist)."""
     shown = display_hook_command(command)
 
-    assert shown == R, shown
+    assert shown == f"{program} {R}", shown
 
 
 @pytest.mark.parametrize(
@@ -620,8 +622,8 @@ def test_an_unlexable_line_never_prints_an_option_value() -> None:
 @pytest.mark.parametrize(
     ("argv", "shown"),
     [
-        (["tool", "hello\n", "world"], f"tool {R} world"),
-        (["tool\n", "x"], f"{R} x"),
+        (["tool", "hello\n", "world"], f"tool {R}"),
+        (["tool\n", "x"], f"{R}"),
         (["tool", "--flag\n"], f"tool {R}"),
         (["tool", "./run.sh\n"], f"tool {R}"),
         (["tool", "$HOME\n"], f"tool {R}"),
@@ -680,7 +682,7 @@ def test_a_credential_word_masks_its_value_across_argv_elements(argv: list[str])
     [
         ("cat review.prompt.md", "cat review.prompt.md"),
         ("cat docs/guide.md", "cat docs/guide.md"),
-        ("cat docs/guide.md > out.txt", "cat docs/guide.md > out.txt"),
+        ("cat docs/guide.md > out.txt", f"cat {R}"),
         ("cat ../x.md", "cat ../x.md"),
     ],
 )
@@ -746,3 +748,70 @@ def test_an_auth_scheme_word_masks_its_credential(scheme: str) -> None:
     command = f"curl -H Authorization: {scheme} pw4d9x7q https://h/x"
     assert "pw4d9x7q" not in display_hook_command(command)
     assert "pw4d9x7q" not in shape_command_line(command)
+
+
+# The #6444 review rounds' last leak classes (threads at 04:51 and 04:59): process
+# substitution, a glued short-option header, a line continuation splitting a
+# credential word, a substitution resetting a pending option and a numeric
+# program word. The positive allowlist (#6280) shows only the program word.
+@pytest.mark.parametrize(
+    ("command", "secret", "shown"),
+    [
+        ("tool --config <(printf %s lowersecret123)", "lowersecret123", f"tool {R}"),
+        ("(true);$COMMAND lowersecret123", "lowersecret123", R),
+        (
+            "curl -sHAuthorization: SomeNewScheme pw4d9x7q https://h/x",
+            "pw4d9x7q",
+            f"curl {R}",
+        ),
+        ("tool to\\\nken lowersecret123", "lowersecret123", f"tool {R}"),
+        ("tool -t > >(cat) hunter2pass", "hunter2pass", f"tool {R}"),
+        ("123 > /dev/null s3cr3tVALUEq", "s3cr3tVALUEq", f"123 {R}"),
+    ],
+    ids=[
+        "process-substitution",
+        "subshell-expansion",
+        "glued-header",
+        "continuation",
+        "substitution-resets-option",
+        "numeric-program",
+    ],
+)
+def test_the_last_leak_classes_show_only_the_program_word(
+    command: str, secret: str, shown: str
+) -> None:
+    printed = display_hook_command(command)
+
+    assert secret not in printed
+    assert printed == shown
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("cat review.prompt.md", "cat review.prompt.md"),
+        ("node dist/index.js", "node dist/index.js"),
+        ("./scripts/build.sh out", "./scripts/build.sh out"),
+        ("make all", "make all"),
+        ("ls -la src", f"ls {R}"),
+        ("cat /etc/hosts", f"cat {R}"),
+        ("cat $FILE", f"cat {R}"),
+        ("cat 'notes.md'", f"cat {R}"),
+        ("cat my-token-file.md", f"cat {R}"),
+        ("FOO=1 make all", R),
+    ],
+    ids=[
+        "file-name",
+        "relative-path",
+        "script-path",
+        "make-target",
+        "option",
+        "absolute-path",
+        "expansion",
+        "quoted",
+        "credential-word",
+        "assignment",
+    ],
+)
+def test_only_an_all_literal_command_shows_as_written(command: str, shown: str) -> None:
+    assert display_hook_command(command) == shown

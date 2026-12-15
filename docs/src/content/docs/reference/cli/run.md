@@ -85,20 +85,20 @@ List the scripts without running anything:
 
 ```bash
 $ apm run --list
-                          Available Scripts
-+------------------------------------------------------------------+
-|     | Script       | Command                                     |
-|-----+--------------+---------------------------------------------|
-| [>] | start        | copilot -p [REDACTED] --allow-all-tools     |
-|     | claude       | claude -p [REDACTED]                        |
-|     | codex        | codex exec --skip-git-repo-check [REDACTED] |
-|     | llm          | llm < hello-world.prompt.md                 |
-+------------------------------------------------------------------+
+          Available Scripts
++-----------------------------------------+
+|     | Script       | Command            |
+|-----+--------------+--------------------|
+| [>] | start        | copilot [REDACTED] |
+|     | claude       | claude [REDACTED]  |
+|     | codex        | codex [REDACTED]   |
+|     | llm          | llm [REDACTED]     |
++-----------------------------------------+
 
  [>] = default script (runs when no script name specified)
 ```
 
-The Command column shows an argument as written only when it is a plain relative operand, such as a file name: ASCII letters, digits, `.`, `_`, `-` and `/`, not starting with `-` or `/`, and not following an option. Option values, URLs, absolute paths, token-shaped text and anything else show as `[REDACTED]`.
+The Command column shows a command as written only when every word is a plain literal: ASCII letters, digits, `.`, `_`, `-` and `/`, with no option, absolute path, quoting, expansion, redirection or operator, and no word that looks like a credential or token. Any other command shows as its program word followed by `[REDACTED]`. A script such as `review: cat review.prompt.md` lists as written.
 
 With no `scripts:` in `apm.yml`, it prints `[!] No scripts found.` and an example block to paste.
 

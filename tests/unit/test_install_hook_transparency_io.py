@@ -129,8 +129,21 @@ def test_display_payloads_reflect_rewritten_paths_claude(tmp_path):
         for v in [inner.get("command", "")]
         if v
     ]
-    assert any(".claude" in cmd for cmd in rendered_commands), (
-        "Claude display_payloads must show .claude/-rewritten paths, not templates"
+    # The display is the owner's rendering of the rewritten command merged on disk
+    # (#6280: a quoted ${CLAUDE_PROJECT_DIR} path shows only its program word).
+    from apm_cli.hook_contract import display_hook_command
+
+    on_disk = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    disk_commands = [
+        inner["command"]
+        for hook_list in on_disk["hooks"].values()
+        for entry in hook_list
+        for inner in entry.get("hooks", [entry])
+        if inner.get("command")
+    ]
+    assert any(".claude" in cmd for cmd in disk_commands), disk_commands
+    assert rendered_commands == [display_hook_command(cmd) for cmd in disk_commands], (
+        "Claude display_payloads must render the .claude/-rewritten command, not the template"
     )
 
 

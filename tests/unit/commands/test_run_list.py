@@ -215,13 +215,9 @@ def test_read_error_exits_1_with_the_error():
     [
         pytest.param("cat review.prompt.md", "cat review.prompt.md", None, id="file-name"),
         pytest.param("cat docs/guide.md", "cat docs/guide.md", None, id="relative-path"),
-        pytest.param(
-            "llm --model gpt4o r.md", "llm --model [REDACTED] r.md", "gpt4o", id="option-value"
-        ),
-        pytest.param("llm --model=gpt4o", "llm --model=[REDACTED]", "gpt4o", id="option-equals"),
-        pytest.param(
-            "curl https://u:p@h.example/x", "curl https://h.example/[REDACTED]", "u:p", id="url"
-        ),
+        pytest.param("llm --model gpt4o r.md", "llm [REDACTED]", "gpt4o", id="option-value"),
+        pytest.param("llm --model=gpt4o", "llm [REDACTED]", "gpt4o", id="option-equals"),
+        pytest.param("curl https://u:p@h.example/x", "curl [REDACTED]", "u:p", id="url"),
         pytest.param("cat /etc/hosts", "cat [REDACTED]", "/etc/hosts", id="absolute-path"),
         pytest.param(
             "cat ghp_J13Sentinel0000000000000000000000", "cat [REDACTED]", "ghp_", id="gh-token"
@@ -234,7 +230,7 @@ def test_read_error_exits_1_with_the_error():
         pytest.param("cat user@host", "cat [REDACTED]", "user@", id="at-sign"),
         pytest.param(
             "tool --token 2>/dev/null pw4d9x7q",
-            "tool --token [REDACTED]",
+            "tool [REDACTED]",
             "pw4d9x7q",
             id="redirect-between-option-and-value",
         ),

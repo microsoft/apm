@@ -132,253 +132,83 @@ def redact_embedded_urls(text: object, *, drop_query: bool = False) -> str:
     return mask_scp_userinfo(shown)
 
 
-# How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
-# structure. Operators, the program word of each segment, leading NAME= names,
-# flag names, no-argument short flags, header names, URL scheme and host,
-# $VAR references, script paths and plain relative operands (#6280) are
-# shown; every other word is the
-# placeholder, so no value can leak whatever its quoting or shape. Accepted
-# residuals (AUD): a bare program word that is itself a secret, a script path,
-# a $NAME-shaped token and a URL host print verbatim.
+# How a command prints (#5990, #6280): a positive allowlist. A command shows
+# as written only when every word is a plain literal (letters, digits, ``.``,
+# ``_``, ``-`` and ``/``; no expansion, quoting, redirection, substitution,
+# here-document, continuation or operator) and none reads as a credential.
+# Otherwise only its program word and the placeholder show. No shell form is
+# parsed, so no unparsed form can leak.
 COMMAND_PLACEHOLDER = REDACTED
-_COMMAND_OPERATORS = ";&|<>()"
-# Operators that start a new command; a redirection's next word is a file.
-_COMMAND_SEGMENT_STARTS = frozenset({";", "|", "||", "&&", "&", "(", ")"})
-# Short-flag letters that never take a value (curl/common CLIs): only a
-# cluster of these prints whole, so a glued value (-pABC) never does.
-_COMMAND_NOARG_LETTERS = frozenset("fsSLvkiIqxnNtTe")
-_COMMAND_HEADER_FLAGS = frozenset({"-H", "--header", "--proxy-header"})
-# PowerShell parameter NAMES (whole word, any case; AUD closed list): shown,
-# their argument judged by the normal rules.
-_COMMAND_POWERSHELL_NAMES = frozenset(
-    {
-        "-file",
-        "-command",
-        "-noprofile",
-        "-noninteractive",
-        "-nologo",
-        "-executionpolicy",
-        "-windowstyle",
-        "-encodedcommand",
-    }
-)
-_COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
+# A printed command reads at most this many characters; a longer one shows only
+# its program word, the placeholder and "(truncated)" (#5990 v9).
+COMMAND_DISPLAY_CAP = 4096
+COMMAND_TRUNCATED = "(truncated)"
 _COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
-_COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
+_COMMAND_PROGRAM_MAX = 32
 _COMMAND_URL_RE = re.compile(r"([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@\s]+(?::\d+)?)(.*)")
 _COMMAND_REFERENCE_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?")
 _COMMAND_SCRIPT_RE = re.compile(
-    r"(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
-    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)"
+    r"(\.{1,2}/)?([\w.-]+/)*[\w.-]+\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)"
 )
-_COMMAND_PROGRAM_MAX = 32
-_COMMAND_CLUSTER_MAX = 5
-# A printed command is one linear pass over at most this many characters; a
-# longer one ends in "(truncated)" and its cut word never shows (#5990 v9).
-COMMAND_DISPLAY_CAP = 4096
-COMMAND_TRUNCATED = "(truncated)"
-_COMMAND_TRUNCATED = COMMAND_TRUNCATED
-# Stands for one masked $(...), `...` or $'...' span; never printed.
-_COMMAND_SUBSTITUTION = "\x00"
-# A plain `Name:value` argument (an httpie-style header): the name shows.
-_COMMAND_PLAIN_HEADER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]+):(?!//)")
-# A Windows path (C:\\x or a\\b, outside quotes) lexes without
-# POSIX escapes, so the path is read whole instead of losing its separators.
-_COMMAND_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_COMMAND_WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:|\w)\\[A-Za-z0-9]")
-
-
-def _command_program(word: str) -> bool:
-    return bool(_COMMAND_NAME_RE.fullmatch(word)) and len(word) <= _COMMAND_PROGRAM_MAX
-
-
-def _command_operator(word: str) -> bool:
-    return bool(word) and set(word) <= set(_COMMAND_OPERATORS)
-
-
-def _command_header(value: str) -> str:
-    """A header argument: its name kept, its value masked."""
-    name = _COMMAND_HEADER_NAME_RE.match(value)
-    return f"'{name.group(1)}: {COMMAND_PLACEHOLDER}'" if name else COMMAND_PLACEHOLDER
-
-
-def _command_header_cluster(word: str) -> bool:
-    """``-sSLH``: no-argument letters ending in ``H``, so the next word is a header."""
-    letters = word[1:]
-    return (
-        len(word) <= _COMMAND_CLUSTER_MAX
-        and letters.endswith("H")
-        and set(letters[:-1]) <= _COMMAND_NOARG_LETTERS
-    )
-
-
-def _command_short_flag(word: str) -> str:
-    if len(word) == 2 or _command_header_cluster(word) or word.lower() in _COMMAND_POWERSHELL_NAMES:
-        return word
-    if word.startswith("-H"):
-        return f"-H{_command_header(word[2:])}"
-    if len(word) <= _COMMAND_CLUSTER_MAX and set(word[1:]) <= _COMMAND_NOARG_LETTERS:
-        return word
-    return f"{word[:2]}{COMMAND_PLACEHOLDER}"
-
-
-def _substitution_end(text: str, start: int) -> int:
-    """End of the ``$(...)``, backtick or ``$'...'`` span at *start*; the text end if open.
-
-    Nesting, quotes and backslash escapes are followed, so the span never ends
-    at an inner or escaped closer.
-    """
-    end = len(text)
-    if text[start] == "`" or text.startswith("$'", start):
-        closer = "`" if text[start] == "`" else "'"
-        index = start + (1 if closer == "`" else 2)
-        while index < end:
-            if text[index] == "\\":
-                index += 2
-            elif text[index] == closer:
-                return index + 1
-            else:
-                index += 1
-        return end
-    depth, index = 0, start + 1
-    while index < end:
-        char = text[index]
-        if char == "\\":
-            index += 2
-        elif char in "'\"":
-            index = _quoted_end(text, index)
-        else:
-            depth += (char == "(") - (char == ")")
-            index += 1
-            if depth == 0:
-                return index
-    return end
-
-
-def _quoted_end(text: str, start: int) -> int:
-    """End of the quoted string at *start*; a double-quoted one follows nested ``$(`` and backticks."""
-    quote, index, end = text[start], start + 1, len(text)
-    while index < end and text[index] != quote:
-        if quote == '"' and text[index] == "\\":
-            index += 2
-        elif quote == '"' and (text.startswith("$(", index) or text[index] == "`"):
-            index = _substitution_end(text, index)
-        else:
-            index += 1
-    return min(index + 1, end)
-
-
-# A quoted or escaped operator character is a literal argument, never an
-# operator: it is lexed as a private stand-in and restored only when shown.
-_LITERAL_OPERATORS = {char: chr(0xE000 + index) for index, char in enumerate(_COMMAND_OPERATORS)}
-_RESTORE_OPERATORS = str.maketrans({mark: char for char, mark in _LITERAL_OPERATORS.items()})
-
-
-def _literal_operators(text: str) -> str:
-    """*text* with every operator character inside quotes, or after a backslash, a stand-in."""
-    out: list[str] = []
-    quote, escaped = "", False
-    for char in text:
-        literal = escaped or bool(quote)
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote and char == quote:
-            quote = ""
-        elif not quote and char in "'\"":
-            quote = char
-        out.append(_LITERAL_OPERATORS.get(char, char) if literal else char)
-    return "".join(out)
-
-
-def _mask_substitutions(text: str) -> str:
-    """Replace every command substitution and ANSI-C string with one masked mark."""
-    shown: list[str] = []
-    index, end = 0, len(text)
-    while index < end:
-        if text.startswith(("$(", "$'"), index) or text[index] == "`":
-            shown.append(_COMMAND_SUBSTITUTION)
-            index = _substitution_end(text, index)
-        else:
-            shown.append(text[index])
-            index += 1
-    return "".join(shown)
-
-
-def _command_masked(word: str, assignment: re.Match[str] | None, program: bool) -> str:
-    """A word holding a masked substitution, or past the cap: only its name may show."""
-    name, equals, _value = word.partition("=")
-    if assignment and program:
-        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
-    if equals and name.startswith("--") and _COMMAND_NAME_RE.fullmatch(name[2:] or "-"):
-        return f"{name}={COMMAND_PLACEHOLDER}"
-    return COMMAND_PLACEHOLDER
-
-
-def _command_long_flag(word: str) -> str:
-    name, equals, value = word.partition("=")
-    if not _COMMAND_NAME_RE.fullmatch(name[2:] or "-"):
-        return COMMAND_PLACEHOLDER
-    if not equals:
-        return name
-    shown = _command_header(value) if name in _COMMAND_HEADER_FLAGS else COMMAND_PLACEHOLDER
-    return f"{name}={shown}"
-
-
-# A plain operand such as a relative file name (#6280): ASCII letters, digits,
-# ``.``, ``_``, ``-`` and ``/`` only, never leading ``-`` or ``/``, so no
-# option, absolute path, URL, ``=``, ``:`` or ``@`` can match.
-_COMMAND_OPERAND_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
-_COMMAND_OPERAND_MAX = 128
+# A plain operand: never an option (its value is unknowable), never an
+# absolute path; at most 128 characters.
+_PLAIN_OPERAND_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+_PLAIN_WORD_MAX = 128
 # A segment that reads as a token: dotless, 20+ characters with letters and
 # digits, or one mixing upper case, lower case and digits.
 _COMMAND_TOKEN_SEGMENT = re.compile(
     r"^(?:(?=[^.]*[0-9])(?=[^.]*[A-Za-z])[^.]{20,}"
     r"|(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).+)$"
 )
+# A word naming a credential (``token``, ``api-key``, ``Bearer``).
+_CREDENTIAL_WORD_RE = re.compile(
+    r"(?:[A-Za-z0-9]+[-_])*"
+    r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
+    r"(?:[-_][A-Za-z0-9]+)*"
+    r"|bearer|basic|digest|negotiate",
+    re.IGNORECASE,
+)
 
 
-def _command_operand(word: str) -> bool:
-    """Whether *word* is a plain operand shown as written; any doubt masks it."""
+def _command_program(word: str) -> bool:
+    """A program word that may show: a plain name of at most 32 characters, or a script path."""
+    if len(word) > _PLAIN_WORD_MAX or _credential_shaped(word):
+        return False
+    plain_name = _COMMAND_NAME_RE.fullmatch(word) and len(word) <= _COMMAND_PROGRAM_MAX
+    return bool(plain_name or _COMMAND_SCRIPT_RE.fullmatch(word))
+
+
+def _credential_shaped(word: str) -> bool:
+    """Whether any part of *word* reads as a credential or a token."""
+    if SECRET_RE.search(word):
+        return True
+    if any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in word.split("/")):
+        return True
+    return any(_CREDENTIAL_WORD_RE.fullmatch(part) for part in re.split(r"[/.]", word) if part)
+
+
+def _plain_operand(word: str) -> bool:
     return (
-        len(word) <= _COMMAND_OPERAND_MAX
-        and _COMMAND_OPERAND_RE.fullmatch(word) is not None
-        and SECRET_RE.search(word) is None
-        and not any(_COMMAND_TOKEN_SEGMENT.fullmatch(part) for part in word.split("/"))
+        len(word) <= _PLAIN_WORD_MAX
+        and _PLAIN_OPERAND_RE.fullmatch(word) is not None
+        and not _credential_shaped(word)
     )
 
 
-def _command_bare(word: str, program: bool, after_flag: bool) -> str:
-    """A word that is not an operator, flag or assignment."""
-    url = shape_url(word)
-    if url is not None:
-        return url
-    if _COMMAND_REFERENCE_RE.fullmatch(word) or _COMMAND_SCRIPT_RE.fullmatch(word):
-        return word
-    if not program and not after_flag and _command_operand(word):
-        return word  # never an option value: the word after any flag stays masked
-    plain_header = _COMMAND_PLAIN_HEADER_RE.match(word)
-    if plain_header and not program and not after_flag:
-        return f"{plain_header.group(1)}:{COMMAND_PLACEHOLDER}"
-    return word if program and _command_program(word) else COMMAND_PLACEHOLDER
+def _masked(first: str | None) -> str:
+    """The masked form: the program word, when it may show, and the placeholder."""
+    head = first if first and _command_program(first) else ""
+    return f"{head} {COMMAND_PLACEHOLDER}".strip()
 
 
-def _command_word(word: str, program: bool, header: bool, after_flag: bool = False) -> str:
-    if _command_operator(word):
-        return word
-    if header:
-        return _command_header(word)
-    assignment = _COMMAND_ASSIGNMENT_RE.match(word)
-    if _COMMAND_SUBSTITUTION in word or len(word) > COMMAND_DISPLAY_CAP:
-        return _command_masked(word, assignment, program)
-    if assignment and program:
-        return f"{assignment.group(1)}={COMMAND_PLACEHOLDER}"
-    if word.startswith("--"):
-        return _command_long_flag(word)
-    if word.startswith("-") and len(word) > 1:
-        return _command_short_flag(word)
-    return _command_bare(word, program, after_flag)
+def _allowlisted(words: list[str], program: bool) -> str:
+    """*words* as written when all are plain literals; else :func:`_masked`."""
+    if not words:
+        return ""
+    first, rest = (words[0], words[1:]) if program else (None, words)
+    if (first is None or _command_program(first)) and all(_plain_operand(w) for w in rest):
+        return " ".join(words)
+    return _masked(first)
 
 
 def is_variable_reference(text: str) -> bool:
@@ -399,189 +229,40 @@ def shape_url(text: str) -> str | None:
     return f"{url.group(1)}://{url.group(2)}{rest}"
 
 
-def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool = True) -> str:
-    """Return an argument vector as its structure (the S-1 rules), every value masked.
+def shape_argv(words: Iterable[str], *, program: bool = True) -> str:
+    """An argument vector as written when every element is a plain literal (#6280).
 
-    Each element is one word, never split again, so an argument holding spaces
-    is judged whole. Adjacent placeholders print as one. Only a lexed shell
-    line (*operators*) has operators; in a plain argv (an MCP command, a hook's
-    argument list) ``;`` or ``|`` is a literal argument, masked like any value.
-    *program* is False for an argument list with no program word.
+    Each element is judged whole, never split again, so an element holding a
+    space or any shell character is not plain. Otherwise the program word (when
+    *program* and it may show) and the placeholder. *program* is False for an
+    argument list with no program word.
     """
-    shown: list[str] = []
-    words = list(words)
-    # The pending value slot of an option or header (#6444). Only a word the
-    # shell definitely passes as that value clears it; an ambiguous word (empty,
-    # an expansion that may vanish, a redirection, its fd or target) keeps it.
-    # After a credential option, a credential header or a dynamic program word,
-    # every remaining word is masked to the end of the command (mask-to-end).
-    pending, header = False, False
-    target = False  # the next word is a redirection target (a file)
-
-    def show(rendered: str) -> None:
-        if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
-            shown.append(rendered)
-
-    for index, word in enumerate(words):
-        rest = index + 1 < len(words)
-        if not operators and _command_operator(word):
-            show(COMMAND_PLACEHOLDER)
-            pending = header = False
-            continue
-        if operators and word.startswith("#"):
-            show(COMMAND_PLACEHOLDER)  # a comment: nothing after it is judged
-            break
-        if target or _redirection(words, index, operators):
-            # A redirection, its fd and its target sit between an option and its
-            # value: the shell still passes the next word to the option. They do
-            # not take the program word's place either.
-            if word in ("<<<", "<<", "<<-"):
-                shown.append(word)  # a here-string or here-doc payload is stdin data
-                if rest:
-                    show(COMMAND_PLACEHOLDER)
-                break
-            if _command_operator(word):
-                shown.append(word)
-                target = True
-            elif target:
-                show(_command_word(word, False, False) if word.strip() else COMMAND_PLACEHOLDER)
-                target = False
-            else:  # an fd candidate may be the option's own value: judged as one
-                show(_command_word(word, False, header, pending))
-            continue
-        if _may_vanish(word):
-            if program and _COMMAND_ASSIGNMENT_RE.match(word):
-                show(_command_word(word, program, header, pending))  # NAME=value: never split
-                continue
-            # An expansion may vanish, split, or become an option or a credential:
-            # nothing from this word on is known, so the rest is masked.
-            show(_command_word(word, program, header, pending))
-            if rest:
-                show(COMMAND_PLACEHOLDER)
-            break
-        if not word.strip():
-            show(COMMAND_PLACEHOLDER)
-            continue
-        show(_command_word(word, program, header, pending))
-        if _credential_option(word) or _secret_header(word, header):
-            if rest:
-                show(COMMAND_PLACEHOLDER)
-            break
-        header = word in _COMMAND_HEADER_FLAGS or (
-            word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
-        )
-        pending = word.startswith("-") and len(word) > 1
-        if word in _COMMAND_SEGMENT_STARTS:
-            program, pending, header = True, False, False
-        elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
-            program = False
-    # Backstop: a credential form spread over several words is masked whole.
-    return redact_secrets(" ".join(shown))
-
-
-# A word naming a credential (``token``, ``--api-key``, ``Bearer``): mask-to-end.
-_CREDENTIAL_WORD_RE = re.compile(
-    r"(?:[A-Za-z0-9]+[-_])*"
-    r"(?:token|password|passwd|secret|auth|authorization|api[-_]?key|apikey|credentials?|pat)"
-    r"(?:[-_][A-Za-z0-9]+)*"
-    r"|bearer|basic|digest|negotiate",  # an auth scheme: its next word is the credential
-    re.IGNORECASE,
-)
-
-# Headers whose whole value is a credential, whatever its scheme (#6444).
-_SECRET_HEADER_NAME_RE = re.compile(
-    r"(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|.*-token|.*-key|.*secret.*",
-    re.IGNORECASE,
-)
-_NAMED_FD_RE = re.compile(r"\{[A-Za-z_]\w*\}")
-
-
-def _credential_option(word: str) -> bool:
-    """A bare credential word or an option naming one (``--token``, ``-Token=x``).
-
-    A ``NAME=value`` assignment holds its whole value in its own word; a
-    label ending in ``:`` or ``=`` (``token:``) names the next word's value.
-    """
-    name, equals, value = word.lstrip("-").partition("=")
-    if not word.startswith("-") and equals and value:
-        return False
-    return _CREDENTIAL_WORD_RE.fullmatch(name.rstrip(":")) is not None
-
-
-def _secret_header(word: str, header: bool) -> bool:
-    """A credential header (any value), or a header value split from its name.
-
-    The header may be its own word or glued to its flag (``--header=...``, ``-H...``).
-    """
-    flag, equals, value = word.partition("=")
-    if equals and flag in _COMMAND_HEADER_FLAGS:
-        word, header = value, True
-    elif word.startswith("-H") and len(word) > 2:
-        word, header = word[2:], True
-    name = _COMMAND_HEADER_NAME_RE.match(word)
-    if name is None or word[name.end() :].startswith("//"):
-        return False
-    if _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)):
-        return True
-    return header and not word[name.end() :].strip()
-
-
-def _may_vanish(word: str) -> bool:
-    """A word an expansion may remove or split: a substitution, ``$``, a brace or a glob."""
-    return _COMMAND_SUBSTITUTION in word or any(char in word for char in "${}*?[")
-
-
-def _redirection(words: list[str], index: int, operators: bool) -> bool:
-    """Whether ``words[index]`` is a redirection operator, or the fd number before one."""
-    if not operators:
-        return False
-    word = words[index]
-    if _command_operator(word):
-        return word not in _COMMAND_SEGMENT_STARTS
-    following = words[index + 1] if index + 1 < len(words) else ""
-    fd = word.isdigit() or _NAMED_FD_RE.fullmatch(word) is not None
-    return fd and _command_operator(following) and following[0] in "<>"
+    return redact_secrets(_allowlisted([str(word) for word in words], program))
 
 
 def shape_command_line(text: str) -> str:
-    """Return a single-line shell command as its structure, every value a placeholder.
+    """A shell command line as written when every word is a plain literal (#6280).
 
-    Shown: operators, each segment's program word (a plain name of at most 32
-    characters, or a script path), the names of leading ``NAME=`` assignments,
-    ``--flag`` names, short flags of up to four letters, a URL's scheme and
-    host, ``$VAR`` references, script paths and plain relative operands that
-    follow no option. Every ``$(...)``, backtick and
-    ``$'...'`` span is masked whole, to its real closer. At most
-    :data:`COMMAND_DISPLAY_CAP` characters are read; a longer command ends in
-    ``(truncated)`` and its cut word is masked. A command that does not lex
-    shows its program word, if plain, and the placeholder.
+    Words are split on spaces and tabs only; a line with any other character
+    (quotes, ``$``, backticks, backslashes, operators, redirections, ``#``,
+    globs, ``=``, ``:``, ``@``, a line break) is not plain, nor is an option or
+    an absolute-path operand, nor a word that reads as a credential. Such a line
+    shows only its program word and the placeholder. At most
+    :data:`COMMAND_DISPLAY_CAP` characters are read; a longer line is never
+    shown as written and ends in ``(truncated)``.
     """
-    import shlex
-
-    if any(mark in text for mark in _LITERAL_OPERATORS.values()):
-        return COMMAND_PLACEHOLDER  # a stand-in in the input could pass as an operator: fail closed
-    truncated = len(text) > COMMAND_DISPLAY_CAP
-    text = _literal_operators(_mask_substitutions(text[:COMMAND_DISPLAY_CAP]))
-    windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
-    try:
-        if windows:
-            # Non-POSIX words keep their quotes and split differently: fail closed
-            # to the program word (Windows-aware lexing is #6482).
-            raise ValueError("non-POSIX command line")
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=_COMMAND_OPERATORS)
-        lexer.whitespace_split = True
-        lexer.commenters = ""  # a shell keeps '#' inside a word: judge the whole word
-        words = list(lexer)
-    except ValueError:
-        first = text.strip().split(" ", 1)[0]
-        words = [first, _COMMAND_SUBSTITUTION] if _command_program(first) else []
-        shown = shape_argv(words, operators=True) or COMMAND_PLACEHOLDER
-        shown = shown.translate(_RESTORE_OPERATORS)
-        return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
-    if truncated and words:
-        words[-1] = _COMMAND_SUBSTITUTION  # the cut word never shows
-    shown = shape_argv(words, operators=True).translate(_RESTORE_OPERATORS)
-    return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
+    if len(text) > COMMAND_DISPLAY_CAP:
+        # The last word read may be cut: it never shows, even as the program word.
+        head = text[:COMMAND_DISPLAY_CAP].split(None, 2)
+        return f"{_masked(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
+    head = text.split(None, 1)[:1]
+    first = head[0] if head else None
+    if any(char.isspace() and char not in " \t" for char in text):
+        return _masked(first)
+    words = text.split()
+    if len(words) == 1 and (url := shape_url(words[0])) is not None:
+        return url  # a lone URL (an http hook's url) is no command: scheme and host only
+    return redact_secrets(_allowlisted(words, True))
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:
