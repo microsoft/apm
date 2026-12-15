@@ -707,6 +707,13 @@ MARKETPLACE_SHARED_SOURCE = _entry(
     before="keep one of them in apm.yml",
     then="run 'apm update'",
 )
+MARKETPLACE_SHARED_SOURCE_GLOBAL = _entry(
+    "marketplace-shared-source-global",
+    "apm install -g",
+    "record the one you keep in ~/.apm/apm.lock.yaml",
+    before="keep one of them in ~/.apm/apm.yml",
+    then="run 'apm update -g'",
+)
 # #5763: 'apm pack' found a catalog commit apm.lock.yaml does not record.
 PACK_LOCK_COMMIT_RELOCK = _entry(
     "pack-lock-commit-relock",
