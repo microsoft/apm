@@ -199,7 +199,6 @@ def catalog() -> Mapping[str, Remediation]:
 
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
-
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(
     "deployed-files-missing", "apm install", "restore the missing deployed files"
