@@ -3,7 +3,8 @@
 * ``policy/opened_files.py`` alone defines the opened-file set and its
   recorder (``note_opened``, ``opened_policy_files``).
 * ``policy/discovery.py`` notes every local policy file ``_load_from_file``
-  reads and records the files a chain walk opens into the composed cache entry.
+  reads and records the files discovery and the chain walk open into the
+  composed cache entry.
 * ``install/verdict_record.py`` keys the replay record through the owner's
   ``content_identity``; no other module calls ``note_opened``.
 """
@@ -29,7 +30,8 @@ _REQUIRED = {
     "src/apm_cli/policy/discovery.py": (
         "_opened_files.note_opened(path)",
         "with _opened_files.recording() as opened:",
-        "**_opened_files.identities(opened),",
+        "discovery_opened=opened,",
+        "**_opened_files.identities([*(discovery_opened or ()), *opened]),",
     ),
     "src/apm_cli/install/verdict_record.py": (
         "from apm_cli.policy.opened_files import content_identity",

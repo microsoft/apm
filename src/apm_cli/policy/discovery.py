@@ -29,7 +29,6 @@ from ..utils.github_host import (
 from ..utils.path_security import ensure_path_within
 from . import _gitlab
 from . import attribution as _attribution
-from . import opened_files as _opened_files
 from ._cache_verify import (
     _cache_only_policy_result,
     _cached_policy_verified,
@@ -447,6 +446,8 @@ def _discover_one_with_chain(
     cache_only: bool,
 ) -> PolicyFetchResult:
     """Resolve one policy source and its inheritance chain."""
+    from . import opened_files as _opened_files
+
     local_override = bool(policy_override and _expand_policy_path(policy_override).is_file())
     if cache_only and not local_override and not policy_cache_available(project_root):
         if expected_hash is not None:
@@ -455,13 +456,16 @@ def _discover_one_with_chain(
 
     # -- Base discovery ------------------------------------------------
     discovery_kwargs = {"cache_only": True} if cache_only else {}
-    fetch_result = discover_policy(
-        project_root,
-        policy_override=policy_override,
-        no_cache=no_cache,
-        expected_hash=expected_hash,
-        **discovery_kwargs,
-    )
+    # Also records a namespace's local files noted while discovery reads its
+    # cache, before the chain walk, so they key the composed entry (#6475).
+    with _opened_files.recording() as opened:
+        fetch_result = discover_policy(
+            project_root,
+            policy_override=policy_override,
+            no_cache=no_cache,
+            expected_hash=expected_hash,
+            **discovery_kwargs,
+        )
 
     if not fetch_result.cached and getattr(fetch_result, "rule_origins", None) is None:
         # A freshly parsed single policy proves its own authorship (#6000).
@@ -480,6 +484,7 @@ def _discover_one_with_chain(
             project_root,
             no_cache=no_cache or expected_hash is not None,  # pinned: parents never from cache
             cache_only=cache_only,
+            discovery_opened=opened,
         )
     return fetch_result
 
@@ -688,6 +693,7 @@ def _resolve_and_persist_chain(
     *,
     no_cache: bool = False,
     cache_only: bool = False,
+    discovery_opened: dict[str, None] | None = None,
 ) -> None:
     """Resolve inheritance chain and update cache with merged policy + chain_refs.
 
@@ -707,11 +713,16 @@ def _resolve_and_persist_chain(
     If any parent fetch fails, mark the chain incomplete and clear the
     partial policy so enforcement cannot proceed with weaker constraints.
 
+    ``discovery_opened`` names the local policy files noted while discovery
+    produced *fetch_result*, such as a cached namespace's local ancestors; they
+    key the composed cache entry with the files the chain walk opens.
+
     Mutates *fetch_result*.policy in-place with the merged effective policy.
     Called by :func:`discover_policy_with_chain` -- not intended for direct
     use.
     """
     from . import inheritance as _inheritance_mod
+    from . import opened_files as _opened_files
 
     leaf_source = fetch_result.source
     leaf_cache_ref = fetch_result.cache_ref or _strip_source_prefix(leaf_source)
@@ -855,7 +866,7 @@ def _resolve_and_persist_chain(
             rule_origins=fetch_result.rule_origins,
             local_files={
                 **_opened_files.chain_file_identities(chain_sources),
-                **_opened_files.identities(opened),
+                **_opened_files.identities([*(discovery_opened or ()), *opened]),
             },
         )
 
@@ -972,6 +983,8 @@ def _is_unambiguous_local_policy_path(ref: str) -> bool:
 
 def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFetchResult:
     """Load policy from a local file."""
+    from . import opened_files as _opened_files
+
     _opened_files.note_opened(path)  # the replay record keys it (#6475)
     try:
         # Read raw bytes ourselves so we can verify the pin against the
@@ -1864,6 +1877,8 @@ def _read_cache_entry(
     and are parsed; otherwise the caller fetches again (#827). Without an
     explicit *ttl*, staleness follows ``cache.ttl`` bounded by ``capped_ttl``.
     """
+    from . import opened_files as _opened_files
+
     cache_dir = _get_cache_dir(project_root)
     key = _cache_key(repo_ref)
     policy_file = cache_dir / f"{key}.yml"

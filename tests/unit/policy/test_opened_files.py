@@ -18,6 +18,15 @@ def test_a_policy_file_over_the_cap_is_never_replayable(tmp_path) -> None:
     assert opened_files.content_identity(policy) != opened_files.content_identity(policy)
 
 
+def test_two_oversize_reads_differ_even_on_one_clock_tick(tmp_path, monkeypatch) -> None:
+    """A coarse clock (Windows) must not give two oversize reads one identity."""
+    policy = tmp_path / "apm-policy.yml"
+    policy.write_bytes(b"#" * (MAX_CACHE_FILE_BYTES + 1))
+    monkeypatch.setattr("time.time_ns", lambda: 1797371138753951400)
+
+    assert opened_files.content_identity(policy) != opened_files.content_identity(policy)
+
+
 def test_a_policy_file_at_the_cap_keeps_one_content_identity(tmp_path) -> None:
     policy = tmp_path / "apm-policy.yml"
     policy.write_bytes(b"#" * MAX_CACHE_FILE_BYTES)
@@ -48,6 +57,19 @@ def _outer_meta(project, ref: str) -> dict:
     return json.loads(meta.read_text(encoding="utf-8"))
 
 
+def _prewarm(project, ref: str, name: str, local) -> None:
+    """A fresh cache entry for *ref*, flattened from the local ancestor *local*."""
+    from apm_cli.policy import discovery
+    from apm_cli.policy.parser import load_policy
+
+    discovery._write_cache(
+        ref,
+        load_policy(_ALLOW.format(name=name))[0],
+        project,
+        local_files={str(local.absolute()): opened_files.content_identity(local)},
+    )
+
+
 def test_a_cached_parent_carries_its_local_files_into_the_outer_cache(
     monkeypatch, tmp_path
 ) -> None:
@@ -58,24 +80,13 @@ def test_a_cached_parent_carries_its_local_files_into_the_outer_cache(
     project = _isolated_cache(monkeypatch, tmp_path)
     local = tmp_path / "team-base.yml"
     local.write_text(_ALLOW.format(name="team"), encoding="utf-8")
-
-    def cached_parent(parent_ref, **_kwargs):
-        # A cache hit revalidates the parent's local files, noting them as the
-        # real cache read does; the flattened policy no longer names them.
-        assert opened_files.chain_files_unchanged(
-            {str(local): opened_files.content_identity(local)}
-        )
-        return discovery.PolicyFetchResult(
-            policy=load_policy(_ALLOW.format(name="base"))[0],
-            source=f"org:{parent_ref}",
-            cached=True,
-            outcome="found",
-        )
-
-    monkeypatch.setattr(discovery, "_fetch_chain_parent", cached_parent)
+    # A remote parent served from cache, flattened: it no longer names its
+    # local parent, so only the cache entry's local_files do.
+    parent_ref = "https://policy.example.test/base.yml"
+    _prewarm(project, parent_ref, "base", local)
     leaf_ref = "https://policy.example.test/leaf.yml"
     leaf = discovery.PolicyFetchResult(
-        policy=load_policy(_ALLOW.format(name="leaf") + "extends: acme/base\n")[0],
+        policy=load_policy(_ALLOW.format(name="leaf") + f"extends: {parent_ref}\n")[0],
         source=f"url:{leaf_ref}",
         outcome="found",
     )

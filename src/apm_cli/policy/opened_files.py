@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import time
+import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -61,8 +61,9 @@ def opened_policy_files() -> list[str]:
 def content_identity(path: Path | str) -> str:
     """The SHA-256 of *path*'s bytes, read as a regular file; ``""`` when unreadable.
 
-    Reads at most the policy cache cap. A larger file gets an identity no later
-    run repeats, so it is re-checked every run instead of replayed.
+    Reads at most the policy cache cap. A larger file gets a random identity no
+    later read repeats, not a clock reading two reads can share, so it is
+    re-checked every run instead of replayed.
     """
     from apm_cli.utils.path_security import open_regular_file
 
@@ -74,7 +75,7 @@ def content_identity(path: Path | str) -> str:
     except OSError:
         return ""
     if len(data) > MAX_CACHE_FILE_BYTES:
-        return f"oversize:{time.time_ns()}"
+        return f"oversize:{uuid.uuid4().hex}"
     return hashlib.sha256(data).hexdigest()
 
 
