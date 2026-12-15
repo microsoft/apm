@@ -522,3 +522,129 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert all(p in lock for p in personal), (personal, args)
     files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
     assert not files, (files, args)
+
+
+@pytest.mark.parametrize("drop", ["codex", "cursor"])
+def test_removing_one_personal_harness_keeps_a_file_another_still_uses(
+    tmp_path: Path, drop: str
+) -> None:
+    # #6608 review :509: codex and cursor both read .agents/skills (personal, team claude).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=("codex", "cursor"))
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    shared = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert shared.is_file(), _args(bob, first)
+
+    second = "cursor" if drop == "codex" else "codex"
+    removed = bob.apm("targets", "remove", drop, "--local")
+
+    args = (_args(bob, first), _args(bob, removed))
+    assert removed.returncode == 0, args
+    assert shared.is_file(), args
+    # Negative control: once no personal harness uses it, the file goes.
+    gone = bob.apm("targets", "remove", second, "--local")
+    assert gone.returncode == 0 and not shared.exists(), (args, _args(bob, gone))
+
+
+def test_a_named_install_never_retires_another_packages_personal_files(tmp_path: Path) -> None:
+    # #6608 review :764: only the packages a run reconciles can have stale outputs.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/notes/SKILL.md", _SKILL.replace("review", "notes"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/notes\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("second package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    review = [bob.project / p for p in state["receipt"]["files"] if "/review/" in p]
+    assert review and all(p.is_file() for p in review), _args(bob, first)
+
+    named = bob.apm("install", "./packages/notes")
+
+    args = (_args(bob, first), _args(bob, named))
+    assert named.returncode == 0, args
+    assert all(p.is_file() for p in review), args
+
+
+@pytest.mark.parametrize("mode", ["frozen", "ci"])
+def test_ci_and_frozen_replay_only_the_team_even_with_a_saved_personal_choice(
+    tmp_path: Path, mode: str
+) -> None:
+    # #6608 review :603: the #5955 record's team-only replay contract.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    state_before = state.read_bytes()
+    lock_before = world.lock_bytes(bob)
+    if mode == "ci":
+        bob.env["CI"] = "true"
+
+    result = bob.apm("install", "--frozen") if mode == "frozen" else bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "yours" not in result.stdout, args
+    assert not (bob.project / ".cursor").exists(), args
+    assert state.read_bytes() == state_before, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    # Negative control: the same clone outside CI and --frozen deploys the saved harness.
+    bob.env.pop("CI", None)
+    plain = bob.apm("install")
+    assert plain.returncode == 0 and "cursor yours" in plain.stdout, _args(bob, plain)
+
+
+def _mcp_team(world: TeamWorld, *, cursor_file: bool) -> Dev:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    if cursor_file:
+        ana.write(".cursor/mcp.json", '{\n  "mcpServers": {}\n}\n')
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with an MCP server")
+    return ana
+
+
+def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
+    # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
+    world = TeamWorld(tmp_path)
+    _mcp_team(world, cursor_file=False)
+    bob = world.dev("bob", harness="claude")
+    shutil.rmtree(bob.project / ".git")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    cursor_mcp = bob.project / ".cursor" / "mcp.json"
+    assert cursor_mcp.is_file() and "lit" in cursor_mcp.read_text(encoding="utf-8"), args
+
+
+def test_target_all_never_writes_a_personal_mcp_file(tmp_path: Path) -> None:
+    # #6608 review :871: --target all is compared on expanded harness names.
+    world = TeamWorld(tmp_path)
+    _mcp_team(world, cursor_file=True)
+    bob = world.dev("bob", harness="claude")
+    shared = (bob.project / ".cursor" / "mcp.json").read_bytes()
+
+    result = bob.apm("install", "--target", "all")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".cursor" / "mcp.json").read_bytes() == shared, args
+    # Negative control: the team's own MCP file still gets the server.
+    assert "lit" in (bob.project / ".mcp.json").read_text(encoding="utf-8"), args

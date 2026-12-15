@@ -283,9 +283,7 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_success, _rich_warning
 
     if not names:
-        _rich_error(
-            f"Name the harness to {action}, for example: apm targets {action} cursor --local"
-        )
+        _rich_error(f"Name the harness to {action} for yourself, for example cursor")
         raise SystemExit(2)
     project_root = Path.cwd()
     try:
@@ -318,12 +316,11 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":
-        _rich_info("Saved for this clone; the next apm install deploys to them")
+        _rich_info("Saved for this clone; the next install deploys to them")
 
 
 def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
     from apm_cli.core.team_targets import (
         LastTeamTargetError,
         add_team_target,
@@ -332,18 +329,17 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.utils.console import _rich_error, _rich_success
 
     if not names:
-        remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets {action} <harness>...")
-        _rich_error(f"No harnesses named. {remedy.sentence()}")
+        _rich_error(f"No harnesses named: name at least one to {action}, for example cursor")
         raise SystemExit(2)
     edit = add_team_target if action == "add" else remove_team_target
     try:
         team, unchanged = edit(Path.cwd(), names)
     except LastTeamTargetError as exc:
         left = f"removing {exc} would leave" if exc.names else "this would leave"
-        local = " ".join(names) or "<harness>"
         _rich_error(
             f"A team needs at least one harness: {left} apm.yml targets: empty. "
-            f"To stop deploying it only for yourself, run: apm targets remove {local} --local"
+            "Add the harness the team uses instead before removing this one; a team "
+            "harness deploys for everyone, so it cannot be turned off for one clone."
         )
         raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:

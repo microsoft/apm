@@ -240,6 +240,12 @@ class ReceiptEntry:
     harness: str
     sha256: str
     owner: str = ""  # the package that deployed it ("." for the project's own .apm/)
+    shared: tuple[str, ...] = ()  # other personal harnesses using the same file
+
+    @property
+    def consumers(self) -> frozenset[str]:
+        """Every personal harness that uses this file (a shared root such as .agents/skills)."""
+        return frozenset((self.harness, *self.shared))
 
 
 @dataclass(frozen=True)
@@ -310,7 +316,10 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         prefix = "" if offset == "." else offset + "/"
         return {
             path[len(prefix) :]: ReceiptEntry(
-                str(entry["harness"]), str(entry["sha256"]), str(entry.get("owner", ""))
+                str(entry["harness"]),
+                str(entry["sha256"]),
+                str(entry.get("owner", "")),
+                tuple(str(name) for name in entry.get("shared", ())),
             )
             for path, entry in data["files"].items()
             if entry.get("project", ".") == offset
@@ -364,6 +373,7 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
             "project": offset,
             "sha256": entry.sha256,
             **({"owner": entry.owner} if entry.owner else {}),
+            **({"shared": sorted(entry.shared)} if entry.shared else {}),
         }
     identity = _root_identity(project_root)
     roots = {root: ident for root, ident in roots.items() if ident != identity}
@@ -435,19 +445,38 @@ def _prune_empty_parents(project_root: Path, folder: Path) -> None:
         current = current.parent
 
 
-def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
-    """Retire the personal files of packages *lockfile* no longer installs (uninstall
-    removes what install deployed, personal outputs included); returns one kept
-    note per edited file left in place."""
+def live_owners(lockfile) -> set[str]:
+    """Every package *lockfile* still installs, in each spelling a receipt owner uses."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.core.remediation import kept_note
 
+    if lockfile is None:
+        return {"."}
     ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
     alive = {".", *(o for r in ledger.records.values() for o in r.owners)}
     for key, dep in lockfile.dependencies.items():
         alive |= {
             n for n in (key, getattr(dep, "repo_url", None), getattr(dep, "local_path", None)) if n
         }
+    return alive
+
+
+def committed_live_owners(project_root: Path) -> set[str]:
+    """:func:`live_owners` of the lockfile on disk (the committed one after a run)."""
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        return live_owners(LockFile.read(get_lockfile_path(project_root)))
+    except Exception:
+        return {"."}
+
+
+def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
+    """Retire the personal files of packages *lockfile* no longer installs (uninstall
+    removes what install deployed, personal outputs included); returns one kept
+    note per edited file left in place."""
+    from apm_cli.core.remediation import kept_note
+
+    alive = live_owners(lockfile)
     receipt = load_receipt(project_root)
     keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
     if keep == set(receipt):

@@ -12,6 +12,16 @@ from collections.abc import Iterable
 from pathlib import Path
 
 
+def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
+    """The one way to give the team a harness: the remedy every withhold names."""
+    return f"{lead.format(name=name)}, run: apm targets add {name}"
+
+
+def local_remedy(name: str) -> str:
+    """The one way to add a harness for yourself (this clone only)."""
+    return f"to deploy to it too, run: apm targets add {name} --local"
+
+
 def merged_config_files(project_root: Path, harness: str) -> list[str]:
     """Project files *harness* merges entries into (its hook settings and MCP config)."""
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
@@ -83,8 +93,7 @@ def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
     noun = "hooks" if kind == "hooks" else "MCP servers"
     ctx.logger.warning(
         f"Not writing your {name} {noun}: git tracks {path}, and APM never "
-        f"writes your entries into a shared file. To share {name} with the "
-        f"team, run: apm targets add {name}"
+        f"writes your entries into a shared file. {share_remedy(name)}"
     )
 
 
@@ -127,12 +136,10 @@ def _name_import_withholds(ctx) -> None:
         if not team:
             ctx.logger.warning(
                 f"Not writing your {name} hooks: {path} is a shared settings file APM never "
-                f"edits for one developer. To share {name} with the team, run: "
-                f"apm targets add {name}"
+                f"edits for one developer. {share_remedy(name)}"
             )
             continue
         ctx.logger.warning(
             f"Not writing your {name} hooks: the team's {team} hooks ({path}) also run "
-            f"in {name}, so they would run twice. To share {name} with the team, run: "
-            f"apm targets add {name}"
+            f"in {name}, so they would run twice. {share_remedy(name)}"
         )

@@ -298,14 +298,13 @@ def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
     split = split_declared_targets(package_target_selection(package), requested)
     if split.mode != "declared" or not split.outside:
         return
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+    from apm_cli.install.overlay_withhold import share_remedy
 
-    remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {split.outside[0]}")
     raise click.UsageError(
         f"--target {', '.join(split.outside)} is not a team target of this project "
         f"(apm.yml targets: {', '.join(split.declared or ()) or 'none'}), and an MCP "
         f"server is not installed for a personal harness; nothing was written. "
-        f"{remedy.sentence()}"
+        f"{share_remedy(split.outside[0])}."
     )
 
 
