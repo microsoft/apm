@@ -206,6 +206,19 @@ def _local_package(path: Path, name: str) -> Path:
 
 
 @pytest.mark.req("req-mf-016")
+def test_consumer_rejects_absolute_paths_in_apm_source():
+    """Spec restricts apm-source `path:` to relative form."""
+    assert_spec_contains("path")
+    waive(
+        "Path-shape negative test requires apm_cli's path-policy loader "
+        "to be invokable from the test harness; the JSON Schema currently "
+        "models `path` as a free-form string. Tracked as a follow-up: "
+        "tighten the schema to forbid leading `/` and document the "
+        "absolute-path rejection in the schema additionalProperties."
+    )
+
+
+@pytest.mark.req("req-mf-016")
 def test_consumer_recognises_local_path_entries(tmp_path):
     """Clause (a): the seven prefixes and `path:`-only objects are local."""
     from apm_cli.install.phases.local_content import copy_local_dependency
@@ -233,7 +246,9 @@ def test_consumer_recognises_local_path_entries(tmp_path):
     assert not (target / ".git").exists()
 
 
-@pytest.mark.req("req-mf-016")
+# Amendment-ahead cell (ruling R-AHEAD): it asserts what only proposed 0.1.93
+# requires, so it carries a promise marker, never an OpenAPM v0.1 @req marker.
+@pytest.mark.promise("P-OWN-single-file-package-materialization")
 def test_consumer_local_path_behaviour_pinned_ahead_of_amendment(tmp_path, monkeypatch, capsys):
     """req-mf-016 is partial, amendment-ahead of proposed 0.1.93 (#2818).
 
