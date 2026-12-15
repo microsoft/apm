@@ -106,19 +106,22 @@ def test_invalid_manifest_package_target_spellings_fail_closed(
 
 
 def test_an_empty_plural_target_list_is_the_empty_team(tmp_path: Path) -> None:
-    """Inverted pin (req-mf-030): ``targets: []`` parses as the declared empty team.
+    """Inverted pin (amendment 0.1.89, req-mf-030 in the editor's draft): ``targets: []``
+    parses as the declared empty team.
 
     It selects no target (``[]``, never the unrestricted ``None``), and as a
     dependency it restricts nothing (no canonical targets).
     """
     manifest_path = tmp_path / "apm.yml"
     dump_yaml({"name": "personal-only", "version": "1.0.0", "targets": []}, manifest_path)
+    written = manifest_path.read_bytes()
 
     package = APMPackage.from_apm_yml(manifest_path)
 
     assert package.target_declaration.selection == []
     assert package.target_declaration.empty_team
     assert package.canonical_targets == ()
+    assert manifest_path.read_bytes() == written, "parsing rewrote apm.yml"
 
 
 def test_conflicting_manifest_target_keys_fail_parsing(tmp_path: Path) -> None:

@@ -15,6 +15,23 @@ def declared(ctx) -> bool:
     return decision is not None and declares_empty_team(decision)
 
 
+def keep_prior_records(split, kept: dict, prior_ledger) -> dict:
+    """An empty team set keeps the harness records the prior lockfile holds (req-mf-030 (c)).
+
+    A hand edit to ``targets: []`` changes no record: each one the prior lockfile
+    holds stays byte for byte, even when this run deployed nothing for it (its
+    harness is now the developer's own), until the explicit migration of
+    ``apm targets remove`` retires it. A record the prior lockfile does not hold
+    is never added.
+    """
+    if split.mode != "declared" or split.declared or prior_ledger is None:
+        return kept
+    merged = dict(kept)
+    for key, record in prior_ledger.records.items():
+        merged.setdefault(key, record)
+    return merged
+
+
 def lock_only(project_root, target_decision, scope: InstallScope, logger) -> bool:
     """Whether a project install of an empty team only locks the dependency graph.
 
