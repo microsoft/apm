@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -27,34 +28,42 @@ def test_a_declared_package_wins_over_a_transitive_one_whatever_the_order() -> N
     assert winners.winner_of("lint") is None
 
 
-def test_equal_depth_claims_decide_nothing_between_them() -> None:
-    """A tie at the shallowest depth is left to the documented last-installed-wins write."""
-    winners = select_skill_winners(
-        [_claim("acme/beta", 1, "review"), _claim("acme/alpha", 1, "review")]
+@pytest.mark.parametrize(
+    ("orders", "winner", "loser"),
+    [((0, 1), "acme/beta", "acme/alpha"), ((1, 0), "acme/alpha", "acme/beta")],
+    ids=["beta-declared-first", "alpha-declared-first"],
+)
+def test_the_first_declared_claim_wins_an_equal_depth_tie(
+    orders: tuple[int, int], winner: str, loser: str
+) -> None:
+    """A tie at the shallowest depth goes to the first declared package (#6300, req-pr-003)."""
+    beta, alpha = (
+        replace(_claim("acme/beta", 1, "review"), order=orders[0]),
+        replace(_claim("acme/alpha", 1, "review"), order=orders[1]),
     )
+    winners = select_skill_winners([beta, alpha])
 
-    assert not winners.shadowed
-    assert winners.winner_of("review") is None
-    assert not winners.loses("acme/alpha", "review")
-    assert not winners.loses("acme/beta", "review")
+    assert winners.winner_of("review") == winner
+    assert winners.loses(loser, "review") and not winners.loses(winner, "review")
+    assert winners.tie_loser(loser, "review") and not winners.tie_loser(winner, "review")
 
 
 def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
-    """Every deeper claim loses; the tied shallowest claims all stay free to write."""
+    """Every deeper claim loses; of the tied shallowest claims the first declared wins."""
     winners = select_skill_winners(
         [
             _claim("acme/extras", 2, "review"),
-            _claim("acme/beta", 1, "review"),
-            _claim("acme/alpha", 1, "review"),
+            replace(_claim("acme/beta", 1, "review"), order=1),
+            replace(_claim("acme/alpha", 1, "review"), order=0),
         ]
     )
 
     assert winners.loses("acme/extras", "review")
+    assert winners.loses("acme/beta", "review")
     assert not winners.loses("acme/alpha", "review")
-    assert not winners.loses("acme/beta", "review")
-    assert winners.winner_of("review") is None
-    assert winners.shallower_of("review") == ("acme/alpha", "acme/beta")
-    assert dict(winners.shadowed) == {"review": ("acme/extras",)}
+    assert winners.winner_of("review") == "acme/alpha"
+    assert winners.shallower_of("review") == ("acme/alpha",)
+    assert dict(winners.shadowed) == {"review": ("acme/beta", "acme/extras")}
 
 
 def test_an_ineligible_name_does_not_compete() -> None:
