@@ -122,19 +122,25 @@ def _declared_local_refs(data: Any) -> list[Any]:
     return refs
 
 
-def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, logger: Any) -> None:
+def reject_disabled_targets_before_entry(
+    manifest_path: Path, cli_target: Any, logger: Any, *, packages: bool = False
+) -> None:
     """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
 
     Runs at install entry, before policy discovery, marketplace reconcile and
     positional package probes, so the refusal needs no network and the
-    manifest checks keep their precedence (#6328). Any other ``--target``
-    costs no manifest read.
+    manifest checks keep their precedence (#6328). With no manifest, an
+    install naming *packages* refuses too (#6447); a bare install keeps its
+    missing-manifest error. Any other ``--target`` costs no manifest read.
     """
     from apm_cli.install.target_hints import only_disabled_experimental_targets
     from apm_cli.models.apm_package import APMPackage
 
     if not only_disabled_experimental_targets(cli_target, None):
         return
+    if packages and not manifest_path.exists():
+        only_disabled_experimental_targets(cli_target, logger)
+        raise NoEnabledTargetRequested
     try:
         apm_package = APMPackage.from_apm_yml(manifest_path)
     except Exception:  # the normal flow reports a missing or unparsable manifest
