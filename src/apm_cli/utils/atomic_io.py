@@ -172,7 +172,9 @@ def _identity_at(name: str, folder_fd: int) -> tuple[int, int, int, int, int] | 
         return None
 
 
-def atomic_copy_if_unchanged(source: Path, destination: Path, expect: tuple | None) -> bool:
+def atomic_copy_if_unchanged(
+    source: Path, destination: Path, expect: tuple | None, *, data: bytes | None = None
+) -> bool:
     """Copy *source* over *destination* only while it is still the entry *expect* names.
 
     *expect* is the destination's :func:`lstat_identity` when the caller decided
@@ -183,12 +185,14 @@ def atomic_copy_if_unchanged(source: Path, destination: Path, expect: tuple | No
     before staging and again right before the rename; on a mismatch nothing is
     published and False is returned. Elsewhere (Windows) the re-check runs on
     the path, then :func:`atomic_copy`. The source's mode and times are kept.
+    *data*, when given, is the source's content the caller already read and
+    checked: those exact bytes are published and the source is not read again.
     """
     nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
     if not (nofollow and directory) or os.rename not in os.supports_dir_fd:
         if lstat_identity(destination) != expect:
             return False
-        atomic_copy(source, destination)
+        atomic_copy(source, destination, data=data)
         return True
     folder_fd = os.open(destination.parent, os.O_RDONLY | directory | nofollow)
     try:
@@ -201,7 +205,10 @@ def atomic_copy_if_unchanged(source: Path, destination: Path, expect: tuple | No
         fd = os.open(tmp_name, flags, 0o600, dir_fd=folder_fd)
         try:
             try:
-                _stage_copy(source, fd)
+                if data is None:
+                    _stage_copy(source, fd)
+                else:
+                    _stage_bytes(data, fd)
                 _stage_metadata(fd, tmp_name, stat.S_IMODE(source_stat.st_mode), source_stat)
             finally:
                 os.close(fd)

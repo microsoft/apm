@@ -187,6 +187,19 @@ def find_checkout(project: Path) -> Checkout | None:
     return None
 
 
+def bytes_digest(data: bytes) -> str:
+    """The :func:`file_digest` of a file holding exactly *data*."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def read_snapshot(path: Path) -> bytes:
+    """All bytes of a regular file, read once; a FIFO, device, folder or final link raises."""
+    from ..utils.path_security import open_regular_file
+
+    with open_regular_file(path) as handle:
+        return handle.read()
+
+
 def file_digest(path: Path) -> str:
     """sha256 of a regular file; a FIFO, device, folder or final link raises OSError."""
     from ..utils.path_security import open_regular_file
