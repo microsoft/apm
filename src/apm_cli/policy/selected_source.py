@@ -20,14 +20,27 @@ def selected_policy_source() -> str | None:
     return os.environ.get(POLICY_SOURCE_ENV, "").strip() or None
 
 
-def bind_selected_policy_source() -> None:
+def _is_file(path) -> bool:
+    """``Path.is_file`` that treats an unreadable path as not a file."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def bind_selected_policy_source(*, user_scope: bool = False) -> None:
     """Make a relative selected file absolute before a command changes directory.
 
     ``apm install --root`` changes the working directory; the selection names
     the caller's file, as ``--policy`` binds its path before the redirect.
+    User scope and ``APM_POLICY_DISABLE`` ignore the selection, so they never probe it.
     """
+    from .discovery import policy_disabled_by_env
+
     ref = selected_policy_source()
-    if ref is None or "://" in ref or unsupported_selected_source(ref) is not None:
+    if ref is None or user_scope or policy_disabled_by_env() or "://" in ref:
+        return
+    if unsupported_selected_source(ref) is not None:
         return
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
 
@@ -48,7 +61,7 @@ def unsupported_selected_source(ref: str) -> str | None:
 
     # Only a path form or an existing file; a directory named like a ref
     # (``org``, ``owner/repo``) must never reach the repo or discovery parser.
-    if _is_unambiguous_local_policy_path(ref) or _expand_policy_path(ref).is_file():
+    if _is_unambiguous_local_policy_path(ref) or _is_file(_expand_policy_path(ref)):
         return None
     return (
         f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL; "

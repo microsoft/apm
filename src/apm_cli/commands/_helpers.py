@@ -730,7 +730,7 @@ def explicit_policy_option(command):
         )
         from ..policy.selected_source import bind_selected_policy_source
 
-        bind_selected_policy_source()
+        bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 

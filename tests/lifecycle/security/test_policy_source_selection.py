@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 from dataclasses import replace
@@ -502,3 +503,65 @@ def test_selection_never_reuses_a_cache_entry_resolved_through_discovery(
     assert result.returncode == 1, _output(result)
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_selection_never_reuses_a_cached_repository_parent(lifecycle_world: World) -> None:
+    """A parent an inspection resolved through extends: org is refused cold and warm alike."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    parent_dir = world.root / "parent-policy"
+    parent_dir.mkdir()
+    parent = {**_ALLOW, "name": "repo-parent", "extends": "org"}
+    (parent_dir / "apm-policy.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
+    world.services.publish("lifecycle/parent-policy", parent_dir)
+    warmed = _run(world, ["policy", "status", "--policy-source", "lifecycle/parent-policy"])
+    assert warmed.returncode == 0, _output(warmed)
+    leaf = {**_ALLOW, "name": "github-leaf", "extends": "lifecycle/parent-policy"}
+    body = yaml.safe_dump(leaf).encode()
+    world.services.script(
+        "github.com", "/policies/leaf.yml", 200, {"Content-Type": "text/yaml"}, body
+    )
+    _select(world, "https://github.com/policies/leaf.yml")
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_a_fragment_url_inspection_never_satisfies_a_selection(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    use_policy(world, "allow")
+    leaf = {**_ALLOW, "name": "url-leaf", "extends": "org"}
+    url = _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode())
+    warmed = _run(world, ["policy", "status", "--policy-source", f"{url}#apm-selected-source"])
+    assert warmed.returncode == 0, _output(warmed)
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_unreadable_selection_is_ignored_when_policy_is_disabled(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    locked = world.project / "locked"
+    locked.mkdir()
+    (locked / "policy.yml").write_bytes(_document("deny-pkg"))
+    locked.chmod(0)
+    _select(world, "locked/policy.yml")
+    world.env["APM_POLICY_DISABLE"] = "1"
+    try:
+        result = _install_exec(world)
+    finally:
+        locked.chmod(0o700)
+
+    assert result.returncode == 0, _output(result)
+    assert "APM_POLICY_DISABLE" in _output(result)

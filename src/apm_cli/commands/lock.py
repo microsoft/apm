@@ -174,7 +174,7 @@ def lock(
     from ..policy.selected_source import bind_selected_policy_source
 
     # Before _run_lock changes to the discovered project root.
-    bind_selected_policy_source()
+    bind_selected_policy_source(user_scope=global_)
     _run_lock(
         verbose=verbose,
         global_=global_,

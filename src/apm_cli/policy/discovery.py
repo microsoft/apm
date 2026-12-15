@@ -1127,8 +1127,7 @@ def _fetch_from_url(
     """Fetch policy YAML from a direct URL."""
     safe_url = _redact_policy_ref(url)
     source_label = f"url:{safe_url}"
-    # A selected source never reuses an entry resolved through discovery (#5547).
-    cache_key = f"{url}#apm-selected-source" if _SELECTED_CHAIN.get() else url
+    cache_key = url
     cache_entry: _CacheEntry | None = None
     cache_entry_persisted = _cache_entry_files_exist(cache_key, project_root)
 
@@ -1642,7 +1641,12 @@ def _get_cache_dir(project_root: Path) -> Path:
     cache_root = get_cache_root()
     project_identity = str(project_root.expanduser().resolve()).encode("utf-8")
     project_key = hashlib.sha256(project_identity).hexdigest()[:16]
-    return ensure_path_within(cache_root / POLICY_CACHE_DIR / project_key, cache_root)
+    project_dir = cache_root / POLICY_CACHE_DIR / project_key
+    if _SELECTED_CHAIN.get():
+        # Selected-source resolution never shares an entry with discovery or an
+        # inspection (#5547): a directory no source ref can name.
+        project_dir = project_dir / "selected-source"
+    return ensure_path_within(project_dir, cache_root)
 
 
 def _resolution_record_path(refs: list[str], project_root: Path) -> Path:

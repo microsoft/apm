@@ -374,3 +374,23 @@ def test_selected_source_load_error_fails_closed(
     assert result.policy is None
     (failed,) = result.unavailable_sources
     assert failed.explicit and failed.source.startswith("APM_POLICY_SOURCE ")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_binding_an_unreadable_selection_never_crashes_user_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.policy.selected_source import bind_selected_policy_source
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", "locked/policy.yml")
+    try:
+        bind_selected_policy_source(user_scope=True)
+        bind_selected_policy_source()
+    finally:
+        locked.chmod(0o700)
+
+    assert os.environ["APM_POLICY_SOURCE"] == "locked/policy.yml"
