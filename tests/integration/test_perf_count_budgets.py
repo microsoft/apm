@@ -37,6 +37,7 @@ counting ``sitecustomize`` loads; a frozen binary would not load it.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -618,6 +619,32 @@ def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
     _assert_within_budget(journey, *skill_runs[journey])
+
+
+def test_every_budget_journey_runs_the_shipped_apm_command(apm_engine_command) -> None:
+    """Budgets measure what users run: the ``apm`` console script, never an interpreter
+    running ``python -m apm_cli.cli``, which skips the entrypoint's verdict and local
+    re-pass records and so hides their cost (#6346)."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    fixtures = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.endswith("_runs")
+    ]
+    launches = [
+        (fixture.name, ast.unparse(call.args[1]))
+        for fixture in fixtures
+        for call in ast.walk(fixture)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id.startswith("_run_")
+        and len(call.args) > 1
+    ]
+
+    assert {name for name, _ in launches} == {fixture.name for fixture in fixtures}
+    assert all(argv == "list(apm_engine_command)" for _, argv in launches), launches
+    assert len(apm_engine_command) == 1, f"budget journeys launch {apm_engine_command}"
+    assert Path(apm_engine_command[0]).name in {"apm", "apm.exe"}, apm_engine_command
 
 
 @pytest.mark.parametrize("journey", TREE_JOURNEYS)
