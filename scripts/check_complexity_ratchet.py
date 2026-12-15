@@ -203,7 +203,7 @@ def _proven_moves(
     moves = declared_moves(root, ref)
     if not moves:
         return [], [], False
-    proven, rejected = prove_moves(root, ref, moves, base, RULES, _RUFF_SETTINGS)
+    proven, rejected = prove_moves(root, ref, moves, base, RULES, _RUFF_SETTINGS, SCOPE)
     for move, reason in rejected:
         _report(f"declared move rejected: {move}: {reason}")
     return proven, rejected, True
@@ -255,11 +255,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def _run(args: argparse.Namespace) -> int:
     root = args.root.resolve()
-    baseline = (
-        args.baseline.resolve()
+    given = (
+        args.baseline
         if args.baseline is not None
         else root / "tests" / "quality" / "complexity_baseline.json"
     )
+    # A symlinked baseline would be read here but looked up at --base-ref under
+    # its target's path, which skips the growth check.
+    if given.is_symlink():
+        raise BaselineError(f"{LABEL} baseline may not be a symlink: {given}")
+    baseline = given.resolve()
     payload = load_baseline(baseline, label=LABEL)
     provisional = validate_provisional(payload, baseline, allow=args.allow_provisional, label=LABEL)
     allowed = _validated_entries(payload, "")
@@ -312,6 +317,20 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rule_changes(moves: list[Move], base: set[Entry], allowed: set[Entry]) -> list[Move]:
+    """Proven moves whose working rules are not exactly the rules the base ref grandfathered."""
+
+    def rules(entries: set[Entry], key: tuple[str, str]) -> set[str]:
+        return {rule for path, qualname, rule in entries if (path, qualname) == key}
+
+    changed = []
+    for move in moves:
+        working = rules(allowed, move.old) or rules(allowed, move.new)
+        if working != rules(base, move.old):
+            changed.append(move)
+    return changed
+
+
 def _apply_moves(
     root: Path, baseline: Path, payload: dict[str, object], ref: str | None, allowed: set[Entry]
 ) -> int:
@@ -323,7 +342,10 @@ def _apply_moves(
     if not declared:
         print("[i] no declared moves in this change")
         return 0
-    if rejected:
+    changed = _rule_changes(proven, base, allowed)
+    for move in changed:
+        _report(f"declared move rejected: {move}: the rules differ from {ref}")
+    if rejected or changed:
         _report(f"no move applied; the {LABEL} baseline is unchanged")
         return 1
     updated = dict(payload)

@@ -27,7 +27,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,6 +117,8 @@ def source_at(root: Path, ref: str, path: str) -> str | None:
 def declared_moves(root: Path, ref: str) -> list[Move]:
     """Moves this change declares: the manifest entries new against *ref*."""
     head_path = root / MOVES_RELATIVE
+    if head_path.is_symlink():
+        raise BaselineError(f"complexity move manifest may not be a symlink: {MOVES_RELATIVE}")
     head = parse_moves(head_path.read_text(encoding="utf-8"), "") if head_path.exists() else []
     base_text = source_at(root, ref, MOVES_RELATIVE)
     base = parse_moves(base_text, f" at {ref}") if base_text is not None else []
@@ -129,21 +130,25 @@ def declared_moves(root: Path, ref: str) -> list[Move]:
     return head[len(base) :]
 
 
-def find_function(source: str, qualname: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    """The ``def`` node *qualname* names (``Class.method``, ``outer.<locals>.inner``)."""
+def find_functions(source: str, qualname: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every ``def`` node *qualname* names (``Class.method``, ``outer.<locals>.inner``).
+
+    More than one (conditional or redefined functions) is ambiguous: the ratchet
+    keys them as one entry, so no single definition can vouch for the others.
+    Parsed with type comments so an edited ``# type:`` comment is an edit.
+    """
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(source, type_comments=True)
     except SyntaxError:
-        return None
-    found = None
+        return []
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
 
     def visit(node: ast.AST, prefix: str) -> None:
-        nonlocal found
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 name = f"{prefix}{child.name}"
-                if name == qualname and found is None:
-                    found = child
+                if name == qualname:
+                    found.append(child)
                 visit(child, f"{name}.<locals>.")
             elif isinstance(child, ast.ClassDef):
                 visit(child, f"{prefix}{child.name}.")
@@ -161,53 +166,48 @@ def _shape(node: ast.AST) -> str:
     return ast.dump(anonymous, include_attributes=False)
 
 
-def function_metrics(
-    sources: dict[str, str],
-    functions: dict[str, ast.AST],
-    rules: list[str],
-    settings: dict[str, str],
-) -> dict[str, tuple[tuple[str, int], ...]]:
-    """Ruff metrics per *functions* key, with every limit at 0 so each value is reported.
+def _ruff_metrics(
+    root: Path, path: str, source: str, row: int, rules: list[str], settings: dict[str, str]
+) -> tuple[tuple[str, int], ...]:
+    """Ruff's value per rule for the function defined at *row*, as the ratchet observes it.
 
-    *sources* maps a key to its whole file so the measurement sees the same
-    module the ratchet does; one Ruff run covers every side of every move.
+    The source is read on stdin under its real repository path, so the repo's
+    Ruff configuration applies as in ``observe``; ``noqa`` is ignored and every
+    limit is 0 so each value is reported.
     """
-    with tempfile.TemporaryDirectory(prefix="apm-ratchet-moves-") as scratch:
-        files: dict[str, str] = {}
-        for index, (key, text) in enumerate(sorted(sources.items())):
-            name = f"m{index}.py"
-            (Path(scratch) / name).write_text(text, encoding="utf-8")
-            files[name] = key
-        command = [
-            sys.executable,
-            "-m",
-            "ruff",
-            "check",
-            "--no-cache",
-            "--isolated",
-            "--exit-zero",
-            "--output-format",
-            "json",
-            "--select",
-            ",".join(rules),
-        ]
-        for setting in settings.values():
-            command += ["--config", f"{setting} = 0"]
-        command += sorted(files)
-        result = subprocess.run(  # noqa: S603 - fixed ruff invocation, no shell
-            command, cwd=scratch, capture_output=True, text=True, encoding="utf-8", check=False
-        )
+    command = [
+        sys.executable,
+        "-m",
+        "ruff",
+        "check",
+        "--no-cache",
+        "--ignore-noqa",
+        "--exit-zero",
+        "--output-format",
+        "json",
+        "--select",
+        ",".join(rules),
+    ]
+    for setting in settings.values():
+        command += ["--config", f"{setting} = 0"]
+    command += ["--stdin-filename", path, "-"]
+    result = subprocess.run(  # noqa: S603 - fixed ruff invocation, no shell
+        command,
+        cwd=root,
+        input=source,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
     if result.returncode != 0:
         raise BaselineError(f"ruff failed ({result.returncode}): {result.stderr.strip()}")
-    metrics: dict[str, dict[str, int]] = {key: dict.fromkeys(rules, 0) for key in functions}
+    values = dict.fromkeys(rules, 0)
     for diagnostic in json.loads(result.stdout):
-        key = files.get(Path(diagnostic["filename"]).name)
         match = _METRIC_RE.search(diagnostic.get("message", ""))
-        if key is None or match is None:
-            continue
-        if diagnostic["location"]["row"] == functions[key].lineno:
-            metrics[key][diagnostic["code"]] = int(match.group(1))
-    return {key: tuple(sorted(values.items())) for key, values in metrics.items()}
+        if match and diagnostic["location"]["row"] == row and diagnostic["code"] in values:
+            values[diagnostic["code"]] = int(match.group(1))
+    return tuple(sorted(values.items()))
 
 
 def _grandfathered(entries: set[Entry], path: str, qualname: str) -> bool:
@@ -226,6 +226,37 @@ def _key_problem(
     return None
 
 
+def _in_scope(path: str, scope: list[str]) -> bool:
+    return path.endswith(".py") and any(
+        path == root or path.startswith(f"{root}/") for root in scope
+    )
+
+
+def _source_problem(
+    root: Path, ref: str, move: Move, scope: list[str]
+) -> tuple[str | None, tuple[ast.AST, ast.AST, str, str] | None]:
+    """Why *move* is not a move of one function to a new place, or its (old, new) defs."""
+    if not (_in_scope(move.old[0], scope) and _in_scope(move.new[0], scope)):
+        return "a key is outside the ratchet's Python scope", None
+    head_old = _read(root / move.old[0])
+    if head_old is not None and find_functions(head_old, move.old[1]):
+        return "the old function still exists", None
+    base_new = source_at(root, ref, move.new[0])
+    if base_new is not None and find_functions(base_new, move.new[1]):
+        return f"the new function already existed at {ref}", None
+    base_old = source_at(root, ref, move.old[0])
+    head_new = _read(root / move.new[0])
+    olds = find_functions(base_old, move.old[1]) if base_old is not None else []
+    news = find_functions(head_new, move.new[1]) if head_new is not None else []
+    if not olds:
+        return f"the old function is missing at {ref}", None
+    if not news:
+        return "the new function does not exist", None
+    if len(olds) > 1 or len(news) > 1:
+        return "the qualname names more than one definition", None
+    return None, (olds[0], news[0], base_old, head_new)
+
+
 def prove_moves(
     root: Path,
     ref: str,
@@ -233,45 +264,34 @@ def prove_moves(
     base: set[Entry],
     rules: list[str],
     settings: dict[str, str],
+    scope: list[str],
 ) -> tuple[list[Move], list[tuple[Move, str]]]:
     """Split *moves* into proven and rejected (with the reason)."""
-    rejected: list[tuple[Move, str]] = []
-    candidates: list[tuple[Move, ast.AST, ast.AST]] = []
-    sources: dict[str, str] = {}
-    functions: dict[str, ast.AST] = {}
-    claimed: set[tuple[str, str]] = set()
     seen = [key for move in moves for key in (move.old, move.new)]
     duplicated = {key for key in seen if seen.count(key) > 1}
-    for move in moves:
-        problem = _key_problem(move, base, ref, duplicated | claimed)
-        head_old = _read(root / move.old[0])
-        head_new = _read(root / move.new[0])
-        base_old = source_at(root, ref, move.old[0])
-        if problem is None and head_old is not None and find_function(head_old, move.old[1]):
-            problem = "the old function still exists"
-        old_node = find_function(base_old, move.old[1]) if base_old is not None else None
-        new_node = find_function(head_new, move.new[1]) if head_new is not None else None
-        if problem is None and old_node is None:
-            problem = f"the old function is missing at {ref}"
-        if problem is None and new_node is None:
-            problem = "the new function does not exist"
-        if problem is not None:
-            rejected.append((move, problem))
-            continue
-        claimed.update((move.old, move.new))
-        index = len(candidates)
-        sources[f"{index}:old"], functions[f"{index}:old"] = base_old, old_node
-        sources[f"{index}:new"], functions[f"{index}:new"] = head_new, new_node
-        candidates.append((move, old_node, new_node))
-    metrics = function_metrics(sources, functions, rules, settings) if candidates else {}
     proven: list[Move] = []
-    for index, (move, old_node, new_node) in enumerate(candidates):
-        if metrics[f"{index}:old"] != metrics[f"{index}:new"]:
-            rejected.append((move, "the metrics differ"))
-        elif _shape(old_node) != _shape(new_node):
-            rejected.append((move, "the body differs"))
-        else:
+    rejected: list[tuple[Move, str]] = []
+    for move in moves:
+        problem = _key_problem(move, base, ref, duplicated)
+        sides = None
+        if problem is None:
+            problem, sides = _source_problem(root, ref, move, scope)
+        if problem is None and sides is not None:
+            old_node, new_node, old_text, new_text = sides
+            old_metrics = _ruff_metrics(
+                root, move.old[0], old_text, old_node.lineno, rules, settings
+            )
+            new_metrics = _ruff_metrics(
+                root, move.new[0], new_text, new_node.lineno, rules, settings
+            )
+            if old_metrics != new_metrics:
+                problem = "the metrics differ"
+            elif _shape(old_node) != _shape(new_node):
+                problem = "the body differs"
+        if problem is None:
             proven.append(move)
+        else:
+            rejected.append((move, problem))
     return proven, rejected
 
 

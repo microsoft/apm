@@ -581,3 +581,108 @@ def test_a_chain_of_declared_moves_in_one_change_is_rejected(tmp_path: Path) -> 
     assert applied.returncode == 1
     assert "the key is declared by another move in this change" in applied.stderr
     assert _baseline(tmp_path) == _BASE_BASELINE
+
+
+# -- Laundering paths from the different-model review --------------------------------
+
+
+def _custom_world(
+    root: Path,
+    base: dict[str, str],
+    head: dict[str, str | None],
+    moves: list[tuple[str, str]],
+) -> None:
+    """Commit *base* files with wide_a grandfathered in src/service.py, then apply *head*."""
+    _scaffold(root)
+    for relative, text in base.items():
+        (root / relative).write_text(text, encoding="utf-8")
+    _write_baseline(root, {"src/service.py": {"wide_a": ["PLR0913"]}})
+    _write_moves(root, [])
+    _commit_all(root)
+    for relative, text in head.items():
+        if text is None:
+            (root / relative).unlink()
+        else:
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text, encoding="utf-8")
+    _write_moves(root, moves)
+
+
+_MOVE_A = [("src/service.py::wide_a", "src/moved.py::wide_a")]
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "moves", "reason"),
+    [
+        pytest.param(
+            {"src/service.py": _WIDE_A},
+            {
+                "src/service.py": CLEAN_MODULE,
+                "src/moved.py": "import sys\n\nif sys.platform == 'win32':\n"
+                + "".join(f"    {line}\n" for line in _WIDE_A.splitlines())
+                + "else:\n"
+                + "".join(
+                    f"    {line}\n" for line in _WIDE_A.replace("m):", "m, n):").splitlines()
+                ),
+            },
+            _MOVE_A,
+            "the qualname names more than one definition",
+            id="ambiguous-qualname",
+        ),
+        pytest.param(
+            {"src/service.py": _WIDE_A, "src/moved.py": "def wide_a(value):\n    return value\n"},
+            {"src/service.py": CLEAN_MODULE, "src/moved.py": _WIDE_A},
+            _MOVE_A,
+            "the new function already existed at HEAD",
+            id="destination-existed",
+        ),
+        pytest.param(
+            {"src/service.py": _WIDE_A},
+            {"src/service.py": CLEAN_MODULE, "docs/example.txt": _WIDE_A},
+            [("src/service.py::wide_a", "docs/example.txt::wide_a")],
+            "a key is outside the ratchet's Python scope",
+            id="out-of-scope-destination",
+        ),
+        pytest.param(
+            {"src/service.py": _WIDE_A.replace("return a", "x = a  # type: int\n    return x")},
+            {
+                "src/service.py": CLEAN_MODULE,
+                "src/moved.py": _WIDE_A.replace("return a", "x = a  # type: str\n    return x"),
+            },
+            _MOVE_A,
+            "the body differs",
+            id="type-comment-edited",
+        ),
+    ],
+)
+def test_a_laundering_move_is_rejected(
+    tmp_path: Path,
+    base: dict[str, str],
+    head: dict[str, str | None],
+    moves: list[tuple[str, str]],
+    reason: str,
+) -> None:
+    """RED: each laundering path the review found rejects the move; the baseline stays."""
+    _custom_world(tmp_path, base, head, moves)
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+
+    assert applied.returncode == 1
+    assert f"declared move rejected: {moves[0][0]} -> {moves[0][1]}: {reason}" in applied.stderr
+    assert _baseline(tmp_path) == {"src/service.py": {"wide_a": ["PLR0913"]}}
+
+
+def test_a_symlinked_baseline_is_refused(tmp_path: Path) -> None:
+    """RED: a symlinked baseline would be looked up at the base ref under another path."""
+    _scaffold(tmp_path)
+    _write_module(tmp_path, _WIDE_A)
+    _write_baseline(tmp_path, {"src/service.py": {"wide_a": ["PLR0913"]}})
+    _commit_all(tmp_path)
+    real = tmp_path / "tests" / "quality" / "elsewhere.json"
+    (tmp_path / BASELINE_RELATIVE).rename(real)
+    (tmp_path / BASELINE_RELATIVE).symlink_to(real.name)
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 2
+    assert "complexity baseline may not be a symlink" in checked.stderr
