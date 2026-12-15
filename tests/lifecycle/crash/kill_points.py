@@ -62,60 +62,35 @@ _SIGNATURE = r"neither the pre-state nor the converged state"
 # #6403: the only difference from the pre-state is empty directories APM created.
 # law_problems() classifies the FULL difference before truncating its diagnostics.
 _EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
-# The same #6383 cells in the manifest journal also leave apm.yml's permission
-# bits different from an uninterrupted run after the rerun (QL ruling: #6383's
-# ManifestJournal owner fix restores the mode). A cell still fails on nothing else.
-_MODE_RESIDUE = r"one rerun does not converge: \['differs: project/apm\.yml@mode'\]"
-_SIGNATURE_OR_MODE = rf"{_SIGNATURE}|{_MODE_RESIDUE}"
 _REVIEW_BY = "2027-03-31"
 
 
 KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
-    (f"{_DEPLOY}:DeployJournal.mark_commit", "before"): (
-        KnownFailure("#6383", "deployed files without apm.lock.yaml", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.mark_commit", "after"): (
-        KnownFailure("#6383", "deployed files without apm.lock.yaml", _SIGNATURE),
-        _REVIEW_BY,
-    ),
     (f"{_DEPLOY}:DeployJournal.restore", "before"): (
         KnownFailure("#6383", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_MANIFEST}:ManifestJournal.mark_commit", "before"): (
-        KnownFailure(
-            "#6383", "new pin and bytes, old lock; apm.yml mode after the rerun", _SIGNATURE_OR_MODE
-        ),
-        _REVIEW_BY,
-    ),
-    (f"{_MANIFEST}:ManifestJournal.mark_commit", "after"): (
-        KnownFailure(
-            "#6383", "new pin and bytes, old lock; apm.yml mode after the rerun", _SIGNATURE_OR_MODE
-        ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.publish", "after"): (
         KnownFailure(
             "#6383",
-            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
-            _SIGNATURE_OR_MODE,
+            "apm.yml names the package, nothing deployed",
+            _SIGNATURE,
         ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.seal", "before"): (
         KnownFailure(
             "#6383",
-            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
-            _SIGNATURE_OR_MODE,
+            "apm.yml names the package, nothing deployed",
+            _SIGNATURE,
         ),
         _REVIEW_BY,
     ),
     (f"{_MANIFEST}:ManifestJournal.seal", "after"): (
         KnownFailure(
             "#6383",
-            "apm.yml names the package, nothing deployed; apm.yml mode after the rerun",
-            _SIGNATURE_OR_MODE,
+            "apm.yml names the package, nothing deployed",
+            _SIGNATURE,
         ),
         _REVIEW_BY,
     ),
@@ -140,7 +115,7 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         _REVIEW_BY,
     ),
 }
-KNOWN_RED_CEILING = 13
+KNOWN_RED_CEILING = 9
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -150,4 +125,5 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
         "one-time raise: newly measured pre-existing residue, not a new defect "
         "(directory capture, PRRT_kwDOPyZEpc7EK8aG, #6464)",
     ),
+    (9, "#6398 closes the four mark_commit windows of #6383"),
 )

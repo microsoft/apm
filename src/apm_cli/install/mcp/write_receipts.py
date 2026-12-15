@@ -211,7 +211,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         from apm_cli.core.scope import InstallScope
 
         scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-        session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        try:
+            session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        except RuntimeError as exc:  # a symlink loop (#6472): unreadable, per the contract
+            raise OSError(f"MCP write evidence for {project_root} cannot be read: {exc}") from exc
         store = cls(session, Path(project_root), user_scope=user_scope)
         if store._existed:
             try:
@@ -283,9 +286,31 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return config_spelling(self._session.root, self.project_root, path)
 
     def _config(self, runtime: str) -> str | None:
+        """The config *runtime* selects now; None when there is none to look up, or
+        containment refuses the lookup (a looping folder, #6472): no record is judged."""
+        from apm_cli.utils.path_security import PathTraversalError
+
+        try:
+            return self._lookup_config(runtime)
+        except PathTraversalError:
+            return None
+
+    def _lookup_config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.peek_config_path() if client is not None else None  # never mkdirs
         return self._spelled(Path(path).absolute().as_posix()) if path else None
+
+    def _selected(self, write: McpWrite) -> bool:
+        """See :func:`apm_cli.install.mcp.selected_config.names_selected`."""
+        from apm_cli.install.mcp.selected_config import names_selected
+
+        return names_selected(self, write)
+
+    def written_to_selected(self) -> dict[str, dict[str, str]]:
+        """See :func:`apm_cli.install.mcp.selected_config.written_to_selected`."""
+        from apm_cli.install.mcp.selected_config import written_to_selected
+
+        return written_to_selected(self)
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""
@@ -316,10 +341,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return proves_recorded_mcp_write(
             self._client(runtime), self._existing(runtime), key, content_hash
         )
-
-    def _selected(self, write: McpWrite) -> bool:
-        """Whether *write* names the config this install selects (not another profile's)."""
-        return write.config is None or write.config == self._config(write.runtime)
 
     def _presence(self, write: McpWrite) -> bool | None:
         """Whether *write*'s entry is in its config; None when that cannot be established."""
@@ -455,19 +476,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             if write.untargeted and (write.config or "", write.key) in active:
                 self.writes[ident] = replace(write, kept=False, untargeted=False)
                 self._dirty = True
-
-    def written_to_selected(self) -> dict[str, set[str]]:
-        """Servers recorded written to the config each runtime selects now, by runtime.
-
-        A record without a config path, or naming another profile's config
-        (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
-        about the selected file (#4864).
-        """
-        written: dict[str, set[str]] = {}
-        for write in self.writes.values():
-            if write.config is not None and self._selected(write):
-                written.setdefault(write.runtime, set()).add(write.name)
-        return written
 
     def forget(self, write: McpWrite) -> None:
         if self.writes.pop(_ident(write), None) is not None:
@@ -960,10 +968,14 @@ def _clear_unusable_note(project_root: Path, *, user_scope: bool) -> None:
 def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
     from apm_cli.core.deployment_ledger import materialization_evidence_paths
     from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.paths import resolved_or_none
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    root = resolved_or_none(Path(project_root))
+    if root is None:
+        return None
     try:
-        state_path, _ = materialization_evidence_paths(Path(project_root).resolve(), scope)
+        state_path, _ = materialization_evidence_paths(root, scope)
     except (OSError, ValueError):
         return None
     return state_path.parent / "mcp" / state_path.name

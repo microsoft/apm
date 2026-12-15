@@ -1,0 +1,9 @@
+{
+  "id": "sigterm-unpublish-kill-before-deploy-restore",
+  "summary": "A SIGTERM after the lockfile is published puts the prior lockfile bytes back under a new inode, with no abort record; if a kill then lands before the deployed files are restored, replay cannot tell that restore from an outside edit and reports the lockfile as unknown.",
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "bounded_by": "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_lockfile_edited_after_a_kill_past_its_write_is_never_trusted",
+  "next_decision": "Double fault that fails closed: replay keeps the journal, restores nothing and names the exact recovery command (remove the kept journal, then rerun). Decide whether the all-or-none commit should persist rollback evidence before it restores the lockfile, as the failed-mark abort does (#6383)."
+}

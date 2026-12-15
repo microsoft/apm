@@ -104,7 +104,12 @@ def test_a_parent_swapped_for_a_link_before_the_write_receives_nothing_outside(
     )
     command = (*driver.driver_command("engine"), "install", "--target", "copilot")
     result = subprocess.run(
-        command, cwd=chain.project, env=env, capture_output=True, text=True, timeout=180
+        command,
+        cwd=chain.project,
+        env=driver.driver_env(env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
 
     if not user_dir.is_symlink():
