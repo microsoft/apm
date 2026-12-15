@@ -434,9 +434,9 @@ def _list_imports(
         "APM_HOME": f"{home}/.apm",
     }
     child = subprocess.run(
-        [sys.executable, "-c", _IMPORTS],
+        [*apm_command(instrumented=True), "list", "-f", "json"],
         cwd=empty,
-        env=env,
+        env=startup_env(env, _IMPORTS, empty / "list-imports"),
         capture_output=True,
         text=True,
         check=False,

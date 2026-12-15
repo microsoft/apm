@@ -173,7 +173,6 @@ KEPT_HOOK_PATH_NEXT_STEP = (
 # A kept file whose claim stays (R134): the next install finishes its cleanup.
 KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
-
 _CATALOG: dict[str, Remediation] = {}
 
 
@@ -1725,11 +1724,7 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
 )
-KEPT_MCP_CLAIM_STALE = _entry(
-    "kept-mcp-claim-stale",
-    "apm install",
-    "update apm.lock.yaml",
-)
+KEPT_MCP_CLAIM_STALE = _entry("kept-mcp-claim-stale", "apm install", "update apm.lock.yaml")
 KEPT_MCP_ENTRY_UNPROVEN = _entry(
     "kept-mcp-entry-unproven",
     "apm install",
@@ -1811,11 +1806,7 @@ CACHED_CHECKOUT_TAMPERED = _entry(
     "apm install",
     "rebuild the cached copy from the locked commit",
 )
-HOOKS_UNAPPROVED = _entry(
-    "hooks-unapproved",
-    "apm approve {package}",
-    "approve its hooks",
-)
+HOOKS_UNAPPROVED = _entry("hooks-unapproved", "apm approve {package}", "approve its hooks")
 BIN_EXECUTABLES_UNAPPROVED = _entry(
     "bin-executables-unapproved",
     "apm approve {package}",
@@ -2097,7 +2088,6 @@ PACKAGE_FILE_NOT_REGULAR = _entry(
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
-
 
 __all__ = [
     "DRIFT_KIND_REMEDIATION",
