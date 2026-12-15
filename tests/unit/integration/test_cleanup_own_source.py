@@ -26,6 +26,10 @@ ROOT = Path("/work/project")
         ("./.claude/skills/review", ".agents/skills/review/SKILL.md", False),
         # A case-insensitive filesystem sees one folder; a match only releases a claim.
         ("./.Claude/Skills/Review", ".claude/skills/review/SKILL.md", True),
+        # Reverse, on a case-sensitive filesystem: ./.claude/skills/review is declared and a
+        # distinct sibling ./.Claude/skills/review was deployed. The sibling's claim matches,
+        # so it is released and kept on disk, never deleted; the declared source is untouched.
+        ("./.claude/skills/review", ".Claude/skills/review/SKILL.md", True),
         ("local:.claude/skills/review", ".claude/skills/review", True),
         ("local:/work/project/.claude/skills/review", ".claude/skills/review/a.txt", True),
         ("/work/project/.claude/skills/review", ".claude/skills/review/a.txt", True),
