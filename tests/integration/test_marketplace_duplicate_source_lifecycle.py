@@ -67,12 +67,20 @@ class _World:
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
 
     def catalog(
-        self, name: str, subdir: str, *, direct_file: bool = False, in_project: bool = False
+        self,
+        name: str,
+        subdir: str,
+        *,
+        direct_file: bool = False,
+        in_project: bool = False,
+        committed_only: bool = False,
     ) -> None:
         """Register a local catalog *name* listing ``review`` from *subdir*.
 
         *direct_file* registers the ``marketplace.json`` file itself, not its folder;
-        *in_project* declares it in apm.yml's ``marketplaces:`` map instead.
+        *in_project* declares it in apm.yml's ``marketplaces:`` map instead;
+        *committed_only* commits the catalog on ``main`` of a checkout and then
+        removes the working-tree copy, so only the Git tree holds it.
         """
         folder = self.work / f"catalog-{name}"
         folder.mkdir()
@@ -88,6 +96,8 @@ class _World:
         (folder / "marketplace.json").write_text(
             json.dumps({"name": name, "plugins": [plugin]}), encoding="utf-8"
         )
+        if committed_only:
+            _commit_and_remove(folder, self.env)
         source = folder / "marketplace.json" if direct_file else folder
         if in_project:
             manifest = load_yaml(self.root / "apm.yml")
@@ -119,6 +129,29 @@ class _World:
             if path.is_file() and ".git" not in path.parts
         )
         return snapshot.manifest_bytes, snapshot.lockfile_bytes, snapshot.files, files
+
+
+def _commit_and_remove(folder: Path, env: dict[str, str]) -> None:
+    """Commit *folder*'s catalog on ``main``, then delete the working-tree copy."""
+    import subprocess
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=folder, env=env, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("add", "marketplace.json")
+    git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "c",
+    )
+    (folder / "marketplace.json").unlink()
 
 
 def _one_line(result: CommandResult) -> str:
@@ -423,7 +456,9 @@ def _events(log: Path) -> list[str]:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
-@pytest.mark.parametrize("direct_file", [False, True], ids=["catalog-folder", "catalog-file"])
+@pytest.mark.parametrize(
+    "form", ["folder", "file", "committed-only"], ids=lambda form: f"catalog-{form}"
+)
 @pytest.mark.parametrize(
     ("mirror_subdir", "code", "expected"),
     [
@@ -437,7 +472,7 @@ def test_shared_source_refusal_fires_before_any_pre_install_script(
     mirror_subdir: str,
     code: int,
     expected: list[str],
-    direct_file: bool,
+    form: str,
 ) -> None:
     """#6448: present catalogs are checked first; a refusal runs no script and fetches nothing.
 
@@ -447,8 +482,9 @@ def test_shared_source_refusal_fires_before_any_pre_install_script(
     still runs before the refusal, as on main.
     """
     world = _World(tmp_path, apm_binary_path)
-    world.catalog("acme", "packages/review", direct_file=direct_file)
-    world.catalog("mirror", mirror_subdir, direct_file=direct_file)
+    kinds = {"direct_file": form == "file", "committed_only": form == "committed-only"}
+    world.catalog("acme", "packages/review", **kinds)
+    world.catalog("mirror", mirror_subdir, **kinds)
     world.declare("acme", "mirror")
     log = tmp_path / "events.log"
     _log_events(world, log)
@@ -521,3 +557,33 @@ def test_pre_install_that_generates_a_root_catalog_still_runs_first(
     if code == 0:
         lock = load_yaml(world.root / "apm.lock.yaml")
         assert sorted(dep["discovered_via"] for dep in lock["dependencies"]) == ["acme", "mirror"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+def test_a_deferred_pre_install_that_writes_a_root_skill_deploys_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6448: a held pre-install that creates the project's first .apm/ skill still deploys it."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", "packages/other")
+    world.declare("acme", "mirror")
+    skill = world.root / ".apm" / "skills" / "demo" / "SKILL.md"
+    assert not (world.root / ".apm").exists()
+    prepared = world.work / "demo-skill.md"
+    prepared.write_text("---\nname: demo\ndescription: d\n---\nbody\n", encoding="utf-8")
+    log = tmp_path / "events.log"
+    _log_events(
+        world,
+        log,
+        f"mkdir -p '{skill.parent.as_posix()}'",
+        f"cp '{prepared.as_posix()}' '{skill.as_posix()}'",
+    )
+
+    result = world.run(*_INSTALL, expected=0)
+
+    events = _events(log)
+    assert events[0] == "pre-install", events
+    deployed = world.root / ".agents" / "skills" / "demo" / "SKILL.md"
+    assert deployed.is_file(), _one_line(result)
+    assert "body" in deployed.read_text(encoding="utf-8")

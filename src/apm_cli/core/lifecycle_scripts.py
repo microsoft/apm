@@ -972,6 +972,11 @@ class DeferredPreInstall:
         self._fired = True
         self._fire()
 
+    @property
+    def fired(self) -> bool:
+        """Whether the held ``pre-install`` has run."""
+        return self._fired
+
 
 _DEFERRED_PRE_INSTALL: ContextVar[DeferredPreInstall | None] = ContextVar(
     "apm_deferred_pre_install", default=None

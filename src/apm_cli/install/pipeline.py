@@ -183,6 +183,19 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     return session
 
 
+def _recheck_root_primitives_after_held_pre_install(ctx, source_root, scope, logger) -> None:
+    """A ``pre-install`` held until the root checks (#6448) ran after the first
+    ``.apm/`` scan, so a skill it writes is found here, before deployment planning."""
+    from apm_cli.core.lifecycle_scripts import deferred_pre_install
+
+    gate = deferred_pre_install()
+    if ctx.root_has_local_primitives or gate is None or not gate.fired:
+        return
+    from apm_cli.install.phases.local_content import scope_root_has_primitives
+
+    ctx.root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
+
+
 def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
     """Verify auth for every distinct (host, org) before write phases.
 
@@ -662,6 +675,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         refused = True  # --dry-run only: the preview reports ctx.preview_errors
     finally:
         ctx.tui.__exit__()
+    _recheck_root_primitives_after_held_pre_install(ctx, source_root, scope, logger)
 
     if dry_run:
         return _preview_install(ctx, run_gates=not refused)
