@@ -320,10 +320,13 @@ def test_symlinked_deploy_directory_is_refused(lifecycle_world) -> None:
     (lifecycle_world.project / ".agents").mkdir()
     (lifecycle_world.project / ".agents" / "skills").symlink_to(elsewhere.root)
 
+    # readlink text, as the refusal prints it (Windows may add a \\?\ prefix).
+    pointer = os.readlink(lifecycle_world.project / ".agents" / "skills")
+
     refused = scenario.run("install p-skill", exit=1)
     assert_changes(refused.changed, (), label="refused install")
     assert (
-        f"Refusing deployment through a symlinked path component: .agents/skills -> {elsewhere.root}."
+        f"Refusing deployment through a symlinked path component: .agents/skills -> {pointer}."
         in refused.output
     )
     elsewhere.assert_intact("refused install")
