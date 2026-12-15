@@ -421,3 +421,36 @@ def test_another_file_the_command_wrote_into_the_new_folder_still_fails_i7(tmp_p
 def test_a_folder_that_existed_is_not_exempt_as_a_creation(tmp_path: Path) -> None:
     """The declared file is exempt; an existing folder earns no creation exemption."""
     assert _i7_user_write(tmp_path, b"My other.\n", folder_existed=True) == []
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_a_declared_user_file_swapped_for_a_link_to_equal_bytes_fails_i7(tmp_path: Path) -> None:
+    """Control (#6668 review): a link is never user bytes held, even to equal content."""
+    root, copy = tmp_path / "p", ".claude/skills/my-other/SKILL.md"
+    (root / copy).parent.mkdir(parents=True)
+    (root / copy).write_bytes(b"My other.\n")
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(b"My other.\n")
+    (root / copy).unlink()
+    try:
+        (root / copy).symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert violations == [f"failed install changed durable files: ['project:{copy}']"]

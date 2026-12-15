@@ -3314,7 +3314,7 @@ journeys:
     - O3
     - O9
   - n: 8
-    cmd: 'apm profile save mine ~/my-pkg; apm profile apply mine; apm profile save mine ~/other-pkg; apm profile apply mine (refused)'
+    cmd: 'apm profile save mine ~/my-pkg; apm profile apply mine'
     argv:
     - - apm
       - profile
@@ -3325,6 +3325,17 @@ journeys:
       - profile
       - apply
       - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 9
+    cmd: 'apm profile save mine ~/other-pkg; apm profile apply mine (refused: a dropped skill is applied)'
+    argv:
     - - apm
       - profile
       - save
@@ -3342,8 +3353,8 @@ journeys:
     oracles:
     - O3
     - O9
-  - n: 9
-    cmd: 'apm profile reset <name> (step 8''s printed reset); apm profile apply mine'
+  - n: 10
+    cmd: 'apm profile reset <name> (step 9''s printed reset); apm profile apply mine'
     argv:
     - - apm
       - profile
@@ -3361,14 +3372,14 @@ journeys:
     oracles:
     - O3
     - O9
-  - n: 10
+  - n: 11
     cmd: 'declare a second local team package in apm.yml; apm profile apply mine (refused)'
     argv:
     - - apm
       - profile
       - apply
       - mine
-    kind: edit
+    kind: apm
     exit: 1
     key_lines: []
     forbidden_lines: []
@@ -3376,8 +3387,8 @@ journeys:
     oracles:
     - O3
     - O9
-  - n: 11
-    cmd: 'apm install (step 10''s printed install); apm profile apply mine'
+  - n: 12
+    cmd: 'apm install (step 11''s printed install); apm profile apply mine'
     argv:
     - - apm
       - install
@@ -3394,7 +3405,7 @@ journeys:
     - O3
     - O6
     - O9
-  - n: 12
+  - n: 13
     cmd: 'apm profile reset mine; apm profile apply mine (a destination changes after planning: refused)'
     argv:
     - - apm
@@ -3413,7 +3424,7 @@ journeys:
     oracles:
     - O3
     - O9
-  - n: 13
+  - n: 14
     cmd: rm -rf .claude/skills/my-other (the user settles the changed file)
     kind: shell
     exit: 0
@@ -3422,8 +3433,8 @@ journeys:
     files: []
     oracles:
     - O9
-  - n: 14
-    cmd: 'apm profile apply <name> (step 12''s printed rerun)'
+  - n: 15
+    cmd: 'apm profile apply <name> (step 13''s printed rerun)'
     argv:
     - - apm
       - profile
@@ -3519,7 +3530,7 @@ journeys:
     argv:
     - - apm
       - install
-    kind: edit
+    kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []

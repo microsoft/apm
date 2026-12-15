@@ -55,7 +55,7 @@ def _applied(tmp_path, state: str, digest: str) -> None:
 
     copy = tmp_path / ".claude/skills/my-notes/SKILL.md"
     copy.parent.mkdir(parents=True)
-    copy.write_text("My notes.\n", encoding="utf-8")
+    copy.write_bytes(b"My notes.\n")
     record = tmp_path / ".git/apm/personal-skills.json"
     record.parent.mkdir(parents=True)
     files = {".claude/skills/my-notes/SKILL.md": digest}

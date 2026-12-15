@@ -927,8 +927,10 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content (#6668 review).
     return (
         declared is not None
+        and not path.is_symlink()
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
