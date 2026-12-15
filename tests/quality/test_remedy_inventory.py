@@ -348,3 +348,24 @@ def test_an_unknown_command_word_in_a_catalog_step_fails_the_scan(tmp_path: Path
         "unknown command word in src/apm_cli/core/remediation.py::broken-command: 'apm runs'",
         "unknown command word in src/apm_cli/core/remediation.py::broken-then: 'apm runs'",
     ]
+
+
+def test_a_command_word_with_digits_or_underscores_is_read_whole(tmp_path: Path) -> None:
+    """``apm install2`` is no ``apm install``: the whole word is checked (#6620 review)."""
+    src = _package(
+        tmp_path,
+        'def f():\n    _rich_info("Run apm install2 now")\n    _rich_info("Run apm install_extra")\n',
+    )
+    rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions={})
+    assert rows == []
+    assert problems == [
+        "unknown command word in src/apm_cli/commands/fixture.py::f: 'apm install2'",
+        "unknown command word in src/apm_cli/commands/fixture.py::f: 'apm install_extra'",
+    ]
+
+
+def test_a_logging_template_matches_the_percent_it_prints() -> None:
+    """``%%`` in a logging template prints one ``%``: the printed command maps (#6620 review)."""
+    pattern = inventory._pattern("apm audit --file /tmp/%%safe/%s")
+    assert pattern.fullmatch("apm audit --file /tmp/%safe/AGENTS.md")
+    assert not pattern.fullmatch("apm audit --file /tmp/%%safe/AGENTS.md")
