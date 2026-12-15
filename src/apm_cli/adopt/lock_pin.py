@@ -26,12 +26,15 @@ def _skill_folder(directory: Path) -> bool:
     return (directory / "SKILL.md").is_file() and not manifest_file(directory).exists()
 
 
-def pin_in_place(consumer: Path, root: Path, additions: list[dict[str, Any]]) -> bool:
+def pin_in_place(
+    consumer: Path, root: Path, additions: list[dict[str, Any]], manifest: Any
+) -> bool:
     """Commit one lock row per added skill folder; return whether the lockfile changed.
 
     The caller pins before it writes apm.yml, and the commit is flushed here: a kill
     between the two leaves an orphan pin that a rerun re-offers and converges, and
-    that a plain install drops with nothing to delete.
+    that a plain install drops with nothing to delete. The lock records the targets
+    *manifest* (the apm.yml written next) declares, so the pair agrees.
     """
     path = get_lockfile_path(consumer)
     checked_path(path, root)
@@ -53,7 +56,7 @@ def pin_in_place(consumer: Path, root: Path, additions: list[dict[str, Any]]) ->
             )
         )
         changed = True
-    if not changed or not lock.write(path):
+    if not changed or not lock.write(path, pending_manifest=manifest):
         return False
     flush_lockfile_writes()
     return True

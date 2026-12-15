@@ -21,7 +21,7 @@ def _record(report: dict[str, Any], root: Path, manifest: Path) -> dict[str, Any
         raise ValueError("Discovery changed since the preview. Review the new report and retry.")
     if current["additions"] and current["scope"] == "project":
         # The pin commits first (see pin_in_place), so an interrupted apply converges.
-        pin_in_place(manifest.parent, root, current["additions"])
+        pin_in_place(manifest.parent, root, current["additions"], data)
     current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
     return current
 

@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.manifest_reconcile import declared_target_names
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.yaml_io import load_yaml
 from tests.lifecycle.crash.seam import KILLED
@@ -567,3 +568,29 @@ def test_an_apply_killed_between_the_pin_and_apm_yml_converges(
         assert "Traceback" not in audit.stdout + audit.stderr, audit.stderr
         assert_snapshot_set_unchanged(window, onboarding.artifacts())
     assert_unchanged(source, ArtifactSnapshot.capture(onboarding.source))
+
+
+def test_a_pin_is_declared_not_installed_until_a_plain_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL ruling (b) on #6550. The pin and the apm.yml written after it agree on the
+    declared targets. A pin is not an install: --frozen and audit --ci refuse it plainly,
+    naming apm install. After one plain install both pass and the lock stays still."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    env = onboarding.isolated.subprocess_env()
+    onboarding.run(_APPLY, "pin")
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert LockFile.read(lock_path).manifest_targets == declared_target_names(onboarding.root)
+
+    for args in (("audit", "--ci"), ("install", "--frozen", "--no-policy")):
+        refused = onboarding.runner.run(args, cwd=onboarding.root, env=env)
+        output = refused.stdout + refused.stderr
+        assert refused.returncode != 0, output
+        assert "apm install" in output and "Traceback" not in output, output
+
+    onboarding.run(("install", "--no-policy"), "first-install")
+    installed = lock_path.read_bytes()
+    onboarding.run(("audit", "--ci"), "audit-after-install")
+    onboarding.run(("install", "--frozen", "--no-policy"), "frozen-after-install")
+    onboarding.run(("install", "--no-policy"), "converged-install")
+    assert lock_path.read_bytes() == installed
