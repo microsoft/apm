@@ -104,7 +104,18 @@ def _classify_range(spec: str) -> UnboundedReason | None:
     if _has_wildcard(spec):
         return UnboundedReason.WILDCARD
 
-    parts = spec.strip().split()
+    from apm_cli.marketplace.semver import range_alternatives
+
+    # Every ``||`` alternative must be bounded: one open alternative unpins the range.
+    for parts in range_alternatives(spec) or [spec.strip().split()]:
+        reason = _classify_alternative(parts)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _classify_alternative(parts: list[str]) -> UnboundedReason | None:
+    """Classify the components of one ``||`` alternative of a range."""
     # Caret, tilde, exact, partial-wildcard ranges are always bounded.
     if len(parts) == 1:
         part = parts[0]
