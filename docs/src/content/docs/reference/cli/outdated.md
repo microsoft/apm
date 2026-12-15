@@ -192,12 +192,15 @@ and one `errors` entry such as `lockfile-not-found` or `manifest-invalid`.
 Click usage errors (an unknown option) still print plain text to stderr with
 exit code `2`, before a report can be built.
 
-Fail a CI job only on outdated dependencies, while surfacing incomplete checks:
+Report outdated dependencies and incomplete checks in CI without failing the job.
+Tags can be moved or deleted by their publisher, so the result can change for the same
+commit; report it rather than gate on it (see
+[Gate pull requests](../../../enterprise/enforce-in-ci/#report-outdated-dependencies)):
 
 ```bash
-apm outdated -f json > outdated.json
-jq -e '[.data.packages[] | select(.status == "outdated")] | length == 0' outdated.json
-jq -r 'select(.data.coverage.complete | not) | "incomplete check"' outdated.json
+apm outdated -f json > outdated.json || echo "apm outdated exited $?"
+jq -r '(.data.packages // [])[] | select(.status == "outdated") | "outdated: \(.package) \(.current) -> \(.latest)"' outdated.json || true
+jq -r 'select((.data.coverage.complete // false) | not) | "incomplete check"' outdated.json || true
 ```
 
 ## Exit codes

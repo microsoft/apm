@@ -57,12 +57,27 @@ pytestmark = [
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_SCRIPT = ROOT / "scripts" / "lint-architecture-boundaries.sh"
-# One full lint of the real repository, per subprocess. On a busy integration shard
-# the clean fixture's two back-to-back runs took 207-359 s together (median ~259 s)
-# across 10 green Integration runs on 2026-11-23 (e.g. 45277522250: 206.97 s,
-# 45277769531: 359.11 s), so one run reaches ~180 s at p95: about 2x that (#5179).
-# The clean fixture now makes one run, not two (#6630).
-_FULL_RUN_TIMEOUT = 360
+# The clean fixture's one full lint of the real repository (#6630) is guarded against a
+# hang by CPU seconds, not wall seconds: a saturated shard starves the child of cores,
+# which stretches its wall time but not its CPU time. Single runs still hit the old
+# 360 s wall timeout on saturated shards (#6620, #6590, #6556, #6564, #6679). One full
+# lint costs ~140 s of CPU (2026-12-15), so the CPU cap keeps ~3.4x headroom and still
+# kills a spinning linter; the wall cap only bounds a blocked one, well inside the
+# shard step's 25 minutes.
+_FULL_RUN_CPU_SECONDS = 480
+_FULL_RUN_WALL_CAP = 900
+
+
+def _cpu_capped() -> None:
+    """In the child: SIGXCPU (then SIGKILL) once it has spent its CPU budget.
+
+    The wrapper execs Python in the same process, so the lint inherits the cap.
+    """
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CPU, (_FULL_RUN_CPU_SECONDS, _FULL_RUN_CPU_SECONDS + 10))
+
+
 _DIAGNOSTIC_LINE = re.compile(r"^\S+:\d+:\d+: \S+ .+$")
 _METRICS_KEYS = (
     "ast_visits",
@@ -131,8 +146,10 @@ def clean_shell_run(tmp_path_factory: pytest.TempPathFactory) -> CleanShellRun:
         capture_output=True,
         text=True,
         check=False,
-        timeout=_FULL_RUN_TIMEOUT,
+        timeout=_FULL_RUN_WALL_CAP,
         env=env,
+        # Sets one rlimit in the child and takes no locks.
+        preexec_fn=None if sys.platform == "win32" else _cpu_capped,
     )
     metrics_result = result
     # Snapshot the tree right after the run: tests on other xdist workers keep

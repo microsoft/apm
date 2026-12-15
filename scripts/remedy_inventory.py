@@ -39,6 +39,8 @@ SRC = ROOT / "src" / "apm_cli"
 INVENTORY = ROOT / "tests" / "quality" / "remedy_inventory.json"
 JOURNEYS = ROOT / "tests" / "lifecycle" / "journeys"
 CATALOG_MODULE = "core/remediation.py"
+# Catalog entries the owner imports and re-exports (its move-only parts).
+CATALOG_PARTS = ("core/remediation_install_policy.py",)
 SCHEMA = 1
 _MAPPING_KEYS = ("step", "outcome", "known")
 _RICH_TAG = re.compile(
@@ -400,11 +402,13 @@ def scan(
     names = names if names is not None else command_names()
     modules = list(_modules(src))
     catalog_path = f"{src.parent.name}/{src.name}/{CATALOG_MODULE}"
+    # Entries keep the owner's path as their key: a part is the owner, split for length.
+    catalog_paths = {catalog_path} | {f"{src.parent.name}/{src.name}/{p}" for p in CATALOG_PARTS}
     steps_unknown: list[tuple[str, str]] = []
-    catalog = next(
-        (_catalog(tree, names, steps_unknown) for path, tree in modules if path == catalog_path),
-        {},
-    )
+    catalog: dict[str, list[tuple[str, str]]] = {}
+    for path, tree in modules:
+        if path in catalog_paths:
+            catalog.update(_catalog(tree, names, steps_unknown))
     rows: dict[str, dict] = {}
     rendered: set[str] = set()
     unresolved: list[str] = []
@@ -437,7 +441,7 @@ def scan(
                 else:
                     unresolved.append(f"unknown command word in {site}: 'apm {word}'")
         for qualname, name in walker.names:
-            if name not in catalog or (path == catalog_path and qualname == "<module>"):
+            if name not in catalog or (path in catalog_paths and qualname == "<module>"):
                 continue  # the catalog's own definitions are not render sites
             for ident, command in catalog[name]:
                 rendered.add(ident)
