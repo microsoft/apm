@@ -46,6 +46,12 @@ _REFERENCE = "./.claude/skills/review"
 _DISCOVER = ("init", "--discover", "--format", "json")
 _APPLY = (*_DISCOVER, "--apply", "--yes")
 _INSTALL = ("install", "--target", "copilot", "--no-policy")
+# The in-place claims init records for the review skill, as install records them (#6550).
+_REVIEW_IN_PLACE = {
+    ".claude/skills/review",
+    ".claude/skills/review/SKILL.md",
+    ".claude/skills/review/resources/sample.bin",
+}
 # The OS-user deployment-root lock that serializes every APM_HOME.
 _DEPLOYMENT_ROOT_LOCK_PATHS = (".apm-local", ".apm-local/.apm-lifecycle.lock")
 
@@ -156,8 +162,7 @@ def test_discover_declare_install_rerun_state_machine(
     pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
     assert pinned is not None
     assert [row.local_path for row in pinned.dependencies.values()] == [_REFERENCE]
-    assert all(not row.deployed_files for row in pinned.dependencies.values())
-    assert declared.deployment_records == ()
+    assert set(pinned.dependencies[_REFERENCE].deployed_files) == _REVIEW_IN_PLACE
     if existing_manifest:
         assert declared.manifest_bytes.startswith(b"# Preserve this author's metadata\n")
         assert b"scripts:\n  review: echo unchanged\n" in declared.manifest_bytes
@@ -371,9 +376,8 @@ def test_install_package_locks_declared_local_dependency_and_reports_adoption(
     assert not any(line.lstrip().startswith(("[!]", "[x]")) for line in lines), installed.stdout
     lock = LockFile.read(onboarding.root / "apm.lock.yaml")
     local = lock.dependencies[_REFERENCE]
-    # Init pinned the skill in place (#6550); installing another package keeps that row.
-    assert local.local_path == _REFERENCE
-    assert not local.deployed_files
+    # Init pinned the skill in place with install's own claims (#6550).
+    assert set(local.deployed_files) == _REVIEW_IN_PLACE
     assert ".claude/skills/tools-skill/SKILL.md" in lock.dependencies[_TOOLS].deployed_files
     _assert_lock_claims_deployed(onboarding.root, lock)
     assert copy.read_bytes() == _TOOLS_SKILL
@@ -618,6 +622,24 @@ def test_apply_pins_only_recorded_skills_and_never_fetches_pending_dependencies(
         dependency.local_path or dependency.repo_url for dependency in lock.dependencies.values()
     }
     assert locked == {_REFERENCE}, locked
-    assert all(not dependency.deployed_files for dependency in lock.dependencies.values())
+    assert set(lock.dependencies[_REFERENCE].deployed_files) == _REVIEW_IN_PLACE
     assert not (onboarding.root / "apm_modules" / "contoso").exists()
     assert "contoso/pending" in (onboarding.root / "apm.yml").read_text(encoding="ascii")
+
+
+def test_init_pin_agrees_with_install_and_audit(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6550 I2: after init pins in place, audit --ci passes and install rewrites no lock byte."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    (onboarding.root / "AGENTS.md").unlink()  # one harness owns the skill folder
+    source = ArtifactSnapshot.capture(onboarding.source)
+
+    onboarding.run(_APPLY, "pin")
+    pinned = (onboarding.root / "apm.lock.yaml").read_bytes()
+    lock = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert set(lock.dependencies[_REFERENCE].deployed_files) == _REVIEW_IN_PLACE
+
+    onboarding.run(("audit", "--ci", "--no-policy"), "pin-audit-ci")
+    onboarding.run(("install", "--no-policy"), "pin-install")
+
+    assert (onboarding.root / "apm.lock.yaml").read_bytes() == pinned
+    assert_unchanged(source, ArtifactSnapshot.capture(onboarding.source))

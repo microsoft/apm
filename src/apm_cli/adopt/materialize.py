@@ -9,7 +9,7 @@ from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write
 from apm_cli.install.locking import lifecycle_operation
 
 from .discovery import discover
-from .manifest_edit import local_directory, read_manifest, write_manifest
+from .manifest_edit import read_manifest, write_manifest
 
 
 def apply_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -37,29 +37,14 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
 def pin_applied(report: dict[str, Any]) -> None:
     """Pin the skills a consented project apply recorded, in place (#6550).
 
-    Each recorded local entry gets a lock row through the lockfile owner's
-    constructor and save path, with ``content_hash`` over the source where it
-    lives. Nothing is resolved, fetched, copied or deployed, and no other
-    declared dependency is read. User scope is not pinned in this slice.
+    Each recorded local entry gets the lock row a later ``apm install`` would
+    write, through the install integrate owner for its own harness only.
+    Nothing is resolved, fetched, copied or deployed, and no other declared
+    dependency is read. User scope is not pinned in this slice.
     """
     if report["scope"] != "project" or not report.get("applied"):
         return
-    from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
-    from apm_cli.models.dependency import DependencyReference
-    from apm_cli.utils.content_hash import compute_package_hash
+    from apm_cli.install.in_place_pin import pin_local_packages_in_place
 
-    root = Path(report["root"])
-    lock_path = get_lockfile_path(root)
     with lifecycle_operation():
-        existing = LockFile.read(lock_path)
-        lock = LockFile.read(lock_path) or LockFile()
-        for entry in report["additions"]:
-            reference = DependencyReference.parse_from_dict(dict(entry))
-            locked = LockedDependency.from_dependency_ref(
-                reference, resolved_commit=None, depth=1, resolved_by=None
-            )
-            locked.content_hash = compute_package_hash(
-                local_directory(reference, root), framed=lock.framed_content_hashes
-            )
-            lock.add_dependency(locked)
-        lock.save(lock_path, existing_lockfile=existing)
+        pin_local_packages_in_place(Path(report["root"]), report["additions"])
