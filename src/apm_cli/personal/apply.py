@@ -52,11 +52,18 @@ def _baselines(previous: AppliedProfile | None) -> dict[str, list[str]]:
     return merged
 
 
-def _journal(plan: Plan, record: Record, state: str, baselines: dict[str, list[str]]) -> None:
+def _journal(
+    plan: Plan,
+    record: Record,
+    state: str,
+    baselines: dict[str, list[str]],
+    retained: dict[str, str] | None = None,
+) -> None:
+    files = {rel: digest for rel, (_src, digest) in plan.files().items()}
     record.profiles[plan.profile] = AppliedProfile(
         state=state,
         skills={s.name: AppliedSkill(source=s.source, dirs=dict(s.dirs)) for s in plan.skills},
-        files={rel: digest for rel, (_src, digest) in plan.files().items()},
+        files={**(retained or {}), **files},
         previous=baselines if state == STATE_APPLYING else {},
     )
     write_record(plan.checkout, record)
@@ -176,6 +183,7 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
     keys = claim_keys(claimed | others)
     tops = {d for s in previous.skills.values() for d in s.dirs} if previous else set()
     spellings = SpellingAliasIndex(plan.files())
+    retained: dict[str, str] = {}  # stale copies not proven gone: kept recorded for a retry
     for rel in stale:
         if not os.path.lexists(project / rel):
             continue
@@ -185,13 +193,16 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
             # planned live file; adopt the planned spelling, never remove it.
             os.replace(project / rel, project / alias)
             continue
-        reason = _removable(project, rel, previous, keys)
+        reason, judged = _judge(project, rel, previous, keys)
+        if reason is None:
+            reason = _remove(project, rel, judged)
         if reason is not None:
             kept.append((rel, reason))
+            if _retried(reason):
+                retained[rel] = previous.files[rel]
             continue
-        (project / rel).unlink()
         _prune_empty(project, (project / rel).parent, tops, keys)
-    _journal(plan, record, STATE_APPLIED, {})
+    _journal(plan, record, STATE_APPLIED, {}, retained)
     return [d for s in plan.skills for d in s.dirs], kept
 
 
@@ -241,6 +252,11 @@ class ResetResult:
 _RETRY = frozenset({_UNREADABLE, _CHANGED, _LINKED_LATE})
 
 
+def _retried(reason: str) -> bool:
+    """Whether a kept file stays recorded so the next run retries it."""
+    return reason in _RETRY or reason.startswith("could not be removed")
+
+
 def _reset_decisions(
     project: Path, names: list[str], record: Record, claimed: set[str]
 ) -> list[tuple[str, list[tuple[str, str | None, tuple | None]]]]:
@@ -282,12 +298,13 @@ def _presence(path: Path) -> str:
 
 
 def _identity(path: Path) -> tuple | None:
-    """What makes this the inspected file: device, inode, size and change time."""
+    """What makes this the inspected file (the publish owner's identity); None if unreadable."""
+    from ..utils.atomic_io import entry_identity
+
     try:
-        info = os.lstat(path)
+        return entry_identity(os.lstat(path))
     except OSError:
         return None
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _judge(
@@ -299,37 +316,6 @@ def _judge(
     if reason is None and (before is None or _identity(project / rel) != before):
         return _CHANGED, None
     return reason, before
-
-
-def _unlink_in_parent(path: Path, judged: tuple | None) -> bool | None:
-    """Unlink *path* through its parent's descriptor where the platform allows.
-
-    The parent is opened without following a final link, and the entry is
-    re-checked against the preflight identity through that descriptor, so a
-    parent swapped for a link cannot redirect the delete. Returns False when
-    the entry no longer matches; None where descriptors are unavailable and
-    the caller's re-checks were the guard (plain unlink).
-    """
-    # Residual window: O_NOFOLLOW covers only the parent itself. Folders above
-    # it are link-checked by the caller just before this open, so a race needs
-    # a concurrent writer with access to the checkout's own ancestor folders.
-    # Windows fallback (no dir_fd): the caller's re-lstat identity check plus
-    # link-free parents, then a plain unlink.
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    if not (nofollow and directory) or os.unlink not in os.supports_dir_fd:
-        path.unlink()
-        return None
-    fd = os.open(path.parent, os.O_RDONLY | directory | nofollow)
-    try:
-        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-        found = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        if found != judged:
-            return False
-        os.unlink(path.name, dir_fd=fd)
-    finally:
-        os.close(fd)
-    return True
 
 
 def _remove(project: Path, rel: str, judged: tuple | None) -> str | None:
@@ -349,8 +335,10 @@ def _remove(project: Path, rel: str, judged: tuple | None) -> str | None:
         return _LINKED_LATE
     if _identity(path) != judged:
         return _CHANGED
+    from ..utils.atomic_io import unlink_if_unchanged
+
     try:
-        if _unlink_in_parent(path, judged) is False:
+        if unlink_if_unchanged(path, judged) is False:
             return _CHANGED
     except FileNotFoundError:
         return None
@@ -381,7 +369,7 @@ def _reset_one(
         if outcome is not None:
             if first:
                 result.kept.append((rel, outcome))
-            if outcome in _RETRY or outcome.startswith("could not be removed"):
+            if _retried(outcome):
                 retry.append(rel)
             continue
         if first:

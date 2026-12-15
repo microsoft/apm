@@ -2,8 +2,8 @@
   "issue": 6500,
   "pr": 6507,
   "fixed_in": "Unreleased",
-  "summary": "apm profile reset judged each personal copy once and deleted it later by path, so a file saved, or a parent folder swapped for a link, between the check and the delete could lose a user edit or redirect the delete outside the checkout; an unlistable folder counted as already gone and dropped its records. Reset now re-checks each file's identity right before the delete, unlinks through a parent opened without following links, keeps and reports anything changed or unconfirmed, and exits non-zero so a rerun retries. Saving a scheme-less source also kept its credentials: a bare token@host was stored unchanged and a password holding @ left its tail; scheme-less userinfo now has one parse in the shared credential owner, used by persistence and display alike.",
-  "why_missed": "the reset oracles assumed a static filesystem between preflight and delete, and read any lexists False as absence; the persistence oracle covered only scheme URLs once storage stopped reusing the display redactor",
+  "summary": "apm profile reset judged each personal copy once and deleted it later by path, so a file saved, or a parent folder swapped for a link, between the check and the delete could lose a user edit or redirect the delete outside the checkout; an unlistable folder counted as already gone and dropped its records. Reset now re-checks each file's identity right before the delete, unlinks through a parent opened without following links, keeps and reports anything changed or unconfirmed, and exits non-zero so a rerun retries. Saving a scheme-less source also kept its credentials: a bare token@host was stored unchanged and a password holding @ left its tail; scheme-less userinfo now has one parse in the shared credential owner, used by persistence and display alike. Reapply's stale cleanup now removes through the same identity-checked, descriptor-bound unlink owner (utils/atomic_io) and keeps a copy it cannot prove gone recorded for a retry; a failing fetch masks the reference's values through the source-aware redactor; a BIN folder in any letter case follows the executables policy; Windows drive and UNC paths are never parsed as userinfo.",
+  "why_missed": "the reset oracles assumed a static filesystem between preflight and delete, and read any lexists False as absence; the persistence oracle covered only scheme URLs once storage stopped reusing the display redactor; reapply cleanup, fetch errors, bin/ spelling and Windows paths each sat outside the cells that covered the reset path, labels, exact bin/ and POSIX paths",
   "failure_modes": [
     "auth",
     "cleanup",
@@ -22,7 +22,10 @@
     "tests/integration/test_profile_apply_data_safety.py::test_reset_preflight_keeps_an_unreadable_file_and_finishes",
     "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_honors_a_dot_slash_team_claim",
     "tests/unit/personal/test_display_labels.py::test_strip_userinfo_matches_the_shared_authority_split",
-    "tests/unit/personal/test_display_labels.py::test_scheme_less_userinfo_never_reaches_display"
+    "tests/unit/personal/test_display_labels.py::test_scheme_less_userinfo_never_reaches_display",
+    "tests/integration/test_profile_apply_data_safety.py::test_reapply_never_deletes_a_stale_copy_through_a_parent_swapped_after_hashing",
+    "tests/unit/personal/test_display_labels.py::test_a_failing_fetch_never_echoes_a_ref_value",
+    "tests/unit/personal/test_display_labels.py::test_an_upper_case_bin_folder_follows_the_executables_policy"
   ],
   "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_reset_removes_every_member_when_nothing_changed_after_the_preflight"
 }

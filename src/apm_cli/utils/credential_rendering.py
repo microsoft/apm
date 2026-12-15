@@ -435,6 +435,8 @@ def _mask_parameters(text: str) -> str:
     )
 
 
+# A Windows drive or UNC path is a local path, never userinfo.
+_LOCAL_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 # A scheme-less host after a bare ``token@``: dotted, optional numeric port.
 _SCHEMELESS_HOST_RE = re.compile(r"[^/:@\s]*\.[^/:@\s]*(?::\d+)?")
 
@@ -449,7 +451,7 @@ def schemeless_userinfo(source: str) -> str:
     ``token@`` counts before a dotted host with an optional numeric port.
     """
     first_at = source.find("@")
-    if first_at <= 0 or "/" in source[:first_at]:
+    if first_at <= 0 or "/" in source[:first_at] or _LOCAL_PATH_RE.match(source):
         return ""
     found = [i for i in (source.find(c, first_at) for c in "/?#") if i != -1]
     end = min(found) if found else len(source)

@@ -12,7 +12,12 @@
   ],
   "regression_tests": [
     "tests/integration/test_profile_apply_data_safety.py::test_apply_never_writes_through_a_link_swapped_in_after_the_check",
-    "tests/integration/test_profile_apply_data_safety.py::test_apply_keeps_an_editor_save_made_after_the_check"
+    "tests/integration/test_profile_apply_data_safety.py::test_apply_keeps_an_editor_save_made_after_the_check",
+    "tests/integration/test_profile_apply_data_safety.py::test_a_case_only_rename_keeps_the_member"
   ],
-  "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_apply_publishes_when_nothing_changed_after_the_check"
+  "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_apply_publishes_when_nothing_changed_after_the_check",
+  "known_gaps": [
+    "an ancestor-directory link swap between plan and publish is not re-checked",
+    "Windows junction parents are not re-checked"
+  ]
 }

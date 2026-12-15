@@ -255,9 +255,11 @@ def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     try:
         GitHubPackageDownloader().download_package(pkg.ref, target)
     except Exception as exc:
-        from ..utils.credential_rendering import redact_secrets
+        from ..utils.credential_rendering import redact_source_echo
 
-        raise ProfileError(redact_secrets(f"Cannot fetch {pkg.label}: {exc}")) from exc
+        raise ProfileError(
+            redact_source_echo(f"Cannot fetch {pkg.label}: {exc}", pkg.source)
+        ) from exc
     return target
 
 
@@ -418,9 +420,11 @@ def _source_files(
                 rel = (here / entry).relative_to(folder).as_posix()
                 problems.append(f"skill '{name}': ships {rel}; Git control files are refused")
         skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
-        if here == folder and bin_skip and "bin" in dirnames:
-            skipped.add("bin")
-            notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
+        if here == folder and bin_skip:
+            # bin/ in any letter case: one folder on a case-insensitive volume.
+            for entry in sorted(d for d in dirnames if d.casefold() == "bin"):
+                skipped.add(entry)
+                notes.append(f"skill '{name}': {entry}/ not deployed ({bin_skip})")
         for entry in dirnames:
             if entry not in skipped and "\\" in entry:
                 rel = (here / entry).relative_to(folder).as_posix()
@@ -636,6 +640,18 @@ def _check_destination(
             problems.append(f"{rel_dir}: already exists and is not this profile's unchanged copy")
 
 
+def _baseline(project: Path, paths: list[str], seen: dict[str, tuple]) -> dict:
+    """Each planned path's judged identity; a same-file spelling alias counts as judged."""
+    from ..utils.paths import SpellingAliasIndex
+
+    spellings = SpellingAliasIndex(seen)
+    out: dict[str, tuple | None] = {}
+    for rel in paths:
+        alias = rel if rel in seen else spellings.alias(rel, project)
+        out[rel] = seen.get(alias) if alias is not None else None
+    return out
+
+
 def _check_file_shape(project: Path, rel: str, problems: list[str]) -> None:
     """Every parent of a planned file is a folder (or absent) and the file is not a folder."""
     parts = rel.split("/")
@@ -745,7 +761,7 @@ def _fill(
                 rel = f"{rel_dir}/{src.relative_to(skill.source_dir).as_posix()}"
                 skill.files[rel] = (src, file_digest(src))
                 paths.append(rel)
-    plan.baseline = {rel: seen.get(rel) for rel in paths}
+    plan.baseline = _baseline(project, paths, seen)
     for rel in paths:
         _check_file_shape(project, rel, problems)
     ignored = _ignored(project, paths)

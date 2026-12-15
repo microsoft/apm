@@ -207,6 +207,14 @@ def _unlink_target(path, kwargs) -> str:
     return os.path.realpath(os.fspath(path))
 
 
+def _patch_unlink(monkeypatch: pytest.MonkeyPatch, wrapper) -> None:
+    """Replace ``os.unlink`` and keep its ``dir_fd`` capability, so descriptor paths still run."""
+    supported = os.unlink in os.supports_dir_fd
+    monkeypatch.setattr(os, "unlink", wrapper)
+    if supported:
+        monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {wrapper})
+
+
 def _git_dir_record(project: Path) -> Path:
     return project / ".git" / "apm" / "personal-skills.json"
 
@@ -245,7 +253,7 @@ def test_reset_preflight_keeps_an_unreadable_file_and_finishes(
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", watching_open)
-    monkeypatch.setattr(os, "unlink", watching_unlink)
+    _patch_unlink(monkeypatch, watching_unlink)
     result = _apm("profile", "reset", "mine-a")
     assert result.exit_code != 0
     assert "Traceback" not in result.stdout + result.stderr
@@ -278,7 +286,7 @@ def test_reset_continues_past_a_failed_delete_and_a_rerun_finishes(
             raise PermissionError(13, "Permission denied", os.fspath(path))
         return real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", failing_unlink)
+    _patch_unlink(monkeypatch, failing_unlink)
     result = _apm("profile", "reset", "mine-a")
     assert result.exit_code != 0
     assert "Traceback" not in result.stdout + result.stderr
@@ -310,7 +318,7 @@ def test_resetting_two_profiles_that_share_a_file_unlinks_it_once(
         unlinks.append(_unlink_target(path, kwargs))
         return real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", counting_unlink)
+    _patch_unlink(monkeypatch, counting_unlink)
     result = _apm("profile", "reset")
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "incomplete" not in result.stdout + result.stderr
@@ -468,10 +476,12 @@ def test_reset_removes_every_member_when_nothing_changed_after_the_preflight(
 
     def counting_unlink(path, *args, **kwargs):
         removed.append(_unlink_target(path, kwargs))
+        through_fd.append(kwargs.get("dir_fd") is not None)
         return real_unlink(path, *args, **kwargs)
 
+    through_fd: list[bool] = []
     monkeypatch.setattr(os, "open", idle_open)
-    monkeypatch.setattr(os, "unlink", counting_unlink)
+    _patch_unlink(monkeypatch, counting_unlink)
     result = _apm("profile", "reset", "mine-a")
     assert result.exit_code == 0, result.stdout
     assert fired == [True]
@@ -480,6 +490,9 @@ def test_reset_removes_every_member_when_nothing_changed_after_the_preflight(
     wanted = sorted(os.path.realpath(m) for m in members)
     assert sorted(r for r in removed if r in wanted) == wanted
     assert not _git_dir_record(project).exists()
+    if getattr(os, "O_NOFOLLOW", 0) and getattr(os, "O_DIRECTORY", 0):
+        members_via_fd = [fd for r, fd in zip(removed, through_fd, strict=True) if r in wanted]
+        assert members_via_fd == [True, True, True]
 
 
 def test_reset_keeps_records_it_cannot_confirm_are_gone(
@@ -589,3 +602,37 @@ def test_apply_publishes_when_nothing_changed_after_the_check(
     assert fired == [True]
     assert result.exit_code == 0, result.stdout
     assert "MY-A V2" in (project / _DEST / "SKILL.md").read_text(encoding="ascii")
+
+
+def test_reapply_never_deletes_a_stale_copy_through_a_parent_swapped_after_hashing(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stale copy's folder swapped for a link after it was hashed: nothing outside is deleted."""
+    project, source = applied
+    (source / "refs" / "notes.md").unlink()  # refs/notes.md becomes stale on reapply
+    outside = tmp_path / "outside-refs"
+    outside.mkdir()
+    (outside / "notes.md").write_text("notes v1\n", encoding="ascii")
+    stale = os.path.realpath(project / _DEST / "refs" / "notes.md")
+    real_open = os.open
+    reads: list[bool] = []
+
+    def swapping_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if kwargs.get("dir_fd") is None and os.path.realpath(os.fspath(path)) == stale:
+            reads.append(True)
+            if len(reads) == 2:  # planning read it; this is the cleanup's hash read
+                refs = project / _DEST / "refs"
+                refs.rename(project / _DEST / "refs-moved")
+                refs.symlink_to(outside, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(os, "open", swapping_open)
+    result = _apm("profile", "apply", "mine-a")
+    assert len(reads) >= 2
+    assert "Traceback" not in result.output
+    assert (outside / "notes.md").exists(), "a file outside the checkout was deleted"
+    assert (outside / "notes.md").read_text(encoding="ascii") == "notes v1\n"
+    assert f"{_DEST}/refs/notes.md" in result.output
+    # Not proven gone: still recorded, so the next apply or reset retries it.
+    assert f"{_DEST}/refs/notes.md" in _git_dir_record(project).read_text(encoding="utf-8")

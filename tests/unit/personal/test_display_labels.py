@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from apm_cli.personal.plan import resolve_tree
+from apm_cli.personal.store import ProfileError
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-personal-skill-selection")]
 
@@ -69,6 +70,15 @@ def test_no_text_interpolates_a_raw_source(module: str) -> None:
         ("git@github.com:o/r.git", "git@github.com:o/r.git"),
         ("review@marketplace", "review@marketplace"),
         ("./local/pkg@v1", "./local/pkg@v1"),
+        (
+            "C:\\Users\\alice@example.com\\skills\\review",
+            "C:\\Users\\alice@example.com\\skills\\review",
+        ),
+        ("C:/Users/alice@example.com/skills/review", "C:/Users/alice@example.com/skills/review"),
+        (
+            "\\\\server\\share\\bob@example.com\\review",
+            "\\\\server\\share\\bob@example.com\\review",
+        ),
     ],
 )
 def test_strip_userinfo_matches_the_shared_authority_split(given: str, stored: str) -> None:
@@ -104,3 +114,34 @@ def test_two_servers_on_different_ports_never_conflict() -> None:
     sources = ["git.example:8443/org/repo#v1", "git.example:9443/org/repo#v2"]
     resolve_tree(sources, Path("."), deny_all, problems)
     assert problems == ["denied before any fetch", "denied before any fetch"], problems
+
+
+def test_a_failing_fetch_never_echoes_a_ref_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The downloader's own message repeats the reference; its values stay masked."""
+    monkeypatch.setenv("PROXY_REGISTRY_ONLY", "1")
+    for name in ("PROXY_REGISTRY_URL", "ARTIFACTORY_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    problems: list[str] = []
+    allow_all = SimpleNamespace(denial=lambda _pkg: None)
+    try:
+        resolve_tree(["acme/review#sig=PRIVATE_VALUE"], Path("."), allow_all, problems)
+    except ProfileError as exc:
+        problems.append(str(exc))
+    assert problems, "the fetch must fail"
+    assert all("PRIVATE_VALUE" not in problem for problem in problems), problems
+
+
+def test_an_upper_case_bin_folder_follows_the_executables_policy(tmp_path: Path) -> None:
+    """``BIN`` is ``bin`` on a case-insensitive volume: withheld when bin/ is."""
+    from apm_cli.personal.plan import _source_files
+
+    skill = tmp_path / "my-a"
+    (skill / "BIN").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: my-a\ndescription: d.\n---\nA\n")
+    (skill / "BIN" / "tool.sh").write_text("echo hi\n")
+    problems: list[str] = []
+    notes: list[str] = []
+    files = _source_files("my-a", skill, problems, notes, "bin_deploy.deny_all")
+    assert problems == []
+    assert [f.relative_to(skill).as_posix() for f in files] == ["SKILL.md"]
+    assert any("BIN/ not deployed" in note for note in notes), notes
