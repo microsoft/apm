@@ -71,12 +71,15 @@ def _canonical(reference, anchor: Path) -> str:
         return ""
 
 
-def _declared_source_keys(anchor: Path) -> set[str]:
-    """Each local source the lockfile or manifest at *anchor* declares, as compare keys.
+def _declared_source_keys(anchor: Path, manifest_anchor: Path | None = None) -> set[str]:
+    """Each local source the lockfile at *anchor* or the manifest declares, as compare keys.
 
-    Locked sources come canonical from the resolver (one realpath each); every
-    declared spelling is also kept lexically, so no extra filesystem call is made.
+    The manifest is read at *manifest_anchor* (the source root, which ``install --root``
+    keeps apart from the deploy root holding the lock), else at *anchor*. Locked
+    sources come canonical from the resolver (one realpath each); every declared
+    spelling is also kept lexically, so no extra filesystem call is made.
     """
+    manifest_anchor = manifest_anchor or anchor
     from apm_cli.core.scope import manifest_file
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.deps.path_anchoring import resolve_local_dep_dirs
@@ -99,12 +102,12 @@ def _declared_source_keys(anchor: Path) -> set[str]:
         except Exception:  # an unreadable lock protects nothing it cannot name
             pass
     try:
-        package = APMPackage.from_apm_yml(manifest_file(anchor), create_config=False)
+        package = APMPackage.from_apm_yml(manifest_file(manifest_anchor), create_config=False)
         for reference in project_manifest_dependencies(package):
             spelling = reference.anchored_local_path or reference.local_path
             if reference.is_local and spelling:
-                keys.add(_lexical(anchor, spelling))
-                keys.add(_canonical(reference, anchor))
+                keys.add(_lexical(manifest_anchor, spelling))
+                keys.add(_canonical(reference, manifest_anchor))
     except Exception:  # no or unparsable manifest: the lockfile still applies
         pass
     keys.discard("")  # an unresolvable canonical spelling names nothing
@@ -117,10 +120,11 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
     cache_key = (str(project_root), user_scope)
     cached = None if memo is None else memo.get(cache_key)
     if cached is None:
-        from apm_cli.core.scope import InstallScope, get_apm_dir
+        from apm_cli.core.scope import InstallScope, get_apm_dir, get_source_root_override
 
         anchor = get_apm_dir(InstallScope.USER) if user_scope else project_root
-        keys = _declared_source_keys(anchor)
+        # install --root DIR: the lock is under DIR, apm.yml stays at the source root.
+        keys = _declared_source_keys(anchor, None if user_scope else get_source_root_override())
         real_root = _key(os.path.realpath(project_root)) if keys else ""
         cached = (frozenset(keys), real_root)
         if memo is not None:
