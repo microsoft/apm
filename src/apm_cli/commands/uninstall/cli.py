@@ -495,6 +495,8 @@ def _preflight_uninstall_writes(
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
+        if user_scope:
+            _refuse_unusable_user_policy_source(deploy_root, logger)
         return (None, False)
     try:
         apm_package = APMPackage.from_apm_yml(manifest_path)
@@ -509,6 +511,26 @@ def _preflight_uninstall_writes(
         logger.progress("Resolve the org policy issue above and retry; no APM writes were made.")
         sys.exit(1)
     return (allow_map, True)
+
+
+def _refuse_unusable_user_policy_source(deploy_root, logger) -> None:
+    """A -g uninstall that keeps no package still enforces the policy-source key (#3703).
+
+    Survivor trust resolves the policy only when a package survives; the
+    selected source must still load before the first removal, or nothing changes.
+    """
+    from ...core.scope import manifest_root
+    from ...policy.outcome_routing import resolve_trust_policy
+    from ...policy.selected_source import scope_selected_source
+
+    if scope_selected_source(user_scope=True) is None:
+        return
+    try:
+        resolve_trust_policy(manifest_root(deploy_root, user_scope=True), logger=logger)
+    except PolicyViolationError as exc:
+        logger.error(str(exc))
+        logger.progress("Resolve the org policy issue above and retry; no APM writes were made.")
+        sys.exit(1)
 
 
 def _refuse_unvalidated_paths(

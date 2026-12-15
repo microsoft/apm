@@ -155,7 +155,11 @@ def test_offline_install_g_uses_the_cached_user_source(lifecycle_world: World) -
     result = _install_g(world)
 
     assert result.returncode == 1, _output(result)
-    assert DENIED_PACKAGE in _output(result) or "denied" in _output(result).lower()
+    # The deny reason comes from the cached policy: the host answered nothing.
+    assert "(cached, fetched" in _output(result), _output(result)
+    assert f"denied by pattern: **/{DENIED_PACKAGE}" in _output(result), _output(result)
+    assert "(dependency-denylist)" in _output(result), _output(result)
+    assert not any(entry["host"] == SOURCE_HOST for entry in world.services.egress_log())
     assert not _deployed(world)
 
 
@@ -182,3 +186,33 @@ def test_no_policy_still_skips_the_user_source(lifecycle_world: World) -> None:
 
     assert result.returncode == 0, _output(result)
     assert _deployed(world)
+
+
+def test_uninstall_g_refuses_before_any_change_when_the_user_source_cannot_load(
+    lifecycle_world: World,
+) -> None:
+    """L1 #6659: the last package is not removed while the selected source is unusable."""
+    world = lifecycle_world
+    installed = _install_g(world)
+    assert installed.returncode == 0, _output(installed)
+    _set_source(world, str(world.root / "missing-policy.yml"))
+    before = _apm_home_bytes(world)
+
+    result = driver.run(world, ["uninstall", world.packages[DENIED_PACKAGE].spec], scope="user")
+
+    assert result.returncode == 1, _output(result)
+    assert "missing-policy.yml" in _output(result), _output(result)
+    assert _apm_home_bytes(world) == before
+
+
+def test_update_g_without_dependencies_fails_closed_on_a_missing_user_source(
+    lifecycle_world: World,
+) -> None:
+    """L1 #6659: a user manifest with no APM dependencies still checks the source."""
+    world = lifecycle_world
+    _set_source(world, str(world.root / "missing-policy.yml"))
+
+    result = driver.run(world, ["update"], scope="user")
+
+    assert result.returncode == 1, _output(result)
+    assert "missing-policy.yml" in _output(result), _output(result)
