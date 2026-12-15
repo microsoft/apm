@@ -25,6 +25,10 @@ _ABSOLUTE_PATH_RE = re.compile(
     r"""(?<![\w.:/\\~-])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<>,;]+"""
 )
 LOCAL_PATH_PLACEHOLDER = "[local-path]"
+# A file: URI, whatever follows the scheme.
+_FILE_URI_RE = re.compile(r"""\bfile:[^\s'"<>]*""", re.IGNORECASE)
+# A whole quoted absolute path, spaces included (POSIX, home-relative, drive or UNC).
+_QUOTED_PATH_RE = re.compile(r"""(['"])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^'"\r\n]*\1""")
 
 
 def envelope(
@@ -59,7 +63,7 @@ def report(
     command: str,
     *,
     ok: bool,
-    data: dict | None = None,
+    data: object | None = None,
     errors: list[dict] | None = None,
     schema_version: int = SCHEMA_VERSION,
 ) -> dict:
@@ -73,16 +77,30 @@ def report(
 
 
 def safe_text(value: object) -> str | None:
-    """Printable ASCII with credentials, URL userinfo/queries and absolute paths removed."""
+    """Printable ASCII with credentials, URL userinfo/queries and local paths removed.
+
+    Redaction runs on the original text, before ASCII conversion can break a
+    credential apart (a non-ASCII password would otherwise survive as a
+    prefix), and again afterwards so conversion cannot create a new shape.
+    """
     if value is None:
         return None
-    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
     from ..utils.diagnostics import printable_ascii_text
 
-    text = printable_ascii_text(str(value))
-    # URLs first: secret redaction would otherwise break a URL apart and hide
-    # its query string from the URL redactor.
+    return _redact(printable_ascii_text(_redact(str(value))))
+
+
+def _redact(text: str) -> str:
+    """Remove every credential and local-path shape, each through its owner."""
+    from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
+    from ..utils.git_env import redact_git_diagnostic
+
+    # URL userinfo, query secrets, auth headers and tokens: the diagnostic owner.
+    text = redact_git_diagnostic(text)
+    # Reports drop every query string, not only secret-looking ones.
     text = redact_secrets(redact_embedded_urls(text, drop_query=True))
+    text = _FILE_URI_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
+    text = _QUOTED_PATH_RE.sub(lambda m: f"{m.group(1)}{LOCAL_PATH_PLACEHOLDER}{m.group(1)}", text)
     return _ABSOLUTE_PATH_RE.sub(LOCAL_PATH_PLACEHOLDER, text)
 
 

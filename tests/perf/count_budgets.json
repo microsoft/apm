@@ -293,7 +293,7 @@
       "fs.stat_calls": {
         "budget": 217,
         "measured": 206,
-        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by -4..+5 (spread 9) within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
+        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls new-minus-base by -4..+5 across its 3 runners, at most 5 on any one runner, on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {
@@ -1285,61 +1285,61 @@
       "fs.files_written": {
         "budget": 118,
         "measured": 112,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 2 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 2 sample(s)",
         "pr": "#6263"
       },
       "fs.hash_objects": {
         "budget": 446,
         "measured": 424,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.hashed_bytes": {
         "budget": 28200,
         "measured": 26857,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.lockfile_reads": {
         "budget": 28,
         "measured": 26,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.lstat_calls": {
         "budget": 2653,
         "measured": 2526,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.open_reads": {
         "budget": 1195,
         "measured": 1138,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.realpath_calls": {
         "budget": 228,
         "measured": 217,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.scandir_calls": {
         "budget": 775,
         "measured": 738,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "fs.stat_calls": {
         "budget": 8867,
         "measured": 8444,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       },
       "git.remote": {
         "budget": 3,
         "measured": 2,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
         "pr": "#6263"
       }
     },

@@ -534,7 +534,8 @@ def staged_directory(target: Path) -> Iterator[Path]:
     (which releases Windows directory holds first): the old *target* moves
     into the container, then the payload moves in. A failure leaves *target*
     as it was. If even the restoring rename fails, the container is kept,
-    since it then holds the only copy, and the error names where it is.
+    since it then holds the only copy, and the error names where it is and
+    when the staging folder may be deleted.
     """
     from apm_cli.utils.file_ops import robust_replace, robust_rmtree
 
@@ -556,7 +557,10 @@ def staged_directory(target: Path) -> Iterator[Path]:
                 except BaseException:
                     raise RuntimeError(
                         f"Could not restore {target}: the previous copy is kept at "
-                        f"{previous}; move it back to {target}"
+                        f"{previous}; move it back to {target}. Confirm the previous "
+                        f"copy is back at {target}. Only then delete the staging "
+                        f"folder {container} and its contents. If you cannot confirm "
+                        "the restore, keep the folder."
                     ) from exc
             raise
     finally:
