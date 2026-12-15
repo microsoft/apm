@@ -7,6 +7,15 @@
   `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
   tightens the discovered or explicitly selected base. Repeat `--policy-add` in
   order. Each named source must load. Do not combine additions with `--no-policy`.
+- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
+  Git-remote discovery for project `install`, `update`, `audit --ci` and
+  `policy status` (no policy request derived from the Git remote; `extends: org`
+  is refused). It fails closed on a missing, malformed or unreachable source or
+  a `policy.hash` mismatch, never falling back to discovery or a stale cache.
+  `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
+  layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
 
 Org policy governs project installs only: discovery starts from the project's
 git remote. `apm install -g` (user scope) has no git remote, so user-scope
@@ -557,6 +566,16 @@ An explicit `--policy` path, URL, or `owner/repo` that cannot be loaded
 `policy.fetch_failure_default`. Auto-discovery and `--policy org` keep the
 warn-by-default behaviour. CI JSON/SARIF report `policy.enforced` so a
 wrapper can tell whether policy checks actually ran.
+
+CI JSON adds `policy_attribution` to each check with failed or warned policy
+violations: one row per violation and rule with `detail_index` (into
+`details`, `null` for check-level), `rule` (e.g. `dependencies.deny`),
+`basis` and `sources` (positions in `policy.chain`, or `[0]` for a single
+`policy.source`). `basis` is `direct` (authors of the exact entry, winning
+value, or each allow list rejecting alone), `joint` (only the allow-list
+intersection rejects), `default` (built-in) or `unknown` (unprovable, e.g. a
+chain the report does not list or an older cache entry); the last two have
+empty `sources`. Text and SARIF are unchanged.
 
 `apm install --policy <source>` and `apm update --policy <source>` add a
 policy on top of discovery (tighten-only). The named source fails closed

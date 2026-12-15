@@ -91,12 +91,13 @@ APM uses a tiered approach to integration testing:
 - **Verdicts**: `scripts/real_harness/expected.json` records each cell's expected verdict, known bugs included. `probe.py check` fails on any divergence except BLOCKED; a fix flips its cells
 
 ### 6. **Upgrade Lane** (PRs touching `src/`, nightly, manual; not required)
-- **Location**: `tests/lifecycle/upgrade/`, `.github/workflows/upgrade-lane.yml` (lane 2 of the release proof design, #6352)
+- **Location**: `tests/lifecycle/upgrade/`, `.github/workflows/upgrade-lane.yml` (lane 2 of the [release proof design](../release-proof-design/#lane-2-upgrade-from-last-tag))
 - **Purpose**: State the previous release wrote must be accepted by the candidate (law `upgrade.previous_release_state_accepted`)
 - **Producers**: previous-release wheels pinned by sha256 in `producers.json`, installed into clean venvs; dependencies resolve as of each wheel's upload time
 - **Cells**: each world (`home` run from `HOME` with no git on `PATH`, `home-user`, `manifest`, `primitives`, `skills-repo`, `targets`) runs `install`, `install --frozen`, `update`, `audit --ci` and `list --format json` under the producer and the candidate; a fresh install by the candidate is the control; the producer then runs `install --frozen` and `audit --ci` on the candidate's state
 - **Oracles**: U1 no churn, U2 equal to the control, U3 same exit codes and `list` JSON shape, U4 the previous release still accepts the candidate's lock. Reviewed differences go in `allowed_deltas.yaml`; `tests/quality/test_upgrade_allowed_deltas.py` refuses an unreviewed row
 - **Tiers**: PRs run N-1 on the `home` world and a seeded negative control; nightly runs every producer and world on Linux, macOS and Windows, plus the kept expected-red pair 0.40.1 -> 0.40.2. Locally: `APM_UPGRADE_LANE=1 uv run pytest -m upgrade_cell tests/lifecycle/upgrade`
+The planned release-proof lanes (target acceptance, upgrade from last tag, remedy execution, evidence validity) are designed in [Release proof design](../release-proof-design/).
 
 ## Running Tests Locally
 
@@ -639,7 +640,7 @@ version is already on PyPI.
 On qualifying PRs and merge groups, `Spec conformance gate` requires three
 serial pytest shards on isolated runners plus the statement check. Only the
 statement job's full collection is used to regenerate `CONFORMANCE.{json,md}`.
-On every PR, `Windows Compatibility Gate` requires three shards on parallel
+On every PR, `Windows Compatibility Gate` requires four shards on parallel
 Windows runners (units with four xdist workers, then serial `windows_compat`
 integration); `Lifecycle Smoke (Linux)` and the two
 `Build & Test` shards are split the same way. The seeds in

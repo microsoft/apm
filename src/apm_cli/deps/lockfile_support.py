@@ -6,7 +6,7 @@ Re-exported by :mod:`apm_cli.deps.lockfile`; behaviour is unchanged.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -164,3 +164,19 @@ def _ledger_without_owner(ledger: DeploymentLedger, owner: str) -> DeploymentLed
             record = replace(record, owners=owners, active_owner=active)
         records[key] = record
     return DeploymentLedger(records=records)
+
+
+def index_marketplace_labels(
+    labelled: Iterable[tuple[tuple[str | None, str | None], Any]],
+) -> dict[tuple[str, str], Any]:
+    """Index items by their ``(marketplace, package)`` discovery label.
+
+    The one marketplace declaration association rule: an unlabelled item is
+    skipped, and a label two items share maps to ``None`` (ambiguous).
+    """
+    index: dict[tuple[str, str], Any] = {}
+    for (via, plugin), item in labelled:
+        if via and plugin:
+            pair = (via, plugin)
+            index[pair] = None if pair in index else item
+    return index
