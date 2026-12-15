@@ -144,16 +144,16 @@ def test_a_codex_config_whose_server_table_is_not_a_table_keeps_its_receipt(
     assert "demo-mcp" not in config.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("state", ["missing", "table-without-entry"])
+@pytest.mark.parametrize("state", ["missing", "empty", "table-without-entry"])
 def test_a_usable_codex_config_without_the_entry_forgets_its_receipt(
     project: Path, state: str
 ) -> None:
-    """A missing config.toml or a server table without the entry is confirmed absence."""
+    """A missing or empty config.toml, or a table without the entry, is confirmed absence."""
     config = _codex_install(project)
     if state == "missing":
         config.unlink()
     else:
-        config.write_text("[mcp_servers]\n", encoding="utf-8")
+        config.write_text("" if state == "empty" else "[mcp_servers]\n", encoding="utf-8")
 
     store = McpWriteReceipts.open(project, user_scope=False)
     (write,) = store.writes.values()
