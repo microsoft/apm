@@ -419,7 +419,8 @@ jobs:
           tests/quality/test_oracle_compile_record.py \
           tests/quality/test_oracle_user_writes.py \
           tests/quality/test_scenario_refusal_credit.py \
-          tests/quality/test_cli_command_literals.py
+          tests/quality/test_cli_command_literals.py \
+          tests/quality/test_remedy_inventory.py
 
   test-architecture-scaling:
     name: Architecture Scaling (Linux)

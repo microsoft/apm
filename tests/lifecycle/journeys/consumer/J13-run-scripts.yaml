@@ -33,11 +33,19 @@ steps:
       # The hint names each --param and never prints its value (#6280).
       - "[*] Preview complete! Execute with: apm run review --param 'target=<value>'"
     forbidden_lines: ["[!]", "[x]", "target=[REDACTED]", "target=src/auth.py"]
-  # Step 3 runs step 2's printed hint with <value> = src/auth.py.
+  # Step 3 runs step 2's printed hint as printed, with <value> = src/auth.py
+  # (#6277 lane 3, remedy src/apm_cli/commands/run.py::preview). A hint that
+  # prints the value masked (#6287) runs with target=[REDACTED] and the
+  # compiled prompt below does not name the file.
   - n: 3
+    hint:
+      from: 2
+      advice: "apm run review --param 'target=<value>'"
+      values: {<value>: src/auth.py}
     run: ["apm run review --param 'target=src/auth.py'"]
     exit: 0
     files: [.apm/compiled/review.txt]
+    file_lines: {.apm/compiled/review.txt: [Review src/auth.py for bugs.]}
     key_lines:
       - "[>] Running script: review"
       - Review src/auth.py for bugs.
