@@ -142,7 +142,7 @@ def test_a_forged_receipt_never_hides_a_stray_file(tmp_path: Path) -> None:
     bob.write(stray, "not APM's\n")
     state = state_path(bob.project)
     forged = json.loads(state.read_text(encoding="utf-8"))
-    forged["receipt"]["root_identity"] = [0, 0]
+    forged["receipt"]["roots"] = {root: [0, 0] for root in forged["receipt"]["roots"]}
     forged["receipt"]["files"][stray] = {"harness": "cursor", "sha256": "0" * 64}
     state.write_text(json.dumps(forged), encoding="utf-8")
 
