@@ -191,14 +191,34 @@ def _frozen_preflight(project_root: Path, manifest: Any, logger: Any, *, wrote: 
     InstallService.enforce_frozen(request, allow_pending_mcp=True)  # a bare install
 
 
-def _announce_targets(project_root: Path, manifest: Any, logger: Any) -> None:
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import package_target_declaration
-
-    resolved = resolve_targets(
-        project_root, flag=None, yaml_targets=package_target_declaration(manifest).restriction()
+def install_targets(project_root: Path, manifest: Any) -> Any:
+    """The targets the full install resolves now (install/phases/targets.py): apm.yml,
+    else the saved ``apm config target``, else detection with the recorded fallback."""
+    from apm_cli.core.target_detection import (
+        resolve_effective_target_decision,
+        resolve_targets,
     )
-    logger.announce_targets(format_provenance(resolved))
+    from apm_cli.models.apm_package import package_target_declaration, package_target_selection
+
+    yaml_targets = package_target_declaration(manifest).restriction()
+    decision = resolve_effective_target_decision(
+        project_root,
+        explicit_target=None,
+        manifest_target=package_target_selection(manifest),
+        auto_detect=False,
+        create_config=False,  # deciding never writes APM_HOME/config.json
+    )
+    if yaml_targets is None and decision.value is not None:
+        return resolve_targets(
+            project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source
+        )
+    return resolve_targets(project_root, flag=None, yaml_targets=yaml_targets)
+
+
+def _announce_targets(project_root: Path, manifest: Any, logger: Any) -> None:
+    from apm_cli.core.target_detection import format_provenance
+
+    logger.announce_targets(format_provenance(install_targets(project_root, manifest)))
 
 
 def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:

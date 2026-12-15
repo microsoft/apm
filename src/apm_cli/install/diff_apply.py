@@ -579,29 +579,33 @@ def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None
         raise Decline("plugin package")
     if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
         return
-    names = {t.name for t in targets} | _install_target_names(project_root)
+    names = {t.name for t in targets}  # _refuse_target_switch: the install's own set
     if plugin_harnesses(agent_plugin=False, user_scope=False) & names:
         raise Decline("plugin package")
 
 
 def _install_target_names(project_root: Path) -> set[str]:
-    """The targets the full install would choose now (the install's own precedence:
-    manifest, saved ``apm config target``, then auto-detection), which audit's
-    recorded-deployment view does not see (#6370 review)."""
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.core.target_detection import resolve_effective_target_decision
-    from apm_cli.models.apm_package import APMPackage, package_target_selection
+    """The targets the full install would choose now (fast_output.install_targets)."""
+    from click import ClickException
 
-    manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    decision = resolve_effective_target_decision(
-        project_root,
-        explicit_target=None,
-        manifest_target=package_target_selection(manifest),
-        create_config=False,  # deciding never writes APM_HOME/config.json
-    )
-    if decision.canonical_targets is None:
-        raise Decline("plugin package")  # an undecided target set may include a native host
-    return set(decision.canonical_targets)
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.fast_output import install_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        resolved = install_targets(
+            project_root, APMPackage.from_apm_yml(manifest_file(project_root))
+        )
+    except (ClickException, ValueError):
+        raise Decline("target set") from None  # the full run reports it
+    return set(resolved.targets)
+
+
+def _refuse_target_switch(project_root: Path, targets: Any) -> None:
+    """A replay serves only the recorded targets: a saved ``apm config target`` or a
+    detected harness that the install would choose now retargets it (#6370)."""
+    if _install_target_names(project_root) != {t.name for t in targets}:
+        raise Decline("target set")
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -830,6 +834,7 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
+        _refuse_target_switch(project_root, targets)
         _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision

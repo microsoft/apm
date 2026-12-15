@@ -249,3 +249,37 @@ def test_a_catalog_plugin_folder_replays_only_without_a_native_target(
 def _tamper_plugin_skill(world: World) -> None:
     path = _deployed(world, "p-skill")[0]
     path.write_bytes(path.read_bytes() + b"\nedit\n")
+
+
+def _drop_manifest_targets(world: World) -> None:
+    path = world.project / "apm.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    data.pop("target", None)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _converge_loose_plugin(twin: Twin) -> None:
+    _converge_claude_plugin_entry(twin, "cursor")
+
+
+SAVED_TARGET_WORLDS: dict[str, Callable[[Twin], None]] = {
+    "subdirectory": _converge_subdirectory,
+    "loose-plugin": _converge_loose_plugin,
+}
+
+
+@pytest.mark.parametrize("world_kind", sorted(SAVED_TARGET_WORLDS))
+@pytest.mark.promise("P-LAW-replay.equals_full_run", "P-LAW-routing.authorized_targets_only")
+def test_a_switched_saved_target_is_never_replayed(twin: Twin, world_kind: str) -> None:
+    """#6370 review (red at 3130f569c, and at main for any row): with no manifest
+    targets, a saved ``apm config target`` switch from cursor to opencode replayed the
+    cursor deployment; the install must re-target exactly as the full pipeline does."""
+    twin.ok("config", "set", "target", "cursor")
+    SAVED_TARGET_WORLDS[world_kind](twin)
+    twin.each(_drop_manifest_targets)
+    twin.ok("install")
+    _assert_decision(twin.ok("install"), NOOP)  # converged on cursor: a hit is proven first
+    twin.ok("config", "set", "target", "opencode")
+    _assert_decision(twin.ok("install"), FULL)  # parity: the full pipeline's bytes
+    _assert_decision(twin.ok("install"), NOOP)  # converged on opencode
