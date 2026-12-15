@@ -352,6 +352,14 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     output = _one_line(result)
     assert result.returncode == 0, output
     assert "resolve to the same Git source" not in output, output
+    # Restored once, though both the label restore and the digest refresh touch it.
+    restored = "Restored marketplace provenance for "
+    assert [line for line in result.stdout.splitlines() if restored in line] == [
+        line for line in result.stdout.splitlines() if "(legacy@acme) from its catalog." in line
+    ], output
+    assert (
+        sum("(legacy@acme) from its catalog." in line for line in result.stdout.splitlines()) == 1
+    )
     rows = load_yaml(consumer.root / "apm.lock.yaml")["dependencies"]
     labels = {
         row["marketplace_plugin_name"]: row["repo_url"] + "/" + row.get("virtual_path", "")
