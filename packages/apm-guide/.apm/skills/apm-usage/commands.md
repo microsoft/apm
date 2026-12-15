@@ -478,7 +478,8 @@ with one warning (they expand no reference in `args`): declare it with
 `registry: false` and a literal argument, or install with `-g`.
 An optional variable left unset is written as an empty value, never as its
 `{variable}` template.
-A missing required value declines that target configuration. With no terminal
+A missing required value declines that target configuration, except at project
+scope where the harness's reference is written with one warning. With no terminal
 on stdin, or when `CI`, `GITHUB_ACTIONS`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`
 or `APM_E2E_TESTS` is set, `apm install` never prompts for registry variables;
 a target that writes literal values names the unset required ones in a warning.

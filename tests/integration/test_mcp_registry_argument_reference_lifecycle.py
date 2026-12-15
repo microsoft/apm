@@ -105,6 +105,24 @@ def _files_holding(root: Path, needle: str) -> list[str]:
     )
 
 
+_LABELS = {
+    "claude": "Claude Code",
+    "copilot": "Copilot CLI",
+    "cursor": "Cursor",
+    "gemini": "Gemini CLI",
+    "kiro": "Kiro",
+    "opencode": "OpenCode",
+}
+_REWRITTEN = "an argument value an earlier release wrote there is rewritten to its reference"
+
+
+def _unset(target: str) -> str:
+    return (
+        "its argument variable FOO is not set, so its reference is written: "
+        f"set FOO in the environment before starting {_LABELS[target]}"
+    )
+
+
 _REFERENCE_TARGETS = [
     ("claude", ".mcp.json", "mcpServers", "${FOO}"),
     ("copilot", ".mcp.json", "mcpServers", "${FOO}"),
@@ -197,19 +215,20 @@ _EARLIER_RELEASE = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.mcp_env_reference as m; m.project_argument_view = lambda a, s: s; "
     "m.referenced_runtime_vars = lambda a, s, r: r; "
+    "m._unset_required = lambda p, r: []; "
     "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
 )
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
 
-def _seed_earlier_release(scene: HarnessScene, target: str) -> None:
+def _seed_earlier_release(scene: HarnessScene, target: str, value: str = _MARK) -> None:
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*_REQUIRED))
     scene.write_manifest([_SERVER], user=False)
     earlier = ApmLifecycleRunner((sys.executable, "-c", _EARLIER_RELEASE, str(_SRC)))
     seeded = earlier.run(
         ("install", "--no-policy", "--target", target),
         cwd=scene.project,
-        env=dict(scene.env),
+        env={**scene.env, "FOO": value},
         scenario_id="earlier release",
     )
     assert seeded.returncode == 0, describe(seeded)
@@ -253,10 +272,7 @@ def test_the_next_install_rewrites_an_earlier_value_to_the_reference(
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert result.returncode == 0, describe(result)
     assert _argv(scene, target, config, key)[-2:] == ["--key", reference]
-    note = (
-        f"[i] MCP server 'argsrv' in {config}: an argument value an earlier release wrote "
-        "there is rewritten to its reference."
-    )
+    note = f"[!] MCP server '{_SERVER}' in {config}: {_REWRITTEN}."
     assert output.count(note) == 1, output
     assert _MARK not in output
     assert _files_holding(scene.project, _MARK) == []
@@ -282,6 +298,155 @@ def test_an_unused_launcher_alternative_never_skips_the_selected_one(
         assert result.returncode == 0, describe(result)
         assert "Skipping MCP server" not in output, output
     assert _entries(scene, config)["argsrv"]["args"] == ["-y", "@acme/argsrv"]
+
+
+_REWRITE_TARGETS = [
+    row for row in _REFERENCE_TARGETS if row[0] in ("cursor", "gemini", "kiro", "opencode")
+]
+_EARLIER_VALUE = "zz-earlier-value-41"
+
+
+@pytest.mark.parametrize("now", ["unset", "rotated"])
+@pytest.mark.parametrize(("target", "config", "key", "reference"), _REWRITE_TARGETS)
+def test_an_earlier_value_is_rewritten_whatever_the_environment_holds_now(
+    scene: HarnessScene, target: str, config: str, key: str, reference: str, now: str
+) -> None:
+    """Upgrade: the earlier value is replaced by the reference when the variable is now
+    unset or holds another value; one warning names the entry and the file."""
+    _seed_earlier_release(scene, target, _EARLIER_VALUE)
+    assert _argv(scene, target, config, key)[-2:] == ["--key", _EARLIER_VALUE], "seed precondition"
+    if now == "unset":
+        scene.env.pop("FOO")
+
+    result = scene.install(target, user=False)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, describe(result)
+    assert _argv(scene, target, config, key)[-2:] == ["--key", reference]
+    detail = f"{_REWRITTEN}; {_unset(target)}" if now == "unset" else _REWRITTEN
+    note = f"[!] MCP server '{_SERVER}' in {config}: {detail}."
+    assert output.count(note) == 1, output
+    assert output.count(f"MCP server '{_SERVER}' in {config}") == 1, output
+    assert _EARLIER_VALUE not in output and _MARK not in output
+    assert _files_holding(scene.project, _EARLIER_VALUE) == []
+    assert _files_holding(scene.project, _MARK) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "config", "key", "reference"),
+    [row for row in _REFERENCE_TARGETS if row[0] != "copilot"],
+)
+def test_an_unset_required_variable_is_written_as_a_reference_with_a_warning(
+    scene: HarnessScene, target: str, config: str, key: str, reference: str
+) -> None:
+    scene.env.pop("FOO")
+
+    result = _install(scene, _REQUIRED, target, user=False)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, describe(result)
+    assert _argv(scene, target, config, key)[-2:] == ["--key", reference]
+    warning = f"[!] MCP server '{_SERVER}' in {config}: {_unset(target)}."
+    assert output.count(warning) == 1, output
+    assert output.count(f"MCP server '{_SERVER}' in {config}") == 1, output
+
+
+@pytest.mark.parametrize(
+    ("target", "config", "label"),
+    [("codex", ".codex/config.toml", "Codex CLI"), ("pi", ".pi/mcp.json", "Pi")],
+)
+def test_an_unset_required_variable_skips_the_server_once(
+    scene: HarnessScene, target: str, config: str, label: str
+) -> None:
+    scene.env.pop("FOO")
+
+    result = _install(scene, _REQUIRED, target, user=False)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, describe(result)
+    assert output.count(_notice(target, label, config)) == 1, output
+    assert output.count("Skipping MCP server") == 1, output
+    assert _entries(scene, config) == {}
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_an_unset_required_variable_at_user_scope_fails_as_before(
+    scene: HarnessScene, target: str
+) -> None:
+    """Negative control: user scope keeps failing the server when the variable is unset."""
+    scene.env.pop("FOO")
+
+    result = _install(scene, _REQUIRED, target, user=True)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 1, describe(result)
+    assert f"{_SERVER} installation failed for {target}" in output, output
+    assert scene.servers(target, user=True) == {}
+
+
+def _server(name: str, identifier: str, argument: dict) -> dict:
+    package = {**_LAUNCHERS["npm"], "identifier": identifier, "version": "1.0.0"}
+    package.update({"transport": {"type": "stdio"}, "packageArguments": [argument]})
+    return {"name": name, "description": "x", "version": "1.0.0", "packages": [package]}
+
+
+@pytest.mark.parametrize(
+    ("target", "config", "expected"),
+    [
+        ("claude", ".mcp.json", {"a": ["--key", "${FOO}"], "b": ["--key=${FOO}"]}),
+        ("cursor", ".cursor/mcp.json", {"a": ["--key", "${env:FOO}"], "b": ["--key=${env:FOO}"]}),
+        ("codex", ".codex/config.toml", {}),
+    ],
+)
+def test_a_server_never_fills_a_template_from_another_servers_value(
+    scene: HarnessScene, target: str, config: str, expected: dict
+) -> None:
+    """Server A declares FOO; server B spells {FOO} without declaring it."""
+    declared = {"type": "named", "name": "--key", "value": "{FOO}", "variables": {"FOO": {}}}
+    servers = [
+        _server("io.github.apm-fixture/a", "@acme/a", declared),
+        _server(
+            "io.github.apm-fixture/b", "@acme/b", {"type": "positional", "value": "--key={FOO}"}
+        ),
+    ]
+    urls = [scene.start_registry(document) for document in servers]
+    scene.write_manifest(
+        [{"name": s["name"], "registry": url} for s, url in zip(servers, urls, strict=True)],
+        user=False,
+    )
+
+    result = scene.install(target, user=False)
+
+    assert result.returncode == 0, describe(result)
+    entries = _entries(scene, config)
+    written = {name: entry["args"][2:] for name, entry in entries.items()}
+    assert written == expected, entries
+    assert _files_holding(scene.project, _MARK) == []
+    assert _files_holding(scene.home, _MARK) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "config"), [("codex", ".codex/config.toml"), ("pi", ".pi/mcp.json")]
+)
+def test_a_declared_secret_no_argument_uses_keeps_the_server(
+    scene: HarnessScene, target: str, config: str
+) -> None:
+    """A secret variable that no argument template spells is never read for the server."""
+    unused = {"type": "positional", "value": "--stdio", "variables": {"BAR": {"isSecret": True}}}
+    document = _server(_SERVER, "@acme/argsrv", unused)
+    scene.env["BAR"] = _MARK
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=False)
+
+    first = scene.install(target, user=False)
+    second = scene.install(target, user=False)
+
+    for result in (first, second):
+        output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert result.returncode == 0, describe(result)
+        assert "Skipping MCP server" not in output, output
+    assert _entries(scene, config)["argsrv"]["args"] == ["-y", "@acme/argsrv", "--stdio"]
+    assert _files_holding(scene.project, _MARK) == []
 
 
 @pytest.mark.parametrize(

@@ -527,7 +527,7 @@ def _in_retired_shape(
             return True  # an earlier release wrote a placeholder as text (#5881)
         if resolved_argument_values(managed(native), managed(current)):
             if name:
-                note_rewritten_arguments(client, name)
+                note_rewritten_arguments(client, name, str((info or {}).get("name") or ""))
             return True  # an earlier release wrote an argument value, not its reference
     if fingerprint is False:
         return False

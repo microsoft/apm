@@ -120,8 +120,10 @@ entry an earlier release wrote there is removed). Declare the server in
 with `apm install -g`. Only the launcher the harness uses counts: an unused
 package alternative never skips the server. On other harnesses, an entry an
 earlier release wrote with the value is rewritten to the reference on the next
-install, and one `[i]` line names the entry and the file. User scope, Hermes
-Agent and Windsurf write the value as before.
+install, whatever the variable holds now. A required variable that is not set
+is written as the reference too; references resolve when the harness launches.
+One `[!]` line per server names the config file and any variable to set. User
+scope, Hermes Agent and Windsurf write the value as before.
 
 ## How this was checked
 
