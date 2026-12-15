@@ -574,3 +574,18 @@ def unfinished_deploy(
             return True
         return True
     return False
+
+
+def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
+    """Name each path a rollback could not restore and where its copies are kept."""
+    if logger is None:
+        return
+    if not issues:
+        logger.progress("Deployed files restored to their previous state.")
+        return
+    logger.warning(
+        "Some deployed files could not be restored. Close programs using them, "
+        "then copy them back from the retained pre-install copies before retrying."
+    )
+    for path, reason in issues:
+        logger.warning(f"Deploy restore path {path}: {reason}")

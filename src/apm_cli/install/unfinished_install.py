@@ -54,7 +54,7 @@ def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path
     directory or the nearest ancestor holding an apm.yml; ``-g`` reads the user
     workspace; ``deps list --all`` reads both scopes.
     """
-    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.scope import InstallScope, manifest_file
 
     args = list(raw_args)
     found: list[tuple[Any, Path | None]] = []
@@ -69,6 +69,6 @@ def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path
             found.append((InstallScope.PROJECT, Path(arg.split("=", 1)[1])))
     found.append((InstallScope.PROJECT, None))
     for parent in Path(os.path.abspath(cwd)).parents:
-        if (parent / "apm.yml").is_file() or (parent / "apm.yaml").is_file():
+        if manifest_file(parent).is_file():
             found.append((InstallScope.PROJECT, parent))
     return found

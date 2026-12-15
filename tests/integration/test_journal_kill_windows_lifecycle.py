@@ -611,3 +611,22 @@ def test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml(tmp_path: P
         rerun = world.run(("update", "--yes"), cwd=project, env=env, expect=None)
         assert rerun.returncode == 0, rerun.stdout + rerun.stderr
         assert _tree(project, root) != before
+
+
+def test_a_rollback_that_cannot_restore_names_each_path_and_the_kept_copies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A failed commit mark whose rollback cannot put files back names each path and
+    where the pre-install copies are kept, before the command fails (#6383)."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    failed = _install_faulted(
+        world,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_FAIL_PHASE=f"{_DEPLOY}._restore_unit",
+    )
+    output = " ".join(f"{failed.stdout} {failed.stderr}".split())
+    assert failed.returncode == 1, (failed.stdout, failed.stderr)
+    assert "Some deployed files could not be restored" in output, output
+    assert "Deploy restore path" in output and "retained here for recovery" in output, output
+    kept = list((world.isolated.config_root / "install-snapshots").glob("retained-*"))
+    assert kept, "the pre-install copies were not kept"

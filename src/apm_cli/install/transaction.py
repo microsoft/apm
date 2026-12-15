@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
+from apm_cli.install.deploy_replay_state import report_deploy_restore
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -834,6 +835,7 @@ class InstallTransaction:
         if written:
             journal._note_abort(prior)
         issues = journal.restore(keep=written)
+        report_deploy_restore(self._logger, issues)  # before the commit error is re-raised
         authority.put_back_replaced_lockfile(lock)
         self._restore_manifest()
         if self._manifest_restored():
@@ -853,18 +855,7 @@ class InstallTransaction:
         if not journal.units:
             journal.discard()
             return
-        issues = journal.restore()
-        if self._logger is None:
-            return
-        if not issues:
-            self._logger.progress("Deployed files restored to their previous state.")
-            return
-        self._logger.warning(
-            "Some deployed files could not be restored. Close programs using them, "
-            "then copy them back from the retained pre-install copies before retrying."
-        )
-        for path, reason in issues:
-            self._logger.warning(f"Deploy restore path {path}: {reason}")
+        report_deploy_restore(self._logger, journal.restore())
 
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""
