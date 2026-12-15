@@ -62,7 +62,8 @@
         "src/apm_cli/integration/config_file_provenance.py",
         "src/apm_cli/integration/user_config_reader.py",
         "src/apm_cli/policy/kept_mcp_audit.py",
-        "src/apm_cli/policy/mcp_ownership_checks.py"
+        "src/apm_cli/policy/mcp_ownership_checks.py",
+        "src/apm_cli/policy/shared_mcp_audit.py"
       ],
       "guards": [
         "install-deployment-mcp-ownership-migration",
