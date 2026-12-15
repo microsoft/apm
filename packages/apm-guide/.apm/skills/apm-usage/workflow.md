@@ -102,6 +102,7 @@ manifest rejects it as an unknown target.
 | `apm.yml` | Yes | Manifest -- declares dependencies |
 | `apm.lock.yaml` | Yes | Lockfile -- pins exact commits for reproducibility |
 | `.gitignore` | Yes | `apm install` adds `apm_modules/` to it |
+| `.gitattributes` | Yes | APM keeps a block at the top marking deployed files `linguist-generated`, so pull request diffs collapse them |
 | `.apm/` | Yes, if present | Local primitives you author (instructions, agents, etc.) |
 | Native plugins and settings: `.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`, `.mcp.json` | Yes | Harnesses load them from the repository without running APM |
 | Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Yes | Harnesses and cloud agents read them as checked out |
