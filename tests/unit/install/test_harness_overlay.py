@@ -27,6 +27,39 @@ def _commit(root: Path, relative: str) -> None:
     subprocess.run(["git", "-C", str(root), "add", relative], check=True)
 
 
+@pytest.fixture(autouse=True)
+def _host_safe_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No cell may resolve the git dir of the clone it runs from (QL host safety).
+
+    The host clone's .git/info is shared by many worktrees: git discovery stops
+    at tmp_path, inherited GIT_* routing is dropped, and every git dir the owner
+    resolves must lie under tmp_path or the cell fails.
+    """
+    import os
+
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("HOME", str(tmp_path / "host-home"))
+    root = tmp_path.resolve()
+    real_target, real_git_dir = overlay.exclude_target, overlay.git_dir
+
+    def exclude_target(project_root: Path):
+        located = real_target(project_root)
+        assert located is None or root in located[0].resolve().parents, located
+        return located
+
+    def git_dir(project_root: Path):
+        found = real_git_dir(project_root)
+        assert found is None or root in found.resolve().parents, found
+        return found
+
+    monkeypatch.setattr(overlay, "exclude_target", exclude_target)
+    monkeypatch.setattr(overlay, "git_dir", git_dir)
+
+
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
@@ -306,3 +339,101 @@ def test_a_tracked_destination_is_named_with_its_fix(tmp_path: Path) -> None:
         "Not written for your cursor: .agents/skills/review/SKILL.md "
         "(git tracks it; to share it, run: apm targets add cursor)"
     ]
+
+
+def _written(root: Path, relative: str, text: str = "mine\n") -> overlay.ReceiptEntry:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return overlay.ReceiptEntry("cursor", overlay.file_digest(path))
+
+
+def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
+    tmp_path: Path, home: Path
+) -> None:
+    project = _repo(tmp_path / "p")
+    team = _written(project, ".claude/skills/review/SKILL.md", "team\n")
+    receipt = {
+        ".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc"),
+        ".cursor/rules/b.mdc": _written(project, ".cursor/rules/b.mdc"),
+        ".cursor/gone.mdc": overlay.ReceiptEntry("cursor", "0" * 64),
+    }
+    overlay.save_receipt(project, receipt)
+    (project / ".cursor/rules/b.mdc").write_text("edited by me\n", encoding="utf-8")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert result == overlay.RetireResult((".cursor/rules/a.mdc",), (".cursor/rules/b.mdc",))
+    assert not (project / ".cursor/rules/a.mdc").exists()
+    assert (project / ".cursor/rules/b.mdc").read_text(encoding="utf-8") == "edited by me\n"
+    assert overlay.file_digest(project / ".claude/skills/review/SKILL.md") == team.sha256
+    assert set(overlay.load_receipt(project)) == {".cursor/rules/b.mdc"}
+    assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
+
+
+def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
+    _written(project, ".cursor/mine.txt", "user\n")
+
+    overlay.retire_personal(project, keep=[])
+
+    assert not (project / ".cursor" / "rules").exists()
+    assert (project / ".cursor" / "mine.txt").is_file()
+    assert overlay.sync_exclude(project, []) is not None
+    assert overlay.BLOCK_START not in _exclude(project).read_text(encoding="utf-8")
+
+
+def test_reconcile_writes_reads_the_disk_not_the_receipt(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    ours = _written(project, ".cursor/ours.mdc", "old\n")
+    same = _written(project, ".cursor/same.mdc", "planned\n")
+    _written(project, ".cursor/user.mdc", "user\n")
+    receipt = {".cursor/ours.mdc": ours}
+    planned = [
+        _out(".cursor/absent.mdc", "p1"),
+        _out(".cursor/same.mdc", same.sha256),
+        _out(".cursor/ours.mdc", "p2"),
+        _out(".cursor/user.mdc", "p3"),
+    ]
+
+    write, adopt, withheld = overlay.reconcile_writes(project, planned, receipt)
+
+    assert [o.destination for o in write] == [".cursor/absent.mdc", ".cursor/ours.mdc"]
+    assert [o.destination for o in adopt] == [".cursor/same.mdc"]
+    assert [(w.output.destination, w.reason) for w in withheld] == [
+        (".cursor/user.mdc", overlay.WITHHELD_EDITED)
+    ]
+
+
+def test_a_moved_git_clone_keeps_its_personal_receipt(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    moved = tmp_path / "moved"
+    project.rename(moved)
+
+    result = overlay.retire_personal(moved, keep=[])
+
+    assert result.deleted == (".cursor/a.mdc",)
+
+
+def test_a_new_project_at_a_moved_projects_old_path_is_never_cross_deleted(
+    tmp_path: Path, home: Path
+) -> None:
+    old = tmp_path / "plain"
+    old.mkdir()
+    overlay.save_receipt(old, {".cursor/a.mdc": _written(old, ".cursor/a.mdc")})
+    old.rename(tmp_path / "plain-moved")
+    old.mkdir()
+    _written(old, ".cursor/a.mdc")  # same bytes, a different project
+
+    result = overlay.retire_personal(old, keep=[])
+
+    assert result == overlay.RetireResult()
+    assert (old / ".cursor/a.mdc").is_file()
+    moved = tmp_path / "plain-moved"
+    assert overlay.load_receipt(moved) == {}  # keyed by its new real path
+    # Not orphaned: the next plan adopts the identical file instead of refusing it.
+    digest = overlay.file_digest(moved / ".cursor/a.mdc")
+    _, adopt, withheld = overlay.reconcile_writes(moved, [_out(".cursor/a.mdc", digest)], {})
+    assert [o.destination for o in adopt] == [".cursor/a.mdc"] and withheld == ()

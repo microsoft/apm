@@ -132,15 +132,21 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
-def choice_path(project_root: Path) -> Path:
-    """Where this clone's personal choice is saved: per worktree, never in the project."""
+def _state_dir(project_root: Path) -> Path:
+    """This clone's personal state: in its own git dir (it moves with the clone),
+    else under APM_HOME keyed by the project's real path."""
     own = git_dir(project_root)
     if own is not None:
-        return own / "apm" / _CHOICE_FILE
+        return own / "apm"
     from apm_cli.core.scope import get_apm_home
 
     key = hashlib.sha256(project_root.resolve().as_posix().encode()).hexdigest()
-    return get_apm_home() / "projects" / key / _CHOICE_FILE
+    return get_apm_home() / "projects" / key
+
+
+def choice_path(project_root: Path) -> Path:
+    """Where this clone's personal choice is saved: per worktree, never in the project."""
+    return _state_dir(project_root) / _CHOICE_FILE
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
@@ -441,3 +447,144 @@ def withheld_lines(plan: PersonalPlan) -> list[str]:
         fix = _WITHHELD_FIX[reason].format(harness=harness)
         lines.append(f"Not written for your {harness}: {names} ({fix})")
     return lines
+
+
+# --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
+
+_RECEIPT_FILE = "personal-receipt.json"
+WITHHELD_EDITED = "the file there is not one APM wrote for you"
+
+
+@dataclass(frozen=True)
+class ReceiptEntry:
+    harness: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class RetireResult:
+    deleted: tuple[str, ...] = ()
+    kept_edited: tuple[str, ...] = ()
+
+
+def receipt_path(project_root: Path) -> Path:
+    return _state_dir(project_root) / _RECEIPT_FILE
+
+
+def _root_identity(project_root: Path) -> list[int]:
+    stat = project_root.resolve().stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def file_digest(path: Path) -> str | None:
+    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
+    """The personal files APM wrote in this project, by project-relative path.
+
+    A receipt recorded for another directory (a new project at a moved
+    clone's old path) is ignored, so it can never delete that project's files.
+    """
+    try:
+        data = json.loads(receipt_path(project_root).read_text(encoding="utf-8"))
+        if data.get("root_identity") != _root_identity(project_root):
+            return {}
+        files = data["files"]
+        return {
+            path: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
+            for path, entry in files.items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path:
+    """Record the personal files and keep the exclude block in step with them."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    path = receipt_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "root": project_root.resolve().as_posix(),
+        "root_identity": _root_identity(project_root),
+        "files": {
+            name: {"harness": entry.harness, "sha256": entry.sha256}
+            for name, entry in sorted(files.items())
+        },
+    }
+    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
+    sync_exclude(project_root, files)
+    return path
+
+
+def reconcile_writes(
+    project_root: Path, planned: Sequence[PlannedOutput], receipt: Mapping[str, ReceiptEntry]
+) -> tuple[tuple[PlannedOutput, ...], tuple[PlannedOutput, ...], tuple[Withheld, ...]]:
+    """Split planned personal files into ``(write, adopt, withheld)`` against the disk.
+
+    A receipt is evidence of an earlier write, never of the file today. Absent:
+    write. Bytes equal to the planned output: adopt, no write. Bytes APM
+    recorded writing: overwrite. Anything else is the user's: kept and named.
+    """
+    write: list[PlannedOutput] = []
+    adopt: list[PlannedOutput] = []
+    withheld: list[Withheld] = []
+    for output in planned:
+        current = file_digest(project_root / output.destination)
+        recorded = receipt.get(output.destination)
+        if current is None and not (project_root / output.destination).exists():
+            write.append(output)
+        elif current == output.digest:
+            adopt.append(output)
+        elif recorded is not None and current == recorded.sha256:
+            write.append(output)
+        else:
+            withheld.append(Withheld(output, WITHHELD_EDITED))
+    return tuple(write), tuple(adopt), tuple(withheld)
+
+
+def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
+    """Remove personal files no longer wanted: only bytes APM recorded writing.
+
+    A missing file just leaves the receipt. An edited file is kept, named once
+    and stays excluded from git. Folders emptied by a removal are pruned up to
+    the project root. Team files are never in this receipt, so never touched.
+    """
+    receipt = load_receipt(project_root)
+    wanted = set(keep)
+    remaining: dict[str, ReceiptEntry] = {}
+    deleted: list[str] = []
+    edited: list[str] = []
+    for name, entry in sorted(receipt.items()):
+        if name in wanted:
+            remaining[name] = entry
+            continue
+        path = project_root / name
+        current = file_digest(path)
+        if current is None:
+            continue
+        if current != entry.sha256:
+            edited.append(name)
+            remaining[name] = entry
+            continue
+        path.unlink()
+        deleted.append(name)
+        _prune_empty_parents(project_root, path.parent)
+    save_receipt(project_root, remaining)
+    return RetireResult(tuple(deleted), tuple(edited))
+
+
+def _prune_empty_parents(project_root: Path, folder: Path) -> None:
+    root = project_root.resolve()
+    current = folder
+    while current.resolve() != root and root in current.resolve().parents:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
