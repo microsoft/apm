@@ -387,9 +387,8 @@ def _resolve_package_references(
 
         if dep_ref.is_insecure:
             if not allow_insecure:
-                # The reason string embeds the full URL already, so skip
-                # logger.validation_fail (which prepends "{package} -- ") to
-                # avoid rendering the URL twice. Use logger.error directly.
+                # The reason embeds the full URL; logger.error avoids the URL
+                # rendering twice via logger.validation_fail's "{package} -- ".
                 reason = _format_insecure_dependency_requirements(
                     _get_insecure_dependency_url(dep_ref)
                 )
@@ -681,9 +680,8 @@ def _validate_and_add_packages_to_apm_yml(
 # MCP CLI helpers (W3 --mcp flag)
 # ---------------------------------------------------------------------------
 
-# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py
-# per LOC budget. Re-bind module-level names for back-compat with tests
-# that still patch ``apm_cli.commands.install._warn_*``.
+# F7 / F5 install-time MCP warnings live in apm_cli/install/mcp/warnings.py (LOC
+# budget); names stay re-bound for tests patching ``apm_cli.commands.install._warn_*``.
 
 
 @lockfile_writer(LockfileWriter.INSTALL_MCP)
