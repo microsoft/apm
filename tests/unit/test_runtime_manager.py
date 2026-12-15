@@ -232,6 +232,38 @@ class TestRuntimeManagerSetupRuntime:
         mock_run.assert_called_once_with("s", "c", ["--vanilla"])
 
 
+    @pytest.mark.parametrize("platform", ["linux", "win32"])
+    @pytest.mark.parametrize("version", ["--vanilla", "-Vanilla", "-x", "1.0 --vanilla", ""])
+    def test_an_option_shaped_version_is_refused_before_any_script_runs(
+        self, platform, version, capsys
+    ):
+        """#6585: a version is a value, never a script option, on bash and PowerShell."""
+        manager = RuntimeManager()
+        with (
+            patch.object(manager, "get_embedded_script", return_value="s"),
+            patch.object(manager, "get_common_script", return_value="c"),
+            patch.object(manager, "run_embedded_script", return_value=True) as mock_run,
+            patch("apm_cli.runtime.manager.sys") as mock_sys,
+        ):
+            mock_sys.platform = platform
+            assert manager.setup_runtime("copilot", version=version) is False
+        mock_run.assert_not_called()
+        assert f"Invalid runtime version '{version}'" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("version", ["1.0.122", "latest", "rust-v0.5.0", "1.0.0-rc.1+b2"])
+    def test_a_value_shaped_version_is_forwarded(self, version):
+        manager = RuntimeManager()
+        with (
+            patch.object(manager, "get_embedded_script", return_value="s"),
+            patch.object(manager, "get_common_script", return_value="c"),
+            patch.object(manager, "run_embedded_script", return_value=True) as mock_run,
+            patch("apm_cli.runtime.manager.sys") as mock_sys,
+        ):
+            mock_sys.platform = "linux"
+            assert manager.setup_runtime("codex", version=version) is True
+        mock_run.assert_called_once_with("s", "c", [version])
+
+
 class TestRuntimeManagerRemoveRuntime:
     def test_unknown_runtime_returns_false(self):
         manager = RuntimeManager()
@@ -400,6 +432,16 @@ class TestRuntimeSetupCommand:
             MockMgr.return_value = mock_mgr
             result = runner.invoke(runtime_group, ["setup", "copilot", "--version", "2.0"])  # noqa: F841
         mock_mgr.setup_runtime.assert_called_once_with("copilot", "2.0", False)
+
+    @pytest.mark.parametrize("flag", ["--version=--vanilla", "--version=-x", "--version=-Vanilla"])
+    def test_an_option_shaped_version_flag_exits_1_and_runs_no_script(self, flag):
+        """#6585: --version=-* is refused after parsing; no setup script runs."""
+        runner = CliRunner()
+        with patch.object(RuntimeManager, "run_embedded_script", return_value=True) as mock_run:
+            result = runner.invoke(runtime_group, ["setup", "copilot", flag])
+        assert result.exit_code == 1, result.output
+        mock_run.assert_not_called()
+        assert "Invalid runtime version" in result.output
 
     def test_setup_with_vanilla_flag(self):
         runner = CliRunner()
