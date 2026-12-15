@@ -223,7 +223,7 @@ wheels = [
 
 [[package]]
 name = "apm-cli"
-version = "0.40.2"
+version = "0.41.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

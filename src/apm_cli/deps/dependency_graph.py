@@ -95,6 +95,34 @@ class DependencyTree:
     # source did not load; install drops it when org policy refused that
     # source before fetch, so the policy gate reports the refusal.
     replacement_load_errors: dict[str, str] = field(default_factory=dict)
+    # Root marketplace declarations by the Git source they resolved to (#6406).
+    marketplace_sources: dict[str, Any] = field(default_factory=dict)
+    shared_marketplace_source: bool = False
+
+    def claim_marketplace_source(self, declared: Any, resolved: Any) -> Any:
+        """Keep *resolved*, or refuse a second root declaration of its Git source (#6406).
+
+        apm.lock.yaml records one marketplace per Git source, so the later
+        declaration is recorded as a declaration error and dropped.
+        """
+        from apm_cli.marketplace.shared_source import (
+            declaration_label,
+            same_declaration,
+            shared_source_message,
+        )
+
+        if resolved is None:
+            return None
+        names = (declared.marketplace_name, declared.marketplace_plugin_name)
+        source = resolved.get_unique_key()
+        first = self.marketplace_sources.setdefault(source, names)
+        if same_declaration(*first, *names):
+            return resolved  # the same declaration repeated, in any letter case
+        self.add_declaration_error(
+            shared_source_message(declaration_label(*first), declaration_label(*names), source)
+        )
+        self.shared_marketplace_source = True
+        return None
 
     def add_declaration_error(self, error: str) -> None:
         """Record an apm.yml declaration error install always refuses."""

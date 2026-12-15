@@ -96,8 +96,6 @@ my-package/
       python.instructions.md
     agents/
       architect.agent.md
-    contexts/
-      codebase.context.md
     prompts/
       code-review.prompt.md
     agents/
@@ -371,7 +369,10 @@ Copilot's hook loader scans project `.github/hooks/` and user
 `~/.copilot/hooks/` recursively and rejects JSON files that lack a
 `hooks` key. APM also omits nested JSON bundle assets for these targets;
 use a non-JSON format for hook runtime configuration. Use the `.mjs`
-extension for ES module scripts targeting Copilot or VS Code.
+extension for ES module scripts targeting Copilot or VS Code. Copilot
+receives hook entries flat (one per handler); a hook group whose matcher
+is not empty, `*` or `.*` has no Copilot equivalent and is skipped for
+Copilot only, with a warning.
 
 ### Hook command paths: project-scope stays repo-relative
 
@@ -579,16 +580,14 @@ temperature: 0.7
 ---
 ```
 
-### 3. Context (`*.context.md`)
+### 3. Context (`*.context.md`, deprecated)
 
-Domain knowledge and background information.
-
-```yaml
----
-description: "Company coding standards"
-applyTo: "**/*"
----
-```
+Context files (`*.context.md`, `*.memory.md`) are deprecated but still work;
+removal is postponed until a migration preserves relative links. `apm compile`
+and `apm install` warn once per run. Do not author new ones. Leave a context
+file in place if instructions link to it. For content used only by a skill,
+you can move the text into that skill's `references/` folder and link it from
+`SKILL.md` as `references/<file>.md`.
 
 ### 4. Prompt / Agent Workflow (`*.prompt.md`)
 
@@ -870,7 +869,7 @@ distinct from the portable Agent Plugins v1 `plugin.json` produced by
 `apm pack --format agent-plugin` -- see [Package Types](https://microsoft.github.io/apm/reference/package-types/#agent-plugin-pluginjson-with-an-agent-plugins-schema)
 for the portable format.
 
-When `apm.yml` `targets:` includes `claude`, `copilot`, or `codex`, `apm pack` also generates an ecosystem-specific `plugin.json` automatically (`.codex-plugin/plugin.json` for Codex) -- authors no longer need to maintain this file manually. The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). See the apm pack reference (reference/cli/pack/#plugin-manifests) for output paths, credential stripping, and per-ecosystem differences, or run `apm pack --help`.
+When `apm.yml` `targets:` includes `claude`, `copilot`, or `codex`, `apm pack` also generates an ecosystem-specific `plugin.json` automatically (`.codex-plugin/plugin.json` for Codex) -- authors no longer need to maintain this file manually. The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). A bundle build never reads back a manifest the same pack writes; the bundle's `plugin.json` comes from `apm.yml` or a root `plugin.json`. See the apm pack reference (reference/cli/pack/#plugin-manifests) for output paths, credential stripping, and per-ecosystem differences, or run `apm pack --help`.
 
 When a marketplace `plugin.json` declares `skills`, that declaration is the
 complete deploy list: declare each skill directory or an immediate container.

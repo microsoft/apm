@@ -225,7 +225,7 @@ instead so `@` remains reserved for git usernames and version syntax.
 |-------|----------|-------------|
 | `git` | REQUIRED | Clone URL (HTTPS, SSH, or FQDN shorthand). The literal `parent` inherits the consuming package's repo. |
 | `path` | OPTIONAL | Subdirectory or file within the repo (virtual package). |
-| `ref` | OPTIONAL | Branch, tag, or commit SHA. Matches a branch or tag exactly (use `refs/heads/` or `refs/tags/` when a name is both); a SHA must be reachable from a branch or tag (checked once, online). Refused: a tail match (`feature` for `team/feature`) and refs that are not a branch or tag, such as `head` or `pull/7/head`. |
+| `ref` | OPTIONAL | Branch, tag, or commit SHA. Matches a branch or tag exactly (use `refs/heads/` or `refs/tags/` when a name is both). For Git-origin dependencies, APM verifies that a pinned SHA, including a lockfile commit, is reachable from an origin branch or tag (checked once, online; an offline first install fails closed). On explicit or transparent Artifactory routes, APM does not perform this check; it trusts the proxy's upstream configuration. Refused: a tail match (`feature` for `team/feature`) and refs that are not a branch or tag, such as `head` or `pull/7/head`. |
 | `alias` | OPTIONAL | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
 | `type` | OPTIONAL | Set to `gitlab` for self-managed GitLab on a bespoke hostname. Generic hosts do not receive APM-managed PATs on HTTP file reads. See the [lockfile spec](https://microsoft.github.io/apm/reference/lockfile-spec/#lockfile-identity-keys) for keying rules. |
 | `allow_insecure` | OPTIONAL | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
@@ -266,8 +266,10 @@ Git [skill collections](https://microsoft.github.io/apm/reference/package-types/
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
 A package without `apm.yml` is searched where `npx skills add` searches: top-level
 folders, `skills/` and agent folders such as `.claude/skills/` up to three levels, then any
-folder up to five levels. Same-name skills in one folder tree install only when picked with
-`--skill <path>`; `metadata.internal: true` skills only when named.
+folder up to five levels. Without a selection, a package with `skills/<name>/` folders
+installs exactly those and names the skills found elsewhere. Same-name skills in one folder
+tree install only when picked with `--skill <path>`; `metadata.internal: true` skills outside
+`skills/<name>/` only when named.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
 in later releases. `"*"` is a whole-list token: `["*", "name"]` is refused, and
@@ -426,6 +428,10 @@ instead: `apm install pkg@catalog` writes `{id, registry, version}` to
 without the catalog, through a registry declared in `apm.yml`, like any
 registry dependency.
 Unknown keys in a marketplace entry are rejected.
+Two root marketplace entries that resolve to the same Git source are refused
+by `apm install` before any write (the lockfile records one marketplace per
+source); keep one. `apm update` names the same cause for a project already
+installed that way: keep one entry, run `apm install`, then `apm update`.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
 version). If the catalog later points that version at another commit, install

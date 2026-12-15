@@ -484,15 +484,40 @@ jobs:
           sudo xcode-select --install 2>/dev/null || true
           until xcode-select -p >/dev/null 2>&1; do sleep 5; done
 
+      # Homebrew no longer ships macOS x86_64 bottles, so on Intel these
+      # formulae compile from source (fish pulls in Rust) and the job hit the
+      # 360-min cap (v0.40.2). Intel installs no Homebrew formula from source.
       - &macos-upx
         name: Install UPX
-        run: brew install upx
+        run: |
+          if [ "$RUNNER_ARCH" = "X64" ]; then
+            echo "[i] UPX skipped on macOS x86_64 (no prebuilt bottle); the binary ships and is validated uncompressed."
+            exit 0
+          fi
+          brew install upx
 
       - &macos-shells
         name: Install Unix shell startup test runtimes
+        env:
+          FISH_PKG_VERSION: "4.9.3"
+          FISH_PKG_SHA256: fb489929e25e66b8c026a1da8935f68f828134e115a1706f360ed73149b843a9
         run: |
-          brew list bash >/dev/null 2>&1 || brew install bash
-          brew list fish >/dev/null 2>&1 || brew install fish
+          if [ "$RUNNER_ARCH" != "X64" ]; then
+            brew list bash >/dev/null 2>&1 || brew install bash
+            brew list fish >/dev/null 2>&1 || brew install fish
+            exit 0
+          fi
+          # fish: the upstream macOS installer, pinned by sha256.
+          curl -fsSL --retry 3 -o fish.pkg \
+            "https://github.com/fish-shell/fish-shell/releases/download/${FISH_PKG_VERSION}/fish-${FISH_PKG_VERSION}.pkg"
+          echo "${FISH_PKG_SHA256}  fish.pkg" | shasum -a 256 -c -
+          sudo installer -pkg fish.pkg -target /
+          rm -f fish.pkg
+          /usr/local/bin/fish --version
+          # Modern bash would build from source on Intel, so it is not
+          # installed: the bash-modern startup cases skip on x86_64 and run on
+          # macOS arm64 (R-INTEL-SHELL-WAIVER).
+          echo "::warning::macOS x86_64: modern bash not installed (no prebuilt bottle); bash-modern shell startup cases skip here and run on macOS arm64 (R-INTEL-SHELL-WAIVER)."
 
       - &macos-uv
         name: Install uv
@@ -734,6 +759,8 @@ jobs:
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}    # Primary: APM module access
           PYTEST_MARK_EXPR: ${{ env.LANE_MARK_EXPR }}
           PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
             -p scripts.ci_sharding
             --shard-store-durations durations-${{ env.LANE }}-${{ matrix.shard }}.json
@@ -830,6 +857,8 @@ jobs:
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           PYTEST_MARK_EXPR: ${{ env.LANE_MARK_EXPR }}
           PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
             -p scripts.ci_sharding
             --shard-store-durations durations-${{ env.LANE }}-${{ matrix.shard }}.json

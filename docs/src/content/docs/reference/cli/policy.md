@@ -48,7 +48,7 @@ apm policy status [OPTIONS]
 
 | Flag | Description |
 |---|---|
-| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. |
+| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. Overrides `APM_POLICY_SOURCE` for this inspection only; without this flag, status reports the selected source. |
 | `--no-cache` | Force a fresh fetch; skip the policy cache. |
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |
@@ -65,10 +65,11 @@ The table and JSON renderers expose the same fields:
 | Field | Meaning |
 |---|---|
 | `scope` | `project`, or `user` with `-g`. |
-| `outcome` | Discovery result, one of: `found`, `absent`, `empty`, `disabled`, `no_git_remote`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`, `malformed`, `hash_mismatch`, `incomplete_chain`, `ambiguous_git_remote` (several git remotes and no `origin`; always blocks). Every command that reads policy handles an outcome the same way. |
+| `outcome` | Discovery result, one of: `found`, `absent`, `empty`, `disabled`, `no_git_remote`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`, `malformed`, `hash_mismatch`, `incomplete_chain`, `ambiguous_git_remote` (several git remotes and no `origin`; always blocks), `remote_unreadable` (git could not read the remote, for example a timeout or a repository git refuses as unsafe; handled like `cache_miss_fetch_fail`, so `policy.fetch_failure_default: block` and `--policy org` block). Every command that reads policy handles an outcome the same way. |
 | `source` | Resolved source label (e.g. `org:owner/repo`, `url:https://...`, `file:./path`). |
 | `enforcement` | Effective enforcement mode: `block`, `warn`, or `off`. |
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
+| `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |

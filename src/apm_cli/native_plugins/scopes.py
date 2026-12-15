@@ -175,9 +175,17 @@ def project_identity(project_root: Path) -> str:
     ``.git``), so every clone of one repository agrees; without a remote, the
     ``name`` in ``apm.yml``. Never the user, host or checkout path.
     """
-    from apm_cli.policy._remote import _git_remote_origin_url, _remote_url_parts
+    from apm_cli.policy._remote import (
+        GitRemoteUnreadableError,
+        _git_remote_origin_url,
+        _remote_url_parts,
+    )
 
-    parts = _remote_url_parts(_git_remote_origin_url(project_root) or "")
+    try:
+        remote = _git_remote_origin_url(project_root)
+    except GitRemoteUnreadableError:
+        remote = None  # an unreadable remote names no identity, as before
+    parts = _remote_url_parts(remote or "")
     if parts is not None:
         host, segments = parts
         return "/".join([host, *segments]).lower()

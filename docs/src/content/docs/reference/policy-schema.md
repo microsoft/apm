@@ -209,7 +209,7 @@ Rules over MCP server references, including transitive ones declared by deep dep
 
 Files in primitive target directories that are not recorded in `apm.lock.yaml`.
 
-The check also counts the MCP server config files an install would create or edit in a governed directory, such as `.kiro/settings/mcp.json`: they carry server ownership records, not lockfile rows, so under `deny` the install refuses before writing them. Add the file to `unmanaged_files.exclude`, or set `action: warn`, to keep installing. Installs that pass today can be refused after upgrading.
+The check also counts the MCP and LSP server config files an install would create or edit in a governed directory, such as `.kiro/settings/mcp.json`, `.github/lsp.json`, `opencode.json` or `.claude/skills/apm-lsp/.claude-plugin/plugin.json`: they carry server ownership records, not lockfile rows, so under `deny` the install refuses before writing them. Add the file to `unmanaged_files.exclude`, or set `action: warn`, to keep installing. Installs that pass today can be refused after upgrading.
 
 | Field         | Type           | Default  | Notes                                                                            |
 |---------------|----------------|----------|----------------------------------------------------------------------------------|
@@ -480,7 +480,7 @@ Mandate that APM dependencies come from configured registries. Checks apply tran
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `require` | `list<string>` | `[]` | Registry names that MUST be reachable. APM **fails-closed** if a listed name has no URL in the merged registry map (from project `apm.yml`, workspace `~/.apm/apm.yml`, or `~/.apm/config.json`) — this is intentional: a missing registry config is treated as a policy violation, not a no-op. |
+| `require` | `list<string>` | `[]` | Registry names that MUST be reachable. APM **fails-closed** if a listed name has no URL in the merged registry map (from project `apm.yml`, workspace `~/.apm/apm.yml`, or `~/.apm/config.json`) — this is intentional: a missing registry config is treated as a policy violation, not a no-op. `apm install --mcp` judges against the same merged map, and so does a block-mode install of an `apm.yml` with only MCP servers. |
 | `allow_non_registry` | `bool` | `true` | When `false`, APM blocks installation of any dependency not routed through a configured registry. |
 
 ```yaml

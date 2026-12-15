@@ -65,7 +65,9 @@
         "src/apm_cli/deps/apm_resolver.py",
         "src/apm_cli/deps/same_repo_pin.py",
         "src/apm_cli/commands/deps/_inventory.py",
+        "src/apm_cli/commands/deps/_json_report.py",
         "src/apm_cli/commands/deps/cli.py",
+        "src/apm_cli/deps/outdated_report.py",
         "src/apm_cli/install/phases/download.py",
         "src/apm_cli/install/phases/integrate.py",
         "src/apm_cli/install/helpers/plan_inputs.py",
@@ -270,6 +272,13 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "journey-oracle-set",
+      "decision": "Which oracles apply to a journey step: derived from each oracle's applies predicate plus the step's hand-listed oracles (additive only), for both the obligation generator and the journey runner",
+      "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
+      "selectors": ["tests/lifecycle/journeys/effective.py"],
+      "guards": ["contracts-tests-journey-oracle-owner"]
     }
   ]
 }

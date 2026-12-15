@@ -50,6 +50,9 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "package-file-not-regular": "executed as printed by "
+    "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
+    "apm install)",
     "native-plugin-update-held": "needs a native plugin whose locked version changed while "
     "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "
@@ -65,6 +68,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,
+    "agent-source-not-utf8": "executed by tests/lifecycle/scenarios/test_uncarried_agent_read.py::"
+    "test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it",
     "casing-migration-source-missing": _FAULT,
     "claude-native-switch-loose-hooks": "needs a real Claude native plugin switch over "
     "deployed loose hooks",

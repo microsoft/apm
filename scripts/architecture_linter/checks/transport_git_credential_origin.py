@@ -1,13 +1,15 @@
-"""Credentialed git network commands stay on the dependency's own host.
+"""Git network commands stay on the dependency's own host, credential or not.
 
-Owner: ``utils/git_credential_origin.py`` decides what a credentialed git
-request does when the server moves the repository (one retry on the same
-scheme, host and port; refuse any other host). ``utils/git_env.py`` sets
-``http.followRedirects=false`` on every git env that carries an APM-managed
-credential.
+Owner: ``utils/git_credential_origin.py`` decides what a git request does when
+the server moves the repository (one retry on the same scheme, host and port;
+refuse any other host). ``utils/git_env.py`` sets ``http.followRedirects=false``
+on every HTTP(S) network git env, with or without an APM-managed credential
+(#6024 D1): a credential-free listing that followed a move could vouch for a
+commit another host serves.
 
-* The git env owner emits the setting together with the managed credential,
-  and no other source file names ``followRedirects``.
+* The git env owner emits the setting for every HTTP(S) network env, and no
+  other source file names ``followRedirects``.
+* The owner judges every move, not only a credentialed one.
 * Every source file that runs ``git ls-remote``, ``clone`` or ``fetch`` with a
   network env calls the credential-origin owner, unless it is in the frozen,
   reasoned inventory below.
@@ -95,12 +97,13 @@ def _check_git_credential_origin(provider: FactsProvider) -> tuple[Violation, ..
                 ("sub", '_NO_REDIRECTS = ("http.followRedirects", "false")', 1, "eq"),
                 (
                     "sub",
-                    "retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
+                    'retained.extend((_NO_REDIRECTS, (f"http.{redirect_scope}.followRedirects", "false")))',
                     1,
                     "eq",
                 ),
+                ("sub", "http_url=transport_url if retain_auth else None,", 1, "eq"),
             ),
-            "a git env with an APM-managed credential must not follow redirects",
+            "an HTTP(S) git env, with or without a credential, must not follow redirects",
         )
     )
     findings.extend(
@@ -113,6 +116,7 @@ def _check_git_credential_origin(provider: FactsProvider) -> tuple[Violation, ..
                 ("sub", "def moved_on_credential_origin(", 1, "eq"),
                 ("sub", "def git_remote_refs(", 1, "eq"),
                 ("sub", "if _origin(target) != _origin(contacted)", 1, "eq"),
+                ("sub", "if managed_authorization(env) is None", 0, "eq"),
             ),
             "the credential-origin owner must refuse a move to another origin",
         )

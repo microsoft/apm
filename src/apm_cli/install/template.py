@@ -245,15 +245,24 @@ def dependency_deployment_plan(
     ctx: InstallContext, source: DependencySource, materialization: Materialization
 ) -> PackageDeploymentPlan:
     """One dependency's authorized deployment plan for this run (preflight and replay)."""
+    return deployment_plan_for(
+        ctx, source.dep_ref, materialization.package_info, materialization.dep_key
+    )
+
+
+def deployment_plan_for(
+    ctx: InstallContext, dep_ref: Any, package_info: Any, dep_key: str
+) -> PackageDeploymentPlan:
+    """The authorized deployment plan of *dep_ref* read from *package_info* (#5541 preview too)."""
     selection = effective_dependency_selection(
-        source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
+        dep_ref, ctx, package_root=_selector_root(ctx, package_info)
     )
     return prepare_package_deployment(
-        materialization.package_info,
+        package_info,
         ctx.project_root,
         targets=ctx.targets,
         diagnostics=ctx.diagnostics,
-        package_name=materialization.dep_key,
+        package_name=dep_key,
         logger=ctx.logger,
         scope=ctx.scope,
         skill_subset=selection.skill_subset,
@@ -263,6 +272,26 @@ def dependency_deployment_plan(
         allow_executables=effective_allow_map(ctx),
         trust_bin=ctx.trust_bin,
     )
+
+
+def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentPlan:
+    """The project's own content's deployment plan: first party, always trusted."""
+    from apm_cli.security.executables import AUTHORIZED_FIRST_PARTY, authorized_exec_map
+
+    plan = prepare_package_deployment(
+        local,
+        ctx.project_root,
+        targets=ctx.targets,
+        diagnostics=ctx.diagnostics,
+        package_name="_local",
+        logger=ctx.logger,
+        scope=ctx.scope,
+        skill_subset=effective_dependency_selection(None, ctx).skill_subset,
+        ctx=ctx,
+        is_first_party=True,
+        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),
+    )
+    return plan
 
 
 def preflight_skill_materializations(
@@ -280,6 +309,8 @@ def preflight_skill_materializations(
         collect_skill_paths(ctx, prepared)
         return {}, None
     plans: dict[str, PackageDeploymentPlan] = {}
+    pairings: dict[str, object] = {}
+    subsets: dict[str, object] = {}
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
@@ -314,26 +345,14 @@ def preflight_skill_materializations(
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
+        pairings[materialization.dep_key] = selection.skill_pairing
+        subsets[materialization.dep_key] = selection.skill_subset
         check(materialization.package_info, plan, selection.skill_pairing)
 
     local_plan = None
     if ctx.root_has_local_primitives and ctx.targets:
-        from apm_cli.security.executables import AUTHORIZED_FIRST_PARTY, authorized_exec_map
-
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
-        local_plan = prepare_package_deployment(
-            local,
-            ctx.project_root,
-            targets=ctx.targets,
-            diagnostics=ctx.diagnostics,
-            package_name="_local",
-            logger=ctx.logger,
-            scope=ctx.scope,
-            skill_subset=effective_dependency_selection(None, ctx).skill_subset,
-            ctx=ctx,
-            is_first_party=True,
-            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),
-        )
+        local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
@@ -347,6 +366,10 @@ def preflight_skill_materializations(
     ctx.skill_baseline_refused = bool(refused)
     if not refused:
         collect_skill_paths(ctx, prepared)  # the skill folders the lockfile records (#5990)
+        from apm_cli.install.skill_winners import install_skill_winners
+
+        # One same-name decision, before any write.
+        install_skill_winners(ctx, prepared, plans, pairings, subsets)
     return plans, local_plan
 
 
@@ -776,6 +799,16 @@ def _integrate_materialization(
         if int_result.get("parked_native"):
             deltas["installed"] = 0
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
+        if deltas["installed"]:
+            # Only a real integration names a kept-out declared skill; a no-op replay is silent.
+            from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills
+
+            report_shadowed_declared_skills(
+                m.package_info,
+                diagnostics,
+                package=dep_key,
+                deployed_files=int_result["deployed_files"],
+            )
         from apm_cli.core.deployment_state import CompletedReintegration
 
         completed = int_result.get("completed_reintegration")

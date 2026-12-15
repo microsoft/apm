@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 from apm_cli.core.command_logger import CommandLogger
+from apm_cli.utils.json_output import with_schema_version
 from apm_cli.utils.yaml_io import yaml_to_str
 
 
@@ -16,7 +17,11 @@ class DiscoveryLogger(CommandLogger):
     def report(self, report: dict[str, Any], fmt: str) -> None:
         """Render one complete report; machine stdout contains only data."""
         if fmt != "text":
-            content = json.dumps(report, indent=2) + "\n" if fmt == "json" else yaml_to_str(report)
+            content = (
+                json.dumps(with_schema_version(report), indent=2) + "\n"
+                if fmt == "json"
+                else yaml_to_str(report)
+            )
             sys.stdout.write(content)
             return
         self.info(f"Discovery ({report['scope']}): {report['root']}")

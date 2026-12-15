@@ -74,7 +74,8 @@ Journey YAML schema (``schema: 1``)
         step: 4                  # the step number it fails on
         match: <regex>           # matched against the violation message
 
-Oracles: a step runs the oracles index.yaml assigns to it; O3, O4 and O5 run
+Oracles: a step runs ``effective.effective_oracles`` (each oracle's ``applies``
+predicate plus the oracles index.yaml lists for it); O3, O4 and O5 run
 on every apm command, O13 on every step with ``docs.commands`` and KEY/FORBID
 on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity) needs the real upstream: a step that names it announces a
@@ -116,6 +117,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import normalize as norm
+from tests.lifecycle.journeys.effective import effective_oracles, omitted_commands
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import (
@@ -254,7 +256,7 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
     numbers = [step.get("n") for step in data.get("steps") or []]
     if numbers != [step["n"] for step in entry["steps"]]:
         problems.append(f"{jid}: steps {numbers} differ from the index's {len(entry['steps'])}")
-    oracles = {spec["n"]: set(spec.get("oracles") or ()) for spec in entry["steps"]}
+    oracles = {spec["n"]: set(effective_oracles(entry, spec)) for spec in entry["steps"]}
     catalog = _promise_catalog()
     for step in data.get("steps") or []:
         unknown = set(step) - _STEP_KEYS
@@ -266,6 +268,13 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
             if promise not in catalog
         ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
+        spec = next((c for c in entry["steps"] if c["n"] == step.get("n")), None)
+        if spec is not None:
+            problems += [
+                f"{jid} step {step['n']}: runs {line!r} but index.yaml derives no command "
+                "for it, so its oracles would be silently omitted (#5510)"
+                for line in omitted_commands(entry, spec, list(step.get("run") or ()))
+            ]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
             problems.append(f"{jid}: known cell {cell.get('id')} needs tracking '#<n>'")
@@ -683,6 +692,8 @@ class JourneyRun:
         for law in sorted(oracles):
             if law in failed or law in cell_laws or facts.last is None:
                 continue  # a command-less (manual) step has no CLI result to credit
+            if law in _UNKILLABLE_IN_JOURNEYS:
+                continue
             if law in ORACLE_LAWS:
                 # check_cross_cutting checked this invariant around every apm command.
                 credits.append((law, Evidence(exit=facts.last.returncode), facts.last, facts))
@@ -1638,13 +1649,17 @@ def _declared(path: str, step: dict) -> bool:
 
 # Index oracles the runner never credits: O10 runs only in the live node.
 _NEVER_CREDITED = frozenset({"O10"})
+# Oracles a journey step checks but cannot turn red, so it earns no credit (#5511):
+# journey observations carry no deployed surfaces, so I4 sees nothing to widen.
+# The seeded #5453 fault survives (tests/lifecycle/journeys/controls.py).
+_UNKILLABLE_IN_JOURNEYS = frozenset({"I4"})
 _ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED or not step.get("run"):
+    if law in _NEVER_CREDITED | _UNKILLABLE_IN_JOURNEYS or not step.get("run"):
         return False
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:
@@ -1679,7 +1694,7 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
         for step, spec in zip(journey["steps"], index[jid]["steps"], strict=True):
             n = step["n"]
             cell_laws = {c["law"] for c in cells if c["step"] == n}
-            for law in spec["oracles"]:
+            for law in sorted(effective_oracles(index[jid], spec)):
                 key = f"J|{jid}|{n}|{law}"
                 owners = [c for c in cells if c["step"] == n and c["law"] == law]
                 public = [
@@ -1758,9 +1773,13 @@ def test_journey_files_agree_with_the_index() -> None:
 def test_o8b_sees_a_write_under_an_environment_root_outside_home(
     lifecycle_world, variable: str
 ) -> None:
-    """O8b's no-write check covers every durable root the environment selects."""
+    """O8b's no-write check covers every durable root the environment selects.
+
+    The probe selects its own root outside HOME: the world's XDG_CONFIG_HOME is
+    the HOME default (#5844), so a world value cannot show an outside root.
+    """
     world = lifecycle_world
-    selected = Path(world.env.get(variable) or world.root / variable.lower())
+    selected = world.root / variable.lower()
     selected.mkdir(parents=True, exist_ok=True)
     probe = replace(world, env={**world.env, variable: str(selected)})
     assert not selected.resolve().is_relative_to(world.home.resolve()), "a root outside HOME"
@@ -1801,8 +1820,7 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
-            oracles = set(spec["oracles"])
-            run.settle(step["n"], run.run_step(step, oracles))
+            run.settle(step["n"], run.run_step(step, set(effective_oracles(entry, spec))))
         run.check_seen()
     finally:
         run.close()
@@ -1819,7 +1837,10 @@ def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, jour
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
-            run.settle(step["n"], run.run_step(step, set(spec["oracles"]) - _VARIANT_DROPPED))
+            run.settle(
+                step["n"],
+                run.run_step(step, set(effective_oracles(entry, spec)) - _VARIANT_DROPPED),
+            )
         run.check_seen()
     finally:
         run.close()

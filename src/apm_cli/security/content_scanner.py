@@ -272,10 +272,18 @@ class ContentScanner:
         """Read a file and scan its content.
 
         Handles encoding errors gracefully — returns an empty list if the
-        file cannot be decoded as UTF-8 (binary files, etc.).
+        file cannot be decoded as UTF-8 (binary files, etc.). A FIFO, socket
+        or device is never read and never scans clean: its
+        ``NotRegularFileError`` propagates so the caller names it (#6397).
         """
+        from apm_cli.utils.path_security import NotRegularFileError
+        from apm_cli.utils.sealed_probe import read_package_text
+
         try:
-            content = path.read_text(encoding="utf-8")
+            # A sealed image member is scanned in the bytes it will be deployed with (#5838).
+            content = read_package_text(path)
+        except NotRegularFileError:
+            raise
         except (UnicodeDecodeError, OSError):
             return []
         return ContentScanner.scan_text(content, filename=str(path))

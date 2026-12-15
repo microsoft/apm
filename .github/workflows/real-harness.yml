@@ -9,16 +9,19 @@
 #
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
 # verdict per cell, including known bugs. Any divergence fails the job; a fix
-# flips its cells there. BLOCKED (no credential, rate limit) never fails.
+# flips its cells there. BLOCKED (no credential, rate limit) fails only on a
+# Copilot session run, which holds a token and must start every session.
 #
-# Not a required check. Trust model (#5197, #5202): the Copilot token is the
-# environment secret REAL_HARNESS_COPILOT_TOKEN of the `real-harness`
-# environment, whose deployment branches are main only. Copilot jobs enter
-# that environment only for schedule and workflow_dispatch on main, so neither
-# pull requests nor a dispatch of another branch's workflow can reach it;
-# their Copilot session cells report BLOCKED. Only the probe step runs code
-# with the token; the summary and staging steps hold it only to scan their
-# output (raw and base64) before publishing it, since Actions masks logs but
+# Not a required check. Trust model (#5197, #5202): the Copilot token is this
+# run's own GITHUB_TOKEN (no stored secret). Only the `probe-copilot` job holds
+# `copilot-requests: write`, and that job runs only for schedule and
+# workflow_dispatch on main, inside the `real-harness` environment (deployment
+# branches: main only). Pull requests and dispatches of another branch run the
+# read-only `probe-copilot-list` job instead, so they never get a Copilot-capable
+# token or spend Copilot requests; their Copilot session cells report BLOCKED. Only the probe step runs code
+# with the token (exported as COPILOT_GITHUB_TOKEN); the summary and staging
+# steps hold it only to scan their output (raw and base64) before publishing
+# it, since Actions masks logs but
 # not artifacts or step summaries. Claude Code never reaches a model:
 # ANTHROPIC_BASE_URL is a closed local port. Pi gets no credential and runs
 # --offline; its listing needs no model. Harness
@@ -69,20 +72,16 @@ jobs:
     name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
-    environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { harness: claude, version: '2.1.326', os: ubuntu-24.04 }
           - { harness: claude, version: '2.1.323', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.106', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.113', os: ubuntu-24.04 }
-          - { harness: copilot, version: '1.0.114-0', os: ubuntu-24.04 }
           - { harness: pi, version: '1.6.0', os: ubuntu-24.04 }
-    env:
+    env: &probe-env
       PIN_DIR: scripts/real_harness/npm/${{ matrix.harness }}-${{ matrix.version }}
-    steps:
+    steps: &probe-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -145,8 +144,13 @@ jobs:
       - name: Probe every cell
         env:
           HARNESS: ${{ matrix.harness }}
-          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.REAL_HARNESS_COPILOT_TOKEN || '' }}
+          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.token || '' }}
+          SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
         run: |
+          if [ "$SESSION" = true ] && [ -z "$COPILOT_TOKEN" ]; then
+            echo "::error::no GITHUB_TOKEN reached the Copilot probe on a session run"
+            exit 1
+          fi
           export COPILOT_GITHUB_TOKEN="$COPILOT_TOKEN"
           python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh"
           if [ "$HARNESS" != pi ]; then
@@ -157,7 +161,7 @@ jobs:
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
               --scope project --env tui-untrusted --env headless-rerun --env headless-abspath \
               --env headless-untrusted --env headless-native --env headless-wt-branch \
-              --env headless-wt-after-main
+              --env headless-wt-after-main --env headless-subdir
           fi
 
       # Log-only, never gating (#2908): re-verify the get_commands contract on Pi's
@@ -183,7 +187,7 @@ jobs:
         if: always()
         env:
           TITLE: ${{ matrix.harness }} ${{ matrix.version }} on ${{ matrix.os }}
-          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.REAL_HARNESS_COPILOT_TOKEN || '' }}
+          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.token || '' }}
         run: |
           # Built from each cell.json verdict and reason only, and scanned for the
           # token before it reaches the public step summary.
@@ -198,7 +202,7 @@ jobs:
         id: stage
         if: always()
         env:
-          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.REAL_HARNESS_COPILOT_TOKEN || '' }}
+          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.token || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"
           cd "$RUNNER_TEMP/rh"
@@ -225,4 +229,44 @@ jobs:
           retention-days: 14
 
       - name: Check verdicts against expected.json
-        run: python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh"
+        env:
+          SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: |
+          # A session run holds the token, so a BLOCKED cell fails instead of passing.
+          if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
+          python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
+
+  # Copilot pins without a token (pull requests, other branches): listing cells
+  # only, read-only token, session cells report BLOCKED. Same steps as `probe`.
+  probe-copilot-list:
+    if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
+    name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy: &copilot-pins
+      fail-fast: false
+      matrix:
+        include:
+          - { harness: copilot, version: '1.0.106', os: ubuntu-24.04 }
+          - { harness: copilot, version: '1.0.113', os: ubuntu-24.04 }
+          - { harness: copilot, version: '1.0.114-0', os: ubuntu-24.04 }
+          - { harness: copilot, version: '1.0.122', os: ubuntu-24.04 }
+    env: *probe-env
+    steps: *probe-steps
+
+  # The only job that may spend Copilot requests, and it runs only for schedule
+  # and workflow_dispatch on main, inside the main-only `real-harness`
+  # environment: copilot-requests: write lets the Copilot CLI authenticate with
+  # this run's GITHUB_TOKEN. Same steps as `probe`.
+  probe-copilot:
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    name: ${{ matrix.harness }} ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    environment: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'real-harness' || '' }}
+    permissions:
+      contents: read
+      copilot-requests: write
+    strategy: *copilot-pins
+    env: *probe-env
+    steps: *probe-steps

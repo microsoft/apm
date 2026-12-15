@@ -19,7 +19,7 @@ def attest_clean_install(result: Any, *, dry_run: bool) -> Any:
     from apm_cli.models.results import InstallDisposition
 
     # Every warning or error line the run printed, collector summaries included,
-    # is judged by the record itself (W3d A2 allowlist, verdict_record._unsettled_line).
+    # is judged by the record itself (W3d A2 allowlist, verdict_write.unsettled_line).
     if (
         not dry_run
         and result.exit_code == 0
@@ -184,6 +184,9 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:frozen_writes": ("implied", "the hit commits an empty diff"),
     "service:_enforce_frozen_no_rewrite": ("implied", "the hit never writes the lock"),
     "service:enforce_frozen_restored": ("implied", "package copies re-hashed (A7)"),
+    # Residual (AUD, LOW): a same-user out-of-band edit of the receipt store
+    # with the lock unchanged gets an rc0 hit instead of the refusal; nothing is deleted.
+    "service:enforce_frozen_leftovers": ("implied", "lock MAC'd; leftovers need a lock change"),
     "service:_enforce_frozen_deployed_hashes": (
         "live",
         "A7 re-hash; build id MAC'd; native plugins decline",

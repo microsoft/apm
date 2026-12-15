@@ -1600,6 +1600,20 @@ def _sync_integrations_after_uninstall(
         if target_survivor_plan
         else None
     )
+    # One same-name skill decision for every survivor, rebuilt or kept, before the
+    # first rebuild write: the shallowest declaration wins, as install decides (#5832).
+    from .local_survivors import survivor_skill_winners
+
+    planned = {
+        dep_ref.get_unique_key(): targets for dep_ref, _info, targets in target_survivor_plan
+    }
+    # This run's integrators are fresh, so the decision needs no restoring.
+    _integrators["skills"].skill_winners = survivor_skill_winners(
+        # A gate-excluded survivor is not rebuilt and keeps no skill: it claims nothing.
+        [(ref, info, planned.get(ref.get_unique_key(), [])) for ref, info in validated_survivors],
+        lockfile,
+        _resolved_targets,
+    )
     with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:
             dep_key = dep_ref.get_unique_key()
@@ -1806,6 +1820,7 @@ def _remove_stale_mcp_from_recorded_targets(
 
     failures: list[tuple[str, Exception]] = []
     from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...install.mcp.retirement import _kept_refusal
 
     native_hashes = DeploymentLedgerCodec.mcp_native_hashes(lockfile)
     for runtime, managed_servers in sorted(target_servers.items()):
@@ -1824,7 +1839,8 @@ def _remove_stale_mcp_from_recorded_targets(
                 native_hashes=native_hashes,
             )
         except Exception as exc:
-            failures.append((runtime, exc))
+            # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
+            failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
     if failures:
         raise MCPUninstallCleanupError(failures) from failures[0][1]
     return target_servers

@@ -381,6 +381,8 @@ def check_before_deploy(ctx: InstallContext, write_plan: Sequence[PlannedPackage
     if write_plan and not ctx.dry_run and not ctx.force:
         _refuse_unproven_overwrites(ctx, write_plan)
     _check_manifest_policy(ctx)
+    if not getattr(ctx, "overwrite_preflight_refused", False):
+        InstallService.enforce_frozen_leftovers(ctx)  # #3188: after every preflight refusal
 
 
 def blocking_install_policy(ctx: InstallContext) -> Any:
@@ -414,8 +416,13 @@ def _refuse_denied_scripts_before_fetch(ctx: InstallContext) -> None:
     )
 
 
-def refuse_denied_install_entry(scope: Any, *, no_policy: bool, dry_run: bool, logger: Any) -> None:
+def refuse_denied_install_entry(
+    scope: Any, *, no_policy: bool, dry_run: bool, logger: Any, cli_target: Any = None
+) -> None:
     """Refuse a scope manifest ``scripts:`` block before any install entry writes (#4826).
+
+    A ``--target`` (*cli_target*) naming only disabled experimental targets
+    refuses first, before policy discovery, unless *dry_run* (#6328).
 
     Every ``apm install`` entry -- a local bundle, ``--mcp`` and the
     dependency pipeline -- passes here first. ``unmanaged_files.action:
@@ -424,7 +431,10 @@ def refuse_denied_install_entry(scope: Any, *, no_policy: bool, dry_run: bool, l
     file claims) by :func:`judge_mcp_install_files`.
     """
     from apm_cli.core.scope import get_manifest_path
+    from apm_cli.install.errors import reject_disabled_targets_before_entry
 
+    if cli_target and not dry_run:
+        reject_disabled_targets_before_entry(get_manifest_path(scope), cli_target, logger)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )
@@ -889,12 +899,13 @@ def refuse_unmanaged_files(
     dry_run: bool,
     source: str | None = None,
     projected_writes: Sequence[str] = (),
-) -> None:
+) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
     Under ``warn`` the same check reports the files without blocking.
     *projected_writes* are the config files the install is about to write through
     server ownership; they are judged with the files already on disk (#4956).
+    Returns the check, or ``None`` when the policy does not judge them.
     """
     if not judges_unmanaged_files(policy):
         return
@@ -908,6 +919,7 @@ def refuse_unmanaged_files(
     )
     _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
     _warn_unmanaged_files(logger, policy, check, source=source)
+    return check
 
 
 def judges_unmanaged_files(policy: Any) -> bool:

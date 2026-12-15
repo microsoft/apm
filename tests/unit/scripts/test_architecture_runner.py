@@ -600,6 +600,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
@@ -691,6 +692,7 @@ install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
@@ -717,6 +719,7 @@ install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
+install-deployment-mcp-removal-ownership
 install-deployment-orphan-selection
 install-deployment-outcome
 install-deployment-package-target-authorization
@@ -727,10 +730,17 @@ install-deployment-policy-field-types
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
+install-deployment-replay-allowlists
+install-deployment-verdict-core-owner
+install-deployment-verdict-output-judge
+install-deployment-user-scope-source-root
+install-deployment-user-link-roots-from-catalog
+install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
@@ -794,6 +804,7 @@ marketplace-integrations-projection-boundary
 marketplace-integrations-raw-diagnostics
 marketplace-integrations-ref-pin-commit
 marketplace-integrations-removed-plugin-lifecycle
+marketplace-integrations-shared-source
 marketplace-integrations-source-admission
 marketplace-integrations-source-parsing
 marketplace-integrations-tag-pattern
@@ -804,10 +815,12 @@ mutation_writes.drift_hook_membership
 mutation_writes.hook_cleanup_scope
 mutation_writes.hook_command_vocabulary
 mutation_writes.hook_containment_root
+mutation_writes.hook_root_rule_owner
 mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
 mutation_writes.mcp_config_link_policy
 mutation_writes.mcp_declaration_scope
+mutation_writes.mcp_env_prompt_owner
 mutation_writes.mcp_env_reference_owner
 mutation_writes.mcp_json_config_write
 mutation_writes.mcp_json_config_writer
@@ -847,11 +860,13 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.mcp_effective_registries
 registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
@@ -894,6 +909,7 @@ transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing
+transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
@@ -906,6 +922,7 @@ transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
+transport-platform-resolved-ref-display
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod

@@ -104,6 +104,10 @@ from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
 )
+from scripts.architecture_linter.checks.install_link_creation_sites import (
+    GUARD_LINK_CREATION_SITES,
+    check_link_creation_sites,
+)
 from scripts.architecture_linter.checks.install_local_reparent_rule import (
     GUARD_LOCAL_REPARENT_RULE,
     check_local_reparent_rule,
@@ -196,6 +200,10 @@ from scripts.architecture_linter.checks.install_policy_outcome_routing import (
 from scripts.architecture_linter.checks.install_portable_trust import (
     RULES as PORTABLE_TRUST_RULES,
 )
+from scripts.architecture_linter.checks.install_project_manifest_discovery import (
+    GUARD_PROJECT_MANIFEST_DISCOVERY,
+    check_project_manifest_discovery,
+)
 from scripts.architecture_linter.checks.install_reanchor_receipts import (
     GUARD_REANCHOR_RECEIPT_HISTORY,
     check_reanchor_receipt_history,
@@ -211,6 +219,10 @@ from scripts.architecture_linter.checks.install_receipt_collection import (
 from scripts.architecture_linter.checks.install_registry_url_scheme import (
     GUARD_REGISTRY_URL_SCHEME,
     check_registry_url_scheme,
+)
+from scripts.architecture_linter.checks.install_replay_allowlists import (
+    GUARD_REPLAY_ALLOWLISTS,
+    check_replay_allowlists,
 )
 from scripts.architecture_linter.checks.install_request_and_source import (
     _GUARD_INSTALL_SCOPE,
@@ -302,6 +314,22 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_user_link_roots import (
+    GUARD_USER_LINK_ROOTS,
+    check_user_link_roots,
+)
+from scripts.architecture_linter.checks.install_user_scope_source_root import (
+    GUARD_USER_SCOPE_SOURCE_ROOT,
+    check_user_scope_source_root,
+)
+from scripts.architecture_linter.checks.install_verdict_core_owner import (
+    GUARD_VERDICT_CORE_OWNER,
+    check_verdict_core_owner,
+)
+from scripts.architecture_linter.checks.install_verdict_output_judge import (
+    GUARD_VERDICT_OUTPUT_JUDGE,
+    check_verdict_output_judge,
+)
 from scripts.architecture_linter.models import Rule
 
 RULES: tuple[Rule, ...] = (
@@ -316,6 +344,51 @@ RULES: tuple[Rule, ...] = (
         ),
         description="Uninstall validates recorded paths and survivor trust before its first write.",
         check=check_uninstall_preflight,
+    ),
+    _rule(
+        GUARD_REPLAY_ALLOWLISTS,
+        "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
+        check_replay_allowlists,
+    ),
+    Rule(
+        id=GUARD_VERDICT_CORE_OWNER,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_CORE_OWNER,
+            f"{GUARD_VERDICT_CORE_OWNER}-annotated-rebinding",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-control-flow",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-match",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-walrus",
+        ),
+        description="The verified-state record primitives have one owner, one alias shim and "
+        "closed importers.",
+        check=check_verdict_core_owner,
+    ),
+    Rule(
+        id=GUARD_VERDICT_OUTPUT_JUDGE,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_OUTPUT_JUDGE,
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-definer-only-defines",
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-reaching-strip",
+        ),
+        description="One owner judges a recorded run's output lines, on styling-stripped text.",
+        check=check_verdict_output_judge,
+    ),
+    _rule(
+        GUARD_USER_SCOPE_SOURCE_ROOT,
+        "Content scanners exclude HOME's top level only for the user scope, via one owner predicate.",
+        check_user_scope_source_root,
+    ),
+    _rule(
+        GUARD_USER_LINK_ROOTS,
+        "The user-link roots, and so path_security's named probes, are the catalog's roots.",
+        check_user_link_roots,
+    ),
+    _rule(
+        GUARD_LINK_CREATION_SITES,
+        "Only a closed list of modules creates links; each releases held proofs and probes first.",
+        check_link_creation_sites,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
@@ -370,6 +443,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
+    ),
+    _rule(
+        GUARD_PROJECT_MANIFEST_DISCOVERY,
+        "Project-root discovery has one owner that never adopts $HOME from below it.",
+        check_project_manifest_discovery,
     ),
     _rule(
         GUARD_REANCHOR_WRITER_PREDICTION,

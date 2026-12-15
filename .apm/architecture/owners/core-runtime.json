@@ -48,19 +48,25 @@
     },
     {
       "id": "user-facing-output-diagnostics",
-      "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger",
+      "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger, and the schema_version of every JSON object document (utils/json_output.py)",
       "owner": "core/command_logger.py (CommandLogger, library_output, library_logger); core/deprecations.py owns deprecation warning text",
-      "selectors": ["src/apm_cli/core/command_logger.py", "src/apm_cli/core/deprecations.py"],
+      "selectors": [
+        "src/apm_cli/core/command_logger.py",
+        "src/apm_cli/core/deprecations.py",
+        "src/apm_cli/primitives/context_deprecation.py",
+        "src/apm_cli/utils/json_output.py"
+      ],
       "guards": ["registry-delegation-output-diagnostics", "registry-delegation-deprecation-catalog"]
     },
     {
       "id": "console-construction",
       "decision": "Rich Console and Table construction: every console and table comes from one ASCII-rendering factory; the stream and wrap mode of every line (error lines on stderr, no hard wrap when not a terminal)",
-      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo)",
-      "selectors": ["src/apm_cli/utils/console.py"],
+      "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo) + core/json_envelope.py (the --format json envelope and its one stdout document; notices stay on stderr)",
+      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py"],
       "guards": [
         "registry-delegation-console-construction",
-        "registry-delegation-console-streams"
+        "registry-delegation-console-streams",
+        "registry-delegation-json-error-source-free"
       ]
     },
     {
@@ -141,20 +147,22 @@
     {
       "id": "apm-home-resolution",
       "decision": "APM-owned user metadata root, and which apm.yml is the manifest for a directory and a command scope (project root at project scope, $APM_HOME at user scope with no git remote); policy settings and discovery read that root, never the deploy root",
-      "owner": "core/scope.py (get_apm_home, manifest_file, get_manifest_path, manifest_root, scope_manifest_path, is_user_scope_root, policy_discovery_uses_git_remote)",
+      "owner": "core/scope.py (get_apm_home, manifest_file, get_manifest_path, manifest_root, scope_manifest_path, is_user_scope_root, policy_discovery_uses_git_remote; get_source_root records the user scope's source root and is_user_scope_source_root is the one predicate every local-content scanner asks to keep HOME's own top level out at user scope, while a project rooted at HOME keeps it, #6054)",
       "selectors": ["src/apm_cli/core/scope.py"],
       "guards": [
         "registry-delegation-apm-home-resolution",
         "install-deployment-bundle-user-scope-root",
-        "registry-delegation-scope-manifest-path"
+        "registry-delegation-scope-manifest-path",
+        "install-deployment-user-scope-source-root"
       ]
     },
     {
       "id": "harness-user-root-resolution",
-      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME): defaults, absolute-only values and the selected user root",
-      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root)",
+      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME, XDG_CONFIG_HOME for OpenCode): defaults, absolute-only values and the selected user root",
+      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root); integration/user_root_paths.py holds its path helpers",
       "selectors": [
         "src/apm_cli/integration/canvas_integrator.py",
+        "src/apm_cli/integration/user_root_paths.py",
         "src/apm_cli/commands/uninstall/profile_scope.py"
       ],
       "guards": ["registry-delegation-harness-user-root-resolution"]
