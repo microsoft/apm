@@ -106,6 +106,8 @@ class Gates:
     governed: bool
     # The registry server documents the world serves, by name (durable fixture data).
     registry: Mapping[str, Mapping] = field(default_factory=dict)
+    # An unusable APM_POLICY_SOURCE selection blocks every command: nothing is admitted.
+    blocked: bool = False
 
     def registry_entry(self, declaration: Any) -> dict[str, Any] | None:
         """The stable registry entry *declaration* deploys from, as
@@ -117,6 +119,8 @@ class Gates:
         return {key: copy.deepcopy(document[key]) for key in stable if key in document}
 
     def admits(self, owner: str, surface: Surface) -> bool:
+        if self.blocked:
+            return False
         if owner == UNOWNED:
             return not self.governed
         if owner == PROJECT:
@@ -238,18 +242,17 @@ def _project_policies(project: Path, cache: Path, policy_source: str | None = No
     Discovery caches per project under ``<cache>/policy_v1/<key>`` and records
     which candidate resolved (``*.resolution.json``, ``_cached_candidates.record``).
     A source selected through ``APM_POLICY_SOURCE`` (*policy_source*) replaces
-    Git-remote discovery and caches under ``<key>/selected-source/`` instead
-    (``discovery._get_cache_dir``), so only that directory governs then.
+    Git-remote discovery: see :func:`_selected_policies`.
     Each entry parses through the production policy loader.
     """
     from apm_cli.core.scope import policy_discovery_uses_git_remote
     from apm_cli.policy.discovery import POLICY_CACHE_DIR, _cache_key
     from apm_cli.policy.parser import load_policy
 
+    if policy_source and policy_discovery_uses_git_remote(project):
+        return _selected_policies(project, cache, policy_source)
     key = hashlib.sha256(str(project.expanduser().resolve()).encode("utf-8")).hexdigest()[:16]
     directory = cache / POLICY_CACHE_DIR / key  # discovery._get_cache_dir under *cache*
-    if policy_source and policy_discovery_uses_git_remote(project):
-        directory = directory / "selected-source"
     if not directory.is_dir():
         return []
     sources = [
@@ -260,6 +263,34 @@ def _project_policies(project: Path, cache: Path, policy_source: str | None = No
     if not paths:
         paths = sorted(directory.glob("*.yml"))
     return [load_policy(path)[0] for path in paths if path.is_file()]
+
+
+class _SelectedSourceFailed(Exception):
+    """The selected policy source cannot be used; production fails closed."""
+
+
+def _selected_policies(project: Path, cache: Path, source: str) -> list[Any]:
+    """The effective policy of the ``APM_POLICY_SOURCE`` selection *source*.
+
+    Production discovery (``discover_policy_with_chain``) resolves exactly the
+    selected source: a local file (relative to the project, where the journey's
+    commands run) with its ``extends:`` chain, or that https URL's own entry
+    under ``<key>/selected-source/``. ``cache_only`` never fetches and
+    ``read_only_caches`` never writes. An unusable selection raises
+    :class:`_SelectedSourceFailed`, which governs fail-closed.
+    """
+    import contextlib
+    import os
+
+    from apm_cli.cache.paths import read_only_caches
+    from apm_cli.policy.discovery import discover_policy_with_chain
+
+    env = {"APM_CACHE_DIR": str(cache), "APM_POLICY_SOURCE": source}
+    with read_only_caches(), mock.patch.dict(os.environ, env), contextlib.chdir(project):
+        result = discover_policy_with_chain(project, cache_only=True)
+    if result.policy is None:
+        raise _SelectedSourceFailed(result.error or result.outcome)
+    return [result.policy]
 
 
 def _trust_context(project: Path, apm_home: Path, policy: Any, lock: LockFile | None) -> Any:
@@ -309,7 +340,11 @@ def read_gates(
     registry documents its world serves.
     """
     lock = _read_lock(project)
-    policies = tuple(_project_policies(project, cache, policy_source))
+    try:
+        policies = tuple(_project_policies(project, cache, policy_source))
+        selection_failed = False
+    except _SelectedSourceFailed:
+        policies, selection_failed = (), True
     trust = _trust_context(project, apm_home, policies[0] if policies else None, lock)
     manifest = _mapping(_read_yaml(project / "apm.yml"))
     fail_closed = _mapping(manifest.get("policy")).get("fetch_failure_default") == "block" or any(
@@ -317,7 +352,8 @@ def read_gates(
     )
     block = any(policy.enforcement == "block" for policy in policies)
     governed = trust.gate_enabled or block or fail_closed
-    return Gates(project, trust, policies, lock, governed, dict(registry or {}))
+    governed = governed or selection_failed
+    return Gates(project, trust, policies, lock, governed, dict(registry or {}), selection_failed)
 
 
 def _root_mcp_entries(project: Path) -> list[tuple[str, dict | None]]:
