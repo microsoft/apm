@@ -588,3 +588,44 @@ def _prune_empty_parents(project_root: Path, folder: Path) -> None:
         except OSError:
             return
         current = current.parent
+
+
+# --- apm targets add/remove <h> --local --------------------------------------
+
+
+def _personal_names(names: Iterable[str]) -> list[str]:
+    from apm_cli.core.target_detection import _validate_canonical_v2, canonical_target_token
+
+    tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
+    _validate_canonical_v2(tokens)
+    return tokens
+
+
+def _current_personal(project_root: Path) -> list[str]:
+    saved = read_saved_choice(project_root)
+    return list(saved if saved is not None else personal_choice(project_root).harnesses)
+
+
+def add_personal_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Save *names* as this clone's harnesses; return the set and names already in it."""
+    added = _personal_names(names)
+    current = _current_personal(project_root)
+    unchanged = [name for name in added if name in current]
+    updated = sorted({*current, *added})
+    save_choice(project_root, updated)
+    return updated, unchanged
+
+
+def remove_personal_target(
+    project_root: Path, names: Iterable[str]
+) -> tuple[list[str], list[str], RetireResult]:
+    """Drop *names* from this clone's harnesses and retire only their files."""
+    removed = _personal_names(names)
+    current = _current_personal(project_root)
+    unchanged = [name for name in removed if name not in current]
+    updated = sorted(name for name in current if name not in removed)
+    save_choice(project_root, updated)
+    keep = [
+        path for path, entry in load_receipt(project_root).items() if entry.harness not in removed
+    ]
+    return updated, unchanged, retire_personal(project_root, keep)

@@ -248,20 +248,68 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         )
 
 
+_LOCAL_HELP = (
+    "Only for you, in this clone: never written to apm.yml or apm.lock.yaml, and kept out of git."
+)
+
+
 @targets.command("add", help="Add harnesses to the team's targets (apm.yml targets:).")
 @click.argument("names", nargs=-1)
+@click.option("--local", "local", is_flag=True, help=_LOCAL_HELP)
 @serialized_lifecycle
-def add(names: tuple[str, ...]) -> None:
+def add(names: tuple[str, ...], local: bool) -> None:
     """Add harnesses to apm.yml ``targets:``, the team set the lockfile records."""
+    if local:
+        _edit_personal_targets("add", names)
+        return
     _edit_team_targets("add", names)
 
 
 @targets.command("remove", help="Remove harnesses from the team's targets (apm.yml targets:).")
 @click.argument("names", nargs=-1)
+@click.option("--local", "local", is_flag=True, help=_LOCAL_HELP)
 @serialized_lifecycle
-def remove(names: tuple[str, ...]) -> None:
+def remove(names: tuple[str, ...], local: bool) -> None:
     """Remove harnesses from apm.yml ``targets:``."""
+    if local:
+        _edit_personal_targets("remove", names)
+        return
     _edit_team_targets("remove", names)
+
+
+def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.install import harness_overlay
+    from apm_cli.utils.console import _rich_error, _rich_info, _rich_success, _rich_warning
+
+    if not names:
+        _rich_error(
+            f"Name the harness to {action}, for example: apm targets {action} cursor --local"
+        )
+        raise SystemExit(2)
+    project_root = Path.cwd()
+    try:
+        if action == "add":
+            harnesses, unchanged = harness_overlay.add_personal_target(project_root, names)
+            retired = None
+        else:
+            harnesses, unchanged, retired = harness_overlay.remove_personal_target(
+                project_root, names
+            )
+    except (TargetResolutionError, click.UsageError, ValueError) as exc:
+        _rich_error(str(exc))
+        raise SystemExit(2) from exc
+    state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
+    for name in unchanged:
+        _rich_info(f"{name} is {state}; nothing changed for it")
+    if retired is not None and retired.deleted:
+        _rich_info(f"Removed {len(retired.deleted)} file(s) APM wrote for you")
+    for path in retired.kept_edited if retired is not None else ():
+        _rich_warning(f"Kept {path}: you changed it after APM wrote it; delete it yourself")
+    shown = ", ".join(harnesses) if harnesses else "none"
+    _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
+    if action == "add":
+        _rich_info("Run apm install to deploy to them")
 
 
 def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:

@@ -437,3 +437,51 @@ def test_a_new_project_at_a_moved_projects_old_path_is_never_cross_deleted(
     digest = overlay.file_digest(moved / ".cursor/a.mdc")
     _, adopt, withheld = overlay.reconcile_writes(moved, [_out(".cursor/a.mdc", digest)], {})
     assert [o.destination for o in adopt] == [".cursor/a.mdc"] and withheld == ()
+
+
+def test_adding_a_local_harness_saves_it_for_this_clone_only(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    overlay.save_choice(project, ["codex"])
+
+    harnesses, unchanged = overlay.add_personal_target(project, ["cursor", "codex"])
+
+    assert harnesses == ["codex", "cursor"] and unchanged == ["codex"]
+    assert overlay.read_saved_choice(project) == ("codex", "cursor")
+
+
+def test_removing_a_local_harness_retires_only_its_files(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    overlay.save_choice(project, ["codex", "cursor"])
+    cursor_file = _written(project, ".cursor/rules/a.mdc")
+    codex_file = overlay.ReceiptEntry("codex", _written(project, ".codex/AGENTS.md").sha256)
+    overlay.save_receipt(
+        project, {".cursor/rules/a.mdc": cursor_file, ".codex/AGENTS.md": codex_file}
+    )
+
+    harnesses, unchanged, retired = overlay.remove_personal_target(project, ["cursor", "claude"])
+
+    assert harnesses == ["codex"] and unchanged == ["claude"]
+    assert retired.deleted == (".cursor/rules/a.mdc",)
+    assert (project / ".codex/AGENTS.md").is_file()
+    assert set(overlay.load_receipt(project)) == {".codex/AGENTS.md"}
+
+
+def test_targets_add_local_never_touches_apm_yml(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    project = _repo(tmp_path / "p")
+    manifest = project / "apm.yml"
+    manifest.write_text("name: t\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
+    before = manifest.read_bytes()
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(targets, ["add", "cursor", "--local"])
+
+    assert result.exit_code == 0, result.output
+    assert "Your harnesses in this clone: cursor" in result.output
+    assert manifest.read_bytes() == before
+    assert overlay.read_saved_choice(project) == ("cursor",)

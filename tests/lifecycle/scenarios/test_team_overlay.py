@@ -161,13 +161,15 @@ def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> No
     assert bob.status() == [], args
 
 
-@_known("there is no local-only harness removal", r"targets remove cursor --local exited")
+@_known("a personal harness outside the declared team set gets nothing", r"has no review/")
 def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
     install = bob.apm("install")
     assert install.returncode == 0, _args(bob, install)
+    # Precondition: the overlay deployed, so the removal below has something to retire.
+    oracles.harness_receives(bob, "cursor", ["review"], args=_args(bob, install))
     team_before = {
         path: digest
         for path, digest in bob.snapshot().items()
