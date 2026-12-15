@@ -28,6 +28,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
+    from pathlib import Path
+
     from .discovery import PolicyFetchResult
 
 _LOCK = threading.RLock()
@@ -39,18 +41,19 @@ def is_explicit_policy_source(source: str | None) -> bool:
     return bool(source) and source != "org"
 
 
-def audit_policy_is_required(source: str | None) -> bool:
+def audit_policy_is_required(source: str | None, project_root: Path) -> bool:
     """Whether audit ``--policy`` *source* must resolve a policy or fail closed.
 
     A named source always must. ``org`` must too when it replaces an
-    ``APM_POLICY_SOURCE`` selection: the operator selected a policy, so an
-    ``org`` that resolves none never silently drops enforcement.
+    ``APM_POLICY_SOURCE`` selection that applies at *project_root*: the
+    operator selected a policy, so an ``org`` that resolves none never silently
+    drops enforcement. User scope ignores the selection, so it never applies there.
     """
-    from .selected_source import selected_policy_source
+    if is_explicit_policy_source(source):
+        return True
+    from .discovery import _selected_project_source
 
-    return is_explicit_policy_source(source) or (
-        source == "org" and selected_policy_source() is not None
-    )
+    return source == "org" and _selected_project_source(project_root) is not None
 
 
 def replaced_selection_reason(fetch_result: PolicyFetchResult) -> str:
