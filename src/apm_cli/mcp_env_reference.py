@@ -1001,7 +1001,8 @@ def user_scope_remedy(name: object, target: str, declaration: object = None) -> 
 
     fields = declaration.to_dict() if hasattr(declaration, "to_dict") else declaration
     fields = dict(fields) if isinstance(fields, Mapping) else {}
-    fields.pop("targets", None)
+    # architecture-authority-exempt: dependency-target-subset
+    fields.pop("targets", None)  # the server's own subset; the remedy names its target
     target = _safe(target)
     flags = [f"--mcp {name}", f"--target {target}"]
     portable = (
