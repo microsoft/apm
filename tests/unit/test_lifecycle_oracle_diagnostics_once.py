@@ -143,7 +143,13 @@ def test_a_full_80_column_warning_is_whole_at_the_world_width() -> None:
 _LIFECYCLE = Path(__file__).resolve().parents[1] / "lifecycle"
 # A width set from a literal in code ("COLUMNS": "400", env["COLUMNS"] = "400", COLUMNS=400).
 _WIDTH_LITERAL = re.compile(r"""^[^#]*(?<!\w)['"]?COLUMNS['"]?\]?\s*[=:]\s*['"]?\d""", re.M)
-_WIDTH_USERS = ("world/builder.py", "machines/_gate_kit.py", "oracles.py", "journeys/normalize.py")
+_WIDTH_USERS = (
+    "world/builder.py",
+    "machines/_gate_kit.py",
+    "machines/_spine_kit.py",
+    "oracles.py",
+    "journeys/normalize.py",
+)
 
 
 def test_world_width_has_one_definition_every_user_imports() -> None:
