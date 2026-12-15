@@ -43,6 +43,15 @@ def test_every_known_cell_cites_a_filed_issue() -> None:
     assert not bad, f"strict known cells must cite '#<issue>' (n > 0): {bad}"
 
 
+def test_every_known_output_cell_is_a_tracked_known_cell() -> None:
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
+
+    cells = known_cells()
+    assert KNOWN_OUTPUT_CELLS, "no known output cell to collect"
+    for cell in KNOWN_OUTPUT_CELLS:
+        assert cells[f"output:{cell.id}"] == cell.issue
+
+
 def test_snapshot_records_exactly_the_cited_issues() -> None:
     recorded = sorted(int(n) for n in load_snapshot())
     assert recorded == cited_issues(), f"known_cell_issue_states.json is stale; run {_REGEN}"
