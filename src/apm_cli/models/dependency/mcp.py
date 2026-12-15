@@ -10,6 +10,7 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.github_host import has_parser_dependent_url_chars
 from apm_cli.utils.path_security import PathTraversalError, validate_path_segments
 
+from ..manifest_contract import unknown_fields_ignored
 from .server_names import validate_server_name
 from .subsets import parse_target_subset
 
@@ -265,7 +266,7 @@ class MCPDependency:
                 f"MCP dependency '{safe_name}': reserved passthrough key(s) ignored "
                 f"(cannot override a modeled MCP field): {safe_reserved}"
             )
-        if passthrough_unknown:
+        if passthrough_unknown and not unknown_fields_ignored():
             safe_keys = ", ".join(ascii(k)[1:-1] for k in passthrough_unknown)
             _warn_passthrough_once(
                 f"MCP dependency '{safe_name}': unknown key(s) preserved in extra: {safe_keys}"

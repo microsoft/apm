@@ -24,6 +24,7 @@ from ...utils.path_security import (
     parse_url_path_segments,
     validate_path_segments,
 )
+from ..manifest_contract import unknown_fields_ignored
 from ..validation import InvalidVirtualPackageExtensionError
 from .host_virtual import (
     HostQualifiedReference,
@@ -759,7 +760,7 @@ class DependencyReference(ProviderCoordinateMixin):
                 )
             _MARKETPLACE_KEYS = {"name", "marketplace", "version"}
             unknown = set(entry.keys()) - _MARKETPLACE_KEYS
-            if unknown:
+            if unknown and not unknown_fields_ignored():
                 raise ValueError(
                     f"Unknown keys in marketplace dependency: {sorted(unknown)}. "
                     f"Allowed keys: {sorted(_MARKETPLACE_KEYS)}"

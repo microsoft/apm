@@ -10,6 +10,9 @@ fails closed. ``0.x`` identities match only exactly: 0.x minors may break.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -37,11 +40,6 @@ class ManifestContract(str, Enum):
     OPENAPM_V01 = "openapm-v0.1"
     OPENAPM_V1 = "openapm-1"
     SOURCE_REPLACEMENTS_V1 = "source-replacements-v1"
-
-    @property
-    def uses_openapm_registries(self) -> bool:
-        """Whether ``registries`` follows the OpenAPM string-or-object map."""
-        return self in (ManifestContract.OPENAPM_V01, ManifestContract.OPENAPM_V1)
 
 
 _EXACT_CONTRACTS = {
@@ -141,3 +139,33 @@ def announce_newer_manifest_contract(data: dict, manifest_path: Path) -> bool:
             symbol="info",
         )
     return True
+
+
+_UNKNOWN_FIELDS_IGNORED: ContextVar[bool] = ContextVar(
+    "apm_manifest_unknown_fields_ignored", default=False
+)
+
+
+@contextmanager
+def interpreting_manifest(data: Mapping) -> Iterator[None]:
+    """Scope one manifest interpretation to its contract's unknown-field rule.
+
+    Inside a manifest that names a newer version of a known major, nested
+    validators ignore fields they do not know instead of rejecting them
+    (OpenAPM forward compatibility); every other manifest keeps the exact
+    contract. The rule never outlives this interpretation.
+    """
+    try:
+        newer = choose_manifest_contract(dict(data)).newer_version is not None
+    except UnsupportedManifestContractError:
+        newer = False
+    token = _UNKNOWN_FIELDS_IGNORED.set(newer)
+    try:
+        yield
+    finally:
+        _UNKNOWN_FIELDS_IGNORED.reset(token)
+
+
+def unknown_fields_ignored() -> bool:
+    """Whether the manifest being interpreted ignores fields this APM does not know."""
+    return _UNKNOWN_FIELDS_IGNORED.get()

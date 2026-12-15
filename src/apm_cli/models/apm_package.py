@@ -143,6 +143,10 @@ _V01_REGISTRY_KEYS = ("aliases", "insecure", "url")
 
 def _reject_unknown_registry_keys(name: str, body: dict, known: tuple[str, ...]) -> None:
     """Reject a mistyped ``registries.<name>`` key; ``x-`` extension keys are ignored."""
+    from .manifest_contract import unknown_fields_ignored
+
+    if unknown_fields_ignored():
+        return
     unknown = sorted(str(key) for key in body if key not in known and not _is_extension_key(key))
     if unknown:
         raise ValueError(
@@ -198,14 +202,15 @@ def manifest_registries(manifest_path: Path) -> dict[str, str] | None:
     config layers. Raises like the manifest loader on an invalid file.
     """
     from ..utils.yaml_io import load_yaml
-    from .manifest_contract import negotiate_manifest_contract
+    from .manifest_contract import interpreting_manifest, negotiate_manifest_contract
 
     data = load_yaml(manifest_path) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{manifest_path} must be a YAML mapping")
-    registries, _default = _parse_registries_block(
-        data, manifest_path, negotiate_manifest_contract(data), create_config=False
-    )
+    with interpreting_manifest(data):
+        registries, _default = _parse_registries_block(
+            data, manifest_path, negotiate_manifest_contract(data), create_config=False
+        )
     return registries
 
 
@@ -231,8 +236,9 @@ def _parse_registries_block(
     ``{name: url}`` and *default_name* is the value of ``default:`` (or
     ``None``). Absent block returns ``(None, None)``.
     """
+    from .manifest_contract import ManifestContract
 
-    if manifest_contract.uses_openapm_registries:
+    if manifest_contract in (ManifestContract.OPENAPM_V01, ManifestContract.OPENAPM_V1):
         return _parse_v01_registries_block(data, apm_yml_path)
 
     from ..deps.registry.url_scheme import registry_url_error
@@ -720,6 +726,35 @@ class APMPackage:
         create_config: bool = True,
         warning_handler: Callable[[list[str], Path], None] | None = _warn_unknown_manifest_keys,
         warn_deprecated: bool = True,
+    ) -> "APMPackage":
+        """Construct a package under its manifest contract's unknown-field rule.
+
+        Arguments and errors are those of :meth:`_interpret_mapping`.
+        """
+        from .manifest_contract import interpreting_manifest
+
+        with interpreting_manifest(manifest_data):
+            return cls._interpret_mapping(
+                manifest_data,
+                package_path=package_path,
+                source_path=source_path,
+                manifest_path=manifest_path,
+                create_config=create_config,
+                warning_handler=warning_handler,
+                warn_deprecated=warn_deprecated,
+            )
+
+    @classmethod
+    def _interpret_mapping(
+        cls,
+        manifest_data: Mapping[str, Any],
+        *,
+        package_path: Path,
+        source_path: Path | None,
+        manifest_path: Path | None,
+        create_config: bool,
+        warning_handler: Callable[[list[str], Path], None] | None,
+        warn_deprecated: bool,
     ) -> "APMPackage":
         """Construct a package from already interpreted manifest data.
 

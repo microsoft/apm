@@ -13,6 +13,7 @@ from typing import Any
 
 from ...utils.github_host import default_host
 from ...utils.path_security import validate_path_segments
+from ..manifest_contract import unknown_fields_ignored
 from .object_fields import parse_alias_override
 from .subsets import parse_skill_subset, parse_target_subset
 
@@ -84,7 +85,7 @@ def parse_registry_object_entry(dependency_reference_cls: Any, entry: dict) -> A
     # Reject any unknown keys to catch typos early.
     known = {"registry", "id", "path", "version", "alias", "skills", "targets"}
     unknown = set(entry.keys()) - known
-    if unknown:
+    if unknown and not unknown_fields_ignored():
         raise ValueError(
             f"Object-form registry entry has unknown fields: "
             f"{sorted(unknown)}. Known fields: {sorted(known)}"
