@@ -410,10 +410,9 @@ def _manifest_failure(exc: Exception) -> str:
     """Why the project apm.yml could not be used, without repeating its contents.
 
     A disabled registries feature is named as such (the file is valid). A YAML
-    error gives its line, column and parser reason only (the parser's source
-    excerpt can quote any value in the file), and a YAML error without a
-    location gives no detail at all. Every shown text renders through the
-    shared formatter.
+    error gives its line and column only: the parser's reason and excerpt can
+    quote any value in the file. A YAML error without a location gives no
+    detail at all. Other refusals render through the shared formatter.
     """
     import yaml
 
@@ -431,13 +430,7 @@ def _manifest_failure(exc: Exception) -> str:
         yaml_failure = yaml_failure or isinstance(seen, yaml.YAMLError)
         mark = getattr(seen, "context_mark", None) or getattr(seen, "problem_mark", None)
         if mark is not None:
-            reason = ", ".join(
-                part
-                for part in (getattr(seen, "context", None), getattr(seen, "problem", None))
-                if part
-            )
-            where = f"line {mark.line + 1}, column {mark.column + 1}"
-            return f"Failed to parse apm.yml: invalid YAML at {where}: {shown(reason or 'malformed YAML')}"
+            return f"Failed to parse apm.yml: invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
         seen = seen.__cause__ or seen.__context__
     if yaml_failure:
         return "Failed to parse apm.yml: invalid YAML"
@@ -460,6 +453,7 @@ def _display_registry_versions(
     from ..deps.registry.auth import resolve_for_url
     from ..deps.registry.client import RegistryClient, RegistryError
     from ..deps.registry.config_loader import resolve_effective_registries
+    from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
 
     repo_url = dep_ref.repo_url
     parts = [p for p in repo_url.split("/") if p]
@@ -494,8 +488,11 @@ def _display_registry_versions(
     registry_url = None
     if explicit:
         registry_url = registries.get(explicit)
-        if not registry_url and manifest_error is not None:
-            # The project's apm.yml could not be used: name why, never "not configured".
+        if manifest_error is not None and (
+            not registry_url or not isinstance(manifest_error, PackageRegistryFeatureDisabledError)
+        ):
+            # The project's apm.yml could not be used: name why. A refused or malformed
+            # project registry never falls back to a lower-precedence one of the same name.
             logger.error(_manifest_failure(manifest_error))
             sys.exit(1)
         if not registry_url:

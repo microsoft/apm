@@ -1201,8 +1201,13 @@ class TestDisplayRegistryVersions:
         [
             ("Pw0q", "name: p\nversion: 0.1.0\nx: !<https://u:Pw0q@host.example/t> v\n"),
             ("Val0qSecret", "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !!int Val0qSecret\n"),
+            ("ViewOnlyValue1234", "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !ViewOnlyValue1234\n"),
+            (
+                "viewonlyvalue1234",
+                "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !!bool viewonlyvalue1234\n",
+            ),
         ],
-        ids=["tag-with-user-info", "unlocated-value-error"],
+        ids=["tag-with-user-info", "int-value", "bare-tag", "bool-value"],
     )
     def test_a_yaml_error_never_prints_a_value_from_the_file(
         self, tmp_path, monkeypatch, value: str, manifest: str
@@ -1212,6 +1217,48 @@ class TestDisplayRegistryVersions:
         assert "Failed to parse apm.yml: invalid YAML" in result.output, result.output
         assert value not in result.stdout, result.stdout
         assert value not in result.stderr, result.stderr
+
+    def test_a_refused_project_registry_never_falls_back_to_a_same_name_registry(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A refused project override stops with its diagnostic; the user-level
+        registry of the same name is never queried."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n"
+            "  corp:\n    url: https://u:Pa0q/Ss0q@reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with (
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=True,
+            ),
+            patch(
+                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                return_value=({"corp": "https://user.example/r"}, None),
+            ),
+            patch("apm_cli.deps.registry.client.RegistryClient") as client,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml" in result.output, result.output
+        assert "user.example" not in result.output, result.output
+        client.assert_not_called()
+
+    def test_an_unknown_registry_with_the_feature_off_is_not_configured(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Flag OFF, readable apm.yml without registries: --registry NAME reports the
+        name as not configured (no parse failure, no feature message)."""
+        result = self._view_registry(
+            tmp_path, monkeypatch, "name: p\nversion: 0.1.0\n", enabled=False
+        )
+        assert result.exit_code == 1, result.output
+        assert "Registry 'corp' is not configured" in result.output, result.output
+        assert "Failed to parse" not in result.output, result.output
 
     def test_no_registry_configured_exits_with_error(self, tmp_path) -> None:
         """When no registry is configured at all, _display_registry_versions exits 1."""
