@@ -46,8 +46,9 @@ class World:
 
 
 def _write(path: Path, text: str) -> None:
+    """Write *text* as LF bytes on every OS; the CRLF cells write CRLF on purpose."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
 
 
 def _publish_tree(sel: SkillSelectionWorld, repo: str, files: Mapping[str, str]) -> Published:

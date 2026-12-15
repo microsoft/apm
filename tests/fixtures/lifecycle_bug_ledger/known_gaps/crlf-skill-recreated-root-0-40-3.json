@@ -1,0 +1,9 @@
+{
+  "id": "crlf-skill-recreated-root-0-40-3",
+  "summary": "APM 0.40.3 refuses its own receipt on a recreated root when a deployed skill file has CRLF line endings: the receipt records a line-ending-normalized hash, its byte re-check does not. Later versions accept that state.",
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "bounded_by": "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_crlf_skill_the_previous_release_installed_is_accepted_on_a_recreated_root",
+  "next_decision": "None for current versions: the candidate accepts 0.40.3's CRLF state on a recreated root. Users on 0.40.3 upgrade, or reinstall after recreating the root."
+}

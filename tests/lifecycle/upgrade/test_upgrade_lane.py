@@ -11,6 +11,9 @@ last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
   must turn that cell red.
 - Nightly (``slow``): every producer x world on Linux, macOS and Windows, plus the kept
   expected-red pair (0.40.1 -> 0.40.2 on ``skills-repo``) and its fix (0.40.3).
+- CRLF (``slow``, every OS): a skill with CRLF line endings, as an autocrlf checkout
+  holds it, on a recreated root. 0.40.3 refuses its own receipt there (known gap
+  ``crlf-skill-recreated-root-0-40-3``); the candidate must accept it.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from tests.lifecycle.upgrade.lane import (
     producer_engine,
     run_command,
     run_upgrade_cell,
+    saved,
     serve,
 )
 from tests.lifecycle.upgrade.worlds import BUILDERS, PR_WORLDS
@@ -188,3 +192,48 @@ def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
         edited = run_command(world, candidate, ("audit", "--ci"), env)
     assert edited.returncode == 1, edited.output
     assert "Move the edited files aside, then run 'apm install' to restore" in edited.output
+
+
+def _crlf_skill_on_a_recreated_root(tmp_path: Path, producer: Engine):
+    """*producer* installs a CRLF skill; the root is recreated; the candidate installs.
+
+    Returns the candidate's install, the bytes *producer* deployed and the deployed path.
+    """
+    candidate = candidate_engine()
+    sel = SkillSelectionWorld.create(tmp_path / "w", producer.command)
+    world = BUILDERS["home"](sel)
+    source = world.cwd / "pkgs" / "pkg" / "skills" / "alpha" / "SKILL.md"
+    source.write_bytes(source.read_bytes().replace(b"\n", b"\r\n"))
+    deployed = world.cwd / ".claude" / "skills" / "alpha" / "SKILL.md"
+    with serve(world) as env:
+        first = run_command(world, producer, ("install",), env)
+        assert first.returncode == 0, first.output
+        written = deployed.read_bytes()
+        with saved(world.restore_roots) as restore:
+            restore()  # a fresh clone, CI checkout or restored backup: a recreated root
+        again = run_command(world, candidate, ("install",), env)
+    return again, written, deployed
+
+
+@pytest.mark.slow
+def test_a_crlf_skill_the_previous_release_installed_is_accepted_on_a_recreated_root(
+    tmp_path: Path,
+) -> None:
+    """The candidate accepts state 0.40.3 wrote with a CRLF skill, after the root is recreated."""
+    again, written, deployed = _crlf_skill_on_a_recreated_root(tmp_path, producer_engine("0.40.3"))
+    assert b"\r\n" in written, "the deployed skill keeps the CRLF it was given"
+    assert again.returncode == 0, again.output
+    assert "Invalid local materialization evidence" not in again.output, again.output
+    assert deployed.read_bytes() == written
+
+
+@pytest.mark.slow
+def test_a_crlf_skill_the_candidate_installed_is_accepted_on_a_recreated_root(
+    tmp_path: Path,
+) -> None:
+    """The candidate accepts its own CRLF skill state after the root is recreated."""
+    again, written, deployed = _crlf_skill_on_a_recreated_root(tmp_path, candidate_engine())
+    assert b"\r\n" in written, "the deployed skill keeps the CRLF it was given"
+    assert again.returncode == 0, again.output
+    assert "Invalid local materialization evidence" not in again.output, again.output
+    assert deployed.read_bytes() == written
