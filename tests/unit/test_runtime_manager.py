@@ -231,7 +231,6 @@ class TestRuntimeManagerSetupRuntime:
                 manager.setup_runtime("codex", vanilla=True)
         mock_run.assert_called_once_with("s", "c", ["--vanilla"])
 
-
     @pytest.mark.parametrize("platform", ["linux", "win32"])
     @pytest.mark.parametrize("version", ["--vanilla", "-Vanilla", "-x", "1.0 --vanilla", ""])
     def test_an_option_shaped_version_is_refused_before_any_script_runs(
