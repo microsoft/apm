@@ -514,3 +514,28 @@ def test_an_unmeasured_split_test_keeps_its_whole_weight_as_its_pole(tmp_path: P
 
     assert "tests/test_new.py::test_a" in plan.shards[0] + plan.shards[1]
     assert max(plan.poles) == 500.0
+
+
+def test_the_full_run_linter_group_never_shares_a_shard_with_an_architecture_suite() -> None:
+    """#6505: the full-run group's subprocess timed out beside other architecture work."""
+    entrypoint = "tests/integration/test_architecture_linter_entrypoint.py"
+    group = 'pytestmark = pytest.mark.xdist_group(name="architecture_linter_full_run")\n'
+    sources = {
+        entrypoint: f"import pytest\n\n{group}def test_run():\n    pass\n",
+        "tests/integration/test_architecture_owner_rule_mutations.py": "def test_m():\n    pass\n",
+        "tests/integration/test_install.py": "def test_i():\n    pass\n",
+        "tests/integration/test_update.py": "def test_u():\n    pass\n",
+    }
+    durations = {
+        entrypoint: 100.0,
+        "tests/integration/test_architecture_owner_rule_mutations.py": 100.0,
+        "tests/integration/test_install.py": 300.0,
+        "tests/integration/test_update.py": 120.0,
+    }
+
+    plan = ci_sharding.partition_modules(sources, 2, durations)
+
+    full_run = next(shard for shard in plan.shards if entrypoint in shard)
+    assert [m for m in full_run if m.startswith("tests/integration/test_architecture")] == [
+        entrypoint
+    ]

@@ -550,6 +550,33 @@ def _unit_poles(
     return poles
 
 
+# An xdist group that runs the whole architecture linter in a subprocess with its
+# own timeout never shares a shard with another architecture suite: their CPU
+# load stretches that subprocess past its timeout (#6505).
+_SOLO_GROUPS = frozenset({"architecture_linter_full_run"})
+_ARCHITECTURE_SUITES = "tests/integration/test_architecture"
+
+
+def _solo(entries: Sequence[str], sources: Mapping[str, str]) -> bool:
+    return any(
+        _SOLO_GROUPS & set(_GROUP_NAME.findall(sources.get(entry.partition("::")[0], "")))
+        for entry in entries
+    )
+
+
+def _architecture(entries: Sequence[str], sources: Mapping[str, str]) -> bool:
+    return any(
+        entry.startswith(_ARCHITECTURE_SUITES) and not _solo((entry,), sources) for entry in entries
+    )
+
+
+def _apart(unit: Sequence[str], shard: Sequence[str], sources: Mapping[str, str]) -> bool:
+    """Whether *unit* must not join *shard* (a solo group beside an architecture suite)."""
+    return (_solo(unit, sources) and _architecture(shard, sources)) or (
+        _architecture(unit, sources) and _solo(shard, sources)
+    )
+
+
 def partition_modules(
     sources: Mapping[str, str],
     shard_count: int,
@@ -594,7 +621,8 @@ def partition_modules(
         # Every shard must end nonempty: fill the empty ones first.
         empty = [shard for shard in range(shard_count) if not shards[shard]]
         candidates = empty if len(empty) >= len(units) - placed_count else range(shard_count)
-        index = min(candidates, key=lambda shard: placed(shard, unit))
+        allowed = [shard for shard in candidates if not _apart(unit, shards[shard], sources)]
+        index = min(allowed or candidates, key=lambda shard: placed(shard, unit))
         shards[index].extend(unit)
         loads[index] += unit_seconds[unit]
         poles[index] = max(poles[index], unit_poles[unit])
