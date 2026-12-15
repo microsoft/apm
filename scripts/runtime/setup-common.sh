@@ -3,14 +3,18 @@
 
 set -euo pipefail
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-HIGHLIGHT='\033[1;36m'  # Bright cyan for highlighting
-RESET='\033[0m'         # Reset all formatting
-NC='\033[0m' # No Color
+# Colors for output, on a terminal only: piped output stays printable ASCII.
+if [[ -t 1 ]]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    BLUE='\033[0;34m'
+    HIGHLIGHT='\033[1;36m'  # Bright cyan for highlighting
+    RESET='\033[0m'         # Reset all formatting
+    NC='\033[0m' # No Color
+else
+    RED='' GREEN='' YELLOW='' BLUE='' HIGHLIGHT='' RESET='' NC=''
+fi
 
 # Logging functions
 log_info() {

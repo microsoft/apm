@@ -47,7 +47,7 @@ check_node_version() {
         exit 1
     fi
     
-    log_success "Node.js version $node_version ✓"
+    log_success "Node.js version $node_version"
 }
 
 # Check npm version
@@ -69,7 +69,7 @@ check_npm_version() {
         exit 1
     fi
     
-    log_success "npm version $npm_version ✓"
+    log_success "npm version $npm_version"
 }
 
 
@@ -200,7 +200,7 @@ setup_copilot() {
         echo "   - Install MCP servers: apm install"
         echo "2. Then run: apm run start --param name=YourGitHubHandle"
         echo ""
-        log_success "✨ GitHub Copilot CLI installed and configured!"
+        log_success "GitHub Copilot CLI installed and configured!"
         echo "   - Use 'apm install' to configure MCP servers for your projects"
         echo "   - Copilot CLI provides advanced AI coding assistance with GitHub integration"
         echo "   - Interactive mode available: just run 'copilot'"

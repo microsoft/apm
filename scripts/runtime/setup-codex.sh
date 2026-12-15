@@ -404,7 +404,7 @@ EOF
         echo "2. Set your GitHub token: export GITHUB_TOKEN=your_token_here (or GITHUB_APM_PAT=your_token_here)"
         echo "3. Then run: apm run start --param name=YourName"
         echo ""
-        log_success "✨ Codex installed and configured with GitHub Models!"
+        log_success "Codex installed and configured with GitHub Models!"
         echo "   - Use 'apm install' to configure MCP servers for your projects"
         echo "   - GitHub Models provides free access to OpenAI models with your GitHub token"
     else
