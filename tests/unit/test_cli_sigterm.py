@@ -221,6 +221,139 @@ def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
     assert result.exit_code == 1
 
 
+def test_a_sigterm_while_its_owner_is_still_importing_interrupts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM landing mid-import of the termination owner still interrupts (#6457)."""
+    from apm_cli.cli import _interrupt_on_sigterm
+
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", None)  # import fails
+    previous = signal.getsignal(signal.SIGTERM)
+    raised: BaseException | None = None
+    try:
+        _interrupt_on_sigterm(signal.SIGTERM, None)
+    except BaseException as exc:
+        raised = exc
+    finally:
+        disposition = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, previous)
+
+    assert type(raised) is KeyboardInterrupt
+    assert disposition == signal.SIG_DFL  # a second SIGTERM still terminates
+
+
+def test_a_swallowed_sigterm_while_its_owner_is_importing_stops_before_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropped mid-import of its owner, a SIGTERM still stops the next commit (#6457)."""
+    import importlib
+
+    from apm_cli.cli import _interrupt_on_sigterm
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", None)  # import in progress
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            _interrupt_on_sigterm(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    monkeypatch.delitem(sys.modules, "apm_cli.core.termination")
+    importlib.import_module("apm_cli.core.termination")  # the interrupted import completes
+
+    lock, interrupted = tmp_path / "apm.lock.yaml", False
+    try:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+    except KeyboardInterrupt:
+        interrupted = True
+    assert interrupted
+    assert not lock.exists()
+
+
+def test_a_swallowed_sigterm_mid_import_under_python_m_stops_before_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``python -m apm_cli.cli`` the handler's globals are ``__main__``'s, not
+    ``apm_cli.cli``'s: the request it marks must still reach the owner (#6457)."""
+    import importlib
+    import types
+
+    import apm_cli.cli as entry
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    as_main = types.FunctionType(
+        entry._interrupt_on_sigterm.__code__, {**vars(entry), "__name__": "__main__"}
+    )
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", None)  # import in progress
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            as_main(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    monkeypatch.delitem(sys.modules, "apm_cli.core.termination")
+    importlib.import_module("apm_cli.core.termination")  # the interrupted import completes
+
+    lock, interrupted = tmp_path / "apm.lock.yaml", False
+    try:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+    except KeyboardInterrupt:
+        interrupted = True
+    assert interrupted
+    assert not lock.exists()
+
+
+def test_a_sigterm_swallowed_while_its_owner_is_half_initialised_stops_before_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SIGTERM landing after the owner's first lines ran but before request_termination
+    exists is still adopted, so the next commit stops (#6457)."""
+    import importlib.util
+    import types
+
+    from apm_cli.cli import _interrupt_on_sigterm
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    spec = importlib.util.find_spec("apm_cli.core.termination")
+    source = Path(spec.origin).read_text(encoding="utf-8")
+    head, tail = source.split("\ndef request_termination", 1)
+    module = types.ModuleType(spec.name)
+    module.__file__, module.__spec__ = spec.origin, spec
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    exec(compile(head, spec.origin, "exec"), module.__dict__)  # noqa: S102 -- half initialised
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            _interrupt_on_sigterm(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    rest = compile("\ndef request_termination" + tail, spec.origin, "exec")
+    exec(rest, module.__dict__)  # noqa: S102 -- the interrupted import completes
+
+    lock, interrupted = tmp_path / "apm.lock.yaml", False
+    try:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+    except KeyboardInterrupt:
+        interrupted = True
+    assert interrupted
+    assert not lock.exists()
+
+
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

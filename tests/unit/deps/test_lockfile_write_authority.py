@@ -533,6 +533,33 @@ def test_a_sigterm_delivered_right_after_a_lockfile_replace_restores_it(
     assert not second.exists()
 
 
+def test_a_flush_failing_on_its_second_lockfile_republishes_both_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient failure on the second lockfile puts the first back and keeps both staged,
+    so the retried flush publishes the whole batch (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, calls = os.replace, []
+
+    def fail_second_once(source: str, destination: str) -> None:
+        calls.append(destination)
+        if len(calls) == 2:
+            raise PermissionError(13, "Permission denied")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second_once)
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+        with pytest.raises(LockfileCommitError):
+            flush_lockfile_writes()
+        assert first.read_bytes() == DOC_A.encode("utf-8")
+        flush_lockfile_writes()
+
+    assert first.read_text(encoding="utf-8") == DOC_B
+    assert second.read_text(encoding="utf-8") == DOC_B
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
 def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
     lock: Path, monkeypatch: pytest.MonkeyPatch

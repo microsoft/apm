@@ -20,6 +20,19 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+
+def _adopt_early_request() -> bool:
+    """A SIGTERM that landed while this module was importing.
+
+    The CLI's handler marks it on the ``apm_cli`` package (never ``__main__``).
+    """
+    package = sys.modules.get("apm_cli")
+    early = bool(getattr(package, "_sigterm_before_owner", False))
+    if early:
+        package._sigterm_before_owner = False
+    return early
+
+
 _requested = False
 _durable = False
 _deferred = False
@@ -107,3 +120,9 @@ def _forget_termination_request() -> None:
     _durable = False
     _deferred = False
     _held = False
+    _adopt_early_request()
+
+
+# Last, so a SIGTERM that landed at any point of this module's import is adopted (#6457).
+if _adopt_early_request():
+    _requested = True

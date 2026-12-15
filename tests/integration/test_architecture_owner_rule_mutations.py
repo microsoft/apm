@@ -493,8 +493,8 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
         ),
         pytest.param(
             "src/apm_cli/deps/lockfile_write_authority.py",
-            "        # Published, not yet durable: a SIGTERM dropped while publishing puts it all "
-            "back.\n        raise_if_terminated()\n",
+            "            # Published, not yet durable: a SIGTERM dropped while publishing puts it "
+            "all back.\n            raise_if_terminated()\n",
             id="lockfile-after-publication",
         ),
         pytest.param(
