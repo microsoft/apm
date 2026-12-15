@@ -134,6 +134,40 @@ def test_a_chained_preload_that_fails_stops_apm_before_it_runs(tmp_path: Path) -
     assert not entries.exists()
 
 
+_SELF_SKIPPING_PRELOAD = """\
+import importlib.machinery, importlib.util, os, sys
+here = os.path.dirname(os.path.realpath(__file__))
+with open(os.path.join(here, "ran"), "a", encoding="ascii") as ran:
+    ran.write("x")
+rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+if spec is not None and spec.loader is not None:
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+"""
+
+
+def test_a_preload_that_skips_only_itself_runs_once_and_the_chain_goes_on(
+    tmp_path: Path,
+) -> None:
+    """A fault preload chaining by skipping only its own directory finds the guard again;
+    each link still runs once, apm enters once, and the counters behind it load (#6346)."""
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(_SELF_SKIPPING_PRELOAD, encoding="ascii")
+    entries, counts = tmp_path / "entries.jsonl", tmp_path / "counts.jsonl"
+    env = guarded_env(
+        {"PYTHONPATH": os.pathsep.join([str(hook), str(_COUNTERS)])}, entry_log=entries
+    )
+    env.update(APM_PERF_SPAWN_LOG=str(counts), APM_PERF_COUNT_FS="1")
+
+    result = _run(list(apm_command(instrumented=True)), tmp_path, env)
+
+    assert result.returncode == 0, result.stderr
+    assert (hook / "ran").read_text(encoding="ascii") == "x"
+    assert assert_entered(entries) == 1
+    assert counts.read_text(encoding="utf-8").strip(), "the chained counter wrote no log"
+
+
 def test_startup_probes_chain_once_behind_one_guard(tmp_path: Path) -> None:
     log = tmp_path / "entries.jsonl"
     order = tmp_path / "order"

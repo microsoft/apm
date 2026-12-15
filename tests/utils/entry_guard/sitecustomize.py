@@ -23,6 +23,7 @@ import os
 import sys
 
 _EXIT = 86
+_INSTALLED = "_apm_entry_guard_installed"
 _ENTRY_MODULE = "apm_cli.entrypoint"
 _HERE = os.path.dirname(os.path.realpath(__file__))
 _entered = []
@@ -119,6 +120,9 @@ def _chain_next_sitecustomize() -> None:
     spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
     if spec is None or spec.loader is None:
         return
+    # A preload that chains by skipping only its own directory finds this guard
+    # again; marking each directory before it runs keeps every link to one run.
+    seen.add(os.path.realpath(os.path.dirname(spec.origin or "")))
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
@@ -132,7 +136,9 @@ def _chain_next_sitecustomize() -> None:
         os._exit(_EXIT)
 
 
-if os.environ.get("APM_TEST_ENTRY_GUARD") == "1":
+# Re-run by such a preload, the guard only continues the chain: one finder, one check.
+if os.environ.get("APM_TEST_ENTRY_GUARD") == "1" and not sys.__dict__.get(_INSTALLED):
+    sys.__dict__[_INSTALLED] = True
     sys.meta_path.insert(0, _EntryFinder())
     atexit.register(_check_entry)
 _chain_next_sitecustomize()
