@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.world import use_policy
+from tests.lifecycle.world import routes, use_policy
 from tests.lifecycle.world.contract import World
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
@@ -281,6 +281,25 @@ def test_the_refusal_runs_no_pre_install_script_and_reaches_no_network(
 
     _assert_refused(world, _A, _B)
     assert not marker.exists()
+    assert world.services.egress_log() == []
+
+
+def test_the_refusal_comes_before_a_scripts_policy_fetch(lifecycle_world: World) -> None:
+    """A scripts: block makes the entry gate discover policy; an uncached remote
+    APM_POLICY_SOURCE would be fetched. The collision refuses first, with no egress."""
+    world = lifecycle_world
+    _world(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["scripts"] = {"start": "echo start"}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    world.env["APM_POLICY_SOURCE"] = f"https://{routes.MIRROR_HOSTS[0]}/policies/org.yml"
+    _declare(world, _A, _B)
+    world.services.reset()
+    world.services.script(
+        routes.MIRROR_HOSTS[0], "/policies/org.yml", 200, {"Content-Type": "text/yaml"}, b"{}\n"
+    )
+
+    _assert_refused(world, _A, _B)
     assert world.services.egress_log() == []
 
 

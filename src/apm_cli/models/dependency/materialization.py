@@ -317,16 +317,28 @@ class MaterializationSlots:
 
 
 def _declaration_label(dependency: DependencyReference, parent: DependencyReference | None) -> str:
-    """Return a host-qualified declaration label with its declaring parent."""
+    """Return a host-qualified declaration label with its declaring parent.
+
+    A local path prints in the one redacted text form (``local_path_field``).
+    """
     dependency = dependency.ownership_reference
-    label = dependency.get_identity()
+    label = _identity_label(dependency)
     if not dependency.is_local:
         host = (dependency.host or default_host()).lower()
         if not label.lower().startswith((f"{host}/", f"{host}:")):
             label = f"{host}/{label}"
     if parent is not None:
-        label = f"{label} (required by {parent.ownership_reference.get_identity()})"
+        label = f"{label} (required by {_identity_label(parent.ownership_reference)})"
     return label
+
+
+def _identity_label(dependency: DependencyReference) -> str:
+    identity = dependency.get_identity()
+    if not dependency.is_local:
+        return identity
+    from apm_cli.core.json_envelope import local_path_field
+
+    return local_path_field(identity, mode="text") or identity
 
 
 def _relative_parts(desired: Path, apm_modules_dir: Path) -> tuple[str, ...]:

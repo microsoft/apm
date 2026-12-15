@@ -433,6 +433,23 @@ def test_two_root_local_directories_cannot_claim_one_slot(tmp_path: Path) -> Non
     )
 
 
+def test_absolute_local_collision_labels_never_name_their_parent_folders_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6544: in shared CI logs the two sources stay distinct and redacted (local_path_field)."""
+    monkeypatch.setenv("CI", "true")
+    slots = MaterializationSlots(tmp_path / "apm_modules")
+    first, second = (tmp_path / "private-a" / "pkg", tmp_path / "private-b" / "pkg")
+
+    assert slots.claim(DependencyReference.parse(first.as_posix())) is None
+    message = slots.claim(DependencyReference.parse(second.as_posix())) or ""
+
+    assert "would both install to apm_modules/_local/pkg" in message
+    assert str(tmp_path) not in message and "private-" not in message, message
+    labels = message.split(" are different packages")[0].split(" and ")
+    assert len(set(labels)) == 2 and all(label.startswith("[local-path]") for label in labels)
+
+
 def test_one_root_local_path_claimed_twice_dedupes(tmp_path: Path) -> None:
     """Control: the same local path declared twice is one package, never a collision."""
     slots = MaterializationSlots(tmp_path / "apm_modules")
