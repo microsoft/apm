@@ -177,23 +177,33 @@ def _assert_no_findings(cell, found: list[str]) -> None:
 _RECREATED = "[x] the project root appears to have been recreated since its receipt was written\n"
 
 
-def _phases(*, producer: int = 0, candidate: int = 0, control_state: bytes = b"same") -> Cell:
+def _phases(
+    *,
+    producer: int = 0,
+    candidate: int = 0,
+    control_state: bytes = b"same",
+    audit: int = 0,
+    oracle_error: str | None = None,
+) -> Cell:
     """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory."""
     state = {"project/apm.yml": b"same"}
     old, new = Engine("0.41.0", ("apm",)), Engine("0.42.0", ("apm",))
 
-    def install(engine: Engine, code: int, after: dict) -> Run:
+    def install(engine: Engine, code: int, after: dict, error: str | None = None) -> Run:
         out = _RECREATED if code else ""
-        return Run(engine, state, {("install",): Step(("install",), code, out, "", after)})
+        return Run(engine, state, {("install",): Step(("install",), code, out, "", after, error)})
 
+    upgraded = install(new, candidate, state, oracle_error)
+    upgraded.steps[("audit", "--ci")] = Step(("audit", "--ci"), audit, "", "", state)
     return Cell(
         "home",
         old,
         new,
         baseline=install(old, producer, state),
-        upgraded=install(new, candidate, state),
+        upgraded=upgraded,
         control=install(new, 0, {"project/apm.yml": control_state}),
         roots=("/w/upgraded", "/w/control"),
+        producer_state=state,
         prep=Step(("install",), 0, "", "", state),
     )
 
@@ -204,8 +214,16 @@ def _phases(*, producer: int = 0, candidate: int = 0, control_state: bytes = b"s
         (_phases(producer=1), True),
         (_phases(producer=1, candidate=1), False),
         (_phases(producer=1, control_state=b"other"), False),
+        (_phases(producer=1, audit=1), False),
+        (_phases(producer=1, oracle_error="non-ASCII output"), False),
     ],
-    ids=["producer-refusal-only", "candidate-refuses-too", "candidate-finding-behind-it"],
+    ids=[
+        "producer-refusal-only",
+        "candidate-refuses-too",
+        "candidate-finding-behind-it",
+        "candidate-audit-fails",
+        "upgraded-oracle-error",
+    ],
 )
 def test_only_the_producer_baseline_refusal_matches_the_windows_xfail(
     cell: Cell, counts: bool
