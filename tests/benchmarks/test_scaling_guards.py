@@ -1293,6 +1293,8 @@ class _FakeChildWorld:
         )
         monkeypatch.setattr(journeys, "os", self.os)
         monkeypatch.setattr(journeys, "select", self.select, raising=False)
+        # Windows has no SIGKILL: the fake world runs on every OS.
+        monkeypatch.setattr(journeys, "signal", types.SimpleNamespace(SIGKILL=9))
         monkeypatch.setattr(journeys, "time", fake_time)
         monkeypatch.setattr(journeys, "subprocess", fake_subprocess)
 
