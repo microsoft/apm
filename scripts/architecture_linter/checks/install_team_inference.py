@@ -13,7 +13,9 @@ and side-effect free:
 * no other product module builds an ``InferredTeam``;
 * the input gatherer ``core/team_inputs.py`` runs git and keeps its per-clone
   notice marker only through the personal overlay owner, so per-clone state
-  has one home.
+  has one home;
+* ``split_declared_targets`` is called only from ``install/team_split.py``, so a
+  run splits its targets once and personal routing and the lockfile agree.
 """
 
 from __future__ import annotations
@@ -38,6 +40,10 @@ _IO = re.compile(
     r"|\bopen\(|\.(read_text|read_bytes|is_dir|is_file|exists|iterdir|glob)\("
 )
 _CONSTRUCTOR = re.compile(r"\bInferredTeam\(")
+_SPLIT_CALL = re.compile(r"\bsplit_declared_targets\(")
+_SPLIT_OWNERS = frozenset(
+    {"src/apm_cli/install/team_split.py", "src/apm_cli/core/target_detection.py"}
+)
 _GATHERER = "src/apm_cli/core/team_inputs.py"
 _GATHERER_REQUIRED = (
     ("git_dir", "detect git through harness_overlay.git_dir"),
@@ -82,6 +88,17 @@ def check_team_inference(provider: FactsProvider) -> tuple[Violation, ...]:
             for index, line in enumerate(getattr(other, "lines", ()), start=1)
             if _CONSTRUCTOR.search(line)
         )
+        if path not in _SPLIT_OWNERS:
+            findings.extend(
+                violation(
+                    rule_id,
+                    path,
+                    "split targets only through install/team_split.team_split",
+                    line=index,
+                )
+                for index, line in enumerate(getattr(other, "lines", ()), start=1)
+                if _SPLIT_CALL.search(line)
+            )
     return tuple(findings)
 
 

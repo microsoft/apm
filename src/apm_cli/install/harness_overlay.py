@@ -473,18 +473,9 @@ def remove_personal_target(
 
 
 def _run_split(ctx) -> TargetSplit | None:
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
-        return None
-    return split_declared_targets(
-        package_target_selection(package),
-        ctx.target_override,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    return team_split(ctx)
 
 
 def merged_config_files(project_root: Path, harness: str) -> list[str]:
