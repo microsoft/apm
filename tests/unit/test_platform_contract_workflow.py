@@ -463,7 +463,7 @@ def test_release_validation_keeps_live_inference_decoupled() -> None:
     script = WINDOWS_RELEASE_VALIDATION.read_text(encoding="utf-8")
     assert script.count('$env:APM_RUN_INFERENCE_TESTS -eq "1"') >= 2
     assert '$env:APM_RUN_INFERENCE_TESTS -ne "1"' in script
-    assert "$testsTotal = 4" in script
+    assert "$testsTotal = 5" in script
     assert "$env:GITHUB_APM_PAT -or $env:GITHUB_TOKEN" in script
 
 
