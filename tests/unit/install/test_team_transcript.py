@@ -1,0 +1,129 @@
+"""The team transcript compacts only what its rows report (S7, #5955).
+
+A locked replay prints the short transcript only when every path the
+install's deploy journal saw change is a harness row's output and nothing was
+removed; any other change, cleanup or retirement prints the full detail, and
+a held warning is never dropped.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.core.command_logger import InstallLogger
+from apm_cli.install.transcript_rows import record_rows
+from apm_cli.utils.console import _rich_info, _rich_warning
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-outcome.status_matches_state", "P-INV-I7"),
+]
+
+RULE = ".cursor/rules/a.mdc"
+
+
+def _unit(path: Path, kind: str, copy: Path | None = None) -> SimpleNamespace:
+    return SimpleNamespace(path=path, kind=kind, copy=copy, link=None)
+
+
+def _prior(tmp_path: Path, path: Path) -> Path:
+    """Keep *path*'s current bytes the way the journal does, before a write."""
+    copy = tmp_path / "journal" / path.name
+    copy.parent.mkdir(exist_ok=True)
+    shutil.copyfile(path, copy)
+    return copy
+
+
+def _record_rows(project: Path, units: list) -> InstallLogger:
+    logger = InstallLogger()
+    record = SimpleNamespace(locator=SimpleNamespace(target="cursor", value=RULE), content_hash="h")
+    ctx = SimpleNamespace(
+        logger=logger,
+        personal_targets=("cursor",),
+        targets=[],
+        project_root=project,
+        transaction=SimpleNamespace(_deploy_journal=SimpleNamespace(units=units)),
+    )
+    record_rows(ctx, {"k": record}, None)
+    return logger
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    (root / ".cursor" / "rules").mkdir(parents=True)
+    (root / RULE).write_text("rule\n", encoding="utf-8")
+    (root / ".cursor" / "settings.json").write_text("{}\n", encoding="utf-8")
+    return root
+
+
+def test_a_deploy_the_rows_report_compacts(project: Path) -> None:
+    logger = _record_rows(project, [_unit(project / RULE, "absent")])
+    assert logger._writes_reported is True
+    assert [row.text() for row in logger._harness_rows] == [
+        "cursor  1 rule -> .cursor/rules/  yours, not committed"
+    ]
+
+
+def test_an_unreported_write_prints_the_full_detail(tmp_path: Path, project: Path) -> None:
+    settings = project / ".cursor" / "settings.json"
+    copy = _prior(tmp_path, settings)
+    settings.write_text('{"edited": true}\n', encoding="utf-8")
+    logger = _record_rows(project, [_unit(project / RULE, "absent"), _unit(settings, "file", copy)])
+    assert logger._writes_reported is False
+
+
+def test_a_removed_path_prints_the_full_detail(project: Path) -> None:
+    gone = project / ".cursor" / "rules" / "old.mdc"
+    logger = _record_rows(project, [_unit(project / RULE, "absent"), _unit(gone, "file")])
+    assert logger._writes_reported is False
+
+
+def test_a_same_bytes_rewrite_is_no_change(tmp_path: Path, project: Path) -> None:
+    """Negative control: the journal's prior copy proves the bytes are equal."""
+    settings = project / ".cursor" / "settings.json"
+    logger = _record_rows(project, [_unit(settings, "file", _prior(tmp_path, settings))])
+    assert logger._writes_reported is True
+    assert [row.text() for row in logger._harness_rows] == [
+        "cursor  yours, not committed, up to date"
+    ]
+
+
+def _held_replay(capsys, *, reported: bool, retire: bool = False) -> tuple[bool, str]:
+    logger = InstallLogger()
+    logger.begin_locked_replay()
+    _rich_info("detail line")
+    _rich_warning("policy: the org denies one MCP server")
+    if retire:
+        logger.hook_entries_retired("pkg", [("claude", "PreToolUse", "cmd")])
+    row = SimpleNamespace(written=(("instructions", 1, ".cursor/rules/"),), personal=True)
+    row.harness = "cursor"
+    row.text = lambda: "cursor  1 rule -> .cursor/rules/  yours, not committed"
+    logger.record_harness_rows([row], reported_only=reported)
+    logger.record_lock_unchanged({"pkg": object()})
+    compact = logger.settle_transcript(succeeded=True, diagnostics=None, elapsed_seconds=0.2)
+    return compact, capsys.readouterr().out
+
+
+def test_a_reported_locked_replay_keeps_its_held_warning(capsys) -> None:
+    compact, out = _held_replay(capsys, reported=True)
+    assert compact is True
+    assert "detail line" not in out
+    assert "policy: the org denies one MCP server" in out
+    assert "[+] 1 package from apm.lock.yaml (lockfile unchanged)" in out
+    assert "Done in 0.2s" in out
+
+
+@pytest.mark.parametrize(
+    ("reported", "retire"), [(False, False), (True, True)], ids=["unreported", "hook-retired"]
+)
+def test_a_change_outside_the_rows_replays_every_held_line(capsys, reported, retire) -> None:
+    compact, out = _held_replay(capsys, reported=reported, retire=retire)
+    assert compact is False
+    assert "detail line" in out
+    assert "policy: the org denies one MCP server" in out
+    assert "lockfile unchanged" not in out
