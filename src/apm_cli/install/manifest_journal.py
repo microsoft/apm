@@ -256,6 +256,7 @@ class ManifestJournal:
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
         self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
+        _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
         _write(self.path, self._record, own=True)
         _ACTIVE = self
 
@@ -268,9 +269,11 @@ class ManifestJournal:
     def expect(self, text: str) -> None:
         """Record the bytes a write is about to publish, as LF or platform newlines."""
         lf = text.replace("\r\n", "\n")
-        self._add(
-            [_digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))]
-        )
+        named = [
+            _digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))
+        ]
+        _WRITTEN.update(named)
+        self._add(named)
 
     def publish(self, text: str, *, exact: bool = False) -> None:
         """Name *text* and stage it for the commit point; this command reads it in place (#6383).
@@ -391,11 +394,35 @@ _KEPT_FOR_USER: set[Path] = set()
 
 
 def user_edit_kept(path: Any) -> bool:
-    """Whether this command kept the user's edit of the ``apm.yml`` at *path*."""
-    if not _KEPT_FOR_USER:
-        return False
+    """Whether this command's commit point kept the user's edit of the apm.yml at *path*."""
     named = Path(os.path.abspath(path))
     return named in _KEPT_FOR_USER or _resolved(named) in _KEPT_FOR_USER
+
+
+def restore_overwrites_user(path: Any) -> bool:
+    """Whether an in-process restore of the ``apm.yml`` at *path* would replace user bytes.
+
+    True for an edit a commit point kept, and for an apm.yml this command journaled
+    whose bytes on disk (through whatever link now names them) are not ones this
+    command wrote: the user edited or relinked it meanwhile (#6467). Replay proves
+    ownership from its record instead.
+    """
+    named = Path(os.path.abspath(path))
+    if user_edit_kept(named):
+        return True
+    if named not in _JOURNALED:
+        return False  # not journaled here: the caller's own restore stands
+    try:
+        current = _resolved(named).read_bytes()
+    except OSError:
+        return False
+    return _digest(current) not in _WRITTEN
+
+
+# The apm.yml paths a journal of this process covers, and the digests of every apm.yml
+# this command wrote or named for a write: a restore puts back only those (#6467).
+_JOURNALED: set[Path] = set()
+_WRITTEN: set[str] = set()
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
@@ -433,6 +460,8 @@ def _write_manifest(path: Path, text: str, exact: bool) -> None:
     atomic_write_text(
         target, text, new_file_mode=umask_file_mode(target), normalize_line_endings=not exact
     )
+    with contextlib.suppress(OSError):
+        _WRITTEN.add(_digest(target.read_bytes()))  # the bytes this command put there
 
 
 def _forget_manifest_reads() -> None:
@@ -774,8 +803,8 @@ def rollback_manifest(
                 )
         return
     try:
-        if snapshot is None:
-            return
+        if snapshot is None or restore_overwrites_user(manifest_path):
+            return  # nothing to put back, or the user's bytes are there now (#6467)
         if link is not None and manifest_link_identity(manifest_path) != link:
             _keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return
