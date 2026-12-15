@@ -44,12 +44,13 @@ def test_the_first_declared_claim_wins_an_equal_depth_tie(
     winners = select_skill_winners([beta, alpha])
 
     assert winners.winner_of("review") == winner
-    assert winners.loses(loser, "review") and not winners.loses(winner, "review")
+    # Both still deploy (#3288 member ownership); the loser yields the shared paths.
+    assert not winners.loses(loser, "review") and not winners.loses(winner, "review")
     assert winners.tie_loser(loser, "review") and not winners.tie_loser(winner, "review")
 
 
 def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
-    """Every deeper claim loses; of the tied shallowest claims the first declared wins."""
+    """Every deeper claim loses; the tied shallowest claims all write, first declared first."""
     winners = select_skill_winners(
         [
             _claim("acme/extras", 2, "review"),
@@ -59,11 +60,11 @@ def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
     )
 
     assert winners.loses("acme/extras", "review")
-    assert winners.loses("acme/beta", "review")
     assert not winners.loses("acme/alpha", "review")
+    assert not winners.loses("acme/beta", "review")
     assert winners.winner_of("review") == "acme/alpha"
-    assert winners.shallower_of("review") == ("acme/alpha",)
-    assert dict(winners.shadowed) == {"review": ("acme/beta", "acme/extras")}
+    assert winners.shallower_of("review") == ("acme/alpha", "acme/beta")
+    assert dict(winners.shadowed) == {"review": ("acme/extras",)}
 
 
 def test_an_ineligible_name_does_not_compete() -> None:
@@ -590,5 +591,5 @@ def test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records() -> None:
 
     assert decided.winner_of("review") == "acme/alpha"
     assert kept.winner_of("review") == "acme/beta"
-    assert kept.loses("acme/alpha", "review") and not kept.loses("acme/beta", "review")
+    assert kept.tie_loser("acme/alpha", "review") and not kept.tie_loser("acme/beta", "review")
     assert honor_recorded_winners(decided, _lock(_locked("acme/alpha", 1))) is decided

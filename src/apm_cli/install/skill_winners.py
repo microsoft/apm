@@ -50,11 +50,15 @@ class SkillWinners:
         return dep_key is not None and dep_key in self.shadowed.get(name, ())
 
     def winner_of(self, name: str) -> str | None:
-        """The one package that deploys skill *name* over deeper claims, if a single one does."""
-        return self.winners.get(name) if name in self.shadowed else None
+        """The one package that owns skill *name*'s shared paths: over deeper claims, or
+        the first declared among equal-depth ones (#6300)."""
+        return self.winners.get(name) if name in self.shadowed or name in self.tied else None
 
     def shallower_of(self, name: str) -> tuple[str, ...]:
-        """The package a shadowed claim of *name* loses to: the one winner."""
+        """The packages a deeper claim of *name* loses to: the tied ones, or the winner."""
+        tied = self.tied.get(name)
+        if tied:
+            return tied
         winner = self.winners.get(name)
         return (winner,) if winner is not None else ()
 
@@ -148,8 +152,10 @@ def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
 
     Every claim deeper than a name's shallowest claim loses it. Among claims
     tied at that depth the first declared (lowest ``order``, then node id) wins
-    and the others lose it too (#6300). A package that claims the same name
-    twice (two routes to one folder) does not collide with itself.
+    the shared paths (``SKILL.md`` and every file both ship); the others still
+    deploy their unique members (#3288 member ownership, #6300). A package that
+    claims the same name twice (two routes to one folder) does not collide with
+    itself.
     """
     ordered = sorted(claims, key=lambda claim: (claim.depth, claim.order, claim.node_id))
     by_name: dict[str, list[tuple[int, str]]] = {}
@@ -167,10 +173,10 @@ def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
         deeper = tuple(key for depth, key in entries if depth != shallowest)
         if len(top) > 1:
             tied[name] = top
-        losers = top[1:] + deeper
-        if not losers:
+            winners[name] = top[0]
+        if not deeper:
             continue
-        shadowed[name] = losers
+        shadowed[name] = deeper
         winners[name] = top[0]
     if not shadowed and not tied:
         return NO_COLLISIONS
@@ -390,6 +396,7 @@ def install_skill_winners(
     skill_integrator = ctx.integrators["skill"]
     skill_integrator.skill_source_memo = {}
     claims: list[SkillClaim] = []
+    listings: dict[str, tuple[object, object]] = {}
     integrated: dict[str, None] = {}  # in integration (write) order
     for source, materialization in materialized:
         info = getattr(materialization, "package_info", None)
@@ -404,12 +411,14 @@ def install_skill_winners(
         if not target_names:
             continue  # deploys no skill this run, so shadows nothing
         selected = getattr(plan.source_plan, "selected_skill_names", None)
+        listing = decided_skill_sources(skill_integrator, info, skill_subsets.get(key))
+        listings[key] = (info, listing)
         names = effective_skill_names(
             info,
             selected=selected,
             skill_pairing=skill_pairings.get(key),
             target_names=target_names,
-            source_selection=decided_skill_sources(skill_integrator, info, skill_subsets.get(key)),
+            source_selection=listing,
         )
         claims.append(SkillClaim(key, depth, nid, names, declared.get(key, SkillClaim.order)))
     claims += _retained_claims(lockfile, set(integrated), ranks, declared)
@@ -420,6 +429,13 @@ def install_skill_winners(
     if frozen:
         winners = honor_recorded_winners(winners, lockfile)
     skill_integrator.skill_winners = winners
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    # Who owns each member before this run's writes: the lock's active owners.
+    skill_integrator.skill_member_owners = (
+        dict(DeploymentLedgerCodec.active_file_owners(lockfile)) if lockfile is not None else {}
+    )
+    skill_integrator.skill_winner_members = _winner_members(winners, listings)
     if frozen:
         return winners
     announce_winner_changes(
@@ -470,7 +486,6 @@ def honor_recorded_winners(winners: SkillWinners, lockfile) -> SkillWinners:
         owner, changed = owners[0], True
         tied[name] = (owner, *(key for key in top if key != owner))
         won[name] = owner
-        shadowed[name] = (top[0], *(key for key in shadowed.get(name, ()) if key != owner))
     if not changed:
         return winners
     return SkillWinners(winners=won, shadowed=shadowed, tied=tied)
@@ -494,6 +509,64 @@ def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry
             f"Skill '{name}' {verb} from '{winner}' (declared first at the same depth), "
             f"replacing '{prior[0]}'"
         )
+
+
+def _skill_source(info, listing, name: str):
+    """The source folder *listing* deploys as skill *name*, if any."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    root = getattr(listing, "native_root", None) or getattr(info, "install_path", None)
+    if getattr(listing, "route", None) == "native" and root is not None:
+        if promoted_skill_name(Path(root).name) == name:
+            return Path(root)
+    for source in (getattr(listing, "children", None) or {}).values():
+        if promoted_skill_name(Path(source).name) == name:
+            return Path(source)
+    return None
+
+
+def _winner_members(winners: SkillWinners, listings) -> dict[str, frozenset[str]]:
+    """For each tied skill, the member paths (relative to the folder) its winner ships."""
+    members: dict[str, frozenset[str]] = {}
+    for name, top in winners.tied.items():
+        info, listing = listings.get(top[0], (None, None))
+        source = _skill_source(info, listing, name) if listing is not None else None
+        if source is not None and source.is_dir():
+            members[name] = frozenset(
+                path.relative_to(source).as_posix() for path in source.rglob("*") if path.is_file()
+            )
+    return members
+
+
+def member_write_allowed(
+    integrator, entry: str, owner: str, skill_name: str, folder: str = ""
+) -> bool:
+    """Whether *owner* may write the skill member *entry* (one lock value).
+
+    A replay writes only what the lock records for *owner*. At equal depth a tie
+    loser never writes a path the first-declared winner owns, written this run or
+    recorded in the lock, so the winner keeps SKILL.md and every shared file while
+    the loser's unique members still deploy (#3288, #6300).
+    """
+    replay = getattr(integrator, "_replay_owners", None)
+    if replay is not None and replay.get(entry, owner) != owner:
+        return False
+    winners = getattr(integrator, "skill_winners", None) or NO_COLLISIONS
+    if not winners.tie_loser(owner, skill_name):
+        return True
+    shipped = (getattr(integrator, "skill_winner_members", None) or {}).get(skill_name, ())
+    if folder and entry.startswith(f"{folder}/") and entry[len(folder) + 1 :] in shipped:
+        return False  # the winner ships this path, whichever package writes first
+    owners = getattr(integrator, "skill_member_owners", None) or {}
+    return owners.get(entry) != winners.winner_of(skill_name)
+
+
+def note_member_owners(integrator, entries, owner: str) -> None:
+    """Record that *owner* wrote each skill member *entry* in this run."""
+    owners = getattr(integrator, "skill_member_owners", None)
+    if owners is None:
+        owners = integrator.skill_member_owners = {}
+    owners.update(dict.fromkeys(entries, owner))
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
