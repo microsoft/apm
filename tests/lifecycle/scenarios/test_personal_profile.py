@@ -477,9 +477,14 @@ def test_links_and_an_unreadable_record_never_cross_checkouts(
 ) -> None:
     a, b, personal = _two_checkouts(lifecycle_world)
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    git_meta = pkg / ".apm" / "skills" / "my-a" / ".git"
+    git_meta.mkdir()
+    (git_meta / "config").write_text("[credential]\n", encoding="ascii")
     for world in (a, b):
         _run(world, "profile", "save", "mine-a", str(pkg))
         _run(world, "profile", "apply", "mine-a")
+    # A .git at the skill root is skipped, never copied.
+    assert not (a.project / ".claude/skills/my-a/.git").exists()
 
     # A's applied folder replaced by a link to B's identical copy: list does not
     # attribute B's files as A's, and reset in A keeps the link and B's files.
@@ -834,8 +839,9 @@ def test_a_linked_record_folder_never_touches_another_checkout(lifecycle_world: 
         ("refs/.GitIgnore", "file"),
         (".gitattributes", "file"),
         ("refs/.GITATTRIBUTES", "file"),
-        (".git", "dir"),
-        ("refs/.git", "file"),
+        (".gitmodules", "file"),
+        ("refs/.git", "dir"),
+        ("refs/.GIT", "file"),
     ],
 )
 def test_a_skill_shipping_git_control_files_refuses_before_any_write(
@@ -857,6 +863,28 @@ def test_a_skill_shipping_git_control_files_refuses_before_any_write(
     assert refused.returncode != 0
     assert f"ships {entry}; Git control files are refused" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+@pytest.mark.parametrize("kind", ["dir", "gitlink"])
+def test_a_root_git_entry_is_skipped_and_named(lifecycle_world: World, kind: str) -> None:
+    """A clone's own .git at the skill root is never read or deployed, and is named once."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = personal / "my-clone"
+    pkg.mkdir(parents=True)
+    (pkg / "SKILL.md").write_bytes(_skill("my-clone", "CLONE"))
+    if kind == "dir":
+        (pkg / ".git").mkdir()
+        (pkg / ".git" / "config").write_text("[credential]\n", encoding="ascii")
+    else:
+        (pkg / ".Git").write_text("gitdir: /elsewhere/.git/worktrees/x\n", encoding="ascii")
+    _run(a, "profile", "save", "clone", str(pkg))
+    applied = _run(a, "profile", "apply", "clone")
+    named = [
+        line for line in applied.stdout.splitlines() if "at the skill root not deployed" in line
+    ]
+    assert len(named) == 1 and named[0].startswith("[i]")
+    deployed = a.project / ".claude/skills/my-clone"
+    assert sorted(p.name for p in deployed.iterdir()) == ["SKILL.md"]
 
 
 def test_an_authored_skill_bin_folder_follows_the_executables_policy(

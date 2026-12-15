@@ -62,7 +62,13 @@ naming every problem, when:
 - a skill has the name of a skill the team deploys;
 - a destination is not ignored by Git, holds files Git tracks, crosses a
   link, or already exists and is not this profile's unchanged copy;
-- a source skill contains a link.
+- a source skill contains a link, ships `.gitignore`, `.gitattributes`,
+  `.gitmodules` or a nested `.git` (any letter case), cannot be read in
+  full, or fails the hidden-character content scan;
+- the personal record of this checkout cannot be read or sits behind a link.
+
+Skills only: a skill's top-level `bin/` and a `.git` at the skill root are
+never deployed, and each is named in the output.
 
 APM never writes ignore rules. Ignore the destinations yourself, for example
 in `.git/info/exclude` or your global excludes file:

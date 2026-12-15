@@ -345,7 +345,7 @@ def _source_files(
     verdict) and is named when skipped, and blocking hidden-character
     findings refuse the skill.
     """
-    from ..security.gate import ignore_non_content
+    from ..security.gate import ignore_non_content, is_vcs_metadata_name
     from ..utils.path_security import has_symlink_component
 
     files: list[Path] = []
@@ -355,7 +355,10 @@ def _source_files(
         for entry in [*dirnames, *filenames]:
             if has_symlink_component(folder, here / entry):
                 problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
-            if _git_control(entry):
+            if here == folder and is_vcs_metadata_name(entry):
+                # A clone's own .git (dir or gitlink file): never read, followed or deployed.
+                notes.append(f"skill '{name}': {entry} at the skill root not deployed")
+            elif _git_control(entry):
                 # Git honors these in a work tree; they could change what the
                 # destination check proved (ignore rules, attributes, a repo).
                 rel = (here / entry).relative_to(folder).as_posix()
@@ -372,11 +375,11 @@ def _source_files(
     return sorted(files)
 
 
-_GIT_CONTROL_FILES = frozenset({".gitignore", ".gitattributes"})
+_GIT_CONTROL_FILES = frozenset({".gitignore", ".gitattributes", ".gitmodules"})
 
 
 def _git_control(entry: str) -> bool:
-    """A name Git honors inside a work tree, in any case: ignore and attribute files or .git."""
+    """A name Git honors inside a work tree, in any case: ignore, attribute and module files or .git."""
     from ..security.gate import is_vcs_metadata_name
 
     return entry.casefold() in _GIT_CONTROL_FILES or is_vcs_metadata_name(entry)
