@@ -359,3 +359,5 @@ def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path) -> N
     assert _budget_report(first, budget) == 3
     assert _budget_report(second, budget, first / "out.json", pairs=30) == 0
     assert _budget_report(third, budget, second / "out.json", pairs=30) == 2
+    rerun = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    assert (rerun["attempt"], [c["verdict"] for c in rerun["cells"]]) == (2, ["PASS"])
