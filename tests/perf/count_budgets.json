@@ -1528,6 +1528,166 @@
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       }
+    },
+    "install-local-first-journaled": {
+      "calls.journal_writes": {
+        "budget": 218,
+        "measured": 217,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 216 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 280,
+        "measured": 280,
+        "reason": "success path writes no file beyond main's: exact (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hash_objects": {
+        "budget": 451,
+        "measured": 429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hashed_bytes": {
+        "budget": 258264,
+        "measured": 245965,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lockfile_reads": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head reads the same 7",
+        "pr": "#6383"
+      },
+      "fs.lstat_calls": {
+        "budget": 2148,
+        "measured": 2045,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.open_reads": {
+        "budget": 766,
+        "measured": 729,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.realpath_calls": {
+        "budget": 172,
+        "measured": 163,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.scandir_calls": {
+        "budget": 687,
+        "measured": 654,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8851,
+        "measured": 8429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
+    },
+    "install-local-add-journaled": {
+      "calls.journal_writes": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 2 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 120,
+        "measured": 120,
+        "reason": "success path writes no file beyond main's: exact (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hash_objects": {
+        "budget": 445,
+        "measured": 423,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hashed_bytes": {
+        "budget": 124063,
+        "measured": 118155,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lockfile_reads": {
+        "budget": 19,
+        "measured": 18,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lstat_calls": {
+        "budget": 2540,
+        "measured": 2419,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.open_reads": {
+        "budget": 1065,
+        "measured": 1014,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.realpath_calls": {
+        "budget": 220,
+        "measured": 209,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.scandir_calls": {
+        "budget": 720,
+        "measured": 685,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8802,
+        "measured": 8382,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
     }
   },
   "imports": {

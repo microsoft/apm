@@ -58,7 +58,17 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS + CLAUDE_JOURNEYS
+# The install journals' success path, counted write by write (#6383): a first install
+# of one local package (the deploy journal), then adding a second (the manifest record).
+JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journaled")
+JOURNEYS = (
+    TREE_JOURNEYS
+    + SKILL_JOURNEYS
+    + PLUGIN_JOURNEYS
+    + LIST_JOURNEYS
+    + CLAUDE_JOURNEYS
+    + JOURNAL_JOURNEYS
+)
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",

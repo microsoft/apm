@@ -52,6 +52,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
+    JOURNAL_JOURNEYS,
     LIST_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
@@ -214,6 +215,53 @@ def _run_claude_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
             if hooked:
                 runs.update(_run_dropped_journeys(work, apm, world, env, project))
+    return runs
+
+
+@pytest.fixture(scope="module")
+def journal_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged claude project adding one local package: both journals' success path."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_journal_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_journal_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """``apm install <package>`` on a converged project, journal writes counted (#6383).
+
+    The success path of an add writes the deploy journal and the manifest record;
+    the commit marks follow the lockfile, so it pays no marker before it.
+    """
+    runs: dict[str, tuple] = {}
+    first_journey, add_journey = JOURNAL_JOURNEYS
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        installed = _skills_package(isolated.package_root / f"{first_journey}-package")
+        added = _skills_package(isolated.package_root / f"{add_journey}-package")
+        project = isolated.work_root / "journaled"
+        (project / ".claude").mkdir(parents=True)
+        manifest = {
+            "name": "journaled-project",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(installed)]},
+        }
+        dump_yaml(manifest, project / "apm.yml")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        for journey, args in ((first_journey, ()), (add_journey, (str(added),))):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install", *args],
+                cwd=project,
+                env=env,
+                log=work / f"{journey}.jsonl",
+                journal=True,
+            )
+            declared = all(a in (project / "apm.yml").read_text(encoding="utf-8") for a in args)
+            locked = (project / "apm.lock.yaml").is_file() and declared
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
     return runs
 
 
@@ -457,6 +505,11 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
 def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
     """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
     _assert_within_budget(journey, *list_runs[journey])
+
+
+@pytest.mark.parametrize("journey", JOURNAL_JOURNEYS)
+def test_journal_journey_stays_within_its_count_budget(journey: str, journal_runs) -> None:
+    _assert_within_budget(journey, *journal_runs[journey])
 
 
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
