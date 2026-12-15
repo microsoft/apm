@@ -737,6 +737,24 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+# https://geminicli.com/docs/hooks/ (the event table in Gemini CLI's docs/hooks/index.md).
+# Update this one list when Gemini CLI documents a new event (#6644).
+GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "BeforeAgent",
+        "AfterAgent",
+        "BeforeModel",
+        "AfterModel",
+        "BeforeToolSelection",
+        "BeforeTool",
+        "AfterTool",
+        "PreCompress",
+        "Notification",
+    }
+)
+GEMINI_HOOKS_DOC = "https://geminicli.com/docs/hooks/"
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
@@ -808,6 +826,23 @@ def representable_hooks(
                     warn_for,
                     f"event '{safe_event}' is not a documented Claude Code hook event "
                     f"(see {CLAUDE_HOOKS_DOC})",
+                )
+            continue
+        if (
+            target == "gemini"
+            and isinstance(event, str)
+            and _EVENT_NAME.fullmatch(event)
+            and event not in GEMINI_HOOK_EVENTS
+        ):
+            # Gemini CLI ignores any other key, so writing it would leave a dead hook (#6644).
+            dropped = "events"
+            if keep_events is not None:
+                keep_events.add(event)
+            if warn_for is not None:
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not a Gemini CLI hook event (see {GEMINI_HOOKS_DOC})",
                 )
             continue
         if not isinstance(entries, list):

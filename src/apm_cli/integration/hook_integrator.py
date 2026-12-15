@@ -249,11 +249,19 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "PreCompact": "preCompact",
     },
     "gemini": {
-        # Copilot / Claude -> Gemini
+        # Copilot / Claude -> Gemini CLI events (GEMINI_HOOK_EVENTS). Names follow
+        # Gemini CLI's own Claude migration, packages/cli/src/commands/hooks/migrate.ts
+        # (#6644); any other event is skipped with a warning (representable_hooks).
         "PreToolUse": "BeforeTool",
         "preToolUse": "BeforeTool",
         "PostToolUse": "AfterTool",
         "postToolUse": "AfterTool",
+        **dict.fromkeys(
+            ("UserPromptSubmit", "userPromptSubmit", "userPromptSubmitted"), "BeforeAgent"
+        ),
+        **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
+        "sessionStart": "SessionStart",
+        "sessionEnd": "SessionEnd",
         "Stop": "SessionEnd",
     },
     "kiro": {
