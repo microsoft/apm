@@ -219,10 +219,7 @@ class DeploymentMaterializationSession:
     """
 
     def __init__(self, project_root: Path, scope: InstallScope, lockfile: LockFile | None) -> None:
-        from apm_cli.utils.realpath import resolve_path
-
-        # The resolve owner: Path.resolve's answer, and a loop raises on every Python.
-        self.root = resolve_path(Path(project_root))
+        self.root = resolve_path(Path(project_root))  # a loop raises on every Python (#6472)
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
