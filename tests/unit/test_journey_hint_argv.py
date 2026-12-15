@@ -27,3 +27,24 @@ def test_a_hint_keeps_a_printed_path_as_one_argument(path: str) -> None:
     line, missing = JourneyRun._hint(stub, hint)
     assert missing == ""
     assert driver.command_args(line) == ("audit", "--file", path)
+
+
+@pytest.mark.parametrize(
+    ("printed", "path"),
+    [
+        ('"C:\\Users\\me\\My Docs\\AGENTS.md"', r"C:\Users\me\My Docs\AGENTS.md"),
+        ("'/home/u/My Docs/AGENTS.md'", "/home/u/My Docs/AGENTS.md"),
+        ('"/home/u/AGENTS.md"', "/home/u/AGENTS.md"),
+    ],
+    ids=["double-windows-spaces", "single-posix-spaces", "double-posix"],
+)
+def test_a_hint_takes_a_quoted_printed_path_without_its_quotes(printed: str, path: str) -> None:
+    """A quoted value the CLI printed is the path inside the quotes, one argument (#6620)."""
+    text = f"[i] Inspect it: apm audit --file {printed}\n"
+    command = SimpleNamespace(result=SimpleNamespace(stdout=text, stderr=""))
+    stub = SimpleNamespace(outputs={1: [command]})
+    stub._printed = lambda n: JourneyRun._printed(stub, n)
+    hint = {"from": 1, "advice": "apm audit --file <path>", "values": {"<path>": "x"}}
+    line, missing = JourneyRun._hint(stub, hint)
+    assert missing == ""
+    assert driver.command_args(line) == ("audit", "--file", path)

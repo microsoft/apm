@@ -317,9 +317,22 @@ def _hint_problems(step: dict) -> list[str]:
     return problems
 
 
+def _slot_regex(before: str) -> str:
+    """A slot inside quoted advice takes a bare word; outside, a quoted value too (#6620)."""
+    return r"([^\s']+)" if before.count("'") % 2 else r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s'\"]+)"
+
+
 def _slot_token(value: str, before: str) -> str:
-    """*value* as printed, quoted for POSIX shlex unless the advice already quotes it."""
-    return value if before.count("'") % 2 else shlex.quote(value)
+    """*value* as printed, quoted for POSIX shlex unless the advice already quotes it.
+
+    A value the CLI printed in quotes ("C:/My Docs/AGENTS.md") is that path: the
+    quotes go, and native separators and spaces stay one argument.
+    """
+    if before.count("'") % 2:
+        return value
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return shlex.quote(value)
 
 
 def _hint_filled(advice: str, hint: Mapping) -> str:
@@ -1258,7 +1271,10 @@ class JourneyRun:
         values = {str(k): str(v) for k, v in (hint.get("values") or {}).items()}
         slots = "|".join(re.escape(name) for name in values)
         parts = re.split(f"({slots})", advice) if slots else [advice]
-        regex = "".join(r"([^\s']+)" if part in values else re.escape(part) for part in parts)
+        regex = "".join(
+            _slot_regex("".join(parts[:index])) if part in values else re.escape(part)
+            for index, part in enumerate(parts)
+        )
         # The whole printed command: it ends at a closing quote, or at the end of the
         # line or a " (" aside, so 'apm install' is not the head of 'apm install
         # --no-frozen' and no trailing argument is dropped.
