@@ -177,11 +177,7 @@ def _count_work(
     return failed
 
 
-def _shard_of(path: Path, root: Path) -> str:
-    """The shard directory a run JSON sits under (artifact layouts nest ``runs/``)."""
-    parts = path.relative_to(root).parts
-    shard = next((p for p in parts if p.startswith(("perf-bench-shard-", "shard-"))), None)
-    return shard if shard is not None else path.parent.parent.name
+_shard_of = release_engagement.shard_of
 
 
 def _load(root: Path) -> dict:

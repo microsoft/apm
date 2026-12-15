@@ -175,14 +175,16 @@ def test_trace_fresh_adds_the_verdict_trace_to_fresh_journeys_only() -> None:
 # -- VOID unless every sample proves the shipped entrypoint ran ---------------------
 
 
-def _cells(journey: str, outcomes: list[str | None]) -> dict:
+def _cells(journey: str, outcomes: list[str | None], shards=("s",), sides=("base", "new")) -> dict:
     def record(outcome: str | None) -> dict:
         return {"samples": [{"replay": outcome} if outcome is not None else {}]}
 
     return {
         ("tree-10", journey, 30): {
-            side: [(f"s/{i:02d}", record(o)) for i, o in enumerate(outcomes)]
-            for side in ("base", "new")
+            side: [
+                (f"{shard}/{i:02d}", record(o)) for shard in shards for i, o in enumerate(outcomes)
+            ]
+            for side in sides
         }
     }
 
@@ -253,3 +255,45 @@ def test_the_installed_version_must_match_as_a_whole_token() -> None:
         "Agent Package Manager (APM) CLI version 0.40.3", "0.40.3"
     )
     assert not fetch_release_apm.names_version("apm 0.40.30", "0.40.3")
+
+
+def _count_log(root: Path, shard: str, side: str, fs: dict) -> None:
+    run = root / shard / "runs" / f"counts-{side}"
+    run.mkdir(parents=True)
+    record = {"fixture": "tree-10", "journey": "install-cold", "rtt_ms": 30, "fs": fs}
+    (run / "journeys-1.json").write_text(json.dumps({"results": [record]}), encoding="utf-8")
+
+
+def test_pip_counts_need_a_counter_log_for_both_sides_on_every_runner(tmp_path: Path) -> None:
+    cells = _cells("install-cold", ["attested"], shards=("shard-1", "shard-2"))
+    _count_log(tmp_path, "shard-1", "base", {"stat": 3})
+
+    partial = release_engagement.evaluate(cells, tmp_path, "pypi", 2)
+    for shard, side in (("shard-1", "new"), ("shard-2", "base"), ("shard-2", "new")):
+        _count_log(tmp_path, shard, side, {"stat": 3})
+    complete = release_engagement.evaluate(cells, tmp_path, "pypi", 2)
+
+    assert (partial[0]["counts"], partial[0]["verdict"]) == ("missing", "VOID")
+    assert (complete[0]["counts"], complete[0]["verdict"]) == ("measured", "VALID")
+
+
+def test_a_missing_side_voids_the_cell_when_the_sample_count_is_unknown(tmp_path: Path) -> None:
+    cells = _cells("install-cold", ["attested"], sides=("base",))
+
+    rows = release_engagement.evaluate(cells, tmp_path, "binary", None)
+
+    assert rows[0]["verdict"] == "VOID"
+    assert any(reason.startswith("new: no samples") for reason in rows[0]["reasons"])
+
+
+def test_an_untraced_step_of_a_multi_step_sample_voids_the_cell(tmp_path: Path) -> None:
+    tails = iter(["", f"{journeys._REPLAY_LINE}recorded"])
+    world = SimpleNamespace(reset_traffic=lambda: None, traffic=dict)
+    ctx = SimpleNamespace(
+        world=world, spawn_log=None, timed_run=lambda argv, cwd: (0, next(tails), 0.1)
+    )
+    journey = SimpleNamespace(steps=lambda _ctx: [(["install"], tmp_path)] * 2, oracle=None)
+
+    sample, _output = journeys._timed(ctx, journey)
+
+    assert not release_engagement.engaged(sample.replay, "recorded")

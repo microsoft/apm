@@ -1435,7 +1435,9 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
     sample.routes = _routes(_observations(ctx.world)[seen:])
-    sample.replay = "; ".join(r for r in replays if r)
+    # Keep an untraced step as an empty outcome: dropping it would hide a step
+    # that bypassed the entrypoint behind its traced neighbours (#6279).
+    sample.replay = "; ".join(replays) if any(replays) else ""
     sample.oracle = oracle
     return sample, output
 

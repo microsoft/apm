@@ -204,8 +204,9 @@ jobs:
             echo "$side: $(git -C "$side" rev-parse HEAD) $("$apm" --version)"
           else
             # The published artifact, checked against the publisher's sha256; a missing
-            # digest or a mismatch fails here, before any timed sample (#6279).
-            apm=$(python harness/scripts/perf/fetch_release_apm.py "$INSTALL" "$ref" --dest "$GITHUB_WORKSPACE/$side" | tail -n 1)
+            # digest or a mismatch fails here, before any timed sample (#6279). The
+            # helper prints CRLF on Windows: strip the CR or the path is invalid.
+            apm=$(python harness/scripts/perf/fetch_release_apm.py "$INSTALL" "$ref" --dest "$GITHUB_WORKSPACE/$side" | tail -n 1 | tr -d '\r')
             echo "$side: $INSTALL $ref $apm $("$apm" --version)"
           fi
           if [ "$side" = base ]; then echo "BASE_APM=$apm" >> "$GITHUB_ENV"; else echo "NEW_APM=$apm" >> "$GITHUB_ENV"; fi

@@ -14,9 +14,12 @@ bypassed the entrypoint (``python -m apm_cli.cli``, a binary frozen from
 ``cli.py``) cannot pass. A cell is VOID too when either side has fewer samples,
 or fewer matched pairs, than runners x pairs.
 
+A side with no sample at all is VOID even when the expected count is unknown.
+
 File-system counts need the ``PYTHONPATH`` counter hook. A frozen binary never
 loads it, so the binary population reports counts as N/A; a pip population
-must show a non-empty counter log for every release cell, or the cell is VOID.
+must show a non-empty, error-free counter log for both sides on every runner
+that contributed to a release cell, or the cell is VOID.
 """
 
 from __future__ import annotations
@@ -46,21 +49,40 @@ def engaged(outcome: str | None, token: str) -> bool:
     return bool(steps) and all(step.split(", ")[-1].strip() == token for step in steps)
 
 
+def shard_of(path: Path, root: Path) -> str:
+    """The shard directory a run JSON sits under (artifact layouts nest ``runs/``)."""
+    parts = path.relative_to(root).parts
+    shard = next((p for p in parts if p.startswith(("perf-bench-shard-", "shard-"))), None)
+    return shard if shard is not None else path.parent.parent.name
+
+
 def _counter_logs(root: Path) -> dict:
-    """{(fixture, journey, rtt): [non-empty fs log per counted record]}."""
+    """{(fixture, journey, rtt): {(side, runner shard): every counted record non-empty}}."""
     logs: dict = {}
     for path in sorted(root.rglob("journeys-*.json")):
         side = path.parent.name.removeprefix(COUNTS_RUN)
         if not path.parent.name.startswith(COUNTS_RUN) or side not in SIDES:
             continue
+        shard = shard_of(path, root)
         for record in json.loads(path.read_text(encoding="utf-8"))["results"]:
             key = (record["fixture"], record["journey"], record["rtt_ms"])
-            logs.setdefault(key, []).append(bool(record.get("fs")) and not record.get("error"))
+            ok = bool(record.get("fs")) and not record.get("error")
+            runs = logs.setdefault(key, {})
+            runs[(side, shard)] = runs.get((side, shard), True) and ok
     return logs
+
+
+def _counted(sides: dict, runs: dict) -> bool:
+    """Both sides counted, non-empty, on every runner that timed or counted this cell."""
+    runners = {label.split("/")[0] for side in SIDES for label, _ in sides.get(side, [])}
+    runners |= {shard for _side, shard in runs}
+    return bool(runners) and all(runs.get((side, r)) for side in SIDES for r in runners)
 
 
 def _side_void(token: str, records: list[dict], expected: int | None) -> str:
     samples = [s for r in records if not r.get("error") for s in r.get("samples", [])]
+    if not samples:
+        return "no samples"
     bad = [s.get("replay") or "untraced" for s in samples if not engaged(s.get("replay"), token)]
     if bad:
         return f"{len(bad)}/{len(samples)} samples not '{token}' (first: {bad[0]})"
@@ -84,11 +106,11 @@ def evaluate(cells: dict, root: Path, population: str, expected: int | None) -> 
                 reasons.append(f"{side}: {why}")
         base_pairs = {p for p, r in sides.get("base", []) if not r.get("error")}
         pairs = sum(1 for p, r in sides.get("new", []) if not r.get("error") and p in base_pairs)
-        if expected is not None and pairs < expected:
-            reasons.append(f"{pairs} matched pairs < {expected}")
+        if pairs == 0 or (expected is not None and pairs < expected):
+            reasons.append(f"{pairs} matched pairs < {expected or 1}")
         if population == "binary":
             counts = BINARY_COUNTS
-        elif logs.get(key) and all(logs[key]):
+        elif _counted(sides, logs.get(key, {})):
             counts = "measured"
         else:
             counts = "missing"
