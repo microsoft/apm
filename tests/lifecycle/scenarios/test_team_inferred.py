@@ -93,3 +93,24 @@ def test_without_a_committed_lock_a_config_target_keeps_todays_selection(tmp_pat
     assert "Team harnesses inferred" not in result.stdout + result.stderr, args
     lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "target: cursor" in lock, args
+
+
+def test_a_config_target_all_never_overrides_or_enters_the_inferred_team(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    configured = bob.apm("config", "set", "target", "all")
+    assert configured.returncode == 0, _args(bob, configured)
+    before, lock_before = bob.snapshot(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args=args)
+    oracles.no_foreign_harness_writes(
+        before, bob.snapshot(), own=["cursor"], team=["claude"], args=args
+    )

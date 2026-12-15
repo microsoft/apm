@@ -40,9 +40,9 @@ def _committed_lock_records(project_root: Path) -> dict[str, DeploymentRecord] |
     """The deployment records of the lock ``HEAD`` holds, or ``None``."""
     from apm_cli.deps.lockfile import LOCKFILE_NAME, LockFile
     from apm_cli.deps.lockfile_support import LockfileRefusal
-    from apm_cli.install.harness_overlay import _git
+    from apm_cli.install.harness_overlay import git_run
 
-    done = _git(project_root, "show", f"HEAD:./{LOCKFILE_NAME}")
+    done = git_run(project_root, "show", f"HEAD:./{LOCKFILE_NAME}")
     if done is None or done.returncode != 0:
         return None
     try:
@@ -63,9 +63,9 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     """
     if inferred is None:
         return None
-    from apm_cli.install.harness_overlay import _state_dir
+    from apm_cli.install.harness_overlay import clone_state_dir
 
-    marker = _state_dir(project_root) / _NOTICE_FILE
+    marker = clone_state_dir(project_root) / _NOTICE_FILE
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         with marker.open("x", encoding="utf-8") as handle:
