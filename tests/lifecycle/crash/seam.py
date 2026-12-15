@@ -342,7 +342,9 @@ def law_problems(cell: Cell) -> list[str]:
     if to_pre and to_converged:
         # Classify the full difference before the diagnostics are truncated, so a
         # signature never reads a list that hides a file behind six directories.
-        kind = "directories only" if all(d.endswith(_DIR) for d in to_pre) else "files"
+        # Only directories that appeared: a missing directory is a deletion.
+        extra_dirs = all(d.startswith("extra: ") and d.endswith(_DIR) for d in to_pre)
+        kind = "extra directories only" if extra_dirs else "files or removals"
         problems.append(
             "after the kill the state is neither the pre-state nor the converged state "
             f"(vs pre: {kind}, {len(to_pre)} entries): "

@@ -73,4 +73,4 @@ def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
     assert not any(problem.startswith("kill point not reached") for problem in problems), problems
     # More than the empty directories #6464 leaves even with restore: a deployed
     # file the dropped rollback did not undo.
-    assert any("(vs pre: files," in problem for problem in problems), problems
+    assert any("(vs pre: files or removals," in problem for problem in problems), problems

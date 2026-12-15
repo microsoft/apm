@@ -61,7 +61,7 @@ SIDES = ("before", "after")
 _SIGNATURE = r"neither the pre-state nor the converged state"
 # #6464: the only difference from the pre-state is empty directories APM created.
 # law_problems() classifies the FULL difference before truncating its diagnostics.
-_EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: directories only, "
+_EMPTY_DIRS = r"neither the pre-state nor the converged state \(vs pre: extra directories only, "
 _REVIEW_BY = "2027-03-31"
 
 

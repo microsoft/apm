@@ -119,6 +119,9 @@ def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
     assert not (tmp_path / "after" / ".claude" / "agents").exists()
     problems = law_problems(cell)
     assert any("missing: project/.claude/agents@dir" in p for p in problems), problems
+    # A deletion is never the #6464 empty-directory residue.
+    signature = KNOWN_RED[(_RESTORE, "after")][0].match
+    assert not re.search(signature, "\n".join(problems)), problems
 
 
 def test_a_file_behind_six_empty_directories_is_not_the_empty_directory_cell(
