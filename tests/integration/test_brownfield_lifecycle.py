@@ -143,13 +143,18 @@ def test_discover_declare_install_rerun_state_machine(
         original,
         onboarding.artifacts(),
         {
-            "project": {"apm.yml"},
+            "project": {"apm.yml", "apm.lock.yaml"},
             "home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS},
         },
     )
     assert _declared_local_paths(onboarding.root) == [_REFERENCE]
-    assert declared.lockfile_bytes is None
+    # Pinned in place through local_path, deploying nothing (#6550).
+    pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert [(row.local_path, row.deployed_files) for row in pinned.dependencies.values()] == [
+        (_REFERENCE, [])
+    ]
     assert declared.deployment_records == ()
+    assert not (onboarding.root / "apm_modules").exists()
     if existing_manifest:
         assert declared.manifest_bytes.startswith(b"# Preserve this author's metadata\n")
         assert b"scripts:\n  review: echo unchanged\n" in declared.manifest_bytes
@@ -160,6 +165,8 @@ def test_discover_declare_install_rerun_state_machine(
     assert_snapshot_set_unchanged(after_declaration, onboarding.artifacts())
     assert onboarding.state().manifest_bytes == declared.manifest_bytes
 
+    # The pin is not a deployment: the next install still deploys every copy, and
+    # neither the no-op replay nor the verified-state record may skip it.
     onboarding.run(_INSTALL, "install")
     installed = onboarding.state()
     assert installed.lockfile_bytes is not None
