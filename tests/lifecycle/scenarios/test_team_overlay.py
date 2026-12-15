@@ -493,3 +493,32 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert notes.is_file() and "my edit" in notes.read_text(encoding="utf-8"), args
     kept = [line for line in result.stdout.splitlines() if "Kept your edited personal file" in line]
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
+
+
+@pytest.mark.xfail(strict=True, reason="P3 widen-adopt, follow-up #6701")
+def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_path: Path) -> None:
+    # P3 (#6608): a harness that joins the team set has its personal outputs adopted
+    # into the team lock, never retired or skipped.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    assert personal, _args(bob, first)
+    before = {p: (bob.project / p).read_bytes() for p in personal}
+    widen = ana.apm("targets", "add", "cursor")
+    assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert {p: (bob.project / p).read_bytes() for p in personal} == before, args
+    lock = (world.lock_bytes(bob) or b"").decode("utf-8")
+    assert all(p in lock for p in personal), (personal, args)
+    files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+    assert not files, (files, args)
