@@ -125,8 +125,8 @@ def _json_outcome(command: Callable[..., None], ctx: click.Context, *args, **kwa
     except click.UsageError:
         raise
     except click.ClickException as exc:
-        exc.show()
         message = source_free_message(_FAILED, exc)
+        print(f"[x] {message}", file=sys.stderr)
         return JsonOutcome(refusal_report(UPDATE_FAILED, message), exc.exit_code or 1)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) and exc.code else 1
@@ -172,9 +172,10 @@ def run_update_json(
             except click.UsageError:
                 raise
             except click.ClickException as exc:
-                # A handled refusal (for example an unsupported lockfile) is a report.
-                exc.show()
+                # A handled refusal (for example an unsupported lockfile) is a report;
+                # stderr carries the same shared-formatter message, never the raw text.
                 observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))
+                print(f"[x] {observer.refusal[1]}", file=sys.stderr)
                 exit_code = exc.exit_code
             except Exception as exc:
                 # An unexpected failure still yields one document; details stay on stderr.

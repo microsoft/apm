@@ -1945,6 +1945,42 @@ def test_json_update_failure_outside_the_flow_never_echoes_exception_text(
     assert "sekret-outer-7f3a" not in result.stdout
 
 
+_ERROR_DETAIL = (
+    "ghp_" + "Zq9" * 12,
+    "https://x-access-token:zqfake@github.com/acme/x.git",
+    "/home/Zq Alice Smith/Client Qx/zqtool",
+)
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["apm_cli.commands.update._run_dep_update", "apm_cli.commands._update_json._resolve_scope"],
+    ids=["in-flow", "before-flow"],
+)
+def test_update_json_errors_use_the_shared_safe_formatter(tmp_path, monkeypatch, target):
+    """#2070: a handled ``apm update -f json`` error is printed to stderr by the shared
+    formatter (its class only), so none of the exception's own text reaches either stream."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise click.ClickException("cannot use " + " and ".join(_ERROR_DETAIL))
+
+    with _patch(target, refuse):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["errors"][0]["message"] == (
+        "apm update failed (ClickException)"
+    )
+    assert "[x] apm update failed (ClickException)" in result.stderr
+    for detail in (*_ERROR_DETAIL, "Zq9Zq9", "zqfake", "Smith", "Qx", "zqtool"):
+        assert detail not in result.stdout, result.stdout
+        assert detail not in result.stderr, result.stderr
+
+
 def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, monkeypatch):
     """#2070: a contended lifecycle lock under -f json is one update-failed document.
 

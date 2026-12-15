@@ -9,7 +9,8 @@ guard pins the owner and closes the world of envelope builders (``error_entry``,
 inside an ``except ... as name`` handler, none may receive ``name`` interpolated
 in an f-string, ``str(name)``/``repr(name)``, or a text attribute of ``name``
 (``format_message()``, ``args``, ``message``), directly or through a local
-assigned from one (``msg = str(name)``).
+assigned from one (``msg = str(name)``); nor may such a handler call
+``name.show()``, which prints the exception's own text.
 """
 
 from __future__ import annotations
@@ -76,6 +77,17 @@ def _echoes_exception(argument: ast.AST, name: str, index) -> bool:
     return False
 
 
+def _shows(node: ast.AST, name: str) -> bool:
+    """``name.show()``: click's renderer prints the exception's own text."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "show"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == name
+    )
+
+
 def _laundered(handler: ast.ExceptHandler, index) -> set[str]:
     """Locals in *handler* holding exception text (``msg = str(exc)``), transitively."""
     tainted: set[str] = set()
@@ -106,6 +118,18 @@ def _handler_findings(index, path: str, rule_id: str) -> list[Violation]:
         if not isinstance(handler, ast.ExceptHandler) or not handler.name:
             continue
         laundered = _laundered(handler, index)
+        findings.extend(
+            violation(
+                rule_id,
+                path,
+                f"{handler.name}.show() prints the raw exception text; print "
+                f"{_OWNER_FUNCTION}(prefix, {handler.name}) from core/json_envelope.py",
+                line=node.lineno,
+            )
+            for stmt in handler.body
+            for node in index.walk(stmt)
+            if _shows(node, handler.name)
+        )
         for stmt in handler.body:
             for node in index.walk(stmt):
                 if isinstance(node, ast.Call) and _is_builder(node):

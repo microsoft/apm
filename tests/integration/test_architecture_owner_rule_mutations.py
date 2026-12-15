@@ -6333,6 +6333,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        message = str(exc)\n",
         intent="An apm update --format json failure launders exception text through a local.",
     ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old='        print(f"[x] {message}", file=sys.stderr)\n',
+        new="        exc.show()\n",
+        intent="An apm update --format json failure prints the raw exception through click.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
