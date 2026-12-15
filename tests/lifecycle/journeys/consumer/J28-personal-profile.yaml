@@ -137,3 +137,30 @@ steps:
     exit: 0
     files: [apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/team-two/SKILL.md]
     forbidden_lines: ["[x]"]
+  # Step 12: the destination changes after planning checked it (seam: the race no
+  # input reaches); apply keeps the file, writes nothing and names the rerun.
+  - n: 12
+    seam: profile-destination-changed
+    run: [apm profile reset mine, apm profile apply mine]
+    exit: [0, 1]
+    files: []
+    key_lines:
+      - "  - .claude/skills/my-other/SKILL.md: changed after it was checked; it was kept."
+  # Step 13: the user settles the changed file (here: removes it).
+  - n: 13
+    run: [rm -rf .claude/skills/my-other]
+    exit: 0
+    files: [.claude/skills/my-other/SKILL.md]
+  # Step 14 runs step 12's apply as printed: the selection applies and records the copy.
+  - n: 14
+    hint:
+      from: 12
+      advice: apm profile apply <name>
+      values: {<name>: mine}
+      outcome:
+        has: {.claude/skills/my-other/SKILL.md: [My other.]}
+    run: [apm profile apply mine]
+    exit: 0
+    files: [.claude/skills/my-other/SKILL.md]
+    key_lines: ["[+] Applied profile 'mine': 1 skill(s) to this checkout only."]
+    forbidden_lines: ["[x]"]

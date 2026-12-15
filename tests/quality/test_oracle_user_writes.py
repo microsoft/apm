@@ -334,3 +334,38 @@ def test_a_listed_write_never_covers_the_same_path_in_another_root(tmp_path: Pat
     assert [v.message for v in violations] == [
         f"failed install changed durable files: ['home:{_HOOK}']"
     ]
+
+
+def _i7_user_write(root: Path, declared: bytes) -> list[str]:
+    """I7 after a failed command while a racer wrote a new file in a new folder."""
+    copy = ".claude/skills/my-other/SKILL.md"
+
+    def observe(user: dict[str, str]) -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe({})
+    (root / copy).parent.mkdir(parents=True)
+    (root / copy).write_bytes(b"My other.\n")
+    after = observe({copy: hashlib.sha256(declared).hexdigest()})
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    return [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+
+
+def test_a_declared_user_write_and_its_folder_are_not_the_failed_commands(tmp_path: Path) -> None:
+    """I7-X3 (#6617): a seam's racing write is the user's, so I7 does not charge it."""
+    assert _i7_user_write(tmp_path, b"My other.\n") == []
+
+
+def test_other_bytes_at_a_declared_user_path_still_fail_i7(tmp_path: Path) -> None:
+    """Negative control: I7-X3 holds only while disk has exactly the declared bytes."""
+    violations = _i7_user_write(tmp_path, b"something else\n")
+    assert len(violations) == 1
+    assert violations[0].startswith("failed install changed durable files: ")

@@ -392,3 +392,19 @@ def test_an_interpolated_catalog_command_resolves_or_fails(tmp_path: Path) -> No
     assert [(row["id"], row["catalog"]) for row in rows] == [
         ("src/apm_cli/commands/fixture.py::refuse | apm install", ["retry"])
     ]
+
+
+def test_prose_that_names_a_command_is_not_advice(monkeypatch) -> None:
+    """#6617: a NOT_ADVICE row is a real emit site, dropped by its exact id."""
+    exempt = set(inventory.NOT_ADVICE)
+    assert exempt
+    assert not exempt & {row["id"] for row in inventory.collect()}
+    monkeypatch.setattr(inventory, "NOT_ADVICE", {})
+    assert exempt <= {row["id"] for row in inventory.collect()}
+
+
+def test_a_stale_not_advice_entry_fails_the_scan(monkeypatch) -> None:
+    """Negative control: an exemption naming no emitted row is reported, never kept."""
+    ghost = "src/apm_cli/cli.py::cli | apm ghost-command"
+    monkeypatch.setattr(inventory, "NOT_ADVICE", {**inventory.NOT_ADVICE, ghost: "gone"})
+    assert f"stale NOT_ADVICE entry {ghost!r}" in inventory.scan()[2]

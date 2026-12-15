@@ -42,6 +42,7 @@ Journey YAML schema (``schema: 1``)
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
         fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
         promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
+        seam: <name>             # a named fault (_SEAMS) its apm commands run under, on the engine
         chdir: ../teammate       # after run the project is this directory ("cd")
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
@@ -183,8 +184,31 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint",
+    "promises", "hint", "seam",
 }  # fmt: skip
+# Named faults a step's apm commands run under (``seam: <name>``), as Python the
+# engine child runs first (driver.run preload): a race no input can produce. A
+# seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
+# are the user's writes, not the command's (I1-X2, I7-X3).
+_SEAMS: Mapping[str, str] = {
+    # The first planned destination gets the profile's bytes after planning
+    # judged it absent, so apply_plan's own identity check refuses (#6617).
+    "profile-destination-changed": (
+        "import hashlib, json, os\n"
+        "import apm_cli.personal.apply as m\n"
+        "_apply = m.apply_plan\n"
+        "def apply_plan(plan, record):\n"
+        "    rel, (src, _) = sorted(plan.files().items())[0]\n"
+        "    dest = plan.checkout.project / rel\n"
+        "    dest.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    data = src.read_bytes()\n"
+        "    dest.write_bytes(data)\n"
+        "    with open(os.environ['APM_TEST_SEAM_WRITES'], 'w') as log:\n"
+        "        json.dump({rel: hashlib.sha256(data).hexdigest()}, log)\n"
+        "    return _apply(plan, record)\n"
+        "m.apply_plan = apply_plan\n"
+    ),
+}
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
 _O_LAWS = _O_IDS | {"KEY", "FORBID"}
@@ -711,7 +735,7 @@ class JourneyRun:
         world = world or self.world
         line = _sub(line)
         if line.split()[0] == "apm":
-            result = driver.run(world, line, scope=scope)
+            result = driver.run(world, line, scope=scope, preload=getattr(self, "_seam", None))
         else:
             result = self._shell(line, world)
         return _Command(
@@ -738,6 +762,10 @@ class JourneyRun:
         cells = self._cells(n)
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
+        self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
+        seam_log = self.world.root / "seam-writes.json"
+        seam_log.unlink(missing_ok=True)
+        self.world.env["APM_TEST_SEAM_WRITES"] = str(seam_log)
         try:
             # An in-place remediation (remediate_from) fails this step when it fails.
             hinted = [("KEY", problem) for problem in self._prepare(step)]
@@ -772,6 +800,7 @@ class JourneyRun:
         finally:
             self.world.env.clear()
             self.world.env.update(saved)
+            self._seam = None
         facts = _StepFacts(step, commands, exits, start, end)
         if self.record_dir is not None:
             # Every step's transcript, for journey authors (goldens are only the O1 .txt files).
@@ -874,6 +903,8 @@ class JourneyRun:
                     if p.is_file()
                 )
         managed -= _personal_copies(project)
+        seam_log = self.world.root / "seam-writes.json"
+        user_bytes = json.loads(seam_log.read_text(encoding="utf-8")) if seam_log.is_file() else {}
         cache = Path(self.world.env["APM_CACHE_DIR"])
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -885,6 +916,7 @@ class JourneyRun:
             deploy_root=project,
             lock=lock,
             managed_paths=frozenset(managed),
+            user_bytes=user_bytes,
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:

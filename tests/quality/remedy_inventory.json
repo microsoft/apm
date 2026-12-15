@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 883,
+  "unmapped_ceiling": 879,
   "ceiling_history": [
     {
       "from": 848,
@@ -487,16 +487,6 @@
       "catalog": [
         "home-manifest-user-scope-update"
       ]
-    },
-    {
-      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update",
-      "command": "apm self-update",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check",
-      "command": "apm self-update --check",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
@@ -5017,7 +5007,9 @@
       "placeholders": [],
       "catalog": [
         "lockfile-local-unresolved"
-      ]
+      ],
+      "step": "J30:4",
+      "outcome": "the local graph re-resolves and cleanup proves the stale skill: .claude/skills/sa is removed, the lock no longer records it, and sb stays"
     },
     {
       "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install --target {targets}",
@@ -5896,7 +5888,9 @@
       ],
       "catalog": [
         "profile-apply-again"
-      ]
+      ],
+      "step": "J28:14",
+      "outcome": "after a destination changed between planning and writing (seam) and the user settled it, the rerun applies: .claude/skills/my-other/SKILL.md holds the profile copy"
     },
     {
       "id": "src/apm_cli/personal/plan.py::_fill | apm profile reset {name}",

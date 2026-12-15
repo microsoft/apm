@@ -3394,6 +3394,49 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 12
+    cmd: 'apm profile reset mine; apm profile apply mine (a destination changes after planning: refused)'
+    argv:
+    - - apm
+      - profile
+      - reset
+      - mine
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 13
+    cmd: rm -rf .claude/skills/my-other (the user settles the changed file)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 14
+    cmd: 'apm profile apply <name> (step 12''s printed rerun)'
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
 - id: J29
   persona: consumer
   title: JSON update preview after a refused --check
@@ -3436,4 +3479,66 @@ journeys:
     files: []
     oracles:
     - O3
+    - O9
+- id: J30
+  persona: consumer
+  title: Local dependency graph repair
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-packages.md
+  fixtures:
+  - local package ./a with nested local dependency ./b
+  steps:
+  - n: 1
+    cmd: 'apm install ./a (./a depends on ./b)'
+    argv:
+    - - apm
+      - install
+      - ./a
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: rm -rf a/.apm/skills/sa (./a stops shipping sa)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 3
+    cmd: 'break the lock parent of ./b; apm install'
+    argv:
+    - - apm
+      - install
+    kind: edit
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 4
+    cmd: 'apm install (step 3''s printed re-resolve)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
     - O9
