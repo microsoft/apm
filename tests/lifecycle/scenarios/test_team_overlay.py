@@ -291,3 +291,35 @@ def test_a_personal_claude_merges_hooks_into_its_own_local_settings_file(tmp_pat
     assert "PreToolUse" in local.get("hooks", {}), (local, args)
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     assert bob.status() == [], args
+
+
+def test_a_personal_claude_never_doubles_a_team_cursor_hook(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/gate/apm.yml", "name: gate\nversion: 1.0.0\n")
+    hook = {
+        "hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo gate"}]}]
+        }
+    }
+    ana.write("packages/gate/.apm/hooks/gate.json", json.dumps(hook, indent=2) + "\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [cursor]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/gate\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Not writing your claude hooks: the team's cursor also runs" in result.stdout, args
+    assert not (bob.project / ".claude/settings.local.json").exists(), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args

@@ -55,6 +55,9 @@ _RUN_PERSONAL: list[frozenset[str]] = [frozenset()]
 # harness itself: personal hook entries go there, never into the shared file.
 # Claude Code: .claude/settings.local.json (https://code.claude.com/docs/en/settings).
 _NATIVE_LOCAL_HOOK_FILES: Mapping[str, str] = {"claude": "settings.local.json"}
+# Harness pairs where one imports the other's hooks (Cursor reads Claude hook
+# files: integration/hook_cursor_preflight.py), so a hook in both runs twice.
+_HOOK_IMPORT_PAIRS: tuple[frozenset[str], ...] = (frozenset({"cursor", "claude"}),)
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -805,6 +808,28 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
     return harnesses
 
 
+def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...]) -> None:
+    """Withhold a personal harness's hooks when a team harness imports them (R2: team wins)."""
+    team_set = set(team)
+    for name in harnesses:
+        importers = sorted(
+            other for pair in _HOOK_IMPORT_PAIRS if name in pair for other in pair - {name}
+        )
+        clash = [other for other in importers if other in team_set]
+        if not clash:
+            continue
+        ctx.personal_withheld = {
+            **ctx.personal_withheld,
+            name: ctx.personal_withheld.get(name, frozenset()) | {"hooks"},
+        }
+        if ctx.logger:
+            ctx.logger.warning(
+                f"Not writing your {name} hooks: the team's {', '.join(clash)} also runs "
+                f"{name} hooks, so they would run twice. To share {name} with the team, "
+                f"run: apm targets add {name}"
+            )
+
+
 def _hook_file(name: str, registry) -> str:
     config = registry.get(name)
     return "/" + _NATIVE_LOCAL_HOOK_FILES.get(name, config.config_filename) if config else "\0"
@@ -871,6 +896,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if saved is None and personal.source != SOURCE_FLAG:
         save_choice(ctx.project_root, personal.harnesses)
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
+    _withhold_imported_hooks(ctx, split.team, harnesses)
     if not harnesses:
         return ()
     personal = PersonalChoice(harnesses, personal.source)
