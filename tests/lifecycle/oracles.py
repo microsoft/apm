@@ -87,18 +87,20 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "each command writes only its declared write set",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
-    "I6": OracleLaw("output is ASCII; JSON mode prints valid JSON", ()),
+    "I6": OracleLaw(
+        "output is ASCII; JSON mode prints valid JSON", ("outcome.json_mode_single_document",)
+    ),
     "I7": OracleLaw(
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written)",
-        ("transaction.failed_command_preserves_state",),
+        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)
     ),
-    "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -1217,6 +1219,16 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     del before, after, model, op
     if result is None:
         return None
+    # apm run forwards a script's own output: its repeats are not APM's, so no
+    # repeat is judged and no receipt is earned; a traceback still fails.
+    subcommand = next((arg for arg in _apm_argv(result.command) if not arg.startswith("-")), "")
+    if subcommand == "run":
+        tracebacks = [
+            Violation("I9", f"{stream} has a Python traceback")
+            for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+            if "Traceback (most recent call last)" in text
+        ]
+        return tracebacks or None
     lines = [line.rstrip() for line in result.stdout.splitlines() if line.strip()]
     found = []
     consecutive = dict.fromkeys(
@@ -1235,15 +1247,101 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
                 repeated[line.strip()] = None
             seen.add(line.strip())
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
+    # A warning about one condition prints once per command, however many
+    # targets or servers share it (#6368): any repeated [!] line is noise.
+    # Console wraps are undone first, so two warnings sharing a wrapped opening
+    # line stay distinct.
+    from tests.utils.lifecycle_evidence import _logical_lines
+
+    warnings = [
+        line.strip()
+        for text in (result.stdout, result.stderr)
+        for line in _logical_lines(text)
+        if line.lstrip().startswith("[!]")
+    ]
+    found.extend(
+        Violation("I9", f"repeated warning: {line!r}")
+        for line in dict.fromkeys(warnings)
+        if warnings.count(line) > 1 and line not in consecutive
+    )
     # A duplicate that a strict known output cell owns is reported by the global
     # output hook on the same command; the family law does not report it twice.
     from tests.utils.lifecycle_evidence import owned_duplicate_lines
 
     owned = owned_duplicate_lines(result)
-    found = [v for v in found if _duplicated_line(v.message) not in owned]
+    unowned = [v for v in found if _duplicated_line(v.message) not in owned]
+    excused = len(unowned) < len(found)
+    found = _family_cells(result, unowned)
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
+    # An owned (known) duplicate is an expected failure, never a pass: when it is
+    # the only finding, the law is withheld (no I9 receipt).
+    if not found and (excused or _owned_by_family_cell(result)):
+        return None
+    return found
+
+
+def _apm_argv(command) -> tuple[str, ...]:
+    """APM's own arguments: everything after the FIRST launcher, so an option value
+    named like the binary (``-o apm``) is never taken for it."""
+    from tests.utils.lifecycle_evidence import is_apm_entry_point
+
+    command = tuple(command)
+    for index in range(1, len(command) + 1):
+        if is_apm_entry_point(command[:index]):
+            return command[index:]
+    return ()
+
+
+def _covering_family_cells(result: CommandResult) -> list:
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
+
+    args = _apm_argv(result.command)
+
+    # The defect spans both streams: a fix that drops the stdout copy must still
+    # leave the cell covering (on stderr), so it reports that it no longer fails.
+    def covers(cell) -> bool:
+        if cell.covers(args, "", result.stdout):
+            return True
+        printed = re.search(cell.stdout_summary, result.stdout, re.MULTILINE)
+        return printed is None and cell.covers(args, "", result.stderr)
+
+    return [
+        cell
+        for cell in KNOWN_OUTPUT_CELLS
+        if cell.family_only and cell.law == "I9" and covers(cell)
+    ]
+
+
+def _owned_by_family_cell(result: CommandResult) -> bool:
+    return bool(_covering_family_cells(result))
+
+
+def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
+    """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.utils.lifecycle_evidence import _logical_lines
+
+    for cell in _covering_family_cells(result):
+        # The cell owns exactly its defect: one summary on each stream, both in
+        # its warning form; any extra summary of any status is not owned.
+        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
+        printed = [
+            sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
+            for lines in streams
+        ]
+        owned = warned == [1, 1] and printed == [1, 1]
+        mine = [v for v in found if re.fullmatch(cell.message, v.message)] if owned else []
+        if not mine:
+            found.append(
+                Violation(
+                    "I9",
+                    f"known cell {cell.id} ({cell.issue}) did not fail; "
+                    "the defect now passes, so remove the cell",
+                )
+            )
+        found = [v for v in found if v not in mine]
     return found
 
 

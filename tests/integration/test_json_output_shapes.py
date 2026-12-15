@@ -155,6 +155,21 @@ _DRIFT_OUTPUT = {
     "differences": [{"path": str, "old": _JSON_VALUE, "new": _JSON_VALUE}],
     "metadata_warnings": [str],
 }
+_LOCK_CHECK = {
+    "lockfile": _STR_OR_NULL,
+    "verified": [str],
+    "mismatched": [str],
+    "not_verified": [str],
+    "entries": [
+        {
+            "package": str,
+            "status": str,
+            "source": _STR_OR_NULL,
+            "catalog_commit": _STR_OR_NULL,
+            "lock_commit": _STR_OR_NULL,
+        }
+    ],
+}
 _PACK_COMMON = {
     **_V1,
     "ok": bool,
@@ -173,8 +188,10 @@ PACK = {
     "plugin_manifests": {"written": [str], "skipped": [str], "dry_run": [str]},
     "version_alignment": (_VERSION_ALIGNMENT, None),
     "drift": ({"ok": bool, "outputs": [_DRIFT_OUTPUT]}, None),
+    "lock_check": (_LOCK_CHECK, None),
 }
-PACK_FAILURE = _PACK_COMMON
+# A --strict-lock refusal (exit 6) also reports the lock comparison.
+PACK_FAILURE = {**_PACK_COMMON, "lock_check?": _LOCK_CHECK}
 
 _FINDING = {"severity": str, "file": str, "category": str, "description": str}
 _CONTENT = {**_FINDING, "codepoint": str}
@@ -778,6 +795,9 @@ def test_pack_json_marketplace_checks(tmp_path: Path, apm_binary_path: Path) -> 
     _assert_nested_breaks(payload, PACK, "version_alignment", "packages", 0)
     _assert_nested_breaks(payload, PACK, "drift", "outputs", 0)
     _assert_nested_breaks(payload, PACK, "drift", "outputs", 0, "differences", 0)
+    assert payload["lock_check"]["entries"]
+    _assert_nested_breaks(payload, PACK, "lock_check")
+    _assert_nested_breaks(payload, PACK, "lock_check", "entries", 0)
 
 
 def test_pack_json_failure_keeps_its_error_envelope_shape(
@@ -978,6 +998,25 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     cli.write(LOCKFILE_NAME, 'lockfile_version: "1"\ndependencies:\n- 5\n')
 
     result = cli.run("audit", "--ci", "--format", "json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert _mismatches(payload, AUDIT_ERROR) == []
+    assert _seeded_breaks(payload, AUDIT_ERROR)
+
+
+@pytest.mark.parametrize("case", ["lockfile-directory", "unloadable-policy"])
+def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#6318: an APM ClickException and a report-less error exit print AUDIT_ERROR."""
+    cli = _Cli(tmp_path, apm_binary_path)
+    if case == "lockfile-directory":
+        (cli.project / LOCKFILE_NAME).mkdir()
+        result = cli.run("audit", "--ci", "--format", "json")
+    else:
+        result = cli.run("audit", "--ci", "--format", "json", "--policy", str(tmp_path / "x.yml"))
 
     assert result.returncode == 1, result.stdout + result.stderr
     payload = json.loads(result.stdout)
