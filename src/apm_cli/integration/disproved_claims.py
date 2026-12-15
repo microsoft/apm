@@ -57,6 +57,16 @@ class DisprovedClaims:
                 return False
         return not self._edited_since_recorded(claim, physical)
 
+    def _recorded_envelopes(self, claim: str) -> set[str]:
+        """The distinct hashes apm.lock.yaml records for *claim* across its owners."""
+        from .cleanup import _hash_envelope
+
+        return {
+            _hash_envelope(value)
+            for key in self._equivalent_keys(self._key(claim))
+            for value in self._recorded_hashes.get(key, frozenset())
+        }
+
     def _edited_since_recorded(self, claim: str, physical: Path) -> bool:
         """Whether *physical* differs from every hash the lock records for *claim*.
 

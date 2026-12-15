@@ -621,14 +621,6 @@ class DeploymentEvidence(DisprovedClaims):
         except OSError:
             return False
 
-    def _recorded_envelopes(self, claim: str) -> set[str]:
-        """The distinct hashes apm.lock.yaml records for *claim* across its owners."""
-        return {
-            _hash_envelope(value)
-            for key in self._equivalent_keys(self._key(claim))
-            for value in self._recorded_hashes.get(key, frozenset())
-        }
-
     def consent_preview(self, claims: Iterable[str]) -> frozenset[str]:
         """Return the *claims* ``--trust-lockfile`` consent would delete (#4295)."""
         return frozenset(
