@@ -1,0 +1,20 @@
+{
+  "issue": 6649,
+  "pr": 6649,
+  "fixed_in": "Unreleased",
+  "summary": "The #6383 reader gate read APM home (install-snapshots) for every project-state reader, so `apm list` in CI read an APM-home path without -g. Each install now marks its workspace before its journals reach APM home, and readers stat that project-local marker first, reading APM home only where an install left one.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked",
+    "tests/unit/install/test_unfinished_marker.py::test_the_marker_reaches_disk_before_the_install_record",
+    "tests/unit/install/test_unfinished_marker.py::test_the_first_journal_to_settle_leaves_the_marker_for_the_other",
+    "tests/unit/install/test_unfinished_marker.py::test_a_settled_install_leaves_apm_modules_as_it_found_it"
+  ],
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342.",
+  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
+}
