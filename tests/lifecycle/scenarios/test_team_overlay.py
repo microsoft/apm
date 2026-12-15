@@ -323,3 +323,38 @@ def test_a_personal_claude_never_doubles_a_team_cursor_hook(tmp_path: Path) -> N
     assert not (bob.project / ".claude/settings.local.json").exists(), args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     assert bob.status() == [], args
+
+
+def test_removing_a_personal_claude_takes_out_only_apm_hook_entries(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/gate/apm.yml", "name: gate\nversion: 1.0.0\n")
+    hook = {
+        "hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo gate"}]}]
+        }
+    }
+    ana.write("packages/gate/.apm/hooks/gate.json", json.dumps(hook, indent=2) + "\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/gate\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    local = bob.project / ".claude/settings.local.json"
+    data = json.loads(local.read_text(encoding="utf-8"))
+    data["permissions"] = {"allow": ["Bash(ls)"]}  # the user's own setting
+    local.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    result = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    after = json.loads(local.read_text(encoding="utf-8"))
+    assert after.get("permissions") == {"allow": ["Bash(ls)"]}, (after, args)
+    assert "PreToolUse" not in after.get("hooks", {}), (after, args)
+    assert bob.status() == [], args

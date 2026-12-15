@@ -727,10 +727,51 @@ def remove_personal_target(
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
+    receipt = load_receipt(project_root)
+    kept_merged = _remove_merged_entries(project_root, receipt, set(removed))
     keep = [
-        path for path, entry in load_receipt(project_root).items() if entry.harness not in removed
+        path
+        for path, entry in receipt.items()
+        if entry.harness not in removed or path in kept_merged
     ]
     return updated, unchanged, retire_personal(project_root, keep)
+
+
+def _remove_merged_entries(
+    project_root: Path, receipt: Mapping[str, ReceiptEntry], removed: set[str]
+) -> set[str]:
+    """Remove APM's entries from the merged files of *removed* harnesses.
+
+    The hook owner removes exactly the entries its ownership sidecar marks as
+    APM's; the user's own entries stay. A file left empty is deleted; any
+    other is kept (and stays excluded). Returns the merged paths kept.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
+
+    kept: set[str] = set()
+    for path, entry in receipt.items():
+        if not entry.merged or entry.harness not in removed:
+            continue
+        file = project_root / path
+        config = _MERGE_HOOK_TARGETS.get(entry.harness)
+        local = _NATIVE_LOCAL_HOOK_FILES.get(entry.harness)
+        if config is not None and local is not None and file.name == local and file.is_file():
+            HookIntegrator._clean_apm_entries_from_json(
+                file,
+                {"files_removed": 0, "errors": 0},
+                container=config.event_container_key,
+                sidecar_path=file.parent / "apm-hooks.json",
+                root=project_root,
+            )
+        try:
+            empty = json.loads(file.read_text(encoding="utf-8")) in ({}, None)
+        except (OSError, ValueError):
+            empty = False
+        if empty:
+            file.unlink()
+        elif file.exists():
+            kept.add(path)
+    return kept
 
 
 # --- Install wiring ----------------------------------------------------------
