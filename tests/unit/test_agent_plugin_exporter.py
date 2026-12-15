@@ -857,7 +857,12 @@ def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
     project = _write_agent_project(tmp_path / "project")
     output = tmp_path / "build"
     directory = export_agent_plugin_bundle(project, output).bundle_path
-    (directory / "sentinel").write_text("preserved", encoding="utf-8")
+    # Unchanged, so only the cleanup-after-success ordering can keep it (#6556 review).
+    original = {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
     archive = output / "agent-pack-1.2.3.zip"
     archive.write_bytes(b"previous archive")
 
@@ -871,7 +876,12 @@ def test_agent_bundle_archive_failure_preserves_previous_directory_and_archive(
     with pytest.raises(OSError, match="injected archive write failure"):
         export_agent_plugin_bundle(project, output, archive=True)
 
-    assert (directory / "sentinel").read_text(encoding="utf-8") == "preserved"
+    after = {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+    assert after == original
     assert archive.read_bytes() == b"previous archive"
 
 
@@ -982,3 +992,39 @@ def test_agent_bundle_without_lockfile_packs_a_dependency_free_project(tmp_path:
     (project / "apm.lock.yaml").unlink()
     result = export_agent_plugin_bundle(project, tmp_path / "build")
     assert "apm.lock.yaml" in result.files
+
+
+def test_agent_bundle_archive_keeps_a_previous_export_with_an_added_empty_folder(
+    tmp_path: Path,
+) -> None:
+    """#6556 review: a folder the export never creates is the user's; it is kept, warned once."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    (directory / "release-staging").mkdir()
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert (directory / "release-staging").is_dir()
+    assert result.bundle_path.is_file()
+    assert len(result.warnings) == 1
+    assert str(directory) in result.warnings[0]
+
+
+def test_agent_bundle_archive_keeps_a_previous_export_with_an_edited_lockfile(
+    tmp_path: Path,
+) -> None:
+    """#6556 review: an edited apm.lock.yaml is not proven APM's own; it is kept, warned once."""
+    project = _write_agent_project(tmp_path / "project")
+    output = tmp_path / "build"
+    directory = export_agent_plugin_bundle(project, output).bundle_path
+    lockfile = directory / "apm.lock.yaml"
+    edited = lockfile.read_text(encoding="utf-8") + "# edited by the user\n"
+    lockfile.write_text(edited, encoding="utf-8")
+
+    result = export_agent_plugin_bundle(project, output, archive=True)
+
+    assert lockfile.read_text(encoding="utf-8") == edited
+    assert result.bundle_path.is_file()
+    assert len(result.warnings) == 1
+    assert str(directory) in result.warnings[0]

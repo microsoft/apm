@@ -195,19 +195,29 @@ def _archive_cleanup_is_disjoint_from_sources(
     return True
 
 
-def _is_unchanged_agent_plugin_bundle(bundle_dir: Path) -> bool:
-    """Verify the directory is an unchanged Agent Plugin export before cleanup."""
-    expected_files = _recorded_bundle_files(bundle_dir)
-    return expected_files is not None and _bundle_file_hashes(bundle_dir) == expected_files
+def _is_unchanged_agent_plugin_bundle(bundle_dir: Path, staged_lockfile: Path) -> bool:
+    """Verify the directory is an unchanged Agent Plugin export of these inputs.
+
+    Its ``apm.lock.yaml`` must be byte-identical to the one this export staged
+    (an edited lockfile, or one from other inputs, is not proven APM's own), and
+    its tree must hold exactly the recorded files and their folders.
+    """
+    expected_files = _recorded_bundle_files(bundle_dir, staged_lockfile)
+    if expected_files is None:
+        return False
+    return _bundle_file_hashes(bundle_dir, _recorded_folders(expected_files)) == expected_files
 
 
-def _recorded_bundle_files(bundle_dir: Path) -> dict | None:
+def _recorded_bundle_files(bundle_dir: Path, staged_lockfile: Path) -> dict | None:
     """The ``pack.bundle_files`` an Agent Plugin export recorded, or None when it is not one."""
     lockfile_path = bundle_dir / "apm.lock.yaml"
     if lockfile_path.is_symlink() or not lockfile_path.is_file():
         return None
     try:
-        lockfile = load_yaml_str(read_lockfile_text(lockfile_path))
+        text = read_lockfile_text(lockfile_path)
+        if text != staged_lockfile.read_text(encoding="utf-8"):
+            return None
+        lockfile = load_yaml_str(text)
     except Exception:
         return None
     pack = lockfile.get("pack") if isinstance(lockfile, dict) else None
@@ -217,17 +227,28 @@ def _recorded_bundle_files(bundle_dir: Path) -> dict | None:
     return expected_files if isinstance(expected_files, dict) else None
 
 
-def _bundle_file_hashes(bundle_dir: Path) -> dict[str, str] | None:
-    """sha256 of every regular file but the lockfile; None on a link or special file."""
+def _recorded_folders(expected_files: dict) -> frozenset[str]:
+    """Every folder the recorded files sit in: the only folders the export creates."""
+    return frozenset(
+        parent.as_posix()
+        for relative in expected_files
+        for parent in Path(relative).parents
+        if parent != Path(".")
+    )
+
+
+def _bundle_file_hashes(bundle_dir: Path, folders: frozenset[str]) -> dict[str, str] | None:
+    """sha256 of every regular file but the lockfile; None on a link, special file or
+    a folder the export never creates (an empty user folder included)."""
     actual_files: dict[str, str] = {}
     for path in bundle_dir.rglob("*"):
-        if path.is_symlink():
+        relative = path.relative_to(bundle_dir).as_posix()
+        if path.is_symlink() or (path.is_dir() and relative not in folders):
             return None
         if path.is_dir():
             continue
         if not path.is_file():
             return None  # a FIFO, socket or device the export never writes
-        relative = path.relative_to(bundle_dir).as_posix()
         if relative == "apm.lock.yaml":
             continue
         try:
@@ -612,7 +633,9 @@ def export_agent_plugin_bundle(
                 if (
                     not bundle_dir.is_symlink()
                     and bundle_dir.is_dir()
-                    and _is_unchanged_agent_plugin_bundle(bundle_dir)
+                    and _is_unchanged_agent_plugin_bundle(
+                        bundle_dir, staged_bundle / "apm.lock.yaml"
+                    )
                     and _archive_cleanup_is_disjoint_from_sources(
                         bundle_dir,
                         project_root,
