@@ -146,7 +146,7 @@ class TestRequirePinnedVersion:
         shown = " ".join("".join(capfd.readouterr()).split())
 
         assert "declare an exact version such as 1.2.3" in shown
-        assert f"Remove `{dep.name}` from apm.yml" not in shown
+        assert "remove" not in shown.lower()
         assert "Contact your policy admin" in shown
 
     def test_pinned_registry_server_proceeds(self, capfd):
