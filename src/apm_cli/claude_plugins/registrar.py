@@ -310,11 +310,15 @@ def reconcile_native_plugins(
     dry_run: bool = False,
     rejected: Collection[str] = (),
     retired_harnesses: Collection[str] = (),
+    changed_keys: dict[str, bool] | None = None,
 ) -> dict[str, frozenset[str]]:
     """Converge deployed roots, the catalog and harness settings onto *lockfile*.
 
     Returns ``{plugin name: harnesses whose file now holds APM's true}``, for
-    the caller to record as ``native_declared`` beside each lock row.
+    the caller to record as ``native_declared`` beside each lock row. When
+    given, *changed_keys* receives each declared plugin's lock key and whether
+    this run changed anything for it: its root, or the catalog, attributes or
+    settings every declared plugin shares. A converged plugin maps to False.
 
     *previous* is the ownership the lock recorded before this command changed
     it, or ``None`` when there was no previous lock. *prepared* holds the
@@ -407,7 +411,7 @@ def reconcile_native_plugins(
         rollback.snapshot(legacy.settings_files if legacy else ())
         if legacy is not None:
             legacy.apply()
-        changed = 0
+        changed: list[str] = []
         restored: list[str] = []
         locked_before = {own.record.name: own.record.fingerprint for own in prior.values()}
         for name, (key, own, source) in declared.items():
@@ -425,19 +429,23 @@ def reconcile_native_plugins(
                 pin_of=pin_native_claude_source,
             )
             if deployment.changed:
-                changed += 1
+                changed.append(key)
                 if fresh:
                     rollback.created.append(name)
                 if deployment.replaced is not None:
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:
                         restored.append(name)
-        write_catalog(root, marketplace, declared, owned=bool(prior_names))
-        write_attributes(root, enabled=bool(declared) and not user_scope)
+        shared = write_catalog(root, marketplace, declared, owned=bool(prior_names))
+        shared |= write_attributes(root, enabled=bool(declared) and not user_scope)
         changes = {}
         for harness, target in settings_paths.items():
             changes[harness] = write_declaration(target, declarations[harness])
             _refuse_binding(changes[harness], target, marketplace)
+            shared |= changes[harness].changed
+        if changed_keys is not None:
+            shared |= legacy is not None
+            changed_keys.update({k: shared or k in changed for k, _o, _s in declared.values()})
     except (NativeLayoutError, NativeSettingsError, OSError) as exc:
         rollback.undo(prior_names)
         raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc

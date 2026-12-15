@@ -1,4 +1,8 @@
-"""Carry the previous lock row of a native plugin a narrowed run never evaluated (#3921)."""
+"""Carry the previous lock row of a native plugin a narrowed run never evaluated (#3921).
+
+An evaluated plugin whose record did not change keeps its ``native_declared``
+stamp too, so a converged install writes no lock.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
     carried = {}
     for dep_key, locked in lockfile.dependencies.items():
         if locked.native_plugin is not None:
+            _carry_stamp(locked, existing.dependencies.get(dep_key))
             continue
         prior = carried_native_row(existing, dep_key, locked.target_subset, run_targets)
         if prior is None:
@@ -51,3 +56,16 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
         elif getattr(ctx, "logger", None) is not None:
             ctx.logger.warning(message)
     lockfile.dependencies.update(carried)
+
+
+def _carry_stamp(locked: Any, prior: Any) -> None:
+    """Keep the ``native_declared`` of a row whose plugin record is unchanged.
+
+    The rebuilt row has no stamp; claude_plugins re-plans it and writes the
+    lock only when it differs, so without this a no-op wrote the lock without
+    the stamp and then wrote it back.
+    """
+    if prior is None or locked.native_declared is not None:
+        return
+    if prior.native_plugin == locked.native_plugin:
+        locked.native_declared = copy.copy(prior.native_declared)

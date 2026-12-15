@@ -89,6 +89,7 @@ def run(ctx: InstallContext) -> None:
         # Claude's declarations never run ahead of the lock they follow.
         flush_lockfile_writes()
     committed = LockFile.read(lock_path)
+    changed_keys: dict[str, bool] = {}
     try:
         declared = reconcile_native_plugins(
             modules_dir=ctx.apm_modules_dir,
@@ -102,6 +103,7 @@ def run(ctx: InstallContext) -> None:
             dry_run=ctx.dry_run,
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
+            changed_keys=changed_keys,
         )
     except ClaudeNativePluginError:
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
@@ -124,6 +126,10 @@ def run(ctx: InstallContext) -> None:
 
     if ctx.dry_run:
         return
+    # integrate counted each native plugin as installed; one this run left untouched is not.
+    ctx.installed_count -= sum(
+        1 for key in ctx.native_install_claims if changed_keys.get(key) is False
+    )
     _note_native_route(ctx)
     _note_claude_marketplace_policy(ctx, declared)
     if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:

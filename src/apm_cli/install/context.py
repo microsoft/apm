@@ -268,6 +268,8 @@ class InstallContext:
     # content_hash (drift / recovery, not a supply-chain attack).
     expected_hash_change_deps: set[str] = field(default_factory=set)
     installed_count: int = 0  # integrate
+    # Keys counted installed only for their native registration (claude_plugins settles them).
+    native_install_claims: set[str] = field(default_factory=set)  # integrate
     unpinned_count: int = 0  # integrate
     installed_packages: list[Any] = field(default_factory=list)  # integrate
     total_prompts_integrated: int = 0  # integrate

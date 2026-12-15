@@ -61,8 +61,8 @@ def test_a_repeat_install_of_a_native_plugin_rewrites_nothing_and_reports_no_cha
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _world(tmp_path, apm_binary_path)
-    catalog = world.project / _CATALOG
-    before = _stamp(catalog)
+    catalog, lock = world.project / _CATALOG, world.project / "apm.lock.yaml"
+    before = (_stamp(catalog), _stamp(lock))
     tree = tree_digest(world.project)
 
     for _ in range(2):
@@ -70,7 +70,7 @@ def test_a_repeat_install_of_a_native_plugin_rewrites_nothing_and_reports_no_cha
         assert "install fast path: full run" in again.stderr, again.stderr  # the phase ran
         assert _NO_CHANGES in again.stdout, again.stdout
         assert "Installed" not in again.stdout, again.stdout
-        assert _stamp(catalog) == before  # same inode, same mtime: never rewritten
+        assert (_stamp(catalog), _stamp(lock)) == before  # same inode and mtime: not rewritten
         assert tree_digest(world.project) == tree
 
 

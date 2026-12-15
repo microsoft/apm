@@ -66,8 +66,12 @@ def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
         return frozenset()
 
 
-def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned: bool) -> None:
-    """Write the catalog for *plugins*, or remove it when none remain."""
+def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned: bool) -> bool:
+    """Write the catalog for *plugins*, or remove it when none remain.
+
+    Returns whether the catalog changed: a catalog already holding these bytes
+    is left alone, so a converged install never rewrites it.
+    """
     catalog = _checked(root, root / CATALOG_RELATIVE)
     names = sorted(set(plugins))
     if catalog.exists() and not owned and not catalog_plugins(root, marketplace):
@@ -76,13 +80,18 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
             "APM never overwrites a marketplace it did not write."
         )
     if not names:
-        if catalog.exists():
+        existed = catalog.exists()
+        if existed:
             catalog.unlink()
         write_attributes(root, enabled=False)
         prune_empty(root)
-        return
+        return existed
+    document = catalog_document(marketplace, names)
+    if catalog.is_file() and catalog.read_bytes() == document.encode("utf-8"):
+        return False
     catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, catalog_document(marketplace, names))
+    atomic_write_text(catalog, document)
+    return True
 
 
 def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:
@@ -238,21 +247,24 @@ def _require_pinning(root: Path, attributes: Path) -> None:
         )
 
 
-def write_attributes(root: Path, *, enabled: bool) -> None:
+def write_attributes(root: Path, *, enabled: bool) -> bool:
     """Keep git from converting line endings in committed plugin roots.
 
     A checkout with ``core.autocrlf`` would otherwise rewrite the bytes the
     lock pins. Only APM's own file is written or removed; a user's is kept,
-    but only when it leaves the roots unconverted.
+    but only when it leaves the roots unconverted. Returns whether it changed.
     """
     attributes = _checked(root, root / ATTRIBUTES_RELATIVE)
     ours = attributes.is_file() and attributes.read_bytes() == ATTRIBUTES_TEXT.encode()
     if enabled and not attributes.exists():
         atomic_write_text(attributes, ATTRIBUTES_TEXT)
-    elif enabled and not ours:
+        return True
+    if enabled and not ours:
         _require_pinning(root, attributes)
     elif not enabled and ours:
         attributes.unlink()
+        return True
+    return False
 
 
 def attributes_settled(root: Path) -> bool:

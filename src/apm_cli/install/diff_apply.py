@@ -971,11 +971,9 @@ def _render(
         targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
-        installed=len(
-            {o.key for o in outcomes if o.files_written or o.key in fetched}
-            # The full run's claude_plugins phase counts each native plugin it settles (#6376).
-            | {k for k, d in lock.dependencies.items() if getattr(d, "native_plugin", None)}
-        ),
+        # A native plugin replays only when its phases would change nothing
+        # (install/native_replay.py), so like the full run it counts no install.
+        installed=len({o.key for o in outcomes if o.files_written or o.key in fetched}),
         frozen_disposition=frozen_disposition,
         fetched=fetched,
     )

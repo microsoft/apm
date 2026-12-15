@@ -76,6 +76,20 @@ def package_install_count(result: dict | None, *, fetched: bool) -> int:
     return int(integration_changed_files(result) > 0 or bool(result.get("native_plugin")))
 
 
+def native_claim_only(result: dict | None, *, fetched: bool) -> bool:
+    """Whether :func:`package_install_count` counts *result* only for its native registration.
+
+    That count is a claim: the native plugin phase withdraws it when the
+    registration changed nothing, so a converged plugin reports no change.
+    """
+    return (
+        not fetched
+        and bool(result)
+        and bool(result.get("native_plugin"))
+        and integration_changed_files(result) == 0
+    )
+
+
 def diagnostic_error_count(diagnostics: object | None) -> int:
     """Return a defensive integer error count."""
     if diagnostics is None:

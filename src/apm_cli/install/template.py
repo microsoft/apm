@@ -23,7 +23,7 @@ from apm_cli.agent_plugins.errors import (
     AgentPluginTargetExcludedError,
 )
 from apm_cli.install.locked_skill_set import bind_locked_skill_set, collect_skill_paths
-from apm_cli.install.outcome import package_install_count
+from apm_cli.install.outcome import native_claim_only, package_install_count
 from apm_cli.install.package_resolution import (
     effective_dependency_selection,
     receives_cli_skill_overlay,
@@ -792,12 +792,13 @@ def _integrate_materialization(
             deltas[k] = int_result[k]
         # Fetched bytes or changed deployed files make an install (#4184); a
         # natively registered Agent Plugin deploys no primitives by design.
-        deltas["installed"] = package_install_count(
-            int_result, fetched=bool(deltas.get("installed"))
-        )
+        fetched = bool(deltas.get("installed"))
+        deltas["installed"] = package_install_count(int_result, fetched=fetched)
         # A parked native bundle deployed nothing: it is not an install (#4154).
         if int_result.get("parked_native"):
             deltas["installed"] = 0
+        elif deltas["installed"] and native_claim_only(int_result, fetched=fetched):
+            ctx.native_install_claims.add(dep_key)  # claude_plugins confirms or withdraws it
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
         if deltas["installed"]:
             # Only a real integration names a kept-out declared skill; a no-op replay is silent.
