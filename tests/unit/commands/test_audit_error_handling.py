@@ -753,3 +753,91 @@ def test_json_format_renders_an_unexpected_error_as_a_json_document(
         text = CliRunner().invoke(cli, args[:-2])
 
     assert isinstance(text.exception, RuntimeError)  # text mode: the top-level handler
+
+
+def _audit_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    return CliRunner().invoke(cli, ["audit", *args])
+
+
+@pytest.mark.parametrize("ci", [True, False], ids=["ci", "content-scan"])
+def test_json_format_renders_a_lockfile_directory_as_a_json_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """#6318: an APM ClickException (apm.lock.yaml is a directory) is ONE JSON document."""
+    import json
+
+    (tmp_path / "apm.lock.yaml").mkdir()
+    args = ("--ci", "--format", "json") if ci else ("--format", "json")
+    result = _audit_json(tmp_path, monkeypatch, *args)
+
+    assert result.exit_code == 1, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert error["code"] == "LockfileRefusalExit"
+    assert "is not a regular file (it is a directory)" in error["message"]
+
+
+def test_json_format_renders_an_unloadable_policy_as_a_json_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318: an explicit --policy that cannot load exits 1 with ONE JSON document;
+    the text format keeps its stderr lines and an empty stdout."""
+    import json
+
+    missing = tmp_path / "missing-policy.yml"
+    result = _audit_json(
+        tmp_path, monkeypatch, "--ci", "--format", "json", "--policy", str(missing)
+    )
+
+    assert result.exit_code == 1, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert error["code"] == "AuditError"
+    assert error["message"].startswith(f"Policy '{missing}' could not be loaded")
+    assert "fails closed" in error["message"]
+    assert "could not be loaded" in result.stderr
+
+    text = _audit_json(tmp_path, monkeypatch, "--ci", "--policy", str(missing))
+    assert text.exit_code == 1
+    assert text.stdout == ""
+    assert "could not be loaded" in text.stderr
+
+
+def test_json_format_keeps_click_usage_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318 control: a usage error stays Click's exit 2, with nothing on stdout."""
+    result = _audit_json(tmp_path, monkeypatch, "--ci", "--strip", "--format", "json")
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert "--ci cannot be combined" in result.stderr
+
+
+def test_json_format_keeps_a_failing_report_as_the_only_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318 control: a report's own failing verdict is not wrapped as an error."""
+    import json
+
+    def failing_report(cfg, *_args, **_kwargs):
+        from apm_cli.commands import audit as audit_module
+
+        audit_module._write_ci_report(cfg, json.dumps({"passed": False}))
+        sys.exit(1)
+
+    with patch("apm_cli.commands.audit._audit_ci_gate", side_effect=failing_report):
+        result = _audit_json(tmp_path, monkeypatch, "--ci", "--format", "json")
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout) == {"passed": False}
