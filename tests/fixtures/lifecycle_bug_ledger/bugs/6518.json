@@ -1,0 +1,24 @@
+{
+  "issue": 6518,
+  "pr": 6535,
+  "fixed_in": "Unreleased",
+  "summary": "In CI, the text output of apm outdated (replacement column and --verbose line), apm install and apm update printed the absolute path of a local replacement folder, exposing user names and home layout in shared logs. These lines now show [local-path] and the folder name through the JSON output's local-path owner; outside CI the text is unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "output.ci_local_path_nondisclosure"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_ci_text_output_shows_a_local_replacement_as_a_local_path_label",
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_outside_ci_the_replacement_notice_keeps_today_s_path",
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_a_remote_replacement_reads_the_same_in_ci",
+    "tests/unit/core/test_json_envelope.py::test_ci_text_never_names_the_full_path_its_parents_or_the_user",
+    "tests/unit/test_outdated_command.py::test_outdated_json_shows_no_segment_of_a_replacement_path",
+    "tests/unit/core/test_json_envelope.py::test_two_local_folders_with_one_name_print_two_distinct_ci_labels",
+    "tests/unit/core/test_json_envelope.py::test_a_ci_label_digest_never_depends_on_the_user_s_home",
+    "tests/unit/core/test_json_envelope.py::test_a_ci_label_prints_when_the_working_directory_was_removed"
+  ],
+  "why_missed": "no lifecycle cell ran text output under CI with a local replacement; only JSON had the path owner",
+  "negative_control": "tests/lifecycle/scenarios/test_local_path_labels.py::test_outside_ci_the_replacement_notice_keeps_today_s_path"
+}
