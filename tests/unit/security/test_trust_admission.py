@@ -1144,10 +1144,10 @@ def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
 ) -> None:
     """#6261 item 6: the commands an approval shows are the ones its pin binds.
 
-    The file changes between two reads (a second read returns other bytes),
-    so a pin computed from a second read could approve commands never shown.
+    The file changes between two reads (it holds other bytes from its second
+    open on), so a pin computed from a second read could approve commands
+    never shown.
     """
-    from apm_cli.integration import hook_source_selection
     from apm_cli.security.trust_fingerprint import KIND_HOOK, definition_fingerprint
 
     package = tmp_path / "pkg"
@@ -1156,16 +1156,19 @@ def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
     (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
     shown = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-shown"}]}]}}
     swapped = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-swapped"}]}]}}
-    (hooks / "lint.json").write_text(json.dumps(shown), encoding="utf-8")
-    reads = iter((shown, swapped, swapped, swapped))
-    original = hook_source_selection._parse_hook_json
+    lint = hooks / "lint.json"
+    lint.write_text(json.dumps(shown), encoding="utf-8")
+    opens: list[str] = []
+    real_open = os.open
 
-    def parse(path, *, logger):
-        if path.name == "lint.json":
-            return next(reads)
-        return original(path, logger=logger)
+    def opening(path, flags, *args, **kwargs):
+        if os.path.basename(path) == "lint.json":
+            opens.append(os.fspath(path))
+            if len(opens) == 2:
+                lint.write_text(json.dumps(swapped), encoding="utf-8")
+        return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(hook_source_selection, "_parse_hook_json", parse)
+    monkeypatch.setattr(os, "open", opening)
 
     [pin] = package_pins(package, transitive=False)
 
