@@ -15,7 +15,6 @@ See microsoft/apm#1166 for the design rationale.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import platform as _platform
 import re
@@ -368,18 +367,6 @@ def packaged_sample(
     return hermetic_packaged_sample
 
 
-def _wheel_source_hash() -> str:
-    digest = hashlib.sha256()
-    for base in ("src", "pyproject.toml"):
-        path = _REPO_ROOT / base
-        files = [path] if path.is_file() else sorted(path.rglob("*"))
-        for file in files:
-            if file.is_file() and "__pycache__" not in file.parts:
-                digest.update(file.relative_to(_REPO_ROOT).as_posix().encode() + b"\0")
-                digest.update(file.read_bytes())
-    return digest.hexdigest()[:16]
-
-
 @pytest.fixture(scope="session")
 def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The installed ``apm`` of a wheel built from this tree, cached by its source hash.
@@ -393,6 +380,8 @@ def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """
     from filelock import FileLock
 
+    from tests.utils.wheel_cache import wheel_cache_key
+
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("building the wheel needs uv")
@@ -400,7 +389,7 @@ def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     user_root = next(
         (p for p in (basetemp, *basetemp.parents) if p.name.startswith("pytest-of-")), basetemp
     )
-    root = Path(os.path.realpath(user_root)) / f"apm-wheel-{_wheel_source_hash()}"
+    root = Path(os.path.realpath(user_root)) / f"apm-wheel-{wheel_cache_key(_REPO_ROOT)}"
     venv = root / "venv"
     script = venv / "bin" / "apm"
     complete = root / "complete"  # written last: only a finished build is ever reused
