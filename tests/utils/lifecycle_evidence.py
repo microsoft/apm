@@ -378,42 +378,37 @@ def _runs(command: str, *flags: str) -> Callable[[tuple[str, ...], str], bool]:
 def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
     """Cell predicate: *command* rendering its text report to the console.
 
-    A JSON, SARIF or Markdown report, or one written to a file, prints its
-    summary once by design, so a cell about a repeated text line never covers it.
+    The effective format is resolved as the CLI resolves it: Click parses the
+    real command's options, and a text format with an output path takes the
+    path's extension. A JSON, SARIF or Markdown report prints its summary once
+    by design, so a cell about a repeated text line never covers it.
     """
 
     def applies(args: tuple[str, ...], _scenario: str) -> bool:
         if _command_name(args) != command or _json_mode(args):
             return False
-        options = _report_options(args)
-        if options.get("output"):
-            return False
-        return options.get("format", "text").lower() == "text"
+        return _effective_report_format(args) == "text"
 
     return applies
 
 
-def _report_options(args: tuple[str, ...]) -> dict[str, str]:
-    """The ``--output``/``-o`` and ``--format``/``-f`` values Click would parse.
+def _effective_report_format(args: tuple[str, ...]) -> str | None:
+    """The report format ``apm audit`` renders for *args*, or None if it cannot parse."""
+    from pathlib import Path
 
-    Covers ``--opt value``, ``--opt=value`` and short options, attached
-    (``-oFILE``) or bundled after flags (``-voFILE``). The last value wins, as
-    in Click; an empty value is kept as empty.
-    """
-    names = {"o": "output", "f": "format"}
-    found: dict[str, str] = {}
-    for index, arg in enumerate(args):
-        following = args[index + 1] if index + 1 < len(args) else ""
-        if arg.startswith("--"):
-            name, eq, value = arg[2:].partition("=")
-            if name in names.values():
-                found[name] = value if eq else following
-        elif arg.startswith("-") and len(arg) > 1:
-            for position, letter in enumerate(arg[1:], 1):
-                if letter in names:
-                    found[names[letter]] = arg[position + 1 :] or following
-                    break
-    return found
+    from apm_cli.commands.audit import audit
+    from apm_cli.security.audit_report import detect_format_from_extension
+
+    rest = list(args[args.index(_command_name(args)) + 1 :])
+    try:
+        params = audit.make_context("audit", rest, resilient_parsing=True).params
+    except Exception:
+        return None
+    fmt = str(params.get("output_format") or "text").lower()
+    path = params.get("output_path")
+    if path and fmt == "text":
+        fmt = detect_format_from_extension(Path(path))
+    return fmt
 
 
 def _runs_any(*commands: str) -> Callable[[tuple[str, ...], str], bool]:

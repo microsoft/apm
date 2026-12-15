@@ -1239,11 +1239,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
-    from tests.utils.lifecycle_evidence import _logical_lines
+    from tests.utils.lifecycle_evidence import _logical_lines, apm_args
 
+    # apm run forwards a script's own output, so its warnings are not APM's.
+    texts = () if apm_args(result.command)[:1] == ("run",) else (result.stdout, result.stderr)
     warnings = [
         line.strip()
-        for text in (result.stdout, result.stderr)
+        for text in texts
         for line in _logical_lines(text)
         if line.lstrip().startswith("[!]")
     ]

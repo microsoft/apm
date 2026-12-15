@@ -157,3 +157,21 @@ def test_an_extra_drift_summary_beside_the_error_form_is_not_owned() -> None:
     found = _i9(stdout, _DRIFT, command="audit --ci")
 
     assert f"repeated warning: {_DRIFT!r}" in found
+
+
+def test_a_policy_value_is_not_read_as_a_format_switch() -> None:
+    (message,) = _i9(_DRIFT, command="audit --policy -fmarkdown")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_a_text_file_report_is_still_a_text_report() -> None:
+    (message,) = _i9(_DRIFT, command="audit --ci -o report.txt")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_a_script_warning_forwarded_by_run_is_not_judged() -> None:
+    warning = "[!] No cache configured"
+
+    assert _i9(f"[>] Running script: checks\n{warning}", warning, command="run checks") == []
