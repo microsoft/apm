@@ -1244,6 +1244,35 @@ class TestResolveLinksForCompilation:
         result = resolver.resolve_links_for_compilation("text", source_file, out_dir)
         assert result == "text"
 
+    def test_a_dependency_read_from_outside_the_project_is_bounded_by_its_own_package(
+        self, tmp_path: Path
+    ) -> None:
+        """#6035: a dependency beside the project (not under apm_modules) keeps its own
+        package bound: its sibling context link resolves, and a link reaching into the
+        consumer project is left as written and named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        package = tmp_path / "pkg"
+        rule = package / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        (package / ".apm" / "context").mkdir()
+        (package / ".apm" / "context" / "notes.context.md").write_text("notes\n")
+        into_project = "../../../project/.apm/context/secret.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[notes](../context/notes.context.md) [secret]({into_project})",
+            rule,
+            project / "AGENTS.md",
+        )
+
+        assert "[notes](../pkg/.apm/context/notes.context.md)" in result
+        assert f"[secret]({into_project})" in result
+        assert [link for _, link in resolver.escaped_links] == [into_project]
+        assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
+
 
 class TestGetReferencedContexts:
     def test_nonexistent_file_is_skipped(

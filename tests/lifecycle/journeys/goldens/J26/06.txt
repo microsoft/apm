@@ -1,0 +1,5 @@
+# apm journey golden v1: J26 step 6
+$ git clone -q . ../consumer
+[exit 0]
+--- stdout
+--- stderr

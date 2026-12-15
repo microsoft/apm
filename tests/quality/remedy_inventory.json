@@ -28,7 +28,9 @@
       "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
     }
   ],
-  "unrendered_catalog": [],
+  "unrendered_catalog": [
+    "frozen-rendering-changed"
+  ],
   "rows": [
     {
       "id": "src/apm_cli/adapters/client/base.py::MCPClientAdapter._resolve_env_vars_with_prompting | apm install",
@@ -3124,46 +3126,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install --global {package}",
-      "command": "apm install --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install {package}",
-      "command": "apm install {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
-      "command": "apm uninstall --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall {package}",
-      "command": "apm uninstall {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
-    },
-    {
       "id": "src/apm_cli/core/remediation.py::dependency_not_allowed_advice | apm uninstall {packages}",
       "command": "apm uninstall {packages}",
       "placeholders": [
@@ -3174,6 +3136,46 @@
       ],
       "step": "E01:4",
       "outcome": "apm.yml and apm.lock.yaml no longer name the denied dependency; apm audit --ci --policy org then exits 0"
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install --global {package}",
+      "command": "apm install --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install {package}",
+      "command": "apm install {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
+      "command": "apm uninstall --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall {package}",
+      "command": "apm uninstall {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
     },
     {
       "id": "src/apm_cli/core/scope.py::<module> | apm lock -g",
@@ -3848,12 +3850,19 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "drift-restore-edited"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
-      "catalog": [
-        "frozen-rendering-changed"
-      ]
+      "step": "J12:6",
+      "outcome": "under CI=true, with the listed file moved aside, 'apm install --no-frozen' as printed restores the locked bytes (.agents/skills/p-skill/SKILL.md reads \"Use p-skill.\" without the committed note) and 'apm install --frozen' then passes"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_leftover_refusal | apm install",

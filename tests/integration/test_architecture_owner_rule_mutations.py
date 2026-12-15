@@ -2566,6 +2566,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
     ),
     MutationCase(
+        guard_id="contracts-tests-mutating-command-owner",
+        rule_id="contracts-tests-mutating-command-owner",
+        path="tests/lifecycle/journeys/test_journeys.py",
+        old="        mutating = mutates(args)\n",
+        new="        mutating = args[0] in MUTATING_COMMANDS\n",
+        intent="The journey runner decides mutating steps apart from oracles.mutates (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-shipped-entrypoint-launch",
         rule_id="contracts-tests-shipped-entrypoint-launch",
         path="tests/integration/test_tls_input_startup.py",
@@ -2858,6 +2866,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm compile persists the lockfile without opening its writer scope.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-marketplace-policy-source",
+        rule_id="contracts-tooling-marketplace-policy-source",
+        path="src/apm_cli/policy/policy_checks.py",
+        old="    deps = [policy_source(dep, verified) for dep in deps]\n",
+        new="",
+        intent="Audit judges dependencies.allow on the synthetic marketplace identity (#6611).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-native-lifecycle-evidence",
         rule_id="contracts-tooling-native-lifecycle-evidence",
         path="scripts/check_lifecycle_evidence.py",
@@ -2920,6 +2936,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='        "unrecorded": RESYNC_UNRECORDED,\n',
         new="",
         intent="An emitted drift kind loses its remediation row.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-remediation-part-importers",
+        rule_id="contracts-tooling-remediation-part-importers",
+        path="src/apm_cli/install/deployable_source_plan.py",
+        old="from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED",
+        new="from apm_cli.core.remediation_install_policy import AGENT_SOURCE_SYMLINKED",
+        intent="A caller imports a catalog part directly instead of the owner.",
     ),
     MutationCase(
         guard_id="contracts-tooling-required-graph-routing",
@@ -8597,11 +8621,22 @@ def test_output_owner_guards_catch_bypasses(rule_id: str, path: str, old: str, n
             "",
             id="drift-kind-orphaned-loses-its-row",
         ),
+        pytest.param(
+            "contracts-tooling-remediation-part-importers",
+            "src/apm_cli/install/local_bundle_handler.py",
+            "from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED",
+            "from ..core import remediation_install_policy",
+            id="caller-imports-the-catalog-part-module",
+        ),
     ],
 )
 def test_remediation_guards_catch_regressions(rule_id: str, path: str, old: str, new: str) -> None:
-    """DX5, DX6 and H7 regressions each trip only their own rule (#4090)."""
-    rule_ids = ("contracts-tooling-remediation-advice", "contracts-tooling-remediation-drift-kinds")
+    """DX5, DX6, H7 and catalog-part regressions each trip only their own rule (#4090)."""
+    rule_ids = (
+        "contracts-tooling-remediation-advice",
+        "contracts-tooling-remediation-drift-kinds",
+        "contracts-tooling-remediation-part-importers",
+    )
     _assert_only_rule_fires(rule_ids, rule_id, path, old, new)
 
 

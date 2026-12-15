@@ -130,18 +130,6 @@ _CATALOG: tuple[Deprecation, ...] = (
         ),
     ),
     Deprecation(
-        key="primitive-context",
-        surface="Context files (`*.context.md`, `*.memory.md`)",
-        replacement="Keep files linked from instructions; for skill-only content, use `references/`",
-        template=(
-            "{count} context {files} (*.context.md, *.memory.md) {are} deprecated "
-            "(first: {first}). {they} still {work}. "
-            "Removal is postponed until a migration preserves relative links. See "
-            "https://microsoft.github.io/apm/reference/primitive-types/#migrate-context-files.{dependencies}"
-        ),
-        since="0.40.3",
-    ),
-    Deprecation(
         key="compile-target-all",
         surface="`apm compile --target all`",
         replacement="`apm compile --all`",
