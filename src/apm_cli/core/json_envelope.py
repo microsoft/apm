@@ -165,9 +165,12 @@ def local_path_field(path: object, *, mode: str = "json") -> str | None:
 def _digest_preimage(where: str, home: str) -> str:
     """The text a CI path label digests: project-relative inside the project (the
     working directory), ``~/<rest>`` under HOME, else the full path; ``/``-separated."""
-    project = os.path.normcase(os.path.normpath(os.getcwd()))
+    try:
+        project: str | None = os.path.normcase(os.path.normpath(os.getcwd()))
+    except OSError:  # the working directory was removed: no project prefix
+        project = None
     for base, prefix in ((project, ""), (home, "~/")):
-        if where.startswith(os.path.join(base, "")):
+        if base is not None and where.startswith(os.path.join(base, "")):
             return prefix + where[len(os.path.join(base, "")) :].replace(os.sep, "/")
     return where.replace(os.sep, "/")
 

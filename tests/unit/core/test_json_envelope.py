@@ -210,3 +210,24 @@ def test_a_ci_label_digest_never_depends_on_the_user_s_home(
         for root in (tmp_path / "one", tmp_path / "two")
     ]
     assert in_project[0] != in_project[1]
+
+
+def test_a_ci_label_prints_when_the_working_directory_was_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """os.getcwd() raises once the cwd is gone; the label falls back to ~/ or the full path."""
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("HOME", "/home/alice")
+    monkeypatch.setenv("USERPROFILE", "/home/alice")  # expanduser on Windows
+
+    def gone() -> str:
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(json_envelope.os, "getcwd", gone)
+
+    under_home = json_envelope.local_path_field("/home/alice/work/tool", mode="text")
+    elsewhere = json_envelope.local_path_field("/srv/work/tool", mode="text")
+
+    assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", under_home or "")
+    assert re.fullmatch(r"\[local-path\] tool #[0-9a-f]{6}", elsewhere or "")
+    assert under_home != elsewhere
