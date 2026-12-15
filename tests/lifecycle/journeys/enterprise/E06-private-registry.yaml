@@ -50,6 +50,8 @@ steps:
       - "[+] Disabled experimental feature: registries"
       - "requires the experimental registries feature."
     remediate:
-      - {advice: apm experimental enable registries}
+      - advice: apm experimental enable registries
+        outcome:
+          has: {$APM_HOME/config.json: ['"registries": true']}
     rerun: [apm install --frozen]
 known_cells:
