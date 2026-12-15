@@ -46,26 +46,52 @@ _RICH_TAG = re.compile(
     r"(?:bright_)?(?:red|green|yellow|blue|cyan|magenta|white|black)|"
     r"(?:bold|dim|italic) [a-z_ ]+|code|muted|info|warning|error|success)\]"
 )
-_COMMAND = re.compile(r"(?<![\w./-])apm (?P<name>[a-z][a-z-]*)(?P<rest>[^'\"`|\n]*)")
-_STOP = re.compile(
-    r" (?:to|or|and|for|if|when|then|first|again|instead|with your)\b|[,;]| \(|\. |: |  "
+# The command word: a subcommand, a root option ("apm --version") or an
+# interpolated name ("apm {verb}"), which must resolve through RESOLUTIONS.
+_COMMAND = re.compile(
+    r"(?<![\w./-])apm (?P<name>--?[a-z][a-z-]*|[a-z][a-z-]*|\{[^{}]*\})"
+    r"(?P<glue>(?:\{[^{}]*\})*)"  # f"apm uninstall{scope} ...": a value glued to the word
+)
+# One argument after the command: a shell-quoted string or a bare word. A
+# quote right after the command word (no space) closes a quoted command.
+_TOKEN = re.compile(r"""(?P<space>[ \t]+)(?P<word>"[^"\n]*"|'[^'\n]*'|[^\s'"`|]+)""")
+_STOP_WORDS = frozenset(
+    {"to", "or", "and", "for", "if", "when", "then", "first", "again", "instead"}
 )
 # "apm pack does not follow ...": the product named in prose, not a command.
-_PROSE = re.compile(
-    r" (?:does|did|would|will|is|are|was|can|cannot|could|has|have|needs|should|must|"
-    r"only|never|always|now|already|also|itself|reads|writes|uses|keeps|treats)\b"
-)
-_TRAILING = re.compile(r"[ .:)]+$")
-_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w-]*>")
+_PROSE = frozenset(
+    {
+        "does", "did", "would", "will", "is", "are", "was", "can", "cannot", "could",
+        "has", "have", "needs", "should", "must", "only", "never", "always", "now",
+        "already", "also", "itself", "reads", "writes", "uses", "keeps", "treats",
+    }
+)  # fmt: skip
+_END = ",;.:)"
+_SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>")
+# Interpolated command words the AST cannot read, resolved by reading the code.
+# Each entry is checked: an unresolved "apm {...}" fails the scan, and an entry
+# no template uses any more is stale.
+RESOLUTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
+    # verb == "approve" returns approve_command(...) first; only deny reaches the f-string.
+    ("src/apm_cli/commands/approve.py::_trust_command", "{verb}"): ("deny",),
+    # record["command"] is validated against _COMMANDS = ("install", "update").
+    ("src/apm_cli/install/manifest_journal.py::_interrupted", "{record['command']}"): (
+        "install",
+        "update",
+    ),
+}
 _STEP = re.compile(r"(?P<journey>[A-Z]\d+):(?P<n>\d+)")
 _ISSUE = re.compile(r"#\d+")
 
 
 def command_names() -> frozenset[str]:
-    """Top-level command names of the shipped CLI group."""
+    """Top-level command names and root options (``--version``) of the shipped CLI group."""
     from apm_cli.cli import cli
 
-    return frozenset(cli.commands)
+    options = {opt for param in cli.params for opt in param.opts}
+    helps = (cli.context_settings or {}).get("help_option_names") or ["--help"]
+    return frozenset({*cli.commands, *options, *helps})
 
 
 # -- the AST walk ------------------------------------------------------------
@@ -90,6 +116,9 @@ def _template(node: ast.AST) -> str | None:
         first = node.elts[0]
         if not (isinstance(first, ast.Constant) and first.value == "apm"):
             return None
+        # An argv holds only strings: ("apm", None, "linkmaterialization") is a key.
+        if any(isinstance(e, ast.Constant) and not isinstance(e.value, str) for e in node.elts):
+            return None
         words = []
         for element in node.elts:
             if isinstance(element, ast.Constant) and isinstance(element.value, str):
@@ -108,16 +137,36 @@ def commands_in(template: str, names: frozenset[str]) -> list[str]:
     text = _RICH_TAG.sub(lambda tag: "\n" if tag.group(0)[1] == "/" else "", template)
     found = []
     position = 0
-    # Resume after each command, never after its greedy tail: "apm init, then
-    # add lifecycle: with apm lifecycle init" prints two commands.
+    # Resume after each command, never after its tail: "apm init, then add
+    # lifecycle: with apm lifecycle init" prints two commands.
     while match := _COMMAND.search(text, position):
-        position = match.end("name")
-        if match.group("name") not in names or _PROSE.match(match.group("rest")):
+        name = match.group("name")
+        position = match.end()
+        if name[0] != "{" and name not in names:
             continue
-        rest = _TRAILING.sub("", _STOP.split(match.group("rest"), maxsplit=1)[0])
-        position = match.start("rest") + len(rest)
-        found.append(f"apm {match.group('name')}{rest}")
+        words, position, prose = _arguments(text, position)
+        if not prose:
+            found.append(" ".join(["apm", name + match.group("glue"), *words]))
     return found
+
+
+def _arguments(text: str, position: int) -> tuple[list[str], int, bool]:
+    """The arguments after a command word, up to prose, punctuation or a stop word."""
+    words: list[str] = []
+    while token := _TOKEN.match(text, position):
+        word, space = token.group("word"), token.group("space")
+        if len(space) > 1 or word in _STOP_WORDS or word in _SHELL or word[0] in "(#":
+            break  # "  |  Approve:", " to restore", " (replace ...)", " # comment", " && ..."
+        if not words and word in _PROSE:
+            return [], token.end(), True
+        if word[0] not in "\"'" and word[-1] in _END:
+            stripped = word.rstrip(_END)
+            if stripped:
+                words.append(stripped)
+            return words, token.start("word") + len(stripped), False
+        words.append(word)
+        position = token.end()
+    return words, position, False
 
 
 class _Walker(ast.NodeVisitor):
@@ -227,13 +276,19 @@ def _modules(src: Path) -> Iterator[tuple[str, ast.Module]]:
         yield relative, ast.parse(path.read_text(encoding="utf-8"), filename=relative)
 
 
-def scan(src: Path = SRC, names: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
+def scan(
+    src: Path = SRC,
+    names: frozenset[str] | None = None,
+    resolutions: Mapping[tuple[str, str], tuple[str, ...]] = RESOLUTIONS,
+) -> tuple[list[dict], list[str], list[str]]:
     """Every distinct emit site of a remedy under *src*, and the catalog ids nothing renders.
 
     A row is one ``site | command`` pair: catalog ids that share a command at
     one render site (``refuse_refused_hook_cleanup`` renders four
     ``apm uninstall {packages}`` ids) are one row, so mapping one printed
-    command maps one row.
+    command maps one row. The third value lists every problem with an
+    interpolated command word: unresolved (``apm {name}`` with no
+    RESOLUTIONS entry) or a stale RESOLUTIONS entry.
     """
     names = names if names is not None else command_names()
     modules = list(_modules(src))
@@ -241,12 +296,23 @@ def scan(src: Path = SRC, names: frozenset[str] | None = None) -> tuple[list[dic
     catalog = next((_catalog(tree) for path, tree in modules if path == catalog_path), {})
     rows: dict[str, dict] = {}
     rendered: set[str] = set()
+    unresolved: list[str] = []
+    used: set[tuple[str, str]] = set()
     for path, tree in modules:
         walker = _Walker()
         walker.visit(tree)
         for qualname, template in walker.templates:
+            site = f"{path}::{qualname}"
             for command in commands_in(template, names):
-                _add(rows, f"{path}::{qualname}", command)
+                word = command.split(" ", 2)[1]
+                if word[0] != "{":
+                    _add(rows, site, command)
+                elif (site, word) in resolutions:
+                    used.add((site, word))
+                    for value in resolutions[(site, word)]:
+                        _add(rows, site, command.replace(word, value, 1))
+                else:
+                    unresolved.append(f"unresolved command word in {site}: {command!r}")
         for qualname, name in walker.names:
             if name not in catalog or (path == catalog_path and qualname == "<module>"):
                 continue  # the catalog's own definitions are not render sites
@@ -258,7 +324,8 @@ def scan(src: Path = SRC, names: frozenset[str] | None = None) -> tuple[list[dic
         if not row["catalog"]:
             del row["catalog"]
     unrendered = sorted({ident for held in catalog.values() for ident, _ in held} - rendered)
-    return [rows[key] for key in sorted(rows)], unrendered
+    unresolved += [f"stale resolution {key!r}" for key in sorted(set(resolutions) - used)]
+    return [rows[key] for key in sorted(rows)], unrendered, sorted(unresolved)
 
 
 def collect(src: Path = SRC, names: frozenset[str] | None = None) -> list[dict]:
@@ -290,8 +357,19 @@ def unmapped(rows: Iterable[Mapping]) -> list[str]:
     return [row["id"] for row in rows if not row.get("step") and not row.get("known")]
 
 
-def merge(generated: list[dict], recorded: Mapping, unrendered: list[str] | None = None) -> dict:
-    """The inventory to write: fresh rows, the recorded mapping kept, the ceiling only lowered."""
+def merge(
+    generated: list[dict],
+    recorded: Mapping,
+    unrendered: list[str] | None = None,
+    *,
+    raise_ceiling: str | None = None,
+) -> dict:
+    """The inventory to write: fresh rows, the recorded mapping kept, the ceiling only lowered.
+
+    *raise_ceiling* (a reason) sets the ceiling to the unmapped count and records
+    the raise in ``ceiling_history``; the base-ref check still refuses growth
+    once the inventory is on the base branch.
+    """
     mapping = {row["id"]: row for row in recorded.get("rows", ())}
     rows = []
     for row in generated:
@@ -303,46 +381,82 @@ def merge(generated: list[dict], recorded: Mapping, unrendered: list[str] | None
         rows.append({**row, **kept})
     count = len(unmapped(rows))
     ceiling = recorded.get("unmapped_ceiling")
+    history = list(recorded.get("ceiling_history") or ())
+    if raise_ceiling:
+        history.append({"from": ceiling, "to": count, "reason": raise_ceiling})
+        ceiling = None
     return {
         "schema": SCHEMA,
         "unmapped_ceiling": count if ceiling is None else min(int(ceiling), count),
+        "ceiling_history": history,
         "unrendered_catalog": unrendered or [],
         "rows": rows,
     }
 
 
 def _journey_steps() -> dict[str, dict]:
+    """Every journey step, with the runner's facts about it.
+
+    ``_oracles`` is the step's oracle set in ``index.yaml``; ``_in_place`` is
+    true when a later step applies its ``remediate`` (``remediate_from``).
+    """
     import yaml
 
+    index = yaml.safe_load((JOURNEYS / "index.yaml").read_text(encoding="ascii"))
+    oracles = {
+        f"{journey['id']}:{spec['n']}": frozenset(spec.get("oracles") or ())
+        for journey in index["journeys"]
+        for spec in journey["steps"]
+    }
     steps = {}
     for path in sorted(JOURNEYS.glob("*/*.yaml")):
         journey = yaml.safe_load(path.read_text(encoding="ascii"))
+        sources = {step.get("remediate_from") for step in journey.get("steps") or ()}
         for step in journey.get("steps") or ():
-            steps[f"{journey['id']}:{step['n']}"] = step
+            key = f"{journey['id']}:{step['n']}"
+            steps[key] = {
+                **step,
+                "_oracles": oracles.get(key, frozenset()),
+                "_in_place": step["n"] in sources,
+            }
     return steps
 
 
 def step_advice(step: Mapping) -> list[tuple[str, bool]]:
-    """(advice, durable) for each printed advice a journey step executes as printed.
+    """(advice, durable) for each printed advice the runner executes as printed.
 
-    *durable* is whether the step asserts the advice's outcome on durable state:
-    a ``remediate`` advice with an ``outcome``, a ``hint`` step with
-    ``file_lines``, ``files`` or a hint ``outcome``, and a ``diagnose`` advice (O8b snapshots every
-    durable root and asserts the advice writes nothing).
+    The runner's rules (tests/lifecycle/journeys/test_journeys.py,
+    ``_step_oracles``): ``remediate`` runs on a red step whose index oracles
+    include O8a, or in place for a later ``remediate_from``; ``diagnose`` runs
+    on a red step with O8b; a ``hint`` always runs. Advice that never runs is
+    not listed. *durable* is whether a check that runs asserts its outcome on
+    durable state: a remediate ``outcome``; for a hint, ``file_lines`` (KEY,
+    every step), ``files`` only when O9 is selected, or a hint ``outcome``;
+    for diagnose, O8b's snapshot of every durable root.
     """
-    advice = [
-        (str(a["advice"]), asserts_outcome(a.get("outcome")))
-        for a in step.get("remediate") or ()
-        if "advice" in a
-    ]
-    if step.get("diagnose"):
+    oracles = step.get("_oracles") or frozenset()
+    red = any(code for code in _exit_codes(step))
+    advice = []
+    if (red and "O8a" in oracles) or step.get("_in_place"):
+        advice += [
+            (str(a["advice"]), asserts_outcome(a.get("outcome")))
+            for a in step.get("remediate") or ()
+            if "advice" in a
+        ]
+    if step.get("diagnose") and red and "O8b" in oracles:
         advice.append((str(step["diagnose"]["advice"]), True))
     if step.get("hint"):
         hint = step["hint"]
         file_lines = any(lines for lines in (step.get("file_lines") or {}).values())
-        durable = bool(file_lines or step.get("files") or asserts_outcome(hint.get("outcome")))
+        files = bool(step.get("files")) and "O9" in oracles
+        durable = bool(file_lines or files or asserts_outcome(hint.get("outcome")))
         advice.append((str(hint["advice"]), durable))
     return advice
+
+
+def _exit_codes(step: Mapping) -> list[int]:
+    codes = step.get("exit", 0)
+    return [int(code) for code in (codes if isinstance(codes, list) else [codes])]
 
 
 def asserts_outcome(outcome: Mapping | None) -> bool:
@@ -434,11 +548,16 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--write", action="store_true")
     parser.add_argument("--base-ref", help="git ref whose unmapped_ceiling may not be exceeded")
+    parser.add_argument(
+        "--raise-ceiling",
+        metavar="REASON",
+        help="with --write: set the ceiling to the unmapped count and record why (a one-off)",
+    )
     args = parser.parse_args(argv)
-    generated, unrendered = scan()
+    generated, unrendered, unresolved = scan()
     recorded = load() if INVENTORY.exists() else {}
     if args.write:
-        merged = merge(generated, recorded, unrendered)
+        merged = merge(generated, recorded, unrendered, raise_ceiling=args.raise_ceiling)
         INVENTORY.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
         print(f"[+] {len(merged['rows'])} remedies, {len(unmapped(merged['rows']))} unmapped")
         return 0
@@ -451,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         except BaselineError as error:
             print(f"[x] {error}", file=sys.stderr)
             return 1
-    problems = check(recorded, generated, base=base, unrendered=unrendered)
+    problems = [*unresolved, *check(recorded, generated, base=base, unrendered=unrendered)]
     for problem in problems:
         print(f"[x] {problem}", file=sys.stderr)
     if not problems:

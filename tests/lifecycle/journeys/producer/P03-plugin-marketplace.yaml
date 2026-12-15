@@ -66,7 +66,11 @@ steps:
     key_lines: ["| [+]    | my-plugin |    [+]    |      [+]      |  [+]   | OK", "[+] All 1 entries OK"]
     forbidden_lines: ["Git failed during ls-remote"]
   - n: 6
-    hint: {from: 4, advice: apm pack}
+    # The index runs no O9 here, so the hint states its durable outcome itself.
+    hint:
+      from: 4
+      advice: apm pack
+      outcome: {has: {.claude-plugin/marketplace.json: ['"plugins"', my-plugin]}}
     run: [apm pack]
     exit: 0
     files: [.claude-plugin/marketplace.json, "build/my-plugin-0.1.0/*"]

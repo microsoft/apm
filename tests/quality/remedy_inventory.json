@@ -1,6 +1,13 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 848,
+  "unmapped_ceiling": 854,
+  "ceiling_history": [
+    {
+      "from": 848,
+      "to": 854,
+      "reason": "QL ruling on #6417 at 76d7238a (threads PRRT_kwDOPyZEpc7EKjry, PRRT_kwDOPyZEpc7EKjsB, PRRT_kwDOPyZEpc7EKjsV, PRRT_kwDOPyZEpc7EKjsn, PRRT_kwDOPyZEpc7EKjs4): the scan now reads root options, quoted arguments, path placeholders and resolved command words, so remedies it missed before are counted; shrink-only from here"
+    }
+  ],
   "unrendered_catalog": [],
   "rows": [
     {
@@ -404,7 +411,9 @@
     {
       "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm install -g <org/repo>",
       "command": "apm install -g <org/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/repo>"
+      ],
       "catalog": [
         "home-manifest-user-scope-lock",
         "home-manifest-user-scope-lock-export",
@@ -520,6 +529,14 @@
       ],
       "catalog": [
         "bundle-executables-allow"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/approve.py::_trust_command | apm deny {flags}{...}",
+      "command": "apm deny {flags}{...}",
+      "placeholders": [
+        "{...}",
+        "{flags}"
       ]
     },
     {
@@ -1071,7 +1088,9 @@
     {
       "id": "src/apm_cli/commands/init.py::_resolve_init_targets | apm init --target <target,...>",
       "command": "apm init --target <target,...>",
-      "placeholders": [],
+      "placeholders": [
+        "<target,...>"
+      ],
       "catalog": [
         "init-targets-undetected"
       ]
@@ -1132,7 +1151,9 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm install -g <org/repo>",
       "command": "apm install -g <org/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/repo>"
+      ],
       "catalog": [
         "user-manifest-missing"
       ]
@@ -1147,7 +1168,9 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm install <org/package>",
       "command": "apm install <org/package>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/package>"
+      ],
       "catalog": [
         "registry-package-install"
       ]
@@ -1155,7 +1178,9 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm install <org/repo>",
       "command": "apm install <org/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/repo>"
+      ],
       "catalog": [
         "project-manifest-bootstrap"
       ]
@@ -1296,7 +1321,9 @@
     {
       "id": "src/apm_cli/commands/lock.py::_run_lock | apm install -g <org/repo>",
       "command": "apm install -g <org/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/repo>"
+      ],
       "catalog": [
         "user-manifest-missing"
       ]
@@ -1738,8 +1765,8 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/policy.py::status | apm install -g) policy posture",
-      "command": "apm install -g) policy posture",
+      "id": "src/apm_cli/commands/policy.py::status | apm install -g",
+      "command": "apm install -g",
       "placeholders": []
     },
     {
@@ -1873,6 +1900,11 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/self_update.py::self_update | apm --version",
+      "command": "apm --version",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/commands/self_update.py::self_update | apm config set self-update.channel stable",
       "command": "apm config set self-update.channel stable",
       "placeholders": []
@@ -1995,7 +2027,9 @@
     {
       "id": "src/apm_cli/commands/uninstall/engine.py::_resolve_marketplace_packages | apm uninstall <owner/repo>",
       "command": "apm uninstall <owner/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<owner/repo>"
+      ],
       "catalog": [
         "marketplace-ref-unresolved"
       ]
@@ -2277,7 +2311,9 @@
     {
       "id": "src/apm_cli/commands/update.py::update | apm install -g <org/repo>",
       "command": "apm install -g <org/repo>",
-      "placeholders": [],
+      "placeholders": [
+        "<org/repo>"
+      ],
       "catalog": [
         "user-manifest-missing"
       ]
@@ -2814,6 +2850,11 @@
     {
       "id": "src/apm_cli/core/errors.py::render_unknown_target_error | apm targets",
       "command": "apm targets",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/experimental.py::<module> | apm --version",
+      "command": "apm --version",
       "placeholders": []
     },
     {
@@ -3700,6 +3741,20 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/manifest_journal.py::_interrupted | apm install {...}",
+      "command": "apm install {...}",
+      "placeholders": [
+        "{...}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::_interrupted | apm update {...}",
+      "command": "apm update {...}",
+      "placeholders": [
+        "{...}"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/manifest_journal.py::_settle_other_source | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4518,6 +4573,11 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/integration/copilot_app_db.py::_check_user_version | apm --version",
+      "command": "apm --version",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/integration/copilot_app_workflow_integrator.py::CopilotAppWorkflowIntegrator.integrate | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4721,9 +4781,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/mcp_registry_hints.py::_emit_registry_choice_hint | apm mcp search",
-      "command": "apm mcp search",
-      "placeholders": []
+      "id": "src/apm_cli/integration/mcp_registry_hints.py::_emit_registry_choice_hint | apm mcp search \"{server_name}\"",
+      "command": "apm mcp search \"{server_name}\"",
+      "placeholders": [
+        "{server_name}"
+      ]
     },
     {
       "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install --target {targets}",
@@ -4944,7 +5006,9 @@
     {
       "id": "src/apm_cli/lens/render.py::hints | apm install <owner/repo>",
       "command": "apm install <owner/repo>",
-      "placeholders": []
+      "placeholders": [
+        "<owner/repo>"
+      ]
     },
     {
       "id": "src/apm_cli/lens/render.py::hints | apm list {name} --target {harness}",
@@ -5180,8 +5244,8 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/marketplace/init_template.py::<module> | apm pack --marketplace=claude",
-      "command": "apm pack --marketplace=claude",
+      "id": "src/apm_cli/marketplace/init_template.py::<module> | apm pack --marketplace=claude,codex --json",
+      "command": "apm pack --marketplace=claude,codex --json",
       "placeholders": []
     },
     {

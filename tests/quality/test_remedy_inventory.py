@@ -27,7 +27,7 @@ inventory = importlib.util.module_from_spec(_SPEC)
 sys.modules.setdefault("remedy_inventory", inventory)
 _SPEC.loader.exec_module(inventory)
 
-_NAMES = frozenset({"approve", "init", "install", "run"})
+_NAMES = frozenset({"approve", "init", "install", "run", "--version"})
 _RUN_HINT = "src/apm_cli/commands/run.py::preview | apm run {script_name} {*...}"
 
 
@@ -39,7 +39,8 @@ def _package(tmp_path: Path, source: str) -> Path:
 
 
 def test_committed_inventory_matches_the_source_and_its_mapping() -> None:
-    rows, unrendered = inventory.scan()
+    rows, unrendered, unresolved = inventory.scan()
+    assert unresolved == []
     assert inventory.check(inventory.load(), rows, unrendered=unrendered) == []
 
 
@@ -130,7 +131,7 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
         '"add": _entry("by-op-add", "apm approve", "y")}\n',
         encoding="utf-8",
     )
-    rows, unrendered = inventory.scan(src, _NAMES)
+    rows, unrendered, _ = inventory.scan(src, _NAMES)
     assert [(row["id"], row["catalog"]) for row in rows] == [
         ("src/apm_cli/commands/fixture.py::by_op | apm approve", ["by-op-add"]),
         ("src/apm_cli/commands/fixture.py::by_op | apm run --list", ["by-op-lock"]),
@@ -142,14 +143,74 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
 
 def test_a_mapped_remedy_needs_a_durable_outcome() -> None:
     row = {"id": "x", "command": "apm uninstall {package}", "step": "J1:2", "outcome": "gone"}
-    bare = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b"}]}}
+    red = {"exit": 1, "_oracles": frozenset({"O8a"})}
+    bare = {"J1:2": {**red, "remediate": [{"advice": "apm uninstall a/b"}]}}
     assert inventory._mapping_problems(row, bare) == [
         "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
     ]
-    empty = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": {"lacks": {}}}]}}
+    empty = {
+        "J1:2": {**red, "remediate": [{"advice": "apm uninstall a/b", "outcome": {"lacks": {}}}]}
+    }
     assert inventory._mapping_problems(row, empty) == [
         "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
     ]
     outcome = {"lacks": {"apm.yml": ["a/b"]}}
-    held = {"J1:2": {"remediate": [{"advice": "apm uninstall a/b", "outcome": outcome}]}}
+    held = {"J1:2": {**red, "remediate": [{"advice": "apm uninstall a/b", "outcome": outcome}]}}
     assert inventory._mapping_problems(row, held) == []
+
+
+def test_advice_the_runner_never_executes_earns_no_credit() -> None:
+    """O8a runs only on a red step that selects it; ``files`` counts only under O9."""
+    row = {"id": "x", "command": "apm uninstall {package}", "step": "J1:2", "outcome": "gone"}
+    remediate = [{"advice": "apm uninstall a/b", "outcome": {"lacks": {"apm.yml": ["a/b"]}}}]
+    never = "step J1:2 executes no advice matching 'apm uninstall {package}'"
+    green = {"exit": 0, "_oracles": frozenset({"O8a"}), "remediate": remediate}
+    assert inventory._mapping_problems(row, {"J1:2": green}) == [never]
+    unselected = {"exit": 1, "_oracles": frozenset({"O5"}), "remediate": remediate}
+    assert inventory._mapping_problems(row, {"J1:2": unselected}) == [never]
+    in_place = {**green, "_in_place": True}  # a later step's remediate_from runs it
+    assert inventory._mapping_problems(row, {"J1:2": in_place}) == []
+
+    hint = {"hint": {"from": 1, "advice": "apm uninstall a/b"}, "files": ["apm.yml"]}
+    assert inventory._mapping_problems(row, {"J1:2": {**hint, "_oracles": frozenset()}}) == [
+        "step J1:2 asserts no durable outcome of 'apm uninstall {package}'"
+    ]
+    assert inventory._mapping_problems(row, {"J1:2": {**hint, "_oracles": {"O9"}}}) == []
+
+
+def test_an_unresolved_command_word_fails_the_scan(tmp_path: Path) -> None:
+    src = _package(tmp_path, 'def deny(verb):\n    return f"apm {verb} --user pkg"\n')
+    rows, _, unresolved = inventory.scan(src, _NAMES, resolutions={})
+    assert rows == []
+    assert unresolved == [
+        "unresolved command word in src/apm_cli/commands/fixture.py::deny: 'apm {verb} --user pkg'"
+    ]
+    site = "src/apm_cli/commands/fixture.py::deny"
+    rows, _, unresolved = inventory.scan(src, _NAMES, resolutions={(site, "{verb}"): ("deny",)})
+    assert [row["command"] for row in rows] == ["apm deny --user pkg"]
+    assert unresolved == []
+    stale = {(site, "{verb}"): ("deny",), (site, "{other}"): ("x",)}
+    assert inventory.scan(src, _NAMES, resolutions=stale)[2] == [
+        f"stale resolution {(site, '{other}')!r}"
+    ]
+
+
+def test_root_options_quoted_arguments_and_path_placeholders_are_kept(tmp_path: Path) -> None:
+    src = _package(
+        tmp_path,
+        "def f(name):\n"
+        '    _rich_info("Check with apm --version, then upgrade.")\n'
+        "    _rich_info(f'Search: apm install \"{name}\" --dry-run  |  or not')\n"
+        "    _rich_info(\"Run 'apm install -g <org/repo>' or apm init --target <target,...>\")\n",
+    )
+    rows = {row["command"]: row for row in inventory.collect(src, _NAMES)}
+    assert sorted(rows) == [
+        "apm --version",
+        "apm init --target <target,...>",
+        'apm install "{name}" --dry-run',
+        "apm install -g <org/repo>",
+    ]
+    assert rows["apm install -g <org/repo>"]["placeholders"] == ["<org/repo>"]
+    assert rows["apm init --target <target,...>"]["placeholders"] == ["<target,...>"]
+    # A concrete execution maps the placeholder row.
+    assert inventory._pattern("apm install -g <org/repo>").fullmatch("apm install -g a/b")
