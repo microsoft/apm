@@ -14,8 +14,9 @@ pytestmark = [
 ]
 
 
-def test_known_red_cells_stay_within_the_reviewed_ceiling() -> None:
-    assert len(KNOWN_RED) <= KNOWN_RED_CEILING, sorted(KNOWN_RED)
+def test_the_known_red_count_equals_the_ceiling_exactly() -> None:
+    """Strict xfail fails a cell that turns green; its entry and the ceiling then drop together."""
+    assert len(KNOWN_RED) == KNOWN_RED_CEILING, sorted(KNOWN_RED)
 
 
 def test_each_known_red_cell_names_a_kill_point_its_bug_and_an_unexpired_review() -> None:
