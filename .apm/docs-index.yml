@@ -922,6 +922,14 @@ pages:
     cli: []
     flags: []
     schemas: []
+- path: docs/src/content/docs/specs/openapm-editors-draft.md
+  title: OpenAPM editor's draft
+  persona: spec
+  promise: meta
+  documents_symbols:
+    cli: []
+    flags: []
+    schemas: []
 - path: docs/src/content/docs/specs/openapm-v0.1.md
   title: OpenAPM v0.1
   persona: spec
