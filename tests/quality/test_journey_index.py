@@ -238,3 +238,61 @@ def test_advice_kind_follows_the_index(step: dict, laws: set[str], problem: str)
     assert any(problem in p for p in problems), problems
     sound = {"n": 4, "diagnose": {"advice": "apm list", "promises": ["x"]}}
     assert _advice_problems(sound, {4: {"O5", "O8b"}}) == []
+
+
+def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones() -> None:
+    """#5510: the oracle set of a step is derived from the applies predicates; the list adds."""
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99", "golden": True}
+    install = {"n": 1, "argv": [["apm", "install"]], "oracles": ["O7"]}
+    help_step = {"n": 2, "argv": [["apm", "install", "--help"]], "oracles": []}
+    shell = {"n": 3, "argv": [["git", "add", "."]], "oracles": []}
+    manual = {"n": 4, "argv": [], "oracles": ["O13"]}
+    assert effective.effective_oracles(journey, install) == {"O3", "O4", "O5", "O7"}
+    assert effective.pending_oracles(journey, install) == {"O1", "O6", "O9"}
+    assert effective.pending_oracles(journey, help_step) == {"O1"}
+    assert effective.effective_oracles(journey, shell) == {"O5"}
+    assert effective.effective_oracles(journey, manual) == {"O13"}
+    assert effective.pending_oracles({"id": "J98"}, manual) == frozenset()
+    listed = {**install, "oracles": ["O6"]}
+    assert "O6" in effective.effective_oracles(journey, listed)
+    assert "O6" not in effective.pending_oracles(journey, listed)
+    # A step without argv states its command line only in cmd.
+    consumer = {"n": 5, "kind": "apm", "cmd": "consumer: apm install you/skills#v1.0.0"}
+    git_only = {"n": 6, "kind": "shell", "cmd": "git add . && git commit -m 'deps'"}
+    wrapped = {"n": 7, "kind": "shell", "cmd": "GITHUB_HOST=h apm install o/p && apm audit --ci"}
+    assert effective.effective_oracles(journey, consumer) == {"O3", "O4", "O5"}
+    assert effective.pending_oracles(journey, consumer) == {"O1", "O6", "O9"}
+    assert effective.effective_oracles(journey, git_only) == {"O5"}
+    assert effective.effective_oracles(journey, wrapped) == {"O3", "O4", "O5"}
+    # O1 covers every command of a golden journey, a plain process included.
+    assert effective.pending_oracles(journey, shell) == {"O1"}
+    assert effective.pending_oracles(journey, git_only) == {"O1"}
+    assert effective.pending_oracles({"id": "J98"}, shell) == frozenset()
+
+
+def test_an_executable_step_never_runs_a_command_its_catalogue_entry_omits() -> None:
+    """#5510: a step whose run the catalogue derives no command for is reported, not dropped."""
+    from tests.lifecycle.journeys import effective
+
+    journey = {"id": "J99", "golden": True}
+    prose = {"n": 1, "kind": "manual", "cmd": "copy docs CI workflow snippet"}
+    run = ["apm install --frozen", "apm audit --ci"]
+    assert effective.omitted_commands(journey, prose, run) == run
+    partial = {"n": 2, "kind": "apm", "argv": [["apm", "audit"]]}
+    assert effective.omitted_commands(journey, partial, ["apm audit", "apm list p"]) == [
+        "apm list p"
+    ]
+    assert effective.omitted_commands(journey, prose, ["git clone x"]) == ["git clone x"]
+    covered = {"n": 3, "kind": "apm", "argv": [["apm", "install", "--frozen"], ["apm", "audit"]]}
+    assert effective.omitted_commands(journey, covered, run) == []
+    assert effective.omitted_commands(journey, prose, []) == []
+
+
+def test_every_derived_oracle_is_a_catalog_oracle() -> None:
+    from tests.lifecycle.journeys import effective
+
+    derived = set(effective.DERIVED) | set(effective.PENDING)
+    assert derived <= set(_load()["oracles"]), sorted(derived - set(_load()["oracles"]))
+    assert not set(effective.DERIVED) & set(effective.PENDING)

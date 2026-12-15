@@ -8,6 +8,7 @@ and what it returns.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -103,6 +104,35 @@ def test_no_provider_yields_means_no_policy(
 
     assert fetches.calls == ["acme/.github-private", "acme/.github", "acme/.apm", "acme/_apm"]
     assert result.policy is None and result.outcome == "absent"
+
+
+@pytest.mark.req("req-pl-001")
+@pytest.mark.parametrize("usable", [True, False])
+def test_operator_selected_source_replaces_every_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usable: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.policy import policy
+
+    project = _git_project(tmp_path / "app", {"origin": "git@ssh.example.com:acme/app.git"})
+    (project / "apm.yml").write_text("name: app\nversion: 1.0.0\n", encoding="utf-8")
+    fetches = _Fetches(monkeypatch, found={"acme/.github": "org-policy"})
+    selected = _policy_file(tmp_path, "selected") if usable else tmp_path / "missing.yml"
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(policy, ["status", "--no-cache", "--json"])
+
+    assert fetches.calls == []
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    source = report["source"]
+    if usable:
+        assert source.endswith("selected.yml"), source
+    else:
+        assert source.startswith("APM_POLICY_SOURCE ") and source.endswith("missing.yml")
+        assert "not found" in (report["error"] or ""), report
 
 
 # --- req-pl-004: extends pinned to the leaf host -------------------------------

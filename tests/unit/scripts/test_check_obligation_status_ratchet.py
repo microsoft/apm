@@ -123,3 +123,51 @@ def test_an_unreadable_base_ref_fails_closed(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(ratchet, "load_baseline_at_ref", unknown)
     assert ratchet.main(["--base-ref", "0" * 40]) == 2
+
+
+def _ceiling(value: int, *bumps: dict) -> dict:
+    return {"lanes": {"T-8a": {"ceiling": value, "burn_down": "1.0.0"}}, "bumps": list(bumps)}
+
+
+def _bump(to: int, reason: str = "#5510 wave") -> dict:
+    return {"lane": "T-8a", "from": 15, "to": to, "reason": reason}
+
+
+@pytest.mark.parametrize(
+    ("head", "grown"),
+    [
+        (_ceiling(15), []),
+        (_ceiling(9), []),
+        (_ceiling(20), ["T-8a: 15 -> 20"]),
+        (_ceiling(20, _bump(20)), []),
+        (_ceiling(20, _bump(19)), ["T-8a: 15 -> 20"]),
+        (_ceiling(20, _bump(20, "wave two")), ["T-8a: 15 -> 20"]),
+    ],
+    ids=["unchanged", "lowered", "unreviewed", "reviewed", "wrong-to", "no-issue"],
+)
+def test_a_ceiling_rises_only_with_a_new_reviewed_bump(head: dict, grown: list[str]) -> None:
+    assert ratchet.unreviewed_bumps(_ceiling(15), head) == grown
+
+
+def test_a_bump_already_at_the_base_does_not_excuse_a_new_rise() -> None:
+    base = _ceiling(20, _bump(20))
+    assert ratchet.unreviewed_bumps(base, _ceiling(25, _bump(20))) == ["T-8a: 20 -> 25"]
+
+
+def test_a_ceiling_file_new_at_the_head_has_nothing_to_ratchet() -> None:
+    assert ratchet.unreviewed_bumps({}, _ceiling(500)) == []
+
+
+def test_main_fails_on_an_unreviewed_ceiling_rise(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ceilings = {"base": _ceiling(15), "head": _ceiling(30)}
+
+    def load(root: Path, ref: str | None) -> dict[str, dict]:
+        return {**_files(), "ceiling": ceilings["base" if ref else "head"]}
+
+    monkeypatch.setattr(ratchet, "_load", load)
+    assert ratchet.main(["--base-ref", "abc"]) == 1
+    assert "T-8a: 15 -> 30" in capsys.readouterr().out
+    ceilings["head"] = _ceiling(30, _bump(30))
+    assert ratchet.main(["--base-ref", "abc"]) == 0

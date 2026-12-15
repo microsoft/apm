@@ -99,9 +99,9 @@ jobs:
   # shard a disjoint list of test files, so a shard imports only its own
   # modules; tests/quality/test_ci_topology.py compares the lists with a
   # full collect. The required
-  # `Windows Compatibility Gate` aggregate needs all three results.
+  # `Windows Compatibility Gate` aggregate needs all four results.
   windows-compat-gate-1:
-    name: Windows Compatibility Gate (1/3)
+    name: Windows Compatibility Gate (1/4)
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -153,13 +153,13 @@ jobs:
         PYTHONUNBUFFERED: '1'
       run: >-
         uv run --frozen python -m scripts.ci_selections windows-unit
-        --shard-count 3 --shard-index $env:SHARD
+        --shard-count 4 --shard-index $env:SHARD
 
     - name: Select shard test files
       if: ${{ !cancelled() }}
       run: >-
         uv run --extra dev python -m scripts.ci_sharding files
-        --shard-count 3 --shard-index $env:SHARD
+        --shard-count 4 --shard-index $env:SHARD
         --shard-durations .github/ci-durations/windows-compat.json
         -m windows_compat --out shard-files.txt
         tests/integration
@@ -184,7 +184,7 @@ jobs:
         echo "::endgroup::"
 
   windows-compat-gate-2:
-    name: Windows Compatibility Gate (2/3)
+    name: Windows Compatibility Gate (2/4)
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -194,7 +194,7 @@ jobs:
     steps: *windows-compat-steps
 
   windows-compat-gate-3:
-    name: Windows Compatibility Gate (3/3)
+    name: Windows Compatibility Gate (3/4)
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -203,9 +203,19 @@ jobs:
       SHARD: "3"
     steps: *windows-compat-steps
 
+  windows-compat-gate-4:
+    name: Windows Compatibility Gate (4/4)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SHARD: "4"
+    steps: *windows-compat-steps
+
   windows-compat-gate:
     name: Windows Compatibility Gate
-    needs: [windows-compat-gate-1, windows-compat-gate-2, windows-compat-gate-3]
+    needs: [windows-compat-gate-1, windows-compat-gate-2, windows-compat-gate-3, windows-compat-gate-4]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -216,9 +226,10 @@ jobs:
         SHARD_1_RESULT: ${{ needs.windows-compat-gate-1.result }}
         SHARD_2_RESULT: ${{ needs.windows-compat-gate-2.result }}
         SHARD_3_RESULT: ${{ needs.windows-compat-gate-3.result }}
+        SHARD_4_RESULT: ${{ needs.windows-compat-gate-4.result }}
       run: |
-        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ]; then
-          echo "::error::Every Windows shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT' and '$SHARD_3_RESULT'."
+        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ]; then
+          echo "::error::Every Windows shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT' and '$SHARD_4_RESULT'."
           exit 1
         fi
 

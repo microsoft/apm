@@ -13,8 +13,6 @@ import subprocess
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
 
-import requests
-
 from ._policy_http import policy_get
 from ._remote import _remote_url_parts
 from .parser import PolicyValidationError, load_policy
@@ -22,6 +20,8 @@ from .schema import ApmPolicy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import requests
 
     from ..core.auth import AuthResolver
     from .discovery import PolicyFetchResult, _CacheEntry
@@ -251,6 +251,7 @@ def _gitlab_ancestry_cached_result(
     chain = list(cache_entry.chain_refs) or [ancestry_ref]
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=f"org:{chain[-1]}",
         cache_ref=ancestry_ref,
         cached=True,
@@ -487,6 +488,7 @@ def _gitlab_cached_policy_result(
 
     result = PolicyFetchResult(
         policy=cache_entry.policy,
+        rule_origins=cache_entry.rule_origins,
         source=cache_entry.source,
         expected_hash=expected_hash,
         warnings=cache_entry.warnings,
@@ -627,6 +629,8 @@ def _fetch_gitlab_contents(
 
     Returns ``(content_string, error_string)``. One will be ``None``.
     """
+    import requests
+
     from ..core.auth import AuthResolver
     from ..core.host_providers import HOST_PROVIDERS
 

@@ -133,6 +133,9 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 | `--format`, `-f text\|json\|sarif\|markdown` | `text` | Output format. `sarif` targets GitHub Code Scanning. `markdown` is for GitHub step summaries and is not allowed with `--ci`. |
 | `--output`, `-o PATH` | stdout | Write the report to a file. Format is auto-detected from extension (`.sarif`, `.sarif.json`, `.json`, `.md`) when `--format` is omitted. |
 
+Every JSON document, in default and `--ci` mode and for an unexpected error,
+carries a top-level `schema_version` (`1`); the scan report keeps its
+`"version": "1"` field.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
@@ -165,7 +168,7 @@ single-file `--file` operation is unchanged.
 | `--ci` | off | Run lockfile consistency checks and drift as a CI gate. Run it from the project root: without an `apm.yml` in the current directory it fails `manifest-missing` (exit 1) instead of passing an empty audit. Cannot be combined with `--strip`, `--dry-run`, `--file`, or `PACKAGE`. |
 | `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
 | `--policy-add REF` | none | With `--ci`, add a local policy file, `https://` URL or `owner/repo` to the discovered policy or the base selected by `--policy`. Repeat to tighten in order. `org` adds nothing. An unavailable addition fails the gate (exit 1), even when discovery failures only warn. A blank ref, use without `--ci`, or combining with `--no-policy` is a usage error (exit 2). `APM_POLICY_DISABLE=1` disables all layers with a warning. |
-| `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. |
+| `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
 
@@ -396,6 +399,17 @@ modify content while any owner reference is invalid. Stale owner rows never
 authorize deleting files -- only `apm prune` reconciles them, and only ever
 as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 
+### Generated-file marking
+
+In a git repository, both modes compare the APM block in the repository-root
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
+stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+line in text mode, a `"warned": true` check in `--ci` JSON and a
+`warning`-level result in SARIF. It never changes the exit code. Run
+`apm install` to refresh the block; a repository whose `.gitattributes` holds
+`# apm: generated-marking off` gets no finding. See
+[Mark deployed files as generated](../../../consumer/install-packages/#mark-deployed-files-as-generated).
+
 ### CI checks (`--ci`)
 
 `--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), ref consistency, deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
@@ -428,9 +442,17 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 
-With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
+With `--format json`, an unexpected error exits 1 and prints one JSON document on stdout instead of plain text: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
+
+A CI JSON check with failed or warned policy violations (including a warning a check passes with, such as `mcp.self_defined: warn`) carries `policy_attribution`: one row per violation and triggering rule, in detail order. Each row has:
+
+- `detail_index`: index into the check's `details`, or `null` for a check-level violation.
+- `rule`: the policy field, such as `dependencies.deny`.
+- `basis` and `sources`: `sources` are positions in `policy.chain` (root first, each `--policy-add` layer after the base), or `[0]` for a single `policy.source`. `direct` names the policies that authored the exact `deny`/`require` entry, the winning value of a limit or switch (every tie), or each allow list that rejects the subject on its own. `joint` names every allow list when only their intersection rejects it. `default` means a built-in default decided it; `unknown` means APM cannot prove the author, for example a composition reported without `policy.chain` or a policy cached by an older APM. Both have empty `sources`.
+
+Clean, skipped and non-policy checks have no `policy_attribution`. Text and SARIF output are unchanged.
 
 A failing CI JSON check can carry `remediation`: the structured advice that clears it, with `id`, `command` (the exact `apm` command line), `fixes` (the state it clears) and optional `before` (a manual step first, such as deleting edited files) and `then` (a step after it succeeds). `remediations` lists every applicable remediation; `remediation` is the first. The text message renders the same advice.
 

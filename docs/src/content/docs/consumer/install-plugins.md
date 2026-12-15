@@ -161,6 +161,17 @@ A plugin that previously had hooks installed loose is refused with
 (add `--global` at user scope). A plugin without loose hooks switches on the
 next install, and APM removes its stale loose files.
 
+### Start Claude Code at the project root
+
+Claude Code loads a project's plugins only in sessions started at the project
+root, or moved there with `/cd`. It reads the project's `.claude/settings.json`
+from the directory a session starts in and does not search parent directories
+([settings](https://code.claude.com/docs/en/settings),
+[plugin loading](https://code.claude.com/docs/en/plugins/loading.md)). A session
+started in a subdirectory such as `src/` loads none of the plugins APM declared.
+The install that first registers the project's marketplace prints one `[i]`
+line saying so. User-scope plugins (`-g`) load in every session.
+
 ### Commit native plugins
 
 Commit `.agents/plugins/`, `.claude/settings.json`,
@@ -234,6 +245,7 @@ ledger is never deleted.
 | Hooks or commands that expect the plugin root, on targets other than `claude` and `copilot`, where APM splits the plugin ([#2824](https://github.com/microsoft/apm/issues/2824), [#3191](https://github.com/microsoft/apm/issues/3191), [#3181](https://github.com/microsoft/apm/issues/3181)) | Hook or command fails or points at a missing path | Use the plugin through Claude Code or Copilot |
 | Two plugins split for non-native targets ship a skill or agent with the same name ([#1120](https://github.com/microsoft/apm/issues/1120)) | Names collide | Install one of them, or select skills with `--skill` |
 | A plugin that declares other plugins in `plugin.json` `dependencies` | Parked until APM can resolve plugin dependencies | Declare the dependencies in your `apm.yml` and exclude the plugin from `claude` and `copilot` |
+| Claude Code managed settings that allow only listed marketplaces (`strictKnownMarketplaces`) without APM's local marketplace ([#6411](https://github.com/microsoft/apm/issues/6411)) | Claude Code does not load the plugin; `apm install` and `apm audit` warn and name the plugins | User scope: ask your organization to add the `directory` entry the warning prints. Project scope: APM suggests no entry, because one that admits `.agents/plugins` admits it in every cloned repository; an administrator can allow the exact absolute path of a trusted checkout |
 | A git worktree whose main checkout also has the plugin ([anthropics/claude-code#111812](https://github.com/anthropics/claude-code/issues/111812)) | Claude Code loads the main checkout's copy; `apm install` in a worktree warns about this | Keep plugin changes in the main checkout, or start Claude Code there |
 | Codex bundles | User scope, qualified on macOS arm64; the route is planned to change ([#3920](https://github.com/microsoft/apm/issues/3920)) | Use Codex's own `codex plugin add` |
 
@@ -265,10 +277,13 @@ Work down this list:
    plugin may be parked (step 3), or `false` in `enabledPlugins` turned it off.
 3. **Is something parked?** Run `apm approve --pending` (from `~/.apm` for user-scope
    plugins). Parked items need `apm approve <package>` and another install.
-4. **Did Claude Code load the change?** Start it from the repository root,
+4. **Did Claude Code load the change?** Start it from the repository root
+   ([a subdirectory session loads none](#start-claude-code-at-the-project-root)),
    accept the folder-trust prompt and start a new session (or run
    `/reload-plugins`). Copilot CLI 1.0.81 or later loads the same plugins.
-5. **Does a hook fail at runtime?** Check [Known gaps](#known-gaps).
+5. **Does a hook fail at runtime?** Check [Known gaps](#known-gaps). A
+   `[!] Claude Code will not load ...` line from `apm install` or `apm audit`
+   means your organization's managed settings block APM's local marketplace.
 6. **Is this an environment that does not load native plugins?** Native plugins
    are reported not to load in non-interactive `claude -p` runs (including
    claude-code-action) and in Copilot CLI 1.0.106. In a git worktree whose main

@@ -237,6 +237,7 @@ def preflight_skill_selection(
     source_plan: DeployableSourcePlan | None,
     diagnostics: DiagnosticCollector | None = None,
     logger=None,
+    source_selection: SkillSourceSelection | None = None,
 ) -> bool:
     """Report an unmatched skill selection before any primitive of the package writes.
 
@@ -246,7 +247,10 @@ def preflight_skill_selection(
     from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
-    selection = selected_skill_sources(package_info)
+    # The listing this run's same-name decision made, when there is one (#5832).
+    selection = (
+        source_selection if source_selection is not None else selected_skill_sources(package_info)
+    )
     if selection.route not in ("bundle", "subskills"):
         return True
     name_filter = (

@@ -66,7 +66,7 @@ steps:
     run: [apm uninstall acme/live-kit]
     exit: 0
     promises: [P-COMPAT-unknown-fields-preserved, P-COMPAT-vendor-keys-always-kept]
-    files: [apm.yml, apm.lock.yaml, apm_modules/, .agents/*, .claude/*, .github/*]
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .agents/*, .claude/*, .github/*]
     file_lines:
       apm.lock.yaml: [x-future-vendor, "future_dep_field: kept"]
     forbidden_lines: ["newer than this APM"]

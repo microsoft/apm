@@ -12,6 +12,7 @@ from apm_cli.core.remediation import (
     PROJECT_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.core.termination import note_interrupt_handled
 
 from ...compilation import AgentsCompiler, CompilationConfig
 from ...constants import AGENTS_MD_FILENAME, APM_DIR, APM_YML_FILENAME
@@ -362,6 +363,7 @@ def _watch_mode(
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
+            note_interrupt_handled()  # the stop request is served: exit as today (#6457)
             observer.stop()
             logger.progress("Stopped watching for changes", symbol="info")
             # Render aggregate perf counters accumulated across the

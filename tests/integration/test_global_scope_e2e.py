@@ -159,18 +159,21 @@ class TestGlobalDirectoryCreation:
         )
 
     def test_global_flag_creates_modules_subdir(self, apm_binary_path, fake_home):
-        """apm install --global should create ~/.apm/apm_modules/."""
+        """A failed apm install --global leaves no empty ~/.apm/apm_modules/ (#6328).
+
+        The first dependency download creates it, as in project scope.
+        """
         _run_apm(apm_binary_path, ["install", "--global"], fake_home, fake_home)
 
         modules = fake_home / ".apm" / "apm_modules"
-        assert modules.is_dir(), "~/.apm/apm_modules/ not created"
+        assert not modules.exists(), "~/.apm/apm_modules/ created before any download"
 
     def test_short_flag_g_creates_apm_dir(self, apm_binary_path, fake_home):
         """-g short flag should behave identically to --global."""
         _run_apm(apm_binary_path, ["install", "-g"], fake_home, fake_home)
 
         assert (fake_home / ".apm").is_dir(), "-g did not create ~/.apm/"
-        assert (fake_home / ".apm" / "apm_modules").is_dir()
+        assert not (fake_home / ".apm" / "apm_modules").exists()
 
     def test_directory_creation_is_idempotent(self, apm_binary_path, fake_home):
         """Running --global twice should not raise or corrupt the directory."""
@@ -178,7 +181,7 @@ class TestGlobalDirectoryCreation:
         _run_apm(apm_binary_path, ["install", "--global"], fake_home, fake_home)
 
         assert (fake_home / ".apm").is_dir()
-        assert (fake_home / ".apm" / "apm_modules").is_dir()
+        assert not (fake_home / ".apm" / "apm_modules").exists()
 
 
 # ---------------------------------------------------------------------------

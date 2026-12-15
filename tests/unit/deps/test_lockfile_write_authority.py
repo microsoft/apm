@@ -321,6 +321,199 @@ def test_a_sigterm_dropped_in_a_pre_commit_mark_stops_before_publication(lock: P
     assert ran == ["mark", "abandoned"]
 
 
+def test_a_second_scope_keeps_its_own_safe_points_after_a_first_commit(lock: Path) -> None:
+    """One process, two writer scopes: the first commit does not cover the second (#6457)."""
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_B)
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+    assert lock.read_text(encoding="utf-8") == DOC_A
+
+
+def _two_locks(tmp_path: Path) -> tuple[Path, Path]:
+    first, second = tmp_path / "a" / "apm.lock.yaml", tmp_path / "b" / "apm.lock.yaml"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(DOC_A.encode("utf-8"))
+    return first, second
+
+
+def test_a_failed_write_over_an_existing_lockfile_names_the_lockfile(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failed write changed nothing, so nothing is put back over it (#6457)."""
+    lock.write_text(DOC_A, encoding="utf-8")
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("apm_cli.utils.atomic_io.atomic_write_text", fail)
+    with pytest.raises(LockfileCommitError) as raised:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(lock, DOC_B)
+    assert str(raised.value) == "Could not generate apm.lock.yaml: read-only"
+    assert lock.read_text(encoding="utf-8") == DOC_A
+
+
+def test_a_commit_failing_on_its_second_lockfile_puts_the_first_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing commits until every lockfile is published (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, published = os.replace, []
+
+    def fail_second(source: str, destination: str) -> None:
+        published.append(destination)
+        if len(published) == 2:
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    with pytest.raises(LockfileCommitError), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+    with pytest.raises(KeyboardInterrupt):  # not durable: a SIGTERM still rolls back
+        request_termination()
+
+
+def test_a_sigterm_between_two_lockfiles_restores_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SIGTERM after the first lockfile publishes, before the second: the command rolls
+    back to its pre-command lockfiles and exits as interrupted (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, published = os.replace, []
+
+    def signal_before_second(source: str, destination: str) -> None:
+        published.append(destination)
+        if len(published) == 2:
+            request_termination()
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", signal_before_second)
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory modes")
+def test_an_unwritable_second_lockfile_puts_the_first_back_with_one_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only keys actually written are put back, so the first is restored once (#6457)."""
+    first, second = _two_locks(tmp_path)
+    second.write_bytes(DOC_A.encode("utf-8"))
+    replace, written = os.replace, []
+
+    def count(source: str, destination: str) -> None:
+        written.append(Path(destination).parent.name)
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", count)
+    second.parent.chmod(0o500)
+    try:
+        with pytest.raises(OSError) as raised, lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(first, DOC_B)
+            stage_lockfile(second, DOC_B)
+    finally:
+        second.parent.chmod(0o700)
+
+    assert not getattr(raised.value, "__notes__", None)
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert second.read_bytes() == DOC_A.encode("utf-8")
+    assert written == ["a", "a"]  # the first write, then its one restore
+
+
+def test_a_failed_restore_never_replaces_the_commit_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command reports why the commit failed; a failed put-back is a note on it."""
+    first, second = _two_locks(tmp_path)
+    replace, calls = os.replace, []
+
+    def fail_after_first(source: str, destination: str) -> None:
+        calls.append(destination)
+        if len(calls) > 1:
+            raise PermissionError(13, "Permission denied")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_after_first)
+    with pytest.raises(LockfileCommitError) as raised, lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert str(raised.value).startswith("Could not generate apm.lock.yaml")
+    assert raised.value.__notes__ == ["Could not restore apm.lock.yaml: Permission denied"]
+
+
+@pytest.mark.parametrize("dropped_at", [1, 2], ids=["while-publishing", "between-lockfiles"])
+def test_a_sigterm_dropped_while_publishing_puts_every_lockfile_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dropped_at: int
+) -> None:
+    """Dropped by a finalizer during the publication, a SIGTERM still rolls back (#6457)."""
+    first, second = _two_locks(tmp_path)
+    replace, calls = os.replace, []
+
+    def drop(source: str, destination: str) -> None:
+        calls.append(destination)
+        if len(calls) == dropped_at:
+            with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+                request_termination()
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", drop)
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prior-bytes snapshot reads through the lockfile opener: a FIFO never blocks it."""
+    import threading
+
+    from apm_cli.deps.lockfile_regular import LockfileNotRegularError
+
+    lock.write_text(DOC_A, encoding="utf-8")
+
+    def swap_in_a_fifo(path: Path) -> None:
+        path.unlink()
+        os.mkfifo(path)
+
+    monkeypatch.setattr("apm_cli.deps.lockfile.ensure_lockfile_writable", swap_in_a_fifo)
+    raised: list[BaseException] = []
+
+    def commit() -> None:
+        try:
+            with lockfile_write_scope(LockfileWriter.INSTALL):
+                stage_lockfile(lock, DOC_B)
+        except BaseException as exc:
+            raised.append(exc)
+
+    worker = threading.Thread(target=commit, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    if worker.is_alive():  # unblock the reader before failing
+        os.close(os.open(lock, os.O_WRONLY | os.O_NONBLOCK))
+    assert not worker.is_alive()
+    assert len(raised) == 1
+    assert isinstance(raised[0], LockfileNotRegularError)
+
+
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:
     target = tmp_path / "real.yaml"
     target.write_text(DOC_B, encoding="utf-8")
