@@ -25,6 +25,7 @@ from tests.utils.local_package import LocalPackageFactory
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-INV-I4", "P-INV-I7"),
 ]
 
