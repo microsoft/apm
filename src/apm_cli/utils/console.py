@@ -241,6 +241,81 @@ def _reset_console() -> None:
         _console_stderr = False
 
 
+class _HoldingConsole:
+    """A stdout console that records ``print`` calls instead of writing them.
+
+    Every other attribute (``is_terminal``, ``width``, ``status`` spinners)
+    is the real console's, so a held line renders exactly as it would have.
+    """
+
+    def __init__(self, real: Any, entries: list[tuple[Any, tuple, dict]]) -> None:
+        self._real = real
+        self._entries = entries
+
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        self._entries.append((self._real, args, kwargs))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+class OutputHold:
+    """Stdout lines held back until the command knows which transcript to print.
+
+    Holds the plain and the themed stdout consoles; stderr is never held.
+    ``replay`` prints every held line in order; ``replay_warnings`` prints
+    only the held warnings (yellow lines).
+    """
+
+    def __init__(self) -> None:
+        self._entries: list[tuple[Any, tuple, dict]] = []
+        self._swapped: list[tuple[Any, str, Any, _HoldingConsole]] = []
+
+    def _swap(self, module: Any, attribute: str, real: Any) -> None:
+        holding = _HoldingConsole(real, self._entries)
+        setattr(module, attribute, holding)
+        self._swapped.append((module, attribute, real, holding))
+
+    def stop(self) -> None:
+        """Print to the real consoles again; held lines wait for a replay."""
+        with _console_lock:
+            for module, attribute, real, holding in self._swapped:
+                if getattr(module, attribute) is holding:
+                    setattr(module, attribute, real)
+            self._swapped = []
+
+    def _drain(self) -> list[tuple[Any, tuple, dict]]:
+        self.stop()
+        entries, self._entries[:] = list(self._entries), []
+        return entries
+
+    def replay(self) -> None:
+        for real, args, kwargs in self._drain():
+            real.print(*args, **kwargs)
+
+    def replay_warnings(self) -> None:
+        for real, args, kwargs in self._drain():
+            if "yellow" in str(kwargs.get("style") or ""):
+                real.print(*args, **kwargs)
+
+
+def hold_output() -> OutputHold | None:
+    """Start holding stdout lines; None when output is not a Rich stdout console."""
+    from apm_cli.utils import themed_console
+
+    real = _get_console()
+    if real is None or _console_stderr or isinstance(real, _HoldingConsole):
+        return None
+    themed = themed_console._get_console()
+    hold = OutputHold()
+    module = sys.modules[__name__]
+    with _console_lock:
+        hold._swap(module, "_console_instance", real)
+        if themed is not None:
+            hold._swap(themed_console, "_console", themed)
+    return hold
+
+
 def _rich_echo(
     message: str,
     color: str = "white",

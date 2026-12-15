@@ -142,6 +142,7 @@ class CommandLogger:
         if self._targets_announced:
             return
         self._targets_announced = True
+        self._selection_line = line
         _rich_info(line, symbol="info")
 
     def mcp_lookup_heartbeat(self, count: int, registry: str | None = None):
@@ -436,6 +437,72 @@ class InstallLogger(CommandLogger):
         self._adding: frozenset[str] = frozenset()
         # Policy banners already shown; the package and MCP phases share them.
         self._policy_banners: set[tuple[str, ...]] = set()
+        # The team transcript of a locked replay (S7, #5955): detail lines are
+        # held until the lock is known unchanged, then one short transcript.
+        self._hold = None
+        self._selection_line: str | None = None
+        self._harness_rows: tuple = ()
+        self._locked_packages: int | None = None
+
+    # --- Team transcript (locked replay, S7) ---
+
+    def begin_locked_replay(self) -> None:
+        """Hold this install's stdout detail; ``settle_transcript`` decides its fate."""
+        if self.verbose or self.dry_run or self.partial or self._hold is not None:
+            return
+        from apm_cli.utils.console import hold_output
+
+        self._hold = hold_output()
+
+    def record_harness_rows(self, rows) -> None:
+        """What each harness received this run (``install.transcript_rows``)."""
+        self._harness_rows = tuple(rows)
+
+    def record_lock_unchanged(self, dependencies) -> None:
+        """The run left apm.lock.yaml as it was, locking these *dependencies*."""
+        self._locked_packages = len(dependencies)
+
+    def release_transcript(self) -> None:
+        """Print every held line as it would have printed (a run that changed things)."""
+        hold, self._hold = self._hold, None
+        if hold is not None:
+            hold.replay()
+
+    def settle_transcript(self, *, succeeded: bool, diagnostics, elapsed_seconds) -> bool:
+        """Print the team transcript when the locked replay kept its lock; True if printed.
+
+        Otherwise the held detail replays unchanged and the caller prints the
+        full summary. Held warnings are never dropped.
+        """
+        hold = self._hold
+        compact = (
+            hold is not None
+            and succeeded
+            and self._locked_packages is not None
+            and not self._lockfile_written
+        )
+        if not compact:
+            self.release_transcript()
+            return False
+        self._hold = None
+        hold.stop()
+        if self._selection_line:
+            _rich_info(self._selection_line, symbol="info")
+        count = self._locked_packages
+        noun = "package" if count == 1 else "packages"
+        _rich_echo(
+            f"{count} {noun} from apm.lock.yaml (lockfile unchanged)",
+            color="green",
+            symbol="check",
+        )
+        for row in self._harness_rows:
+            _rich_echo(f"  {row.text()}")
+        hold.replay_warnings()
+        if diagnostics is not None and diagnostics.has_diagnostics:
+            diagnostics.render_summary()
+        if elapsed_seconds is not None:
+            _rich_echo(f"Done in {elapsed_seconds:.1f}s")
+        return True
 
     def failed_install_residue(self, residue: FailedInstallResidue) -> None:
         """List native target output a failed install left behind, with one next step.
@@ -1439,6 +1506,7 @@ class InstallLogger(CommandLogger):
         (F5, microsoft/apm#1116). Best-effort: callers swallow any
         exception so a render failure cannot mask the original error.
         """
+        self.release_transcript()
         _rich_warning(
             f"Install interrupted after {elapsed_seconds:.1f}s.",
             symbol="warning",
@@ -1446,6 +1514,7 @@ class InstallLogger(CommandLogger):
 
     def install_failed(self, elapsed_seconds: float) -> None:
         """Render a handled terminal failure when no full summary ran."""
+        self.release_transcript()
         _rich_error(
             f"Install failed after {elapsed_seconds:.1f}s.",
             symbol="error",
