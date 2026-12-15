@@ -378,3 +378,90 @@ def test_single_agents_compiles_a_link_that_resolves_today_as_before(
     text = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", text)
 
     assert text == _SINGLE_GOLDEN, repr(text)
+
+
+def test_single_agents_with_root_resolves_context_links_in_the_source_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``--root`` redirects the output only: a project instruction's link to the
+    project's context file still resolves (and inlines), never "leaves its package"."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("codex",))
+    packages.add_instruction(
+        project,
+        "local-rules",
+        "---\napplyTo: '**'\n---\nLocal rules: [arch](../context/arch.context.md).\n",
+    )
+    _context(project, "arch", "# Local architecture\n")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = runner.run(
+        ("compile", "--single-agents", "--root", str(out)), cwd=project.root, env=env
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "leaves its package" not in output, output
+    text = (out / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Local rules: **arch**:\n\n# Local architecture" in text, text
+
+
+def test_a_bare_name_beside_no_instruction_never_takes_the_project_root_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The project root and a dependency both ship ``arch.context.md``; neither sits
+    beside the instruction, so compile names both and keeps the link."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_instruction(
+        project, "local-rules", "---\napplyTo: '**'\n---\nLocal rules: [arch](arch.context.md).\n"
+    )
+    (project.root / "arch.context.md").write_text("# Root architecture\n", encoding="ascii")
+    dependency = packages.create("only")
+    _context(dependency, "arch", "# only architecture\n")
+    packages.add_relative_dependency(project, dependency)
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    text = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+    assert _link(text, "Local") == "arch.context.md", text
+    named = [
+        line
+        for line in output.splitlines()
+        if "only/.apm/context/arch.context.md" in line and ", arch.context.md)" in line
+    ]
+    assert len(named) == 1, output
+
+
+def test_a_nested_local_instruction_may_link_the_project_root_context(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A local instruction under ``src/.apm`` belongs to the project, not to ``src/``:
+    its link up to the project's ``.apm/context`` resolves and is not refused."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    packages.add_instruction(project, "root-rules", "---\napplyTo: '**'\n---\nRoot rules.\n")
+    nested = project.root / "src" / ".apm" / "instructions" / "nested-rules.instructions.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "---\napplyTo: '**'\n---\nLocal rules: [arch](../../../.apm/context/arch.context.md).\n",
+        encoding="ascii",
+    )
+    _context(project, "arch", "# Local architecture\n")
+
+    result = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "leaves its package" not in output, output
+    compiled = project.root / "AGENTS.md"
+    link = _link(compiled.read_text(encoding="utf-8"), "Local")
+    assert _target(project.root, link, compiled) == ".apm/context/arch.context.md"

@@ -248,11 +248,14 @@ class UnifiedLinkResolver:
         """
         return self.resolve_links_for_compilation(content, instruction_file, output)
 
-    def inline_instruction_links(self, content: str, instruction_file: Path) -> str:
+    def inline_instruction_links(
+        self, content: str, instruction_file: Path, legacy_base: Path | None = None
+    ) -> str:
         """Single-file compile: inline one instruction's links in one pass (#6035).
 
         A context link resolves from *instruction_file*, as in distributed
-        compile; any other link keeps the legacy project-root lookup. Resolved
+        compile; any other link keeps the legacy lookup from *legacy_base* (the
+        output root, defaulting to the project root). Resolved
         ``.md``/``.txt`` targets are inlined like :func:`resolve_markdown_links`.
         """
 
@@ -263,7 +266,7 @@ class UnifiedLinkResolver:
             if "\x00" not in path and path.endswith(tuple(self.CONTEXT_EXTENSIONS)):
                 full_path = self._resolve_compile_link(path, instruction_file)
             else:
-                full_path = _resolve_path(path, self.base_dir)
+                full_path = _resolve_path(path, legacy_base or self.base_dir)
             return _inline_link(match.group(0), text, full_path)
 
         return self.LINK_PATTERN.sub(replace_link, content)
@@ -486,9 +489,11 @@ class UnifiedLinkResolver:
         filename = Path(link_path).name
         candidates = self.context_candidates.get(filename, [])
         package_root = self._package_root_of(source_dir)
+        # A bare name never takes the project-root shortcut: only the file beside the
+        # instruction, else the registry (unique, or named as ambiguous).
         roots = (
             (source_dir,)
-            if package_root != self.base_dir.resolve()
+            if package_root != self.base_dir.resolve() or link_path == filename
             else (source_dir, self.base_dir)
         )
         for root in roots:
@@ -513,13 +518,21 @@ class UnifiedLinkResolver:
         return None
 
     def _package_root_of(self, source_dir: Path) -> Path:
-        """The realpath of the package holding *source_dir*: the folder above its
-        ``.apm``/``.github`` primitive folder, else the project root (#6035)."""
+        """The realpath of the package holding *source_dir* (#6035).
+
+        A dependency under ``apm_modules`` is bounded by the folder above its
+        ``.apm``/``.github`` primitive folder; a local instruction, however deep
+        its ``.apm`` folder sits, by the project root.
+        """
         project = self.base_dir.resolve()
-        for folder in (source_dir, *source_dir.parents):
+        modules = project / "apm_modules"
+        resolved = source_dir.resolve()
+        if not resolved.is_relative_to(modules):
+            return project
+        for folder in (resolved, *resolved.parents):
             if folder.name in {".apm", ".github"}:
-                return folder.parent.resolve()
-            if folder.resolve() == project:
+                return folder.parent
+            if folder == modules:
                 break
         return project
 
@@ -729,17 +742,21 @@ class UnifiedLinkResolver:
         return f"{relative_path}{suffix}" if relative_path is not None else None
 
 
-def instruction_link_inliner(base_dir: Path, primitives, warnings: builtins.list[str]):
+def instruction_link_inliner(
+    source_dir: Path, primitives, warnings: builtins.list[str], legacy_base: Path
+):
     """Single-file compile: inline each instruction's links from its own file (#6035).
 
-    Returns ``inline(content, instruction_file)``; ambiguous and escaping
-    context links are appended once each to *warnings*.
+    Context links resolve within the source project *source_dir* (``--root``
+    only redirects the output); other links keep their lookup from
+    *legacy_base*. Returns ``inline(content, instruction_file)``; ambiguous and
+    escaping context links are appended once each to *warnings*.
     """
-    resolver = UnifiedLinkResolver(base_dir)
+    resolver = UnifiedLinkResolver(source_dir)
     resolver.register_contexts(primitives)
 
     def inline(content: str, instruction_file: Path) -> str:
-        resolved = resolver.inline_instruction_links(content, instruction_file)
+        resolved = resolver.inline_instruction_links(content, instruction_file, legacy_base)
         warnings.extend(w for w in resolver.ambiguous_link_warnings() if w not in warnings)
         return resolved
 

@@ -1432,7 +1432,7 @@ class AgentsCompiler:
         """Per-instruction single-file link resolution (#6035), or ``None``."""
         if not config.resolve_links:
             return None
-        return instruction_link_inliner(self.base_dir, primitives, self.warnings)
+        return instruction_link_inliner(self.source_dir, primitives, self.warnings, self.base_dir)
 
     def _generate_template_data(
         self, primitives: PrimitiveCollection, config: CompilationConfig
@@ -1542,9 +1542,12 @@ class AgentsCompiler:
             result.stats.setdefault("copilot_root_instructions_removed", 0)
             return result
 
+        collected = len(self.warnings)
         content = self._generate_copilot_root_instructions_content(
             global_instructions, config, primitives
         )
+        # The result copied self.warnings earlier: carry the link diagnostics just collected.
+        result.warnings.extend(w for w in self.warnings[collected:] if w not in result.warnings)
 
         result.stats["copilot_root_instructions_generated"] = 1
         result.stats.setdefault("copilot_root_instructions_skipped", 0)
