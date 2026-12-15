@@ -299,3 +299,31 @@ def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_a_directory_only_stale_claim_retires_the_nested_sources_receipts(tmp_path: Path) -> None:
+    """#6553 follow-up (1): the stale inventory names only the parent skill directory.
+    The nested declared source stays, and its receipts are retired in the same batch,
+    so a later prune cannot delete it once it is undeclared."""
+    root = _project(tmp_path, "./.claude/skills/bundle/inner")
+    parent = root / ".claude" / "skills" / "bundle"
+    (parent / "inner").mkdir(parents=True)
+    (parent / "SKILL.md").write_text("bundle\n", encoding="utf-8")
+    (parent / "inner" / "SKILL.md").write_text("inner\n", encoding="utf-8")
+    original = (parent / "inner" / "SKILL.md").read_bytes()
+    retirements: list[Path] = []
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/bundle/"],
+        root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(root),
+        recorded_hashes={},
+        receipt_retirements=retirements,
+    )
+
+    assert (parent / "inner" / "SKILL.md").read_bytes() == original, result
+    retired = {path.resolve() for path in retirements}
+    assert (parent / "inner").resolve() in retired, (retirements, result)
