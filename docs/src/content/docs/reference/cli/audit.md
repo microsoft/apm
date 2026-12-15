@@ -291,7 +291,7 @@ not every file in a skill bundle.
 | Claude | `.claude/rules/*.md`, `agents/*.md`, `commands/*.md`, `skills/**/SKILL.md` | `.claude/hooks/*.json`, `.claude/settings.json`; nested `prompt`/`agent` handlers' `prompt` field |
 | Cursor | `.cursor/rules/*.mdc`, `agents/*.md`, `commands/*.md`; shared skills | `.cursor/hooks/*.json`, `.cursor/hooks.json`; flat command handlers and prompt handlers' `prompt` field; nested handlers are unsupported |
 | Kiro | `.kiro/steering/*.md`, `agents/*.md`, `prompts/*.md`, `skills/**/SKILL.md` | `.kiro/hooks/*.json`; v1 `hooks[].action.prompt` for agent actions |
-| Gemini | `.gemini/commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
+| Gemini | `.gemini/agents/*.md`, `commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
 | Codex | `.codex/agents/*.toml`: `developer_instructions`; shared skills | `.codex/hooks.json`; nested command handlers |
 | Antigravity | `.agents/rules/*.md`, skills | `.agents/hooks.json`; named containers, nested tool events and flat other events |
 | Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | `.windsurf/hooks.json`; flat or APM-preserved nested command handlers |
@@ -356,6 +356,20 @@ owning package in the slots they hold, whatever order the packages were
 added, so incremental `apm install <pkg>` runs match a full install; your
 own entries and events keep their places. `unrecorded` findings fail
 `--ci`; run `apm install`, then commit the regenerated `apm.lock.yaml`.
+
+A file an older APM rendered in a shape a newer release replaced is
+**stale**, not drift: for example, a Copilot hook file APM 0.39.x wrote as
+nested groups before the flat entry shape. Audit reports a file as stale only
+when its lock hash matches its bytes **and** its bytes equal a retired
+renderer's output for the same locked inputs; a matching lock hash alone is
+never enough, since one commit can edit a file and its lock hash together.
+`apm audit --ci` prints one warning per stale file,
+`<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
+in a `stale-render` check that passes with `"warned": true`, so a stale file
+alone does not fail the gate (SARIF omits it, even with `--sarif-include-warnings`).
+`apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
+a missing lock entry, or a shape no retired renderer produces stay failing
+drift.
 
 Drift is whole-project only; `--file` and explicit `PACKAGE` runs skip it.
 Use `--no-drift` to opt out with reduced coverage. In bare `apm audit`, drift
@@ -439,7 +453,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 | Code | Meaning |
 |---|---|
-| `0` | All checks passed. |
+| `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
 | `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
