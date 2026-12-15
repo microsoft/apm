@@ -43,6 +43,7 @@ _GUARDED = {
 # jetbrains-copilot-mcp-config-path); they stay listed so the world remains closed.
 _PATH_OWNED = {
     ("src/apm_cli/adapters/client/claude.py", "_merge_user_mcp"),
+    ("src/apm_cli/adapters/client/claude.py", "_merge_local_mcp"),
     ("src/apm_cli/adapters/client/intellij.py", "_write_config"),
 }
 _DELEGATES = {("src/apm_cli/adapters/client/codex.py", "_config_is_linked"): "_is_linked_config"}

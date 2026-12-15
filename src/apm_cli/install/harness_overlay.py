@@ -821,6 +821,11 @@ def _run_split(ctx) -> TargetSplit | None:
     return split_declared_targets(package_target_selection(package), ctx.target_override)
 
 
+def is_personal(harness: str) -> bool:
+    """Whether *harness* is this developer's personal harness in the current run."""
+    return harness in _RUN_PERSONAL[0]
+
+
 def local_hook_config(target_name: str, config):
     """*config* for *target_name*, pointed at the harness's own local settings file
     when the harness is personal this run and has one (X5); else unchanged."""

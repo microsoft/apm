@@ -121,6 +121,7 @@ _DIRECT_RECORDERS = {
     ("src/apm_cli/adapters/client/base.py", "_write_json_config"): "journal_config_written",
     ("src/apm_cli/adapters/client/codex.py", "_write_config"): "journal_config_written",
     ("src/apm_cli/adapters/client/claude.py", "_merge_user_mcp"): "journal_config_written",
+    ("src/apm_cli/adapters/client/claude.py", "_merge_local_mcp"): "journal_config_written",
     ("src/apm_cli/adapters/client/hermes.py", "update_config"): "journal_config_written",
     ("src/apm_cli/adapters/client/intellij.py", "_write_config"): "journal_config_written",
 }

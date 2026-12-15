@@ -12,9 +12,10 @@ and cannot leak any embedded OAuth state to other users on a multi-user host.
 
 Local scope (Claude Code's third scope -- the default for ``claude mcp add``,
 storing per-project private config under ``~/.claude.json -> projects.<abs_path>
-.mcpServers``) is intentionally NOT supported: APM packages are designed for
-reproducible team installs, which aligns with PROJECT (VCS-shared) and USER
-(cross-project), not LOCAL (per-project private to one user).
+.mcpServers``) is used only for a PERSONAL claude (install/harness_overlay.py,
+#5955): a developer's own harness never writes the team's shared ``.mcp.json``.
+Only that project's ``mcpServers`` entries change; every other byte of the
+user's file keeps its style.
 
 See https://code.claude.com/docs/en/mcp
 """
@@ -602,11 +603,13 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         return (self.project_root / ".claude").is_dir()
 
     def get_config_path(self):
-        if self._is_user_scope():
+        if self._is_user_scope() or self._is_local_scope():
             return str(self._user_claude_json_path())
         return str(self._project_mcp_path())
 
     def get_current_config(self):
+        if self._is_local_scope():
+            return self._current_local_config()
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
@@ -620,11 +623,34 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         table = object_server_table(data, "mcpServers")
         return {"mcpServers": data["mcpServers"] if table is None else table}
 
+    def _is_local_scope(self) -> bool:
+        """A personal claude at project scope writes Claude's local scope (#5955)."""
+        from apm_cli.install.harness_overlay import is_personal
+
+        return not self._is_user_scope() and is_personal("claude")
+
+    def _local_project_key(self) -> str:
+        return str(Path(self.project_root).resolve())
+
+    def _current_local_config(self) -> dict:
+        path = self._user_claude_json_path()
+        if not path.is_file():
+            return {"mcpServers": {}}
+        from ...integration.user_config_reader import read_user_json_view
+
+        data = read_user_json_view(path, None)
+        projects = data.get("projects") if isinstance(data, dict) else None
+        entry = projects.get(self._local_project_key()) if isinstance(projects, dict) else None
+        servers = entry.get("mcpServers") if isinstance(entry, dict) else None
+        return {"mcpServers": servers if isinstance(servers, dict) else {}}
+
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None
     ):
         if self._is_user_scope():
             return self._merge_user_mcp(config_updates, managed_fields=managed_fields)
+        if self._is_local_scope():
+            return self._merge_local_mcp(config_updates, managed_fields=managed_fields)
         if not self._should_write_project():
             library_logger().warning(
                 f"Skipped Claude Code project MCP -- .claude/ not found in {self.project_root}"
@@ -658,6 +684,62 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         except OSError:
             return False
 
+    def _merge_local_mcp(self, config_updates, *, managed_fields: set[str] | None = None) -> bool:
+        """Merge into ``projects[<real project path>].mcpServers`` of ~/.claude.json.
+
+        The user's own file, which Claude Code itself rewrites while running and
+        which holds auth state: compare-and-swap (the bytes read must still be
+        on disk just before the replace; one retry, then refuse naming only the
+        path), the existing file mode is kept, an unparseable file is refused
+        by the parser and keeps its bytes, and a non-object ``projects`` or
+        project entry is refused rather than replaced. Contents are never logged.
+        """
+        import stat
+
+        path = self._user_claude_json_path()
+        for _attempt in range(2):
+            try:
+                before = path.read_bytes() if path.is_file() else None
+                data = self._parse_json_config_for_update(path)
+                if data is None:
+                    return False
+                projects = data.setdefault("projects", {})
+                entry = (
+                    projects.setdefault(self._local_project_key(), {})
+                    if isinstance(projects, dict)
+                    else None
+                )
+                if not isinstance(entry, dict):
+                    library_logger().warning(
+                        f"Skipped Claude Code local MCP -- {path} has a non-object project entry"
+                    )
+                    return False
+                self._merge_and_normalize_updates(entry, config_updates, managed_fields)
+                text = json_config_text(path, data, default_trailing_newline=True)
+                current = path.read_bytes() if path.is_file() else None
+                if current != before:
+                    continue  # Claude wrote the file meanwhile: start over from its bytes
+                mode = stat.S_IMODE(path.stat().st_mode) if before is not None else None
+                from .config_journal import journal_config_write, journal_config_written
+
+                journal_config_write(path, text)
+                write_json_config(
+                    path,
+                    data,
+                    default_trailing_newline=True,
+                    new_file_mode=0o600,
+                    file_mode=mode,
+                )
+                journal_config_written(path)
+                return True
+            except OSError:
+                return False
+        library_logger().warning(
+            f"Skipped Claude Code local MCP -- {path} changed while APM was updating it; "
+            "rerun apm install"
+        )
+        return False
+
     def configure_mcp_server(
         self,
         server_url,
@@ -672,7 +754,11 @@ class ClaudeClientAdapter(CopilotClientAdapter):
             library_logger().error("server_url cannot be empty")
             return False
 
-        if not self._is_user_scope() and not self._should_write_project():
+        if (
+            not self._is_user_scope()
+            and not self._is_local_scope()
+            and not self._should_write_project()
+        ):
             library_logger().warning(
                 f"Skipped Claude Code project MCP -- .claude/ not found in {self.project_root}"
             )
