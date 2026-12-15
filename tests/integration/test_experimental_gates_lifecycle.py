@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,7 +44,8 @@ pytestmark = [
 _SKILL = b"---\nname: kit-skill\ndescription: Kit\n---\nBody\n"
 # The success line an audit scan prints; a refused option must never get there.
 _SCANNED = "file(s) scanned"
-_PROMPT = b"---\ndescription: Hello\ninterval: manual\n---\nSay hello.\n"
+_PROMPT_BODY = "Say hello."
+_PROMPT = b"---\ndescription: Hello\ninterval: manual\n---\n" + _PROMPT_BODY.encode() + b"\n"
 # What an enabled target deploys: copilot-app writes prompts as workflows into the
 # desktop app's database; the others deploy the skill.
 _DEPLOYED = {"target:copilot-app": ".copilot/data.db"}
@@ -110,6 +112,17 @@ _ROWS = (
     _Row("option:audit --external-llm", "external_scanners", (*_AUDIT, "--external-llm")),
     _Row("option:audit --external-args", "external_scanners", (*_AUDIT, "--external-args", "x")),
 )
+
+
+def _workflow_prompts(database: Path) -> list[str]:
+    """The prompts of the workflows in the Copilot app database (absent: none)."""
+    if not database.is_file():
+        return []
+    connection = sqlite3.connect(str(database))
+    try:
+        return [row[0].strip() for row in connection.execute("SELECT prompt FROM workflows")]
+    finally:
+        connection.close()
 
 
 def _evidence(result: CommandResult) -> str:
@@ -220,8 +233,15 @@ def test_an_experimental_surface_is_gated_until_its_flag_is_enabled(
     if row.surface.startswith("target:"):
         deployed = _DEPLOYED.get(row.surface, "kit-skill/SKILL.md")
         assert any(path.endswith(deployed) for path in changed), (changed, _evidence(allowed))
+    if row.surface == "target:copilot-app":
+        # The deployment is a workflow row in the app's database, not just any change.
+        assert _workflow_prompts(world.home / ".copilot" / "data.db") == [_PROMPT_BODY], _evidence(
+            allowed
+        )
     elif row.surface.startswith("config:"):
         assert any(path.endswith("config.json") for path in changed), _evidence(allowed)
+    elif row.surface.startswith("option:"):
+        assert _SCANNED in allowed.stdout + allowed.stderr, _evidence(allowed)
 
 
 def _experimental_options(command: click.Command, path: tuple[str, ...]) -> set[str]:
