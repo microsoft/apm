@@ -777,31 +777,75 @@ def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
     return block
 
 
-def _mapping_scalar_text(node: yaml.MappingNode, key: str) -> str | None:
-    """*key*'s unresolved scalar text in *node*: an explicit key wins over ``<<`` merges.
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+# Hard ceiling on mapping nodes resolved per file: a hostile header gives up, not stalls.
+_FRONTMATTER_SCALAR_NODE_BUDGET = 100_000
 
-    Merged mappings are read depth-first in order (the first that has *key*
-    wins), as YAML merge keys resolve. The walk is iterative with a seen-set,
-    so neither a long alias chain nor an anchor cycle can exhaust the stack.
-    """
-    stack: list[yaml.MappingNode] = [node]
-    seen: set[int] = set()
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
+
+def _own_scalar(node: yaml.MappingNode, key: str) -> tuple[bool, str | None, list[Any]]:
+    """(*key* is explicit, its scalar text, the ``<<``-merged mappings in order)."""
+    merged: list[Any] = []
+    for name, value in node.value:
+        if not isinstance(name, yaml.ScalarNode):
             continue
-        seen.add(id(current))
-        merged: list[yaml.MappingNode] = []
-        for name, value in current.value:
-            if not isinstance(name, yaml.ScalarNode):
+        if name.tag == _MERGE_TAG:
+            items = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
+        elif name.value == key:
+            return True, value.value if isinstance(value, yaml.ScalarNode) else None, []
+    return False, None, merged
+
+
+def _mapping_scalar_text(
+    root: yaml.MappingNode, key: str, memo: dict[int, str | None], budget: list[int]
+) -> str | None:
+    """*key*'s unresolved scalar text in *root*: an explicit key wins over ``<<`` merges.
+
+    Merged mappings are read in order (the first that has *key* wins), as
+    YAML merge keys resolve. Each mapping is resolved once per file, post-order
+    with an explicit stack: *memo* holds every resolved node's answer, a node
+    still on the current path (an anchor cycle) counts as no answer, and
+    *budget* caps the mappings resolved (``ValueError`` once exhausted).
+    """
+    on_path: set[int] = set()
+    stack: list[list[Any]] = [[root, None, 0]]
+    while stack:
+        frame = stack[-1]
+        node = frame[0]
+        if id(node) in memo:
+            stack.pop()
+            continue
+        if frame[1] is None:
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError("frontmatter merge graph exceeds the node budget")
+            explicit, text, merged = _own_scalar(node, key)
+            if explicit:
+                memo[id(node)] = text
+                stack.pop()
                 continue
-            if name.tag == "tag:yaml.org,2002:merge":
-                items = value.value if isinstance(value, yaml.SequenceNode) else [value]
-                merged.extend(item for item in items if isinstance(item, yaml.MappingNode))
-            elif name.value == key:
-                return value.value if isinstance(value, yaml.ScalarNode) else None
-        stack.extend(reversed(merged))
-    return None
+            on_path.add(id(node))
+            frame[1] = merged
+        pending = None
+        while frame[2] < len(frame[1]):
+            child = frame[1][frame[2]]
+            if id(child) in memo:
+                if memo[id(child)] is not None:
+                    break
+                frame[2] += 1
+            elif id(child) in on_path:
+                frame[2] += 1
+            else:
+                pending = child
+                break
+        if pending is not None:
+            stack.append([pending, None, 0])
+            continue
+        done = frame[2] < len(frame[1])
+        memo[id(node)] = memo[id(frame[1][frame[2]])] if done else None
+        on_path.discard(id(node))
+        stack.pop()
+    return memo.get(id(root))
 
 
 def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
@@ -827,7 +871,9 @@ def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
             mappings = [item for item in node.value if isinstance(item, yaml.MappingNode)]
         else:
             mappings = []
-        found = [_mapping_scalar_text(mapping, key) for mapping in mappings]
+        memo: dict[int, str | None] = {}
+        budget = [_FRONTMATTER_SCALAR_NODE_BUDGET]
+        found = [_mapping_scalar_text(mapping, key, memo, budget) for mapping in mappings]
     except (OSError, UnicodeError, yaml.YAMLError, ValueError, IndexError, RecursionError):
         return []
     return [value for value in found if value is not None]

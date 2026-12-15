@@ -443,6 +443,68 @@ def test_gemini_deep_merge_chain_neither_crashes_nor_hides_the_name(tmp_path: Pa
     assert "'deep-name' is already declared by z-custom.md" in message
 
 
+def test_gemini_shared_merge_chain_is_resolved_once_per_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 300 mappings all merging the end of one 300-link chain: each mapping's
+    # entries are read once, not once per mapping that reaches it.
+    _write_agent(tmp_path, "deep-name.agent.md", "---\ndescription: d\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    lines = ["- &m0 {kind: remote, name: deep-name}"]
+    lines += [f"- &m{i} {{<<: *m{i - 1}}}" for i in range(1, 300)]
+    lines += ["- {<<: *m299}"] * 300
+    (agents / "z-custom.md").write_text("---\n" + "\n".join(lines) + "\n---\n", "utf-8")
+    reads: dict[int, int] = {}
+
+    class CountingMappingNode(yaml.MappingNode):
+        @property
+        def value(self):
+            reads[id(self)] = reads.get(id(self), 0) + 1
+            return self.__dict__["value"]
+
+        @value.setter
+        def value(self, new):
+            self.__dict__["value"] = new
+
+    real_compose = yaml.compose
+
+    def counting_compose(*args, **kwargs):
+        root = real_compose(*args, **kwargs)
+        todo = [root]
+        while todo:
+            node = todo.pop()
+            if isinstance(node, yaml.SequenceNode):
+                todo.extend(node.value)
+            elif type(node) is yaml.MappingNode:
+                node.__class__ = CountingMappingNode
+                todo.extend(value for _, value in node.__dict__["value"])
+        return root
+
+    monkeypatch.setattr(yaml, "compose", counting_compose)
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert (result.files_integrated, result.files_skipped) == (0, 1)
+    assert sorted(p.name for p in agents.iterdir()) == ["z-custom.md"]
+    assert "'deep-name' is already declared by z-custom.md" in _warnings(diagnostics)[0]
+    assert len(reads) == 600
+    assert max(reads.values()) == 1
+
+
+def test_gemini_self_merging_header_declares_nothing(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "z-loop.md").write_text("---\n&a {<<: *a, description: loop}\n---\n", "utf-8")
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert result.files_integrated == 1
+    assert sorted(p.name for p in agents.iterdir()) == ["a-reviewer.md", "z-loop.md"]
+    assert _warnings(diagnostics) == []
+
+
 def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path) -> None:
     _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
     agents = tmp_path / ".gemini" / "agents"
