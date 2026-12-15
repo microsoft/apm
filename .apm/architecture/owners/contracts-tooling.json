@@ -274,6 +274,13 @@
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
     },
     {
+      "id": "journal-kill-points",
+      "decision": "Which journaled phases the crash grid kills on both sides: every public method of a *Journal class under src/apm_cli/, each registered with the scenario that reaches it",
+      "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
+      "selectors": ["tests/lifecycle/crash/kill_points.py"],
+      "guards": ["contracts-tests-journal-kill-points"]
+    },
+    {
       "id": "test-harness-launch",
       "decision": "How test and benchmark harnesses start APM: only through the shipped apm command (console script apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli (#6295)",
       "owner": "tests/utils/apm_launcher.py (apm_command resolves the shipped command; guarded_env adds the in-child entry guard in tests/utils/entry_guard)",
