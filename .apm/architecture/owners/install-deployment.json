@@ -661,7 +661,7 @@
       "id": "personal-harness-overlay",
       "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules, the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
       "owner": "install/harness_overlay.py (personal_choice, personal_targets, plan_personal, reconcile_writes, route_personal_records); its per-clone files in install/overlay_state.py (state_path, sync_exclude, save_receipt, retire_personal)",
-      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py"],
+      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_withhold.py"],
       "guards": ["install-deployment-harness-overlay-owner"]
     }
   ]
