@@ -3394,3 +3394,46 @@ journeys:
     - O3
     - O6
     - O9
+- id: J29
+  persona: consumer
+  title: JSON update preview after a refused --check
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - acme/release-kit pinned at v1.0.0 with v1.1.0 available (J07 twins)
+  steps:
+  - n: 1
+    cmd: 'apm update --check --format json (refused)'
+    argv:
+    - - apm
+      - update
+      - --check
+      - --format
+      - json
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: 'apm update --dry-run --format json (step 1''s printed preview)'
+    argv:
+    - - apm
+      - update
+      - --dry-run
+      - --format
+      - json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9

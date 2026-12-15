@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 884,
+  "unmapped_ceiling": 883,
   "ceiling_history": [
     {
       "from": 848,
@@ -501,7 +501,9 @@
     {
       "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
       "command": "apm update --dry-run --format json",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J29:2",
+      "outcome": "the JSON preview lists acme/release-kit moving to v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
     },
     {
       "id": "src/apm_cli/commands/approve.py::_confirm_first_approval | apm approve --pending",

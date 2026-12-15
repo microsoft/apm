@@ -534,6 +534,15 @@ class _JourneyModel:
         self.seen.add(cell_id)
 
 
+def _json_error(stdout: str) -> bool:
+    """A --format json refusal announces its error in the envelope: ok false, errors listed."""
+    try:
+        body = json.loads(stdout)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("ok") is False and bool(body.get("errors"))
+
+
 def _personal_copies(project: Path) -> set[str]:
     """Checkout-only copies an applied profile recorded in .git/apm (I1 owner: the record).
 
@@ -1100,7 +1109,9 @@ class JourneyRun:
             errors = [line for line in lines if line.lstrip().startswith("[x]")]
             if errors and code == 0:
                 found.append(f"{command.line!r} printed {errors[0].strip()!r} but exited 0")
-            announced = errors or any("Error" in line for line in lines)
+            announced = (
+                errors or any("Error" in line for line in lines) or _json_error(command.stdout)
+            )
             verb = driver.command_args(command.line)[0]
             warned = audit_warning_exit(verb, code, f"{command.stdout}\n{command.stderr}")
             if code != 0 and not announced and not warned:
