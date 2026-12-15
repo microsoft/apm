@@ -244,20 +244,20 @@ def test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path(spec):
         dep.ref_kind  # noqa: B018
 
 
-@patch("apm_cli.marketplace.version_resolver.RefResolver")
-def test_a_bare_number_matching_no_ref_names_the_literal_and_the_range_forms(mock_resolver):
-    from apm_cli.marketplace.version_resolver import require_literal_ref
+@pytest.mark.parametrize(
+    ("ref", "forms"), [("2", ("^2", "=2.0.0", "<3.0.0")), ("12", ("^12", "=12.0.0"))]
+)
+def test_a_bare_number_names_the_literal_and_the_range_forms(ref, forms):
+    from apm_cli.marketplace.semver import literal_version_hint
 
-    mock_resolver.return_value.list_remote_refs.return_value = [
-        RemoteRef(name=f"refs/tags/v{tag}", sha=str(i) * 40) for i, tag in enumerate(REPORTER_TAGS)
-    ]
-    with pytest.raises(NoMatchingVersionError) as excinfo:
-        require_literal_ref("secrets-vault", "acme/plugins", "2")
-    message = str(excinfo.value)
-    assert "literal git ref" in message
-    assert "^2" in message
-    assert "=2.0.0" in message
-    mock_resolver.return_value.list_remote_refs.return_value = [
-        RemoteRef(name="refs/tags/2", sha="a" * 40)
-    ]
-    assert require_literal_ref("secrets-vault", "acme/plugins", "2") is None
+    hint = literal_version_hint(ref)
+    assert "read as a literal git ref" in hint
+    for form in forms:
+        assert form in hint
+
+
+@pytest.mark.parametrize("ref", ["main", "v2", "1234567", "1" * 40, "2.0", ""])
+def test_only_a_short_bare_number_gets_the_range_forms(ref):
+    from apm_cli.marketplace.semver import literal_version_hint
+
+    assert literal_version_hint(ref) == ""
