@@ -389,6 +389,29 @@ def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path)
     assert _warnings(diagnostics) == []
 
 
+def test_gemini_declared_names_are_read_once_per_run(tmp_path: Path, monkeypatch) -> None:
+    for stem in ("a", "b", "c"):
+        _write_agent(tmp_path, f"{stem}.agent.md", f"---\ndescription: {stem}\n---\nB\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    for stem in ("u1", "u2"):
+        (agents / f"{stem}.md").write_text(f"---\nname: {stem}\ndescription: u\n---\nU\n", "utf-8")
+    reads: list[str] = []
+    real_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args, **kwargs) -> str:
+        if self.parent == agents:
+            reads.append(self.name)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    result, _ = _integrate(tmp_path, managed_files=set())
+
+    assert result.files_integrated == 3
+    assert sorted(n for n in reads if n.startswith("u")) == ["u1.md", "u2.md"]
+
+
 def test_gemini_huge_integer_temperature_skips_only_that_agent(tmp_path: Path) -> None:
     # 401 digits overflow a double: Gemini's js-yaml reads it as a string and
     # rejects the agent, and float() raises OverflowError instead of skipping.

@@ -454,6 +454,7 @@ class AgentIntegrator(BaseIntegrator):
         files_adopted = 0
         target_paths: list[Path] = []
         total_links_resolved = 0
+        gemini_names: dict[Path, dict[str, set[str]]] = {}
 
         for source_file in agent_files:
             # kiro_agent uses relative path from .apm/agents/ for identity.
@@ -491,6 +492,7 @@ class AgentIntegrator(BaseIntegrator):
                 diagnostics=diagnostics,
                 package_name=package_info.package.name,
                 plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
+                gemini_names=gemini_names,
             )
             if rendered is None:
                 files_skipped += 1
@@ -537,6 +539,7 @@ class AgentIntegrator(BaseIntegrator):
         diagnostics=None,
         package_name: str = "",
         plugin_mode: bool = False,
+        gemini_names: dict[Path, dict[str, set[str]]] | None = None,
     ) -> tuple[str | None, int]:
         """Render one agent for *format_id* without touching the filesystem.
 
@@ -544,6 +547,7 @@ class AgentIntegrator(BaseIntegrator):
         ``(rendered, links_resolved)``; ``rendered`` is ``None`` when the
         agent must be skipped (its renderer has already emitted the warning).
         *plugin_mode* applies to the verbatim-copy renderer only (#5845).
+        *gemini_names* is the per-run declared-name index for Gemini agents.
         """
         if format_id == "kiro_agent":
             rendered, ok = self._preflight_render_kiro_agent(
@@ -552,7 +556,11 @@ class AgentIntegrator(BaseIntegrator):
             return (rendered if ok else None), 0
         if format_id == "gemini_agent":
             return self._preflight_render_gemini_agent(
-                source_file, target_path, diagnostics=diagnostics, package_name=package_name
+                source_file,
+                target_path,
+                diagnostics=diagnostics,
+                package_name=package_name,
+                name_index=gemini_names,
             )
         if format_id == "codex_agent":
             rendered, links_resolved = self._render_codex_agent(
@@ -1421,22 +1429,19 @@ class AgentIntegrator(BaseIntegrator):
         return None
 
     @staticmethod
-    def _gemini_name_conflict(target: Path, name: str) -> str | None:
-        """Another agent file Gemini loads from *target*'s directory under *name*.
+    def _gemini_declared_names(agents_dir: Path) -> dict[str, set[str]]:
+        """Map each ``name`` declared in *agents_dir* to the files declaring it.
 
-        Gemini keeps the first agent registered under a name and reads only
-        regular ``*.md`` files not starting with ``_`` (agentLoader.ts), so a
-        file there declaring *name* would hide this agent or be hidden by it.
-        APM-deployed Gemini agents declare their own stem, so only a user's
-        file can match.
+        Reads only the files Gemini loads: regular ``*.md`` files not
+        starting with ``_`` (agentLoader.ts). Unreadable or invalid files
+        declare nothing, since Gemini rejects them too.
         """
-        agents_dir = target.parent
+        index: dict[str, set[str]] = {}
         if not agents_dir.is_dir():
-            return None
+            return index
         for entry in sorted(agents_dir.iterdir()):
             if (
-                entry.name == target.name
-                or entry.name.startswith("_")
+                entry.name.startswith("_")
                 or not entry.name.endswith(".md")
                 or entry.is_symlink()
                 or not entry.is_file()
@@ -1446,12 +1451,34 @@ class AgentIntegrator(BaseIntegrator):
                 declared = loads_frontmatter(entry.read_text(encoding="utf-8")).metadata
             except (OSError, UnicodeDecodeError, yaml.YAMLError):
                 continue
-            if declared.get("name") == name:
-                return (
-                    f"{name!a} is already declared by {entry.name}, and Gemini keeps one "
-                    f"agent per name. Fix: rename the source agent, or rename {entry.name}"
-                )
-        return None
+            name = declared.get("name")
+            if isinstance(name, str):
+                index.setdefault(name, set()).add(entry.name)
+        return index
+
+    @staticmethod
+    def _gemini_name_conflict(
+        target: Path, name: str, name_index: dict[Path, dict[str, set[str]]] | None = None
+    ) -> str | None:
+        """Another agent file Gemini loads from *target*'s directory under *name*.
+
+        Gemini keeps the first agent registered under a name, so a file there
+        declaring *name* would hide this agent or be hidden by it. The index
+        is built once per directory per integrate run (*name_index*); no
+        invalidation is needed because APM-deployed Gemini agents declare
+        their own stem and *target* itself is excluded.
+        """
+        index = name_index if name_index is not None else {}
+        agents_dir = target.parent
+        if agents_dir not in index:
+            index[agents_dir] = AgentIntegrator._gemini_declared_names(agents_dir)
+        owners = sorted(index[agents_dir].get(name, set()) - {target.name})
+        if not owners:
+            return None
+        return (
+            f"{name!a} is already declared by {owners[0]}, and Gemini keeps one "
+            f"agent per name. Fix: rename the source agent, or rename {owners[0]}"
+        )
 
     def _preflight_render_gemini_agent(
         self,
@@ -1460,6 +1487,7 @@ class AgentIntegrator(BaseIntegrator):
         *,
         diagnostics=None,
         package_name: str = "",
+        name_index: dict[Path, dict[str, set[str]]] | None = None,
     ) -> tuple[str | None, int]:
         """Validate and render a Gemini CLI agent file; return (rendered, links).
 
@@ -1491,7 +1519,7 @@ class AgentIntegrator(BaseIntegrator):
         if problem is None:
             problem = AgentIntegrator._gemini_agent_problem(fm, stem)
         if problem is None:
-            problem = AgentIntegrator._gemini_name_conflict(target, stem)
+            problem = AgentIntegrator._gemini_name_conflict(target, stem, name_index)
         if problem is not None:
             if diagnostics is not None:
                 diagnostics.warn(
