@@ -12,7 +12,10 @@
   "why_missed": "the #5547 cells keyed only a selected local chain with local parents; no cell put a remote policy between the leaf and a local file, and the record's own ancestor walk stopped at the first URL or repository parent",
   "regression_tests": [
     "tests/integration/test_verdict_record_attested_world.py::test_a_local_policy_behind_a_remote_one_is_a_live_input",
-    "tests/integration/test_verdict_record_attested_world.py::test_no_policy_in_use_keys_no_policy_file"
+    "tests/integration/test_verdict_record_attested_world.py::test_no_policy_in_use_keys_no_policy_file",
+    "tests/unit/policy/test_opened_files.py::test_a_cached_parent_carries_its_local_files_into_the_outer_cache",
+    "tests/unit/policy/test_opened_files.py::test_a_cache_written_before_local_file_tracking_is_a_miss",
+    "tests/unit/policy/test_opened_files.py::test_a_policy_file_over_the_cap_is_never_replayable"
   ],
   "negative_control": "mutation: src/apm_cli/policy/discovery.py _load_from_file '_opened_files.note_opened(path)' -> 'pass' -> tests/integration/test_verdict_record_attested_world.py::test_a_local_policy_behind_a_remote_one_is_a_live_input[selected-edit] fails on 'assert hits == [], stderr' ([i] verdict record: hit)"
 }

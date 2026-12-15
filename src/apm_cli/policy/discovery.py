@@ -220,7 +220,7 @@ def _verify_hash_pin(
 POLICY_CACHE_DIR = "policy_v1"
 DEFAULT_CACHE_TTL = 3600  # 1 hour
 MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
-CACHE_SCHEMA_VERSION = "7"  # Bump when cache format changes to auto-invalidate
+CACHE_SCHEMA_VERSION = "8"  # Bump when cache format changes to auto-invalidate
 
 
 def policy_disabled_by_env() -> bool:
@@ -788,19 +788,21 @@ def _resolve_and_persist_chain(
         return segment
 
     incomplete_chain = None
-    for index, level in enumerate(levels):
-        if level.source in composed_sources:
-            continue
-        if len(composed) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
-            raise _chain_error("depth", [src for _, src, _ in composed], level.source)
-        if level is not fetch_result:
-            fetch_result.warnings.extend(level.warnings)
-        outcome = _segment(level, {nearer.source for nearer in levels[index + 1 :]})
-        if isinstance(outcome, tuple):
-            incomplete_chain = outcome
-            break
-        composed.extend(reversed(outcome))
-        composed_sources.update(source for _, source, _ in outcome)
+    # Every local file the walk opens, also one a cached parent was built from (#6475).
+    with _opened_files.recording() as opened:
+        for index, level in enumerate(levels):
+            if level.source in composed_sources:
+                continue
+            if len(composed) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
+                raise _chain_error("depth", [src for _, src, _ in composed], level.source)
+            if level is not fetch_result:
+                fetch_result.warnings.extend(level.warnings)
+            outcome = _segment(level, {nearer.source for nearer in levels[index + 1 :]})
+            if isinstance(outcome, tuple):
+                incomplete_chain = outcome
+                break
+            composed.extend(reversed(outcome))
+            composed_sources.update(source for _, source, _ in outcome)
 
     # Keep the nearest stale policy's refresh diagnostic. Continue merging its
     # usable cached policy, but never relabel that ancestry as fresh or replace
@@ -851,7 +853,10 @@ def _resolve_and_persist_chain(
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
             rule_origins=fetch_result.rule_origins,
-            local_files=_opened_files.chain_file_identities(chain_sources),
+            local_files={
+                **_opened_files.chain_file_identities(chain_sources),
+                **_opened_files.identities(opened),
+            },
         )
 
     fetch_result.policy = merged

@@ -26,3 +26,81 @@ def test_a_policy_file_at_the_cap_keeps_one_content_identity(tmp_path) -> None:
 
     assert first == opened_files.content_identity(policy)
     assert len(first) == 64
+
+
+_ALLOW = "name: {name}\nversion: 1.0.0\nenforcement: block\n"
+
+
+def _isolated_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cache"))
+    project = tmp_path / "project"
+    project.mkdir()
+    return project
+
+
+def _outer_meta(project, ref: str) -> dict:
+    import json
+
+    from apm_cli.policy import discovery
+
+    key = discovery._cache_key(ref)
+    meta = discovery._get_cache_dir(project) / f"{key}.meta.json"
+    return json.loads(meta.read_text(encoding="utf-8"))
+
+
+def test_a_cached_parent_carries_its_local_files_into_the_outer_cache(
+    monkeypatch, tmp_path
+) -> None:
+    """A remote parent served flattened from cache still names its local parent (#6475)."""
+    from apm_cli.policy import discovery
+    from apm_cli.policy.parser import load_policy
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    local = tmp_path / "team-base.yml"
+    local.write_text(_ALLOW.format(name="team"), encoding="utf-8")
+
+    def cached_parent(parent_ref, **_kwargs):
+        # A cache hit revalidates the parent's local files, noting them as the
+        # real cache read does; the flattened policy no longer names them.
+        assert opened_files.chain_files_unchanged(
+            {str(local): opened_files.content_identity(local)}
+        )
+        return discovery.PolicyFetchResult(
+            policy=load_policy(_ALLOW.format(name="base"))[0],
+            source=f"org:{parent_ref}",
+            cached=True,
+            outcome="found",
+        )
+
+    monkeypatch.setattr(discovery, "_fetch_chain_parent", cached_parent)
+    leaf_ref = "https://policy.example.test/leaf.yml"
+    leaf = discovery.PolicyFetchResult(
+        policy=load_policy(_ALLOW.format(name="leaf") + "extends: acme/base\n")[0],
+        source=f"url:{leaf_ref}",
+        outcome="found",
+    )
+
+    discovery._resolve_and_persist_chain(leaf, project)
+
+    assert str(local.absolute()) in _outer_meta(project, leaf_ref).get("local_files", {})
+
+
+def test_a_cache_written_before_local_file_tracking_is_a_miss(monkeypatch, tmp_path) -> None:
+    """A schema-7 entry has no local_files, so it can never vouch for them (#6475)."""
+    import json
+
+    from apm_cli.policy import discovery
+    from apm_cli.policy.parser import load_policy
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    ref = "acme/.github"
+    discovery._write_cache(ref, load_policy(_ALLOW.format(name="org"))[0], project)
+    key = discovery._cache_key(ref)
+    meta_file = discovery._get_cache_dir(project) / f"{key}.meta.json"
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert discovery._read_cache_entry(ref, project) is not None
+    meta["schema_version"] = "7"
+    meta.pop("local_files", None)
+    meta_file.write_text(json.dumps(meta), encoding="utf-8")
+
+    assert discovery._read_cache_entry(ref, project) is None

@@ -14,16 +14,43 @@ a stale policy.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 _OPENED: dict[str, None] = {}
+# Open recordings: each collects the files noted while its block runs.
+_RECORDINGS: list[dict[str, None]] = []
 
 
 def note_opened(path: Path | str) -> None:
     """Record that the loader opened local policy file *path*."""
-    _OPENED[str(Path(path).absolute())] = None
+    key = str(Path(path).absolute())
+    _OPENED[key] = None
+    for recording in _RECORDINGS:
+        recording[key] = None
+
+
+@contextlib.contextmanager
+def recording() -> Iterator[dict[str, None]]:
+    """Collect every local policy file noted inside the block, even one noted before.
+
+    A chain walk uses it so a cached parent's local files, noted when that
+    cache entry is revalidated, key the composed policy's cache entry too.
+    """
+    seen: dict[str, None] = {}
+    _RECORDINGS.append(seen)
+    try:
+        yield seen
+    finally:
+        _RECORDINGS.remove(seen)
+
+
+def identities(paths: Iterable[str]) -> dict[str, str]:
+    """``{path: content identity}`` of each local policy file in *paths*."""
+    return {path: content_identity(path) for path in paths}
 
 
 def opened_policy_files() -> list[str]:

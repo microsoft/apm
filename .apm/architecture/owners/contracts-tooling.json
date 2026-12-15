@@ -127,7 +127,8 @@
       "guards": [
         "contracts-tooling-cached-policy-shape",
         "install-deployment-policy-cache-pin",
-        "install-deployment-policy-disable-switch-owner"
+        "install-deployment-policy-disable-switch-owner",
+        "install-deployment-policy-opened-files"
       ]
     },
     {
