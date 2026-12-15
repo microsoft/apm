@@ -1998,7 +1998,10 @@ def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Pa
     hint = {"from": 1, "advice": "apm install --root <root> --no-frozen", "values": {"<root>": "x"}}
     assert "--root <PROJECT>" in command.stdout  # what the transcript holds
     assert f"--root {root} --no-frozen'" in command.result.stdout  # what the CLI printed
-    assert JourneyRun._hint(stub, hint) == (f"apm install --root {root} --no-frozen", "")
+    line, missing = JourneyRun._hint(stub, hint)
+    assert missing == ""
+    # Parsed, as the runner runs it: a native path is quoted (#6575), the argv is the same.
+    assert driver.command_args(line) == ("install", "--root", root, "--no-frozen")
 
 
 @pytest.mark.parametrize("path", _params())
