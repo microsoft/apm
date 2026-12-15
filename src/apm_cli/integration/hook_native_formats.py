@@ -844,6 +844,19 @@ DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
+def retired_hook_target(name: str) -> bool:
+    """A merge-hook target whose registry profile carries hooks at no scope (Windsurf, #6694).
+
+    Judged on the unscoped profile: a scope that merely lacks hooks (Antigravity
+    at user scope) is an ordinary unsupported primitive, not a retired target.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(name)
+    return name in _MERGE_HOOK_TARGETS and profile is not None and "hooks" not in profile.primitives
+
+
 def _first_notice(target: str, event: str) -> bool:
     """Whether this install has not yet named *event* for *target* (always, outside one)."""
     from apm_cli.core.invocation_memo import invocation_memo

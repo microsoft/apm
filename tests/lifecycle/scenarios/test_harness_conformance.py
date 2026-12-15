@@ -37,7 +37,8 @@ import yaml
 
 from apm_cli.core import target_detection
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.install.target_warnings import UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.install.target_warnings import RETIRED_HOOKS_WARNING, UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
@@ -873,26 +874,38 @@ _KIND_MARKERS = {
 }
 
 
-def _unsupported_warning(target: str, package: str, kinds: tuple[str, ...]) -> str:
-    """The exact install-summary line naming *kinds* (DiagnosticCollector._render_warning_group).
+def _unsupported_warnings(target: str, package: str, kinds: tuple[str, ...]) -> list[str]:
+    """The exact install-summary lines naming *kinds* (DiagnosticCollector._render_warning_group).
 
-    Built from the owner's template; *package* is the dependency as installed.
+    Built from the owner's templates; *package* is the dependency as installed. A
+    target APM no longer writes hooks for names them in its one grouped line (#6694).
     """
-    text = UNSUPPORTED_PRIMITIVES_WARNING.format(
-        target=target, package=package, types=", ".join(kinds)
-    )
-    return f"  [!] {text}"
+    lines = []
+    if "hooks" in kinds and retired_hook_target(target):
+        kinds = tuple(kind for kind in kinds if kind != "hooks")
+        lines.append(RETIRED_HOOKS_WARNING.format(target=target, packages=package))
+    if kinds:
+        lines.insert(
+            0,
+            UNSUPPORTED_PRIMITIVES_WARNING.format(
+                target=target, package=package, types=", ".join(kinds)
+            ),
+        )
+    return [f"  [!] {text}" for text in lines]
 
 
-def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> str:
-    """The owner's line is printed, and its message appears on exactly one line (I9)."""
-    warning = _unsupported_warning(scene.target, scene.spec, kinds)
+def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> list[str]:
+    """The owner's lines are printed, each message on exactly one line (I9)."""
+    warnings = _unsupported_warnings(scene.target, scene.spec, kinds)
     lines = result.stdout.replace("\r\n", "\n").splitlines()
-    context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
-    assert warning in lines, f"no unsupported-primitive line {context}"
     stripped = [line.strip() for line in lines]
-    assert stripped.count(warning.strip()) == 1, f"repeated unsupported-primitive line {context}"
-    return warning
+    for warning in warnings:
+        context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
+        assert warning in lines, f"no unsupported-primitive line {context}"
+        assert stripped.count(warning.strip()) == 1, (
+            f"repeated unsupported-primitive line {context}"
+        )
+    return warnings
 
 
 def _uncarried_written(scene: Scene, kinds: tuple[str, ...]) -> list[str]:
@@ -916,14 +929,14 @@ def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
 
     result = scene.apm("install", scene.spec)
 
-    warning = _assert_reported_once(scene, result, kinds)
+    warnings = _assert_reported_once(scene, result, kinds)
     written = _uncarried_written(scene, kinds)
     assert not written, f"[{target}/{scope}] uncarried primitives were written: {written}"
     scene.witness(
         "HC-UNSUP-01",
         before,
         result,
-        Evidence(exit=0, output_matches=[_line(re.escape(warning))]),
+        Evidence(exit=0, output_matches=[_line(re.escape(warning)) for warning in warnings]),
     )
 
 

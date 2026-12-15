@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -91,19 +93,18 @@ def _exec_status(project: Path) -> str | None:
     return dependency.exec_status
 
 
-@pytest.mark.parametrize(
-    ("target", "gate_off"),
-    [
-        ("claude", "deny"),
-        ("claude", "revoke"),
-        ("copilot", "deny"),
-        ("cursor", "deny"),
-        ("codex", "deny"),
-        ("gemini", "deny"),
-        ("windsurf", "deny"),
+# Every hook-carrying target, from the registry; Windsurf left the set in #6694.
+_GATED_HOOK_CASES = [
+    *[
+        (name, "deny")
+        for name in sorted(KNOWN_TARGETS)
+        if "hooks" in KNOWN_TARGETS[name].primitives
     ],
-    ids=lambda value: value,
-)
+    ("claude", "revoke"),
+]
+
+
+@pytest.mark.parametrize(("target", "gate_off"), _GATED_HOOK_CASES, ids=lambda value: value)
 def test_gating_a_package_retires_its_deployed_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str, gate_off: str
 ) -> None:
@@ -165,10 +166,11 @@ def test_gating_a_package_retires_its_deployed_hooks(
     audit = apm("audit", "--ci", "--no-policy")
     assert "Drift detected" not in audit, audit
 
-    if target != "copilot":
+    if target in _MERGE_HOOK_TARGETS:
         # A denied hook still registered in a shared config (e.g. by an older
         # CLI) fails the audit.
         for path, content in deployed_configs.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
         leftover = apm("audit", "--ci", "--no-policy", expect=1)
         assert "Drift detected" in leftover, leftover

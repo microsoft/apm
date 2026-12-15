@@ -860,6 +860,25 @@ def test_windsurf_hooks_notice_is_one_line_per_install_naming_every_package(
     ], lines
 
 
+def test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6694: Antigravity carries hooks at project scope only; its user scope keeps
+    the ordinary unsupported line and never claims APM used to write hooks there."""
+    (tmp_path / ".apm" / "hooks").mkdir(parents=True)
+    (tmp_path / ".apm" / "hooks" / "h.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    target = KNOWN_TARGETS["antigravity"].for_scope(user_scope=True)
+    assert target is not None and "hooks" not in target.primitives
+
+    lines = _render_unsupported(tmp_path, [target], capsys)
+
+    golden = (
+        "antigravity target does not support these primitives; pkg (hooks) will not deploy them"
+    )
+    assert lines.count(f"  [!] {golden}") == 1, lines
+    assert not any("used to write" in line for line in lines), lines
+
+
 # The glob pattern each kind's integrator discovery reads.
 _KIND_PATTERNS = {
     "*.agent.md": "agents",
@@ -877,7 +896,8 @@ def test_the_warning_discovers_only_kinds_the_target_cannot_carry(
     """A kind the target carries is never discovered, so install pays nothing for it."""
     from pathlib import Path as _Path
 
-    from apm_cli.install.target_warnings import _retired_hook_target, warn_unsupported_primitives
+    from apm_cli.install.target_warnings import warn_unsupported_primitives
+    from apm_cli.integration.hook_native_formats import retired_hook_target
     from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
@@ -905,7 +925,7 @@ def test_the_warning_discovers_only_kinds_the_target_cannot_carry(
     assert read == set(gaps), read
     # A retired hook target (#6694) names its hooks in the one grouped notice;
     # every other gap shares one unsupported-primitives line.
-    retired = {"hooks"} & set(gaps) if _retired_hook_target(target) else set()
+    retired = {"hooks"} & set(gaps) if retired_hook_target(target.name) else set()
     expected = int(bool(retired)) + int(bool(set(gaps) - retired))
     assert len(diagnostics.by_category().get("warning", [])) == expected
 

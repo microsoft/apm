@@ -77,6 +77,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_gemini_hook_entries,
     representable_hooks,
     require_claude_native_events,
+    retired_hook_target,
     to_copilot_hook_entries,
     validate_copilot_payload,
     warn_skipped_copilot_groups,
@@ -1725,6 +1726,8 @@ class HookIntegrator(BaseIntegrator):
         """
         if dep_targets_active and (not allowed_targets or target.name not in allowed_targets):
             raise AssertionError(f"BUG: target {target.name} bypassed chokepoint filter")
+        if retired_hook_target(target.name):  # The harness never read the file (#6694).
+            return HookIntegrationResult(0, 0, 0, [])
         if target.name == "copilot":
             return self.integrate_package_hooks(
                 package_info,

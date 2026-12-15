@@ -22,6 +22,7 @@ from __future__ import annotations
 import pytest
 
 from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
+from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.targets import KNOWN_TARGETS
 
 pytestmark = pytest.mark.component
@@ -85,15 +86,42 @@ class TestReconcileDroppedMergeHookTargetsUnionRule:
             lambda self, *a, **k: called.append(1),
         )
 
+        # Every target declared; a retired hook target (Windsurf, #6694) is retired
+        # whenever it is active, so the no-op leaves it inactive.
         all_targets = list(KNOWN_TARGETS.values())
         result = reconcile_dropped_merge_hook_targets(
             tmp_path,
-            active_targets=all_targets,
+            active_targets=[t for t in all_targets if not retired_hook_target(t.name)],
             declared_targets=all_targets,
         )
 
         assert not called
         assert result == {"files_removed": 0, "errors": 0}
+
+    @pytest.mark.parametrize("declared", ["all", "none"])
+    def test_an_active_retired_hook_target_is_retired(self, tmp_path, declared):
+        """#6694: with every target active, only the retired hook target loses APM's entries."""
+        import json
+
+        apm = {"matcher": "", "hooks": [{"type": "command", "command": "echo apm"}]}
+        configs = {}
+        for root, name in ((".windsurf", "hooks.json"), (".claude", "settings.json")):
+            (tmp_path / root).mkdir()
+            configs[root] = tmp_path / root / name
+            configs[root].write_text(json.dumps({"hooks": {"PreToolUse": [apm]}}))
+            claim = {"PreToolUse": [{**apm, "_apm_source": "pkg"}]}
+            (tmp_path / root / "apm-hooks.json").write_text(json.dumps(claim))
+
+        all_targets = list(KNOWN_TARGETS.values())
+        reconcile_dropped_merge_hook_targets(
+            tmp_path,
+            active_targets=all_targets,
+            declared_targets=all_targets if declared == "all" else None,
+        )
+
+        assert json.loads(configs[".windsurf"].read_text()) == {}
+        assert not (tmp_path / ".windsurf" / "apm-hooks.json").exists()
+        assert json.loads(configs[".claude"].read_text())["hooks"] == {"PreToolUse": [apm]}
 
     def test_declared_targets_none_is_a_hard_noop(self, monkeypatch, tmp_path):
         """#2059 symmetry: no declared universe means dropped-target
