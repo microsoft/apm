@@ -269,18 +269,29 @@ class TestRenderingChangeIsNotALocalEdit:
         assert unedited_modified_paths(findings, lock, None) == frozenset()
         assert unedited_modified_paths(findings, None, tmp_path) == frozenset()
 
-    def test_drift_text_separates_edits_from_rendering_changes(self, tmp_path: Path) -> None:
+    def test_drift_text_restores_a_lock_matching_file_without_retired_proof(
+        self, tmp_path: Path
+    ) -> None:
+        """RA-020: bytes matching the lock prove nothing when the hash was edited with
+        them; only a retired-renderer proof (a stale finding) names a rendering change."""
+        from apm_cli.core.remediation import RESTORE_EDITED
+
         lock, findings = self._findings(tmp_path)
-        out = render_drift_text(findings, lockfile=lock, project_root=tmp_path)
+        out = " ".join(render_drift_text(findings, lockfile=lock, project_root=tmp_path).split())
         assert local_edit_hint(1, overwritten=0) in out
-        assert rendering_change_hint(1) in out
-        assert rendering_change_hint(1).isascii()
+        assert rendering_change_hint(1) not in out
+        assert RESTORE_EDITED.bind(subject="the edited files").clause() in out.lower()
 
     def test_rendering_change_alone_gets_no_export_hint(self, tmp_path: Path) -> None:
         lock, findings = self._findings(tmp_path)
-        out = render_drift_text(findings[:1], lockfile=lock, project_root=tmp_path)
+        from apm_cli.core.remediation import RESTORE_EDITED
+
+        out = " ".join(
+            render_drift_text(findings[:1], lockfile=lock, project_root=tmp_path).split()
+        )
         assert "apm export-patch" not in out
-        assert rendering_change_hint(1) in out
+        assert rendering_change_hint(1) not in out
+        assert RESTORE_EDITED.bind(subject="the edited files").clause() in out.lower()
 
     def test_without_project_root_every_modified_finding_is_exportable(
         self, tmp_path: Path

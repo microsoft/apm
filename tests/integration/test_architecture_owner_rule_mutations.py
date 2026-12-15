@@ -2590,6 +2590,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
     ),
     MutationCase(
+        guard_id="contracts-tests-mutating-command-owner",
+        rule_id="contracts-tests-mutating-command-owner",
+        path="tests/lifecycle/journeys/test_journeys.py",
+        old="        mutating = mutates(args)\n",
+        new="        mutating = args[0] in MUTATING_COMMANDS\n",
+        intent="The journey runner decides mutating steps apart from oracles.mutates (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-shipped-entrypoint-launch",
         rule_id="contracts-tests-shipped-entrypoint-launch",
         path="tests/integration/test_tls_input_startup.py",
@@ -2880,6 +2888,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="@lockfile_writer(LockfileWriter.COMPILE)\n",
         new="",
         intent="apm compile persists the lockfile without opening its writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-marketplace-policy-source",
+        rule_id="contracts-tooling-marketplace-policy-source",
+        path="src/apm_cli/policy/policy_checks.py",
+        old="    deps = [policy_source(dep, verified) for dep in deps]\n",
+        new="",
+        intent="Audit judges dependencies.allow on the synthetic marketplace identity (#6611).",
     ),
     MutationCase(
         guard_id="contracts-tooling-native-lifecycle-evidence",

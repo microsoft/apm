@@ -251,7 +251,7 @@ Gemini CLI.
   - agents: `.gemini/agents/<name>.md` (project) or `~/.gemini/agents/<name>.md` (user scope)
   - commands: `.gemini/commands/<name>.toml`
   - skills: `.agents/skills/<name>/SKILL.md`
-  - hooks: merged into `.gemini/settings.json`
+  - hooks: merged into `.gemini/settings.json` under Gemini CLI's event names, as its own Claude migration maps them: `PreToolUse` to `BeforeTool`, `PostToolUse` to `AfterTool`, `UserPromptSubmit` (and `userPromptSubmitted`) to `BeforeAgent`, `PreCompact` to `PreCompress`, `Stop` to `AfterAgent` (both fire after every agent turn). An event with no [Gemini CLI hook event](https://geminicli.com/docs/hooks/) (for example `SubagentStop`) is skipped with one warning.
 - **Compile output.** `GEMINI.md`. Gemini CLI does not read per-file rules from `.gemini/rules/`, so `instructions` is compile-only.
 - **Agents.** Qualified against Gemini CLI v0.70.0
   [local subagents](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md).
