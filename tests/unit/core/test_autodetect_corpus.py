@@ -96,3 +96,32 @@ def test_every_pinned_real_repo_names_a_commit() -> None:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+", source["repo"]), row["id"]
         assert re.fullmatch(r"[0-9a-f]{40}", source["sha"]), row["id"]
         assert source["markers"], row["id"]
+
+
+def _harnesses(markers: set[str]) -> set[str]:
+    """The harnesses SIGNAL_WHITELIST selects from root marker paths ('dir/' or 'file')."""
+    from apm_cli.core.target_detection import SIGNAL_WHITELIST
+
+    return {
+        target
+        for target, kind, path in SIGNAL_WHITELIST
+        if (f"{path}/" if kind == "dir" else path) in markers
+    }
+
+
+def test_every_pin_selects_the_same_harnesses_as_its_replica() -> None:
+    """A real repo pins a class only when its markers say what the replica says."""
+    data = yaml.safe_load(CORPUS.read_text(encoding="utf-8"))
+    for row in data["classes"]:
+        source = row.get("modelled_on")
+        if not source:
+            continue
+        replica: set[str] = set()
+        for rel in row["project"]:
+            parts = rel.rstrip("/").split("/")
+            replica.update("/".join(parts[:depth]) + "/" for depth in range(1, len(parts)))
+            replica.add(rel)
+        assert _harnesses(set(source["markers"])) == _harnesses(replica), row["id"]
+        # A pinned apm.yml may declare targets: and bypass detection entirely.
+        declares = "targets:" in (row.get("content") or {}).get("apm.yml", "")
+        assert "apm.yml" not in source["markers"] or declares, row["id"]

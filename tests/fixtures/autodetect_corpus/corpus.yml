@@ -4,8 +4,9 @@
 # hermetic worlds by tests/lifecycle/scenarios/_autodetect_corpus.py; Tier P pins
 # the real public repo each replica was modelled on (repo + commit SHA, with the
 # markers seen in that commit's verified tree listing). C13-C15 reuse C03's
-# marker-free repo and C18 reuses C01's; C02, C05, C11 and C19 have no public repo
-# matching the class cleanly yet, so they stay replica-only.
+# marker-free repo and C18 reuses C01's. C02, C05, C06, C07, C11, C12, C16 and C19
+# have no public repo matching the class cleanly yet (extra harness markers, or an
+# apm.yml that declares targets: and bypasses detection), so they stay replica-only.
 #
 # project / home: paths relative to the project root / HOME. A trailing "/" is a
 # directory; anything else is a file. ``content`` overrides a file's default bytes.
@@ -56,14 +57,12 @@ classes:
 
   - id: C06
     name: cursor
-    modelled_on: {repo: alibaba/hooks, sha: d7de510172a90ea442a63b4a39420c1d3cf0c2b1, markers: [.cursor/, .cursor/rules/, .github/workflows/, AGENTS.md, CLAUDE.md]}
     project: [.cursor/rules/style.mdc]
     home: []
     expected: {tier: T3, targets: [cursor]}
 
   - id: C07
     name: codex
-    modelled_on: {repo: lookup-foundation/RevitLookup, sha: 766aa41a3821b64befc0b81e3c6b164725b26e87, markers: [.agents/skills/, .claude/, .codex/, .github/ISSUE_TEMPLATE/, .github/workflows/, AGENTS.md, CLAUDE.md]}
     project: [.codex/config.toml, AGENTS.md]
     home: [.codex/]
     expected: {tier: T3, targets: [codex]}
@@ -98,7 +97,6 @@ classes:
 
   - id: C12
     name: nested packages
-    modelled_on: {repo: microsoft/apm, sha: 04a22463e767265c3137c2b2e0131143060fbf88, markers: [.agents/skills/, .github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/agents/, .github/copilot-instructions.md, .github/instructions/, .github/workflows/, apm.lock.yaml, apm.yml]}
     project: [apm.yml, .claude/settings.json, tools/inner/apm.yml, tools/inner/.cursor/rules/x.mdc]
     home: [.claude/]
     content:
@@ -135,7 +133,6 @@ classes:
 
   - id: C16
     name: lockfile replay
-    modelled_on: {repo: microsoft/apm, sha: 04a22463e767265c3137c2b2e0131143060fbf88, markers: [.agents/skills/, .github/CODEOWNERS, .github/ISSUE_TEMPLATE/, .github/agents/, .github/copilot-instructions.md, .github/instructions/, .github/workflows/, apm.lock.yaml, apm.yml]}
     project: [.claude/settings.json, CLAUDE.md, .github/copilot-instructions.md, apm.lock.yaml]
     home: [.cursor/]
     content:
