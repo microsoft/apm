@@ -6,6 +6,8 @@ each oracle is shown both passing on a sound state and failing on a broken one.
 
 from __future__ import annotations
 
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -159,6 +161,50 @@ def test_harness_receives_negative_control(tmp_path: Path) -> None:
         oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
     bob.write("agent-data/workflows/review/SKILL.md", "read\n")
     oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
+
+
+def test_archive_team_only_negative_control(tmp_path: Path) -> None:
+    sound = tmp_path / "web-1.0.0.tar.gz"
+    with tarfile.open(sound, "w:gz") as bundle:
+        for name in ("web-1.0.0/apm.yml", "web-1.0.0/.claude/skills/r/SKILL.md"):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+            bundle.add(path, arcname=name)
+    entries = oracles.archive_entries(sound)
+    assert entries == ["web-1.0.0/.claude/skills/r/SKILL.md", "web-1.0.0/apm.yml"]
+    oracles.archive_team_only(entries, personal=["cursor"], team=["claude"], args="pack")
+    leaked = tmp_path / "leaked.zip"
+    with zipfile.ZipFile(leaked, "w") as bundle:
+        bundle.writestr(".cursor/rules/mine.mdc", "x\n")
+        bundle.writestr("web/.agents/skills/r/SKILL.md", "x\n")
+    with pytest.raises(
+        AssertionError,
+        match=r"archive\.team_only:\n  archive holds \.cursor/rules/mine\.mdc\n"
+        r"  archive holds web/\.agents/skills/r/SKILL\.md\n",
+    ):
+        oracles.archive_team_only(
+            oracles.archive_entries(leaked), personal=["cursor"], team=["claude"], args="pack"
+        )
+    # A folder the team's harness also deploys to is team output, not a leak.
+    oracles.archive_team_only(
+        [".agents/skills/r/SKILL.md"], personal=["cursor"], team=["codex"], args="pack"
+    )
+
+
+def test_shared_files_untouched_negative_control() -> None:
+    team = {"AGENTS.md": "a", ".mcp.json": "m", ".claude/skills/r/SKILL.md": "s"}
+    oracles.shared_files_untouched(
+        team, {**team, ".cursor/rules/r.mdc": "c"}, who="ben", args="install"
+    )
+    with pytest.raises(
+        AssertionError,
+        match=r"shared\.files_untouched:\n  ben rewrote AGENTS\.md\n  ben removed \.mcp\.json\n",
+    ):
+        after = {key: value for key, value in team.items() if key != ".mcp.json"}
+        oracles.shared_files_untouched(team, {**after, "AGENTS.md": "b"}, who="ben", args="x")
+    with pytest.raises(AssertionError, match=r"  ben wrote \.mcp\.json\n"):
+        oracles.shared_files_untouched({}, {".mcp.json": "m"}, who="ben", args="x")
 
 
 def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:
