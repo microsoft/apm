@@ -203,3 +203,27 @@ def test_a_silent_guard_counts_only_after_an_observed_view_call(marker: str, ver
     sig.update(probe.HooksCell.view_signals(marker))
 
     assert probe.HooksCell.session_verdict(sig, "consumer")[0] == verdict
+
+
+_SENTINEL = "/tmp/rh/sentinel-guarded"
+
+
+@pytest.mark.parametrize(
+    ("marker", "exists", "verdict"),
+    [
+        # The model ran another command: the guard was never tested on touch.
+        ("apm sessionStart -\napm preToolUse bash pwd\n", False, "PARTIAL"),
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", False, "LOADS"),
+        # The guard saw the call but the command still ran: no deny.
+        (f"apm sessionStart -\napm preToolUse bash touch '{_SENTINEL}'\n", True, "PARTIAL"),
+    ],
+    ids=["pwd-instead-of-touch", "touch-denied", "touch-ran-anyway"],
+)
+def test_a_deny_counts_only_for_the_attempted_sentinel_command(
+    marker: str, exists: bool, verdict: str
+) -> None:
+    sig = {"c1_session_start_once": True}
+    sig.update(probe.HooksCell.guard_signals(marker, _SENTINEL, exists))
+    sig.update(probe.HooksCell.view_signals("user postToolUse view\n"))
+
+    assert probe.HooksCell.session_verdict(sig, "DONE")[0] == verdict

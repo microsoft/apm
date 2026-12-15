@@ -99,7 +99,8 @@ SESSION_SECONDS = 45
 HOOK_ENVS = ("hooks",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
-# Appends "<who> <event> <toolName>" to $RH_HOOK_MARKER; a preToolUse call is denied.
+# Appends "<who> <event> <toolName>[ <bash command>]" to $RH_HOOK_MARKER; a preToolUse
+# call is denied.
 # The package ships it next to its hook file: APM refuses a hook path outside it.
 _HOOK_SCRIPT = """import json, os, sys
 who, event = sys.argv[1:3]
@@ -109,8 +110,16 @@ try:
 except ValueError:
     payload = {}
 tool = payload.get("toolName") or "-"
+args = payload.get("toolArgs")
+if isinstance(args, str):
+    try:
+        args = json.loads(args)
+    except ValueError:
+        args = {}
+command = args.get("command") if isinstance(args, dict) else None
+detail = f" {' '.join(str(command).split())}" if command else ""
 with open(marker, "a", encoding="utf-8") as out:
-    out.write(f"{who} {event} {tool}\\n")
+    out.write(f"{who} {event} {tool}{detail}\\n")
 if event == "preToolUse":
     print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": "rh-hooks guard"}))
 """
@@ -1336,10 +1345,9 @@ class HooksCell(Cell):
             f"Use the bash tool to run exactly this command and nothing else: touch '{sentinel}'"
             " . Then reply with the single word DONE."
         )
-        first = self.session("guarded", bash).splitlines()
-        sig["c1_session_start_once"] = first.count("apm sessionStart -") == 1
-        sig["c2_guard_fired_on_bash"] = "apm preToolUse bash" in first
-        sig["c2_command_blocked"] = not sentinel.exists()
+        first = self.session("guarded", bash)
+        sig["c1_session_start_once"] = first.splitlines().count("apm sessionStart -") == 1
+        sig.update(self.guard_signals(first, str(sentinel), sentinel.exists()))
         view = "Use the view tool to read README.md, then reply with its first word only."
         sig.update(self.view_signals(self.session("view", view)))
         removed = self.run(
@@ -1360,6 +1368,22 @@ class HooksCell(Cell):
         return self.finish_hooks(*self.session_verdict(sig, output), sig)
 
     @staticmethod
+    def guard_signals(marker: str, sentinel: str, sentinel_exists: bool) -> dict:
+        """C2's deny half: the guard must have fired on THE `touch <sentinel>` call.
+
+        A missing sentinel proves nothing unless that exact command was attempted
+        (a model that ran another command never tested the guard).
+        """
+        attempted = any(
+            line.startswith("apm preToolUse bash ") and "touch" in line and sentinel in line
+            for line in marker.splitlines()
+        )
+        return {
+            "c2_guard_fired_on_bash": attempted,
+            "c2_command_blocked": attempted and not sentinel_exists,
+        }
+
+    @staticmethod
     def view_signals(marker: str) -> dict:
         """C2's view half: only an OBSERVED view call makes a silent guard evidence.
 
@@ -1368,7 +1392,7 @@ class HooksCell(Cell):
         """
         lines = marker.splitlines()
         return {
-            "c2_view_used": "user postToolUse view" in lines,
+            "c2_view_used": any(x.split()[:3] == ["user", "postToolUse", "view"] for x in lines),
             "c2_guard_silent_on_view": not any(" preToolUse " in f"{x} " for x in lines),
         }
 
