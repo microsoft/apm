@@ -25,7 +25,7 @@ steps:
         text: "---\nname: my-notes\ndescription: My notes.\n---\nMy notes.\n"
     run: [apm install ./team-pkg]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, .gitattributes, .claude/skills/team-review/SKILL.md]
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/team-review/SKILL.md]
     forbidden_lines: ["[x]"]
   # Step 2 saves the selection; it prints the preview to run next.
   - n: 2

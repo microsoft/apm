@@ -211,6 +211,8 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     "config": ("config.json",),
     # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md).
     "install": ("logs/scripts.log", "logs/scripts.log.lock"),
+    # Saved personal selections live in the user home (reference/cli/profile.md).
+    "profile": ("profiles",),
 }
 # Written only by a successful command: a marketplace install records its version pin,
 # and an applied update refreshes the registered marketplace's metadata cache. A
