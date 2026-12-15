@@ -1137,3 +1137,42 @@ def test_hook_bundle_link_leaving_the_package_cannot_be_pinned(tmp_path: Path) -
     with pytest.raises(ValueError, match=r"escapes|outside"):
         hook_file_fingerprint(tmp_path / "pkg", hook)
     assert outside.read_text(encoding="utf-8") == "export const x = 1;\n"
+
+
+def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6261 item 6: the commands an approval shows are the ones its pin binds.
+
+    The file changes between two reads (a second read returns other bytes),
+    so a pin computed from a second read could approve commands never shown.
+    """
+    from apm_cli.integration import hook_source_selection
+    from apm_cli.security.trust_fingerprint import KIND_HOOK, definition_fingerprint
+
+    package = tmp_path / "pkg"
+    hooks = package / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    shown = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-shown"}]}]}}
+    swapped = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-swapped"}]}]}}
+    (hooks / "lint.json").write_text(json.dumps(shown), encoding="utf-8")
+    reads = iter((shown, swapped, swapped, swapped))
+    original = hook_source_selection._parse_hook_json
+
+    def parse(path, *, logger):
+        if path.name == "lint.json":
+            return next(reads)
+        return original(path, logger=logger)
+
+    monkeypatch.setattr(hook_source_selection, "_parse_hook_json", parse)
+
+    [pin] = package_pins(package, transitive=False)
+
+    assert pin.summary == "Stop: lint-shown"
+    expected = definition_fingerprint(
+        KIND_HOOK,
+        ".apm/hooks/lint.json",
+        {"document": shown, "scripts": [], "bundle": [], "module_types": []},
+    )
+    assert pin.fingerprint == expected
