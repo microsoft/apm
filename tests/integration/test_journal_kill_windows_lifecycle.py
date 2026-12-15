@@ -1376,6 +1376,7 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
         ("compile", "--single-agents", "--output", "-g"),
         ("run", "start", "--param", "--root=/clean"),
         ("run", "start", "--param", "--help"),
+        ("marketplace", "init", "--no-gitignore-check"),
     ],
     ids=[
         "export-patch",
@@ -1386,6 +1387,7 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
         "output-value",
         "param-value",
         "param-help",
+        "marketplace-init",
     ],
 )
 def test_every_project_reader_is_gated(

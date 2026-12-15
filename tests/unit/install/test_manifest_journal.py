@@ -701,18 +701,27 @@ _NEW = _PRIOR + b"dependencies:\n  apm: [./x]\n"
 _USERS = _PRIOR + b"# the user's own line\n"
 
 
+def _versions(shape: str) -> tuple[bytes, bytes]:
+    """The old and the new apm.yml bytes; a CRLF apm.yml is published exactly."""
+    if shape == "crlf":
+        return _PRIOR.replace(b"\n", b"\r\n"), _NEW.replace(b"\n", b"\r\n")
+    return _PRIOR, _NEW
+
+
 def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
     """Run one install of ``./x`` until *point*; the user acts on apm.yml (*shape*) just
     before it. Returns the journal and the apm.yml link identity taken at the start."""
     from apm_cli.install.manifest_journal import manifest_link_identity
 
     manifest = workspace / "apm.yml"
+    prior, new = _versions(shape)
+    manifest.write_bytes(prior)
     if shape in ("symlinked", "relinked"):
-        (workspace / "shared.yml").write_bytes(_PRIOR)
+        (workspace / "shared.yml").write_bytes(prior)
         manifest.unlink()
         manifest.symlink_to("shared.yml")
     link = manifest_link_identity(manifest)
-    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
 
     def user_acts() -> None:
         if shape == "edited":
@@ -723,7 +732,7 @@ def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
             manifest.symlink_to("other.yml")
 
     if point != "before-stage":
-        journal.publish(_NEW.decode())
+        journal.publish(new.decode(), exact=shape == "crlf")
     if point in ("before-stage", "after-stage"):
         user_acts()
         return journal, link
@@ -747,7 +756,7 @@ def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
     return journal, link
 
 
-def _recover(workspace: Path, journal, link, path: str, committed: bool) -> None:
+def _recover(workspace: Path, journal, link, path: str, committed: bool, prior: bytes) -> None:
     """Run one recovery owner over what the interrupted install left."""
     from apm_cli.install.manifest_journal import rollback_manifest
     from apm_cli.marketplace.subdir_migration import restore_manifest
@@ -760,18 +769,18 @@ def _recover(workspace: Path, journal, link, path: str, committed: bool) -> None
     if committed:  # the lock is on disk: the transaction settles, nothing is rolled back
         journal.discard()
         return
-    rollback_manifest(manifest, _PRIOR, None, True, link=link, journal=journal)
+    rollback_manifest(manifest, prior, None, True, link=link, journal=journal)
     if path == "update":  # the update's own restore of its pre-migration apm.yml
         restore_manifest(
             manifest,
-            _PRIOR.decode(),
+            prior.decode(),
             lock_path=workspace / "apm.lock.yaml",
             lock_before=None,
             new_keys=[],
         )
 
 
-@pytest.mark.parametrize("shape", ["plain", "edited", "symlinked", "relinked"])
+@pytest.mark.parametrize("shape", ["plain", "edited", "symlinked", "relinked", "crlf"])
 @pytest.mark.parametrize("path", ["replay", "update", "rollback"])
 @pytest.mark.parametrize(
     "point", ["before-stage", "after-stage", "after-rename", "after-lock-commit"]
@@ -785,7 +794,8 @@ def test_the_users_apm_yml_survives_every_interruption_and_recovery(
     journal, link = _interrupted_install(workspace, monkeypatch, point, shape)
     committed = point == "after-lock-commit"
 
-    _recover(workspace, journal, link, path, committed)
+    prior, new = _versions(shape)
+    _recover(workspace, journal, link, path, committed, prior)
 
     manifest = workspace / "apm.yml"
     assert sealed_bytes(manifest) is None, "a staged overlay outlived its install"
@@ -794,8 +804,8 @@ def test_the_users_apm_yml_survives_every_interruption_and_recovery(
     elif shape == "relinked":
         assert os.readlink(manifest) == "other.yml"
         assert (workspace / "other.yml").read_bytes() == _USERS
-        assert (workspace / "shared.yml").read_bytes() in (_PRIOR, _NEW)
+        assert (workspace / "shared.yml").read_bytes() in (prior, new)
     else:
-        assert manifest.read_bytes() == (_NEW if committed else _PRIOR)
+        assert manifest.read_bytes() == (new if committed else prior)
     if shape == "symlinked":
         assert os.readlink(manifest) == "shared.yml"
