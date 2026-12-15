@@ -149,7 +149,7 @@ requirements:
     keyword: MUST
     section: "4.2.1"
     conformance_class: consumer
-    notes: "targets: [] in a project manifest is a declared empty team target set, never an omitted field: no team target from auto-detection, all or minimal; the lockfile records no deployed harness output (deployed_files, local_deployed_files, deployed_file_hashes and local_deployed_file_hashes empty or absent) while resolution and integrity state stay; personal deployment stays out of the lockfile and out of version-controlled paths; an absent field keeps auto-detection and a null targets value stays invalid; consumers built before amendment 0.1.89 refuse the empty list before any write"
+    notes: "targets: [] in a project manifest is a declared empty team target set, never an omitted field: no team target from auto-detection, all or minimal; the written lockfile adds no deployed harness output record the prior lockfile does not hold (deployed_files, local_deployed_files, deployed_file_hashes, local_deployed_file_hashes and native_plugin; omitted when empty) while resolution and integrity state (mcp_servers, mcp_configs, target_subset and the rest) stay; prior records are preserved as req-lk-020 indeterminate and never redeployed as team output; personal output stays out of the lockfile and is written only to an untracked path excluded by a rule that is not itself version-controlled, else withheld with a diagnostic; project-scope native activation needs a local root-digest record with the req-na-002 drift check; an absent field keeps auto-detection, a null targets value stays invalid, and a user-scope empty list is rejected before any write"
   - id: req-ext-001
     keyword: MUST
     section: "4.1"
@@ -496,7 +496,7 @@ requirements:
     keyword: MUST
     section: "8.5.3"
     conformance_class: consumer
-    notes: "the dependency's effective target intersection is restriction-only; an empty targets list in a dependency package's declaration adds no package-side restriction (req-mf-030), while a null targets value, both fields, an empty singular target, or a non-canonical token is rejected before target-scoped deployment"
+    notes: "the dependency's effective target intersection is restriction-only; an empty targets list in a dependency package's declaration adds no package-side restriction (req-mf-030) and counts as no explicit package field for legacy hook filename inference, while a null or empty-string targets value, both fields, an empty singular target, or a non-canonical token is rejected before target-scoped deployment"
   - id: req-tg-009
     keyword: MUST
     section: "8.5.1"

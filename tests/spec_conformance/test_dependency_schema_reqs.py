@@ -85,6 +85,10 @@ def test_dependency_instances_match_schema_and_loader(
             "manifest-v0.1.41.schema.json",
             "2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5",
         ),
+        (
+            "manifest-v0.1.48.schema.json",
+            "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066",
+        ),
     ],
 )
 def test_both_old_manifest_resources_stay_immutable(

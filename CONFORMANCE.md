@@ -49,7 +49,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Class | Active | Partial | Skipped | Xfail | Text-only | Unbound |
 |-------|-------:|--------:|--------:|------:|----------:|--------:|
 | Producer | 9 | 0 | 0 | 0 | 3 | 0 |
-| Consumer | 111 | 3 | 2 | 0 | 3 | 0 |
+| Consumer | 110 | 4 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
 | Governance | 22 | 0 | 0 | 0 | 0 | 0 |
 
@@ -116,7 +116,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-mf-027](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-027) | MUST | 4.5 | consumer | active | 2 / 2 | - |
 | [req-mf-028](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-028) | MUST | 4.2.5 | consumer | active | 2 / 2 | - |
 | [req-mf-029](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-029) | MUST | 4.2.5 | consumer | active | 2 / 2 | - |
-| [req-mf-030](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-030) | MUST | 4.2.1 | consumer | active | 2 / 3 | - |
+| [req-mf-030](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-030) | MUST | 4.2.1 | consumer | partial | 3 / 7 | - |
 | [req-na-001](docs/src/content/docs/specs/openapm-v0.1.md#req-na-001) | MUST | 8.5.11 | consumer | skipped | 0 / 1 | - |
 | [req-na-002](docs/src/content/docs/specs/openapm-v0.1.md#req-na-002) | MUST | 8.5.11 | consumer | active | 3 / 3 | - |
 | [req-na-003](docs/src/content/docs/specs/openapm-v0.1.md#req-na-003) | MUST | 8.5.11 | consumer | active | 2 / 2 | - |
@@ -200,7 +200,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-tg-005](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-005) | MUST | 8.5 | consumer | active | 21 / 22 | - |
 | [req-tg-006](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-006) | MUST | 8.5 | consumer | active | 3 / 3 | - |
 | [req-tg-007](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-007) | MUST | 8.5 | consumer | active | 2 / 2 | - |
-| [req-tg-008](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-008) | MUST | 8.5.3 | consumer | active | 8 / 8 | - |
+| [req-tg-008](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-008) | MUST | 8.5.3 | consumer | active | 9 / 9 | - |
 | [req-tg-009](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-009) | MUST | 8.5.1 | consumer | active | 3 / 3 | - |
 | [req-tg-010](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-010) | MUST | 8.5.4 | consumer | active | 3 / 4 | - |
 | [req-tg-011](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-011) | MUST | 8.5.5 | consumer | active | 5 / 6 | - |
@@ -216,6 +216,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 
 ### req-lk-018
 - default frozen in CI when a lockfile exists; without a lockfile, resolve normally
+
+### req-mf-030
+- an empty project targets: list is still refused as EmptyTargetsListError; the product that accepts it as a declared empty team is tracked in #6615
 
 ### req-rs-001
 - breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded

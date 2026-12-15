@@ -11,6 +11,7 @@ or (c) a real apm_cli loader call where the surface exists.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import tomllib
 from pathlib import Path
@@ -100,33 +101,66 @@ def test_manifest_target_enum_is_pinned():
 
 @pytest.mark.req("req-mf-030")
 def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
-    """0.1.89: `targets: []` is valid and means no team harness; null stays invalid."""
+    """0.1.89: the new resource admits `targets: []`; null and "" stay invalid."""
     empty_team = load_yaml_fixture("manifest", "valid-empty-targets.yml")
     assert empty_team["targets"] == []
-    validate_against("manifest-v0.1.schema.json", empty_team)
-    with pytest.raises(jsonschema.ValidationError):
-        validate_against(
-            "manifest-v0.1.schema.json", load_yaml_fixture("manifest", "invalid-null-targets.yml")
-        )
-    # Compatibility: the frozen pre-amendment schema still refuses the empty list.
-    with pytest.raises(jsonschema.ValidationError):
-        validate_against("manifest-v0.1.41.schema.json", empty_team)
+    validate_against("manifest-v0.1.89.schema.json", empty_team)
+    for invalid in (
+        load_yaml_fixture("manifest", "invalid-null-targets.yml"),
+        {"name": "blank-targets", "version": "1.0.0", "targets": ""},
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            validate_against("manifest-v0.1.89.schema.json", invalid)
+    # Compatibility: every published resource keeps its bytes and still refuses [].
+    for published in (
+        "manifest-v0.1.schema.json",
+        "manifest-v0.1.41.schema.json",
+        "manifest-v0.1.48.schema.json",
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            validate_against(published, empty_team)
     assert_spec_contains(
-        "an empty list declares no team harness (see [req-mf-030](#req-mf-030))",
+        "an empty list declares no team harness in a project manifest and adds no package-side "
+        "restriction in a dependency (see [req-mf-030](#req-mf-030))",
         "an empty list under `targets:` in a project manifest as a declared,",
         "the empty list as an omitted field: it MUST NOT select a team target",
-        "output: every `deployed_files`, `local_deployed_files`,",
-        "is personal output: the consumer MUST NOT record it in the lockfile and",
+        "consumer writes for the project MUST NOT add a deployed harness output",
+        "`native_plugin`; `mcp_servers`, `mcp_configs`, `target_subset` and",
+        "path as team output because a prior lockfile records it.",
+        "personal output: the consumer MUST NOT record it in the lockfile, and",
+        "or would list as a new untracked file: the path is eligible only once",
+        "consumer MUST NOT natively activate a plugin at project scope for such",
+        "manifest, the consumer MUST reject an empty `targets:` list before any",
         "empty `targets:` list states that package's own team choice under",
-        "a null `targets:` value, a `targets:` token that is not",
+        "`targets:` list counts as none), a consumer MAY infer an",
+        "a null or empty-string `targets:` value, a `targets:` token that is not",
         "consumers built to that text (APM 0.41.0 and",
+        "consumer refuses every project that depends on it. Because an empty",
+    )
+
+
+_PUBLISHED_MANIFEST_DIGESTS = {
+    "manifest-v0.1.schema.json": "7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344",
+    "manifest-v0.1.41.schema.json": "2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5",
+    "manifest-v0.1.48.schema.json": "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066",
+}
+
+
+@pytest.mark.req("req-mf-030")
+@pytest.mark.parametrize(("name", "digest"), sorted(_PUBLISHED_MANIFEST_DIGESTS.items()))
+def test_amendment_0_1_89_leaves_published_manifest_bytes_alone(name: str, digest: str) -> None:
+    """Published schema bytes are immortal at their $id; 0.1.89 adds its own resource."""
+    path = Path(__file__).resolve().parents[2] / "docs" / "public" / "specs" / "schemas" / name
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    assert load_schema("manifest-v0.1.89.schema.json")["$id"] == (
+        "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json"
     )
 
 
 @pytest.mark.req("req-mf-030")
 @pytest.mark.xfail(
     strict=True,
-    reason="#6609 step 3: parse_targets_field still raises EmptyTargetsListError for []",
+    reason="#6615 step 3: parse_targets_field still raises EmptyTargetsListError for []",
 )
 def test_consumer_reads_empty_targets_as_a_declared_empty_team(tmp_path: Path) -> None:
     """`targets: []` is a declared selection of no target, never omission (None)."""
@@ -140,6 +174,62 @@ def test_consumer_reads_empty_targets_as_a_declared_empty_team(tmp_path: Path) -
     assert package.target_declaration.selection == []
     assert package.target_declaration.canonical == ()
     assert package.target_declaration.spelling == "targets"
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.xfail(
+    strict=True,
+    reason="#6615 step 3: a dependency's targets: [] is still refused as EmptyTargetsListError",
+)
+def test_dependency_empty_targets_adds_no_package_side_restriction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dependency's `targets: []` narrows like an omitted field, never to nothing."""
+    project = tmp_path / "project"
+    dependency = project / "apm_modules" / "owner" / "personal-team-pkg"
+    dependency.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    package = APMPackage.from_mapping(
+        {"name": "personal-team-pkg", "version": "1.0.0", "targets": []},
+        package_path=dependency,
+        manifest_path=dependency / "apm.yml",
+        create_config=False,
+    )
+
+    effective = resolve_effective_package_targets(
+        [KNOWN_TARGETS["copilot"], KNOWN_TARGETS["claude"]],
+        None,
+        package,
+        DiagnosticCollector(),
+        "owner/personal-team-pkg",
+    )
+
+    assert tuple(target.name for target in effective.targets) == ("copilot", "claude")
+
+
+@pytest.mark.req("req-mf-030")
+def test_user_scope_empty_targets_is_rejected_before_any_write(tmp_path: Path) -> None:
+    """Control: at user scope `targets: []` has no team meaning and stays refused."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    project.mkdir()
+    user_manifest = tmp_path / "home" / ".apm" / "apm.yml"
+    user_manifest.parent.mkdir(parents=True)
+    user_manifest.write_text("name: user-scope\nversion: 0.1.0\ntargets: []\n", encoding="ascii")
+    before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+
+    with pytest.raises(TargetResolutionError):
+        resolve_manifest_target_decision(
+            project,
+            manifest_path=user_manifest,
+            explicit_target=None,
+            user_scope=True,
+            create_config=False,
+        )
+
+    assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == before
 
 
 @pytest.mark.req("req-mf-030")

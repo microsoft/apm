@@ -89,6 +89,10 @@ PARTIAL_CONFORMANCE = {
         "an entry whose dependency reference names a registry proxy host is exempt from the "
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
+    "req-mf-030": (
+        "an empty project targets: list is still refused as EmptyTargetsListError; the product "
+        "that accepts it as a declared empty team is tracked in #6615"
+    ),
 }
 
 

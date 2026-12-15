@@ -1466,18 +1466,24 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-030",
       "keyword": "MUST",
+      "partial": "an empty project targets: list is still refused as EmptyTargetsListError; the product that accepts it as a declared empty team is tracked in #6615",
       "section": "4.2.1",
-      "status": "active",
-      "test_count": 3,
+      "status": "partial",
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_absent_targets_keeps_its_omitted_field_meaning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.41.schema.json-2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.48.schema.json-8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_amendment_0_1_89_leaves_published_manifest_bytes_alone[manifest-v0.1.schema.json-7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344]",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_reads_empty_targets_as_a_declared_empty_team",
-        "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema"
+        "tests/spec_conformance/test_manifest_reqs.py::test_empty_targets_list_is_a_declared_empty_team_in_the_schema",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
       ]
     },
     {
@@ -3372,6 +3378,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_dependency_empty_targets_adds_no_package_side_restriction",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
@@ -3386,8 +3393,9 @@
       "keyword": "MUST",
       "section": "8.5.3",
       "status": "active",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_dependency_empty_targets_adds_no_package_side_restriction",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
@@ -3621,8 +3629,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 111,
-      "partial": 3,
+      "active": 110,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

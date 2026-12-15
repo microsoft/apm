@@ -24,10 +24,10 @@
       ]
     },
     "targets": {
-      "description": "Canonical target restriction set or all sentinel; mutually exclusive with target. An empty list declares no team harness (req-mf-030). See req-tg-008.",
+      "description": "Canonical target restriction set or all sentinel; mutually exclusive with target. See req-tg-008.",
       "oneOf": [
         { "type": "string", "minLength": 1, "pattern": "^(all|[a-z][a-z0-9-]*)$" },
-        { "type": "array", "items": { "type": "string", "minLength": 1, "pattern": "^(all|[a-z][a-z0-9-]*)$" } }
+        { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "pattern": "^(all|[a-z][a-z0-9-]*)$" } }
       ]
     },
     "type": { "type": "string", "enum": ["instructions", "skill", "hybrid", "prompts"] },
