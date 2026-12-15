@@ -355,20 +355,31 @@ def _source_files(
         for entry in [*dirnames, *filenames]:
             if has_symlink_component(folder, here / entry):
                 problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
+            if _git_control(entry):
+                # Git honors these in a work tree; they could change what the
+                # destination check proved (ignore rules, attributes, a repo).
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': ships {rel}; Git control files are refused")
         skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
         if here == folder and bin_skip and "bin" in dirnames:
             skipped.add("bin")
             notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
         dirnames[:] = [d for d in dirnames if d not in skipped]
-        if ".gitignore" in filenames:
-            # It would change the ignore rules the destination check relies on.
-            rel = (here / ".gitignore").relative_to(folder).as_posix()
-            problems.append(f"skill '{name}': ships {rel}; skills with ignore rules are refused")
         files.extend(here / f for f in filenames if f not in skipped)
     for error in errors:
         problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
     _scan(name, folder, files, problems)
     return sorted(files)
+
+
+_GIT_CONTROL_FILES = frozenset({".gitignore", ".gitattributes"})
+
+
+def _git_control(entry: str) -> bool:
+    """A name Git honors inside a work tree, in any case: ignore and attribute files or .git."""
+    from ..security.gate import is_vcs_metadata_name
+
+    return entry.casefold() in _GIT_CONTROL_FILES or is_vcs_metadata_name(entry)
 
 
 def _scan(name: str, folder: Path, files: list[Path], problems: list[str]) -> None:

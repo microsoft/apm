@@ -472,19 +472,14 @@ def test_a_copied_record_grants_nothing(lifecycle_world: World) -> None:
     assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
 
 
-def test_links_vcs_metadata_and_an_unreadable_record_never_cross_checkouts(
+def test_links_and_an_unreadable_record_never_cross_checkouts(
     lifecycle_world: World,
 ) -> None:
     a, b, personal = _two_checkouts(lifecycle_world)
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
-    git_meta = pkg / ".apm" / "skills" / "my-a" / ".git"
-    git_meta.mkdir()
-    (git_meta / "config").write_text("[credential]\n", encoding="ascii")
     for world in (a, b):
         _run(world, "profile", "save", "mine-a", str(pkg))
         _run(world, "profile", "apply", "mine-a")
-    # VCS metadata of a source skill is never copied.
-    assert not (a.project / ".claude/skills/my-a/.git").exists()
 
     # A's applied folder replaced by a link to B's identical copy: list does not
     # attribute B's files as A's, and reset in A keeps the link and B's files.
@@ -831,16 +826,36 @@ def test_a_linked_record_folder_never_touches_another_checkout(lifecycle_world: 
     assert _tree(a.project) == before
 
 
-def test_a_skill_shipping_ignore_rules_refuses_before_any_write(lifecycle_world: World) -> None:
-    """A skill-local .gitignore could re-include a private file; it is refused."""
+@pytest.mark.parametrize(
+    ("entry", "kind"),
+    [
+        (".gitignore", "file"),
+        (".GITIGNORE", "file"),
+        ("refs/.GitIgnore", "file"),
+        (".gitattributes", "file"),
+        ("refs/.GITATTRIBUTES", "file"),
+        (".git", "dir"),
+        ("refs/.git", "file"),
+    ],
+)
+def test_a_skill_shipping_git_control_files_refuses_before_any_write(
+    lifecycle_world: World, entry: str, kind: str
+) -> None:
+    """Git honors these in any case; a skill shipping one is refused, nothing written."""
     a, _b, personal = _two_checkouts(lifecycle_world)
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
-    (pkg / ".apm" / "skills" / "my-a" / ".gitignore").write_text("!SKILL.md\n", encoding="ascii")
+    target = pkg / ".apm" / "skills" / "my-a" / entry
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dir":
+        target.mkdir()
+        (target / "config").write_text("[core]\n", encoding="ascii")
+    else:
+        target.write_text("!SKILL.md\n", encoding="ascii")
     _run(a, "profile", "save", "mine-a", str(pkg))
     before = _tree(a.project)
     refused = _run(a, "profile", "apply", "mine-a", ok=False)
     assert refused.returncode != 0
-    assert "ships .gitignore" in refused.stdout + refused.stderr
+    assert f"ships {entry}; Git control files are refused" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
 
 
