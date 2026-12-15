@@ -31,7 +31,7 @@ def test_each_known_red_cell_names_a_kill_point_its_bug_and_an_unexpired_review(
     today = datetime.date.today().isoformat()
     for (phase, side), (known, expiry) in KNOWN_RED.items():
         assert phase in KILL_POINTS and side in SIDES, (phase, side)
-        assert known.tracking in {"#6383", "#6464"}, known
+        assert known.tracking in {"#6383", "#6403"}, known
         assert expiry >= today, (
             f"{phase}:{side} known-red expired on {expiry}: review {known.tracking}"
         )

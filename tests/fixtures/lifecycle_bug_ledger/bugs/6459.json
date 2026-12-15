@@ -1,0 +1,19 @@
+{
+  "issue": 6459,
+  "pr": 6533,
+  "fixed_in": "Unreleased",
+  "summary": "An explicitly non-interactive run (APM_NON_INTERACTIVE) with a terminal stdin and no CI left GCM_INTERACTIVE unset for git credential fill, approve and reject, so Git Credential Manager could open a sign-in browser or dialog and wait. credential_fill_env() now sets GCM_INTERACTIVE=0 whenever APM_NON_INTERACTIVE is set.",
+  "failure_modes": [
+    "auth",
+    "outcome"
+  ],
+  "properties": [
+    "auth.non_interactive_never_prompts"
+  ],
+  "regression_tests": [
+    "tests/unit/core/test_token_manager.py::TestResolveCredentialFromGit::test_apm_non_interactive_disables_gcm_on_a_terminal",
+    "tests/integration/test_ado_credential_helper_install_lifecycle.py::test_ado_apm_non_interactive_disables_helper_ui_on_a_terminal"
+  ],
+  "why_missed": "every credential-helper cell ran apm with stdin on DEVNULL, so the not-a-terminal branch set GCM_INTERACTIVE=0 and hid that APM_NON_INTERACTIVE itself was never read",
+  "negative_control": "mutation: src/apm_cli/core/token_manager.py:175 drop `env.get(\"APM_NON_INTERACTIVE\") or` -> tests/unit/core/test_token_manager.py::TestResolveCredentialFromGit::test_apm_non_interactive_disables_gcm_on_a_terminal[apm-non-interactive] fails `assert None == '0'` and the integration cell fails with the helper seeing GCM_INTERACTIVE None; the [interactive-control] case (terminal, no CI, no APM_NON_INTERACTIVE) keeps GCM_INTERACTIVE unset before and after"
+}

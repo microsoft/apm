@@ -126,7 +126,8 @@ def test_a_chained_preload_that_fails_stops_apm_before_it_runs(tmp_path: Path) -
     entries = tmp_path / "entries.jsonl"
     env = guarded_env({"PYTHONPATH": str(broken)}, entry_log=entries)
 
-    result = _run(list(apm_command()), tmp_path, env)
+    # The console script: a frozen APM_BINARY_PATH build never loads a sitecustomize.
+    result = _run(list(apm_command(instrumented=True)), tmp_path, env)
 
     assert result.returncode == ENTRY_GUARD_EXIT, result.stderr
     assert "RuntimeError: preload broke" in result.stderr
