@@ -21,14 +21,19 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.known import KnownFailure, signature_mismatch
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import (
+    Cell,
     Engine,
+    Run,
+    Step,
     candidate_engine,
+    candidate_findings,
     findings,
     producer_engine,
     run_command,
@@ -93,10 +98,12 @@ KNOWN_RED: dict[tuple[str, str], KnownFailure] = {}
 # #6332: on Windows, released producers never rebind a recreated root (the
 # proof-by-files sat behind the win32 device flag); the lane recreates the root
 # before each command, so every cell where a producer runs again is red there.
+# The signature names the producer's baseline phase: a candidate (or control) that
+# refuses the recreated root must turn the cell red, never match this xfail.
 WINDOWS_RECREATED_ROOT = KnownFailure(
     "#6332",
     "on Windows a released producer refuses its own receipt on a recreated root",
-    r"appears to have been recreated",
+    r"(?s)\Aproducer baseline 'install' by \S+ exit \d+:.*appears to have been recreated",
 )
 
 
@@ -133,26 +140,81 @@ def _matrix() -> list:
 def _assert_accepted(cell) -> None:
     """The producer and the candidate both install, and no U1 to U4 finding remains.
 
-    The candidate and the fresh control are checked first, so a producer refusal
-    known on Windows (#6332) never hides a candidate failure behind its xfail.
+    Each phase fails with its own message. The candidate and the fresh control come
+    first, and a producer baseline refusal (known on Windows, #6332) is reported only
+    once every candidate-side finding is clear, so its xfail never hides one.
     """
+    label = cell.candidate.label
     upgraded = cell.upgraded.step("install")
-    assert upgraded.returncode == 0, upgraded.output
+    assert upgraded.returncode == 0, (
+        f"candidate 'install' by {label} exit {upgraded.returncode}:\n{upgraded.output}"
+    )
     control = cell.control.step("install")
-    assert control.returncode == 0, f"the fresh-install control failed:\n{control.output}"
-    assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
-    _assert_no_findings(cell)
+    assert control.returncode == 0, (
+        f"control 'install' by {label} exit {control.returncode}:\n{control.output}"
+    )
+    baseline = cell.baseline.step("install")
+    if baseline.returncode != 0:
+        _assert_no_findings(cell, candidate_findings(cell))
+        raise AssertionError(
+            f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}:\n"
+            f"{baseline.output}"
+        )
+    _assert_no_findings(cell, findings(cell))
 
 
-def _assert_no_findings(cell) -> None:
+def _assert_no_findings(cell, found: list[str]) -> None:
     """Report every U1 to U4 finding on its own line (the lifecycle oracle format)."""
-    problems = [problem.replace("\n", " | ") for problem in findings(cell)]
+    problems = [problem.replace("\n", " | ") for problem in found]
     if problems:  # raised, not asserted: pytest would indent the evidence line
         raise AssertionError(
             f"upgrade {cell.producer.label} -> {cell.candidate.label}, world {cell.world}:\n"
             + "\n".join(problems)
             + f"\nargs={[' '.join(args) for args in cell.upgraded.steps]}"
         )
+
+
+_RECREATED = "[x] the project root appears to have been recreated since its receipt was written\n"
+
+
+def _phases(*, producer: int = 0, candidate: int = 0, control_state: bytes = b"same") -> Cell:
+    """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory."""
+    state = {"project/apm.yml": b"same"}
+    old, new = Engine("0.41.0", ("apm",)), Engine("0.42.0", ("apm",))
+
+    def install(engine: Engine, code: int, after: dict) -> Run:
+        out = _RECREATED if code else ""
+        return Run(engine, state, {("install",): Step(("install",), code, out, "", after)})
+
+    return Cell(
+        "home",
+        old,
+        new,
+        baseline=install(old, producer, state),
+        upgraded=install(new, candidate, state),
+        control=install(new, 0, {"project/apm.yml": control_state}),
+        roots=("/w/upgraded", "/w/control"),
+        prep=Step(("install",), 0, "", "", state),
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "counts"),
+    [
+        (_phases(producer=1), True),
+        (_phases(producer=1, candidate=1), False),
+        (_phases(producer=1, control_state=b"other"), False),
+    ],
+    ids=["producer-refusal-only", "candidate-refuses-too", "candidate-finding-behind-it"],
+)
+def test_only_the_producer_baseline_refusal_matches_the_windows_xfail(
+    cell: Cell, counts: bool
+) -> None:
+    """Negative control (#6332): a candidate-side failure turns the cell red, never xfail."""
+    item = SimpleNamespace(get_closest_marker=lambda name: WINDOWS_RECREATED_ROOT.mark().mark)
+    with pytest.raises(AssertionError) as failed:
+        _assert_accepted(cell)
+    assert (signature_mismatch(item, failed.value) is None) is counts, str(failed.value)
 
 
 @_ON_WINDOWS_PRODUCER_RERUNS
