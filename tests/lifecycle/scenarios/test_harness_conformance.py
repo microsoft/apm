@@ -157,6 +157,28 @@ def test_a_skill_deploys_and_locks_with_no_declared_targets(
     assert _skill_path(KNOWN_TARGETS[target]) in lock
 
 
+def test_outside_git_a_declared_project_deploys_and_locks_any_target(
+    lifecycle_world: World,
+) -> None:
+    """#6608 item (4) cell (a): outside git a project is legacy, so a --target the
+    declared targets do not name deploys and locks as on main, and no personal state
+    exists anywhere (cell (b), inside git, is the declared skill row above)."""
+    world = lifecycle_world
+    expected = _skill_path(KNOWN_TARGETS["claude"])
+
+    result = driver.run(
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", "claude")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.project / expected).is_file(), output
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert expected in lock, f"outside git the lock must record {expected}\n{output}"
+    assert not (world.project / ".git").exists()
+    assert not list(world.root.rglob("harness-overlay.json")), "personal state outside git"
+
+
 def _a_skill_deploys_and_locks(lifecycle_world: World, target: str) -> None:
     """The pre-#6608 row: the install deploys the skill and the lock records it."""
     world = lifecycle_world

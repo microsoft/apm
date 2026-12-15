@@ -278,12 +278,20 @@ def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
     An MCP server for a personal harness has no overlay route (its config is a
     file whose entries merge), so the install stops before it writes anything
     and names how to share that harness with the team. Inferred and legacy
-    runs, user scope and a team harness install as before.
+    runs, a project outside git, user scope and a team harness install as before.
     """
     from apm_cli.core.scope import is_user_scope
 
     if not requested or is_user_scope(scope) or not manifest_path.is_file():
         return
+    from apm_cli.personal.store import ProfileError, find_checkout
+
+    try:
+        checkout = find_checkout(manifest_path.parent)
+    except ProfileError:
+        checkout = None
+    if checkout is None:
+        return  # outside git a project is legacy: every harness is the team's (#6608)
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import APMPackage, package_target_selection
 
