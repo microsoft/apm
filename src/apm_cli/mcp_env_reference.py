@@ -329,6 +329,60 @@ def retired_placeholders(
     )
 
 
+_HARNESS_REFERENCE_RE = re.compile(
+    r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}"
+)
+
+
+def resolved_argument_values(native: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Whether *native* is *current* as an earlier release wrote it: argument values resolved.
+
+    An earlier release wrote a registry argument variable read from the environment
+    as its value. *native* qualifies only when every field equals *current*'s except
+    launcher arguments (``args``, or OpenCode's ``command`` list), and each differing
+    argument is the current one with every reference replaced by that variable's
+    value in this environment. Any other difference never qualifies.
+    """
+    if set(native) != set(current):
+        return False
+    changed = False
+    for key, new in current.items():
+        old = native[key]
+        if old == new:
+            continue
+        if key not in ("args", "command") or not isinstance(old, list) or not isinstance(new, list):
+            return False
+        if len(old) != len(new):
+            return False
+        for was, now in zip(old, new, strict=True):
+            if was == now:
+                continue
+            if not isinstance(was, str) or not isinstance(now, str):
+                return False
+            filled = _HARNESS_REFERENCE_RE.sub(
+                lambda m: os.environ.get(m.group(1) or m.group(2)) or m.group(0), now
+            )
+            if filled == now or filled != was:
+                return False
+            changed = True
+    return changed
+
+
+def note_rewritten_arguments(client: Any, key: str) -> None:
+    """Name, once, an entry whose earlier argument value is rewritten to its reference."""
+    from .core.command_logger import library_logger
+    from .utils.paths import portable_relpath
+
+    config = portable_relpath(Path(client.get_config_path()), client.project_root)
+    message = (
+        f"MCP server '{_safe(key)}' in {_safe(config)}: an argument value an earlier "
+        "release wrote there is rewritten to its reference."
+    )
+    if message not in _WARNED:
+        _WARNED.add(message)
+        library_logger().info(message)
+
+
 def _declared_spellings(info: Mapping[str, Any] | None) -> set[str]:
     """The placeholders the declaration spells; a variable counts in any reference form."""
     sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
@@ -652,6 +706,49 @@ def _marked_argument(argument: Any) -> Any:
     return {**argument, "variables": {**variables, **marks}} if marks else argument
 
 
+def _references_project_arguments(adapter: Any) -> bool:
+    """Whether an argument variable is written as a reference: project scope, a row
+    that does not resolve values at install."""
+    return (
+        not _is_user_scope(adapter)
+        and adapter_env_reference(adapter).kind is not EnvKind.RESOLVES_AT_INSTALL
+    )
+
+
+def _selected_package(adapter: Any, server_info: Mapping[str, Any]) -> Mapping[str, Any]:
+    """*server_info* holding only the package the adapter renders (none for a remote)."""
+    select = getattr(adapter, "_select_best_package", None)
+    packages = [p for p in server_info.get("packages") or () if isinstance(p, Mapping)]
+    remote = getattr(adapter, "selected_remote", None)
+    if not packages or not callable(select) or (callable(remote) and remote(dict(server_info))):
+        return {}
+    package = select(packages)
+    return {"packages": [package]} if isinstance(package, Mapping) else {}
+
+
+def referenced_runtime_vars(
+    adapter: Any, server_info: Any, runtime_vars: Mapping[str, Any] | None
+) -> Mapping[str, Any] | None:
+    """*runtime_vars* with each secret argument variable's value replaced by its reference.
+
+    Every argument processor substitutes ``{name}`` from these values, so at project
+    scope on a harness that expands references none of them writes the value. A
+    harness that expands none refuses the server instead (:func:`_refusal`).
+    """
+    if (
+        not runtime_vars
+        or not isinstance(server_info, Mapping)
+        or not _references_project_arguments(adapter)
+        or not adapter._supports_runtime_env_substitution
+    ):
+        return runtime_vars
+    names = {name for name, data in _argument_variables(server_info) if _secret(data)}
+    if not names & set(runtime_vars):
+        return runtime_vars
+    reference = adapter._format_runtime_env_placeholder
+    return {**runtime_vars, **{name: reference(name) for name in names & set(runtime_vars)}}
+
+
 def project_argument_view(adapter: Any, server_info: Any) -> Any:
     """*server_info* with each argument variable read from the environment marked secret.
 
@@ -664,8 +761,7 @@ def project_argument_view(adapter: Any, server_info: Any) -> Any:
     """
     if (
         not isinstance(server_info, Mapping)
-        or _is_user_scope(adapter)
-        or adapter_env_reference(adapter).kind is EnvKind.RESOLVES_AT_INSTALL
+        or not _references_project_arguments(adapter)
         or not any(
             not _secret(metadata) and os.environ.get(name)
             for name, metadata in _argument_variables(server_info)
@@ -827,8 +923,9 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         return _NO_REFERENCE_REASON.format(field="args"), False
     # Marked secret above when read from the environment: no spelling the harness
     # can hold in this file's args.
-    secrets = sorted({name for name, data in _argument_variables(server_info) if _secret(data)})
-    if row.refuses_argument_variables and secrets and not _is_user_scope(adapter):
+    selected = _selected_package(adapter, server_info) if row.refuses_argument_variables else {}
+    secrets = sorted({name for name, data in _argument_variables(selected) if _secret(data)})
+    if secrets and not _is_user_scope(adapter):
         return _ARGUMENT_REASON.format(names=_safe(", ".join(secrets))), False
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
@@ -908,6 +1005,11 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
         args, kwargs = (
             ((view, *args[1:]), kwargs) if args else ((), {**kwargs, "server_info": view})
         )
+    if len(args) > 2:
+        args = (*args[:2], referenced_runtime_vars(adapter, server_info, args[2]), *args[3:])
+    elif "runtime_vars" in kwargs:
+        runtime_vars = referenced_runtime_vars(adapter, server_info, kwargs["runtime_vars"])
+        kwargs = {**kwargs, "runtime_vars": runtime_vars}
     comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
     name = _safe(server_info.get("name", "")) if isinstance(server_info, Mapping) else ""
     target = _safe(getattr(adapter, "target_name", ""))

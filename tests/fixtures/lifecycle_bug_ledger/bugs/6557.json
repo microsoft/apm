@@ -13,8 +13,10 @@
     "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_environment_value_is_written_as_the_harness_reference",
     "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_project_file_without_argument_references_skips_the_server_once",
     "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_next_install_removes_an_earlier_value_and_names_the_file",
-    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_home_file_keeps_the_resolved_value"
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_home_file_keeps_the_resolved_value",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_next_install_rewrites_an_earlier_value_to_the_reference",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_unused_launcher_alternative_never_skips_the_selected_one"
   ],
-  "why_missed": "a registry argument variable without isSecret, filled from the environment by the collector, rendered as its value on every target; no cell installed one with the variable set.",
-  "negative_control": "revert src/apm_cli/mcp_env_reference.py to main (git checkout -- src) -> 10 cells fail: test_an_environment_value_is_written_as_the_harness_reference[claude|copilot|cursor|gemini|kiro|opencode] (the value is in the argument) and test_a_project_file_without_argument_references_skips_the_server_once[codex-secret|codex-required|codex-runtime-secret|pi-required] (the value is written, no warning)"
+  "why_missed": "a registry argument variable without isSecret, filled from the environment by the collector, rendered as its value on every target; no cell installed one with the variable set; the cells covered only the npm launcher on fresh installs.",
+  "negative_control": "revert src/apm_cli/mcp_env_reference.py to main (git checkout -- src) -> 10 cells fail: test_an_environment_value_is_written_as_the_harness_reference[npm-claude|npm-copilot|npm-cursor|npm-gemini|npm-kiro|npm-opencode] (the value is in the argument) and test_a_project_file_without_argument_references_skips_the_server_once[codex-secret|codex-required|codex-runtime-secret|pi-required] (the value is written, no warning)"
 }

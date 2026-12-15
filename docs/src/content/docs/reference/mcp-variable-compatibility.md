@@ -117,8 +117,11 @@ value. Codex CLI and Pi expand no reference in a project file's `args`, so the
 server is skipped for them with one warning that names the config file (an
 entry an earlier release wrote there is removed). Declare the server in
 `apm.yml` with `registry: false` and the argument as a literal, or install it
-with `apm install -g`. User scope, Hermes Agent and Windsurf write the value as
-before.
+with `apm install -g`. Only the launcher the harness uses counts: an unused
+package alternative never skips the server. On other harnesses, an entry an
+earlier release wrote with the value is rewritten to the reference on the next
+install, and one `[i]` line names the entry and the file. User scope, Hermes
+Agent and Windsurf write the value as before.
 
 ## How this was checked
 

@@ -396,6 +396,7 @@ def compare_native_mcp_connection(
                 if native_hash is None or not isinstance(native, dict)
                 else client.proves_managed_fingerprint(native, native_hash),
                 render_env=render_env,
+                name="" if removal or getattr(client, "_comparison_render_depth", 0) else key,
             )
             if retired_shape and not matches_baseline:
                 matches_baseline = True
@@ -501,6 +502,7 @@ def _in_retired_shape(
     current: dict | None,
     fingerprint: bool | None,
     render_env: dict,
+    name: str = "",
 ) -> bool:
     """Return whether *native* is an APM render in a remote shape since retired.
 
@@ -513,12 +515,20 @@ def _in_retired_shape(
     Other differences (for example an env value) never count, so a fingerprinted
     entry that differs only through the environment is not churned.
     """
-    from apm_cli.mcp_env_reference import retired_placeholders
+    from apm_cli.mcp_env_reference import (
+        note_rewritten_arguments,
+        resolved_argument_values,
+        retired_placeholders,
+    )
 
     if fingerprint is True and isinstance(native, dict) and current is not None:
         managed = client.managed_server_config
         if retired_placeholders(managed(native), managed(current), info):
             return True  # an earlier release wrote a placeholder as text (#5881)
+        if resolved_argument_values(managed(native), managed(current)):
+            if name:
+                note_rewritten_arguments(client, name)
+            return True  # an earlier release wrote an argument value, not its reference
     if fingerprint is False:
         return False
     if info is None or current is None or not isinstance(native, dict):

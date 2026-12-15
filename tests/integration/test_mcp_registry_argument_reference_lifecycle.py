@@ -37,15 +37,23 @@ _MARK = "zz-marker-41"
 _SERVER = "io.github.apm-fixture/argsrv"
 
 
-def _document(field: str, variable: dict) -> dict:
-    argument = {"type": "named", "name": "--key", "value": "{FOO}", "variables": {"FOO": variable}}
-    package = {
-        "registryType": "npm",
-        "identifier": "@acme/argsrv",
-        "version": "1.0.0",
-        "transport": {"type": "stdio"},
-        field: [argument],
-    }
+_LAUNCHERS = {
+    "npm": {"registryType": "npm", "identifier": "@acme/argsrv"},
+    "docker": {"registryType": "oci", "identifier": "ghcr.io/acme/argsrv", "runtimeHint": "docker"},
+    "pypi": {"registryType": "pypi", "identifier": "acme-argsrv", "runtimeHint": "uvx"},
+}
+
+
+def _package(field: str | None, variable: dict | None, launcher: str = "npm") -> dict:
+    package = {**_LAUNCHERS[launcher], "version": "1.0.0", "transport": {"type": "stdio"}}
+    if field is not None:
+        argument = {"type": "named", "name": "--key", "value": "{FOO}"}
+        package[field] = [{**argument, "variables": {"FOO": variable}}]
+    return package
+
+
+def _document(field: str, variable: dict, launcher: str = "npm") -> dict:
+    package = _package(field, variable, launcher)
     return {
         "name": _SERVER,
         "description": "args fixture",
@@ -57,6 +65,8 @@ def _document(field: str, variable: dict) -> dict:
 _REQUIRED = ("packageArguments", {"isRequired": True})
 _SECRET = ("packageArguments", {"isSecret": True, "isRequired": True})
 _RUNTIME_SECRET = ("runtimeArguments", {"isSecret": True, "isRequired": True})
+# A docker launcher's {FOO} argument (the runtime arguments precede the image).
+_DOCKER = ("runtimeArguments", {"isRequired": True}, "docker")
 
 
 @pytest.fixture
@@ -79,8 +89,10 @@ def scene(tmp_path: Path, apm_binary_path: Path) -> Iterator[HarnessScene]:
         result.close()
 
 
-def _install(scene: HarnessScene, shape: tuple[str, dict], target: str, *, user: bool):
-    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*shape))
+def _install(
+    scene: HarnessScene, shape: tuple[str, dict], target: str, *, user: bool, launcher: str = "npm"
+):
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*shape, launcher))
     scene.write_manifest([_SERVER], user=user)
     return scene.install(target, user=user)
 
@@ -93,27 +105,37 @@ def _files_holding(root: Path, needle: str) -> list[str]:
     )
 
 
-@pytest.mark.parametrize(
-    ("target", "config", "key", "reference"),
-    [
-        ("claude", ".mcp.json", "mcpServers", "${FOO}"),
-        ("copilot", ".mcp.json", "mcpServers", "${FOO}"),
-        ("cursor", ".cursor/mcp.json", "mcpServers", "${env:FOO}"),
-        ("gemini", ".gemini/settings.json", "mcpServers", "${FOO}"),
-        ("kiro", ".kiro/settings/mcp.json", "mcpServers", "${FOO}"),
-        ("opencode", "opencode.json", "mcp", "{env:FOO}"),
-    ],
-)
-def test_an_environment_value_is_written_as_the_harness_reference(
-    scene: HarnessScene, target: str, config: str, key: str, reference: str
-) -> None:
-    result = _install(scene, _REQUIRED, target, user=False)
+_REFERENCE_TARGETS = [
+    ("claude", ".mcp.json", "mcpServers", "${FOO}"),
+    ("copilot", ".mcp.json", "mcpServers", "${FOO}"),
+    ("cursor", ".cursor/mcp.json", "mcpServers", "${env:FOO}"),
+    ("gemini", ".gemini/settings.json", "mcpServers", "${FOO}"),
+    ("kiro", ".kiro/settings/mcp.json", "mcpServers", "${FOO}"),
+    ("opencode", "opencode.json", "mcp", "{env:FOO}"),
+]
+_LAUNCHER_CELLS = [
+    *(pytest.param("npm", *row, id=f"npm-{row[0]}") for row in _REFERENCE_TARGETS),
+    *(pytest.param("docker", *row, id=f"docker-{row[0]}") for row in _REFERENCE_TARGETS),
+    pytest.param("pypi", *_REFERENCE_TARGETS[3], id="pypi-gemini"),
+]
 
-    assert result.returncode == 0, describe(result)
+
+def _argv(scene: HarnessScene, target: str, config: str, key: str) -> list:
     servers = json.loads((scene.project / config).read_text(encoding="utf-8"))[key]
     [entry] = [value for name, value in servers.items() if name.endswith("argsrv")]
-    argv = entry["command"] if target == "opencode" else entry["args"]
-    assert argv[-2:] == ["--key", reference], entry
+    return entry["command"] if target == "opencode" else entry["args"]
+
+
+@pytest.mark.parametrize(("launcher", "target", "config", "key", "reference"), _LAUNCHER_CELLS)
+def test_an_environment_value_is_written_as_the_harness_reference(
+    scene: HarnessScene, launcher: str, target: str, config: str, key: str, reference: str
+) -> None:
+    shape = ("runtimeArguments", _REQUIRED[1]) if launcher == "docker" else _REQUIRED
+    result = _install(scene, shape, target, user=False, launcher=launcher)
+
+    assert result.returncode == 0, describe(result)
+    argv = _argv(scene, target, config, key)
+    assert ["--key", reference] == argv[argv.index("--key") : argv.index("--key") + 2], argv
     assert _files_holding(scene.project, _MARK) == []
     assert _files_holding(scene.home, _MARK) == []
 
@@ -145,14 +167,16 @@ _NO_ARGUMENT_REFERENCES = [
         "codex", _RUNTIME_SECRET, ".codex/config.toml", "Codex CLI", id="codex-runtime-secret"
     ),
     pytest.param("pi", _REQUIRED, ".pi/mcp.json", "Pi", id="pi-required"),
+    pytest.param("codex", _DOCKER, ".codex/config.toml", "Codex CLI", id="codex-docker"),
+    pytest.param("pi", _DOCKER, ".pi/mcp.json", "Pi", id="pi-docker"),
 ]
 
 
 @pytest.mark.parametrize(("target", "shape", "config", "label"), _NO_ARGUMENT_REFERENCES)
 def test_a_project_file_without_argument_references_skips_the_server_once(
-    scene: HarnessScene, target: str, shape: tuple[str, dict], config: str, label: str
+    scene: HarnessScene, target: str, shape: tuple, config: str, label: str
 ) -> None:
-    result = _install(scene, shape, target, user=False)
+    result = _install(scene, shape[:2], target, user=False, launcher=(*shape, "npm")[2])
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert result.returncode == 0, describe(result)
@@ -167,9 +191,23 @@ def test_a_project_file_without_argument_references_skips_the_server_once(
 _EARLIER_RELEASE = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.mcp_env_reference as m; m.project_argument_view = lambda a, s: s; "
+    "m.referenced_runtime_vars = lambda a, s, r: r; "
     "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
 )
 _SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+def _seed_earlier_release(scene: HarnessScene, target: str) -> None:
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*_REQUIRED))
+    scene.write_manifest([_SERVER], user=False)
+    earlier = ApmLifecycleRunner((sys.executable, "-c", _EARLIER_RELEASE, str(_SRC)))
+    seeded = earlier.run(
+        ("install", "--no-policy", "--target", target),
+        cwd=scene.project,
+        env=dict(scene.env),
+        scenario_id="earlier release",
+    )
+    assert seeded.returncode == 0, describe(seeded)
 
 
 @pytest.mark.parametrize(
@@ -181,16 +219,7 @@ def test_the_next_install_removes_an_earlier_value_and_names_the_file(
 ) -> None:
     """Upgrade: the entry an earlier release wrote with the value is removed in the run
     that prints the warning naming the server and the file."""
-    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(*_REQUIRED))
-    scene.write_manifest([_SERVER], user=False)
-    earlier = ApmLifecycleRunner((sys.executable, "-c", _EARLIER_RELEASE, str(_SRC)))
-    seeded = earlier.run(
-        ("install", "--no-policy", "--target", target),
-        cwd=scene.project,
-        env=dict(scene.env),
-        scenario_id="earlier release",
-    )
-    assert seeded.returncode == 0, describe(seeded)
+    _seed_earlier_release(scene, target)
     assert _entries(scene, config)["argsrv"]["args"][-2:] == ["--key", _MARK], "seed precondition"
 
     result = scene.install(target, user=False)
@@ -200,6 +229,54 @@ def test_the_next_install_removes_an_earlier_value_and_names_the_file(
     assert output.count(_notice(target, label, config)) == 1, output
     assert _entries(scene, config) == {}
     assert _files_holding(scene.project, _MARK) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "config", "key", "reference"),
+    [row for row in _REFERENCE_TARGETS if row[0] in ("cursor", "gemini", "kiro", "opencode")],
+)
+def test_the_next_install_rewrites_an_earlier_value_to_the_reference(
+    scene: HarnessScene, target: str, config: str, key: str, reference: str
+) -> None:
+    """Upgrade: an entry an earlier release wrote with the value is rewritten in place,
+    and the run names the entry and the file, never the value."""
+    _seed_earlier_release(scene, target)
+    assert _argv(scene, target, config, key)[-2:] == ["--key", _MARK], "seed precondition"
+
+    result = scene.install(target, user=False)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, describe(result)
+    assert _argv(scene, target, config, key)[-2:] == ["--key", reference]
+    note = (
+        f"[i] MCP server 'argsrv' in {config}: an argument value an earlier release wrote "
+        "there is rewritten to its reference."
+    )
+    assert output.count(note) == 1, output
+    assert _MARK not in output
+    assert _files_holding(scene.project, _MARK) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "config"), [("codex", ".codex/config.toml"), ("pi", ".pi/mcp.json")]
+)
+def test_an_unused_launcher_alternative_never_skips_the_selected_one(
+    scene: HarnessScene, target: str, config: str
+) -> None:
+    """The npm launcher is selected; a secret argument on the docker alternative is not read."""
+    packages = [_package(None, None), _package(*_SECRET, "docker")]
+    document = {"name": _SERVER, "description": "x", "version": "1.0.0", "packages": packages}
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=False)
+
+    first = scene.install(target, user=False)
+    second = scene.install(target, user=False)
+
+    for result in (first, second):
+        output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert result.returncode == 0, describe(result)
+        assert "Skipping MCP server" not in output, output
+    assert _entries(scene, config)["argsrv"]["args"] == ["-y", "@acme/argsrv"]
 
 
 @pytest.mark.parametrize(
