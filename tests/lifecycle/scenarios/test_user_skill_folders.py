@@ -17,8 +17,10 @@ import yaml
 
 from apm_cli.utils.path_security import is_link_stat
 from tests.lifecycle import driver
+from tests.lifecycle.oracles import removals_through_links
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 
 pytestmark = [
     pytest.mark.e2e,
@@ -46,6 +48,10 @@ def _user(world: World, targets: tuple[str, ...]) -> str:
 
 def _install(world: World, *args: str):
     return driver.run(world, ("install", *args), scope="user")
+
+
+def _home(world: World) -> ArtifactSnapshotSet:
+    return ArtifactSnapshotSet.capture({"home": world.home})
 
 
 def _overlap_lines(stdout: str) -> list[str]:
@@ -96,6 +102,7 @@ def test_a_reinstall_removes_an_identical_earlier_opencode_copy(lifecycle_world:
     earlier = _install(world, spec, "--legacy-skill-paths")
     assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
     assert (world.home / _OPENCODE).is_file(), earlier.stdout
+    before = _home(world)
 
     result = _install(world)
 
@@ -103,6 +110,8 @@ def test_a_reinstall_removes_an_identical_earlier_opencode_copy(lifecycle_world:
     assert not (world.home / _OPENCODE).exists(), result.stdout
     assert (world.home / _SHARED).is_file(), result.stdout
     assert ".config/opencode/skills" not in _lock_text(world)
+    # Negative control of I10 (#6453): a plain legacy copy is removed, through no link.
+    assert removals_through_links(before, _home(world)) == []
 
 
 def test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
@@ -340,11 +349,13 @@ def test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder(
     folder = elsewhere if link != "parent" else elsewhere / "p-skill"
     (folder / "sentinel.md").write_text("mine\n", encoding="utf-8")
     before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    tree = _home(world)
 
     result = _install(world)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
     assert is_link_stat(linked.lstat()), output
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
     assert (world.home / _SHARED).is_file(), output
