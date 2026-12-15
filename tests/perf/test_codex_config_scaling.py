@@ -39,8 +39,9 @@ def _codex_config(entries: int) -> str:
     )
 
 
-def _global_write_seconds(home: Path, entries: int) -> float:
-    """Fastest wall time of one global MCP server write into a config with *entries* projects."""
+def _global_write_seconds(home: Path, entries: int) -> tuple[float, str]:
+    """Fastest wall time of one global MCP server write into a config with *entries* projects,
+    and the config text the last write left on disk."""
     config = home / ".codex" / "config.toml"
     samples = []
     for attempt in range(_REPEATS):
@@ -51,10 +52,7 @@ def _global_write_seconds(home: Path, entries: int) -> float:
         written = adapter.update_config({f"example-{attempt}": {"command": "node", "args": []}})
         samples.append(time.perf_counter() - started)
         assert written is True
-    text = config.read_text(encoding="utf-8")
-    assert f'[projects."/tmp/project-{entries - 1}"]' in text
-    assert "[mcp_servers.example-" in text
-    return min(samples)
+    return min(samples), config.read_text(encoding="utf-8")
 
 
 def test_a_global_mcp_write_costs_the_same_per_entry_with_many_codex_projects(
@@ -65,8 +63,12 @@ def test_a_global_mcp_write_costs_the_same_per_entry_with_many_codex_projects(
     monkeypatch.delenv("CODEX_HOME", raising=False)
     _global_write_seconds(tmp_path, _SMALL)  # warm imports and caches
 
-    small = _global_write_seconds(tmp_path, _SMALL)
-    large = _global_write_seconds(tmp_path, _LARGE)
+    small, _ = _global_write_seconds(tmp_path, _SMALL)
+    large, written = _global_write_seconds(tmp_path, _LARGE)
+
+    # The write kept every unrelated project and added the server.
+    assert f'[projects."/tmp/project-{_LARGE - 1}"]' in written
+    assert f"[mcp_servers.example-{_REPEATS - 1}]" in written
 
     per_entry_ratio = (large / _LARGE) / (small / _SMALL)
     assert per_entry_ratio < _PER_ENTRY_RATIO_MAX, (
