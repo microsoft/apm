@@ -1674,5 +1674,9 @@ jobs:
         TAG: ${{ github.ref_name }}
         RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
+        set -euo pipefail
+        # Only a release-shaped tag reaches the bot comment; anything else is named, not echoed.
+        tag='(not a vX.Y.Z tag)'
+        if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tag="$TAG"; fi
         gh issue comment 6272 --repo "$GITHUB_REPOSITORY" --body \
-          "[!] perf-budget ${TAG}: a measurement or its row is missing (not a failed release; never re-tag for it). Run: ${RUN}"
+          "[!] perf-budget ${tag}: a measurement or its row is missing (not a failed release; never re-tag for it). Run: ${RUN}"
