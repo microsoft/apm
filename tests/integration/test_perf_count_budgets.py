@@ -53,6 +53,7 @@ from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
     LIST_JOURNEYS,
+    LOOSE_PLUGIN_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -61,7 +62,9 @@ from tests.fixtures.perf.count_budgets import (
     load_budgets,
 )
 from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.generator import TreeFixture, consumer_manifest, package_spec, write_lf
 from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
+from tests.fixtures.perf.recipes import TreeRecipe
 from tests.fixtures.perf.restore import restore_in_place
 
 pytestmark = [
@@ -451,6 +454,77 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
         return {
             "list-50-skills-2-targets": (result, listed, flatten(counts, world.traffic().as_dict()))
         }
+
+
+_NOOP_REPLAY = "install fast path: no-op (desired state already deployed)"
+
+
+@pytest.fixture(scope="module")
+def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged project with one Claude-format plugin on opencode, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_noop_journey(
+            work, list(apm_engine_command), "install-noop-loose-plugin", ("opencode",)
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
+    """One Claude-format git plugin ``kit`` and a consumer of it on *targets*."""
+    recipe = TreeRecipe(name="plugin-1", packages=1, owner="perf-plugin", targets=targets)
+    kit = root / "packages" / "kit"
+    (kit / ".claude-plugin").mkdir(parents=True)
+    write_lf(kit / ".claude-plugin" / "plugin.json", '{"name": "kit", "version": "1.0.0"}\n')
+    (kit / "skills" / "alpha").mkdir(parents=True)
+    write_lf(
+        kit / "skills" / "alpha" / "SKILL.md",
+        "---\nname: alpha\ndescription: alpha\n---\nAlpha.\n",
+    )
+    project = root / "project"
+    project.mkdir(parents=True)
+    manifest = consumer_manifest("plugin-1-consumer", [package_spec(recipe, "kit")], targets)
+    write_lf(project / "apm.yml", manifest)
+    return TreeFixture(
+        recipe=recipe,
+        root=root,
+        project=project,
+        packages={"kit": kit},
+        edges={"kit": ()},
+        roots=("kit",),
+    )
+
+
+def _run_plugin_noop_journey(
+    work: Path, apm: list[str], journey: str, targets: tuple[str, ...]
+) -> dict[str, tuple]:
+    """Converge the plugin project, then count a repeat install that must replay."""
+    tree = _claude_plugin_tree(work / "plugin", targets)
+    with serve_offline(tree, work / "world") as world:
+        project = tree.project
+        # trace only writes the fast path's one decision line to stderr.
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+        assert "package_type: marketplace_plugin" in lock, lock
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        replayed = _NOOP_REPLAY in result.stderr
+        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)
+def test_loose_plugin_journey_stays_within_its_count_budget(
+    journey: str, loose_plugin_runs
+) -> None:
+    """#6332: a repeat install of a plugin no target loads natively replays within budget."""
+    _assert_within_budget(journey, *loose_plugin_runs[journey])
 
 
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)
