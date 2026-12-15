@@ -7,11 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.40.4] - 2026-12-14
+## [0.41.0] - 2026-12-15
+
+### Highlights
+
+- `apm install` keeps marketplace pins even when the project has no `apm.lock.yaml`. (#6285)
+- `apm audit --ci` tells policy warnings apart from clean passes, keeps fail-closed checks failing, and can tighten the policy with `--policy-add`. (#6323, #6335, #6354)
+- A published release and deprecation policy: `*.context.md` files keep working, and singular `target:` is removed in v0.43.0 or later. (#6303, #6308, #6351)
+- Long Windows checkout paths verify correctly, and unreadable files are named. (#6322)
+
+### Added
+
+- The compatibility page states the release policy: patch releases carry fixes only, and a breaking change needs two minor releases of deprecation warning first. It lists the guarantee for every frozen surface. (#6301, #6303)
+- `apm policy`, `apm deps why`, `apm pack`, `apm audit` and `apm init --discover` JSON objects now carry `"schema_version": 1`. (#6350)
+- `apm audit --ci --policy-add REF` (repeatable) tightens the discovered or `--policy` base policy in order; every named source must load. (#6354)
+
+### Deprecated
+
+- Singular `target:` in `apm.yml` will be removed in v0.43.0 or later (not before 2027-02-17). Use `targets:` or delete an empty key. (#6308)
+- `*.context.md` and `*.memory.md` files still work. Removal is postponed until a migration preserves relative links. (#6351)
 
 ### Fixed
 
-- `apm install` without `apm.lock.yaml` now keeps marketplace ref pins for every plugin; only an explicit `apm update`, `--update` or `--refresh` accepts a changed ref. (#6285)
+- `apm audit --ci` warns, without failing, when a shared user-wide config lacks an MCP entry your install wrote, or cannot be read. (#6087)
+- A package you declare now wins a same-name skill over a deeper transitive one in every skill folder; equal-depth collisions keep last-writer and warn. (#6165)
+- Repeated `apm install -g <local dirs>`: a stray file or link at the listing probe's scratch path no longer stops the re-pass record. (#6269)
+- `apm install` preserves marketplace pins without `apm.lock.yaml`. Use `apm update`, `--update` or `--refresh` to update, or `--accept-ref-change` for this install. (#6285)
+- Repeated `apm install -g` of unchanged local plugins replays reliably: opening the git cache no longer rewrites its folder permissions on every run. (#6294)
+- `apm compile`: a single `*` in `applyTo` now stays within one folder, so `src/*.py` no longer lands in `src/api/AGENTS.md`; `**` crosses folders. (#6319)
+- `apm install` verifies long Windows staging paths and reports unreadable files or directories instead of a commit mismatch. (#6322)
+- `apm audit --ci` JSON identifies policy warnings and counts them in `summary.warned` without changing whether the check passes. (#6323)
+- `apm audit --ci` evaluates `dependency-content-hashes` before fail-fast stops, so a missing content hash still fails the audit under `enforcement: warn`. (#6335)
+- When a failed update cannot restore the previous copy, the error now says to confirm the restore before deleting the named staging folder. (#6347)
+- Git error messages no longer print the password of an scp-style remote or the part after a space in an https password. (#6348)
+- `apm install --target <t>`, when every target is a disabled experimental one, prints the enable hint and writes no lockfile or `apm_modules/`. (closes #6328, #6353)
+- `apm install` prints the warning about required MCP environment variables without a value once per install, also when it updates an existing server entry. (#6373)
+- MCP server entries are now rendered only from values declared in the manifest. (#6374)
+- A repeat `apm install` with nothing to change no longer creates an empty `.vscode/` directory in a project without one. (closes #6366, #6381)
+- `apm audit --ci` now says to run `apm install` and commit for re-rendered files; teammates then need APM 0.40.3+ for `apm install --frozen`. (#6384)
 
 ## [0.40.3] - 2026-12-14
 

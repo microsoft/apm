@@ -48,7 +48,7 @@ apm policy status [OPTIONS]
 
 | Flag | Description |
 |---|---|
-| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. |
+| `--policy-source SOURCE` | Override discovery. Accepts `org` (auto-discover from the project's git remote), `owner/repo` (defaults to github.com), an `https://` URL, or a local file path. Overrides `APM_POLICY_SOURCE` for this inspection only; without this flag, status reports the selected source. |
 | `--no-cache` | Force a fresh fetch; skip the policy cache. |
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |
@@ -69,6 +69,7 @@ The table and JSON renderers expose the same fields:
 | `source` | Resolved source label (e.g. `org:owner/repo`, `url:https://...`, `file:./path`). |
 | `enforcement` | Effective enforcement mode: `block`, `warn`, or `off`. |
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
+| `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |
