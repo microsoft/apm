@@ -143,14 +143,16 @@ COMMAND_PLACEHOLDER = REDACTED
 # its program word, the placeholder and "(truncated)" (#5990 v9).
 COMMAND_DISPLAY_CAP = 4096
 COMMAND_TRUNCATED = "(truncated)"
-_COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.+-]+")
+_COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _COMMAND_PROGRAM_MAX = 32
 _COMMAND_URL_RE = re.compile(r"([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@\s]+(?::\d+)?)(.*)")
 _PLAIN_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?")
 _COMMAND_REFERENCE_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?")
 _COMMAND_SCRIPT_RE = re.compile(
-    r"(\.{1,2}/)?([\w.-]+/)*[\w.-]+\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)"
+    r"(\.{1,2}/)?([\w.-]+/)*[\w.-]+\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)", re.ASCII
 )
+# The only URL schemes a displayed URL may keep; any other shows as the placeholder.
+_SHOWN_URL_SCHEMES = frozenset({"http", "https", "git", "ssh"})
 # A plain operand: never an option (its value is unknowable), never an
 # absolute path; at most 128 characters.
 _PLAIN_OPERAND_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
@@ -259,6 +261,8 @@ def shape_url(text: str) -> str | None:
     if url is None:
         return None
     host = url.group(2)
+    if url.group(1).lower() not in _SHOWN_URL_SCHEMES:
+        return COMMAND_PLACEHOLDER  # a scheme outside the closed list may itself be a secret
     if not _PLAIN_HOST_RE.fullmatch(host) or _credential_shaped(host.partition(":")[0]):
         return COMMAND_PLACEHOLDER  # a host must be a plain DNS name: nothing else shows
     rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"

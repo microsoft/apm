@@ -903,3 +903,42 @@ def test_a_multiline_command_never_shows_as_written(command: str) -> None:
     printed = display_hook_command(command)
 
     assert printed == f"{command.split()[0]} {R}", printed
+
+
+# #6444 threads (credential_rendering.py:243/263): a URL scheme passes the same
+# credential checks as its host, and a program word must be a plain literal (or
+# the listed project-root form) before any operand shows.
+def test_a_credential_shaped_scheme_is_never_shown() -> None:
+    printed = display_hook_command("sk-proj-abcdefghijklmnopqrstuvwxyz0123://hooks.example/notify")
+
+    assert "sk-proj" not in printed and "abcdefghij" not in printed
+    assert printed == R
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("c++ privatefile.md", R),
+        ("./sc\u00e9nario.sh notes.md", R),
+        ("g++ main.c", R),
+        ("python3 main.py", "python3 main.py"),
+    ],
+    ids=["plus-program", "unicode-script", "gpp", "plain-program"],
+)
+def test_operands_show_only_after_a_plain_literal_program_word(command: str, shown: str) -> None:
+    assert display_hook_command(command) == shown
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://hooks.example/notify", f"https://hooks.example/{R}"),
+        ("ssh://git.example/repo", f"ssh://git.example/{R}"),
+        ("ftp://files.example/x", R),
+        ("token://hooks.example/x", R),
+        ("ghp_abcdefghijklmnopqrstuvwxyz0123456789://host/x", R),
+    ],
+    ids=["https", "ssh", "unlisted-ftp", "credential-scheme", "token-scheme"],
+)
+def test_only_a_listed_url_scheme_is_shown(url: str, shown: str) -> None:
+    assert display_hook_command(url) == shown
