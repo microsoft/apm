@@ -1108,13 +1108,14 @@ def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
 
 def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[str]):
     """A clone whose team declares *team*, with a saved personal choice and a receipt."""
-    import subprocess
-
     from apm_cli.install.harness_overlay import save_choice
     from apm_cli.install.overlay_state import ReceiptEntry, save_receipt
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    # A git checkout written by hand: a unit module spawns no process.
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (tmp_path / "apm.yml").write_text(
         f"name: demo\nversion: 1.0.0\ntargets: [{team}]\n", encoding="utf-8"
     )

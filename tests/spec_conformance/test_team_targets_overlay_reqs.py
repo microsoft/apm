@@ -61,7 +61,7 @@ def _install_with_personal_cursor(tmp_path: Path) -> tuple[Dev, set[str], set[st
 def test_a_personal_harness_deploys_only_under_its_registered_roots(tmp_path: Path) -> None:
     """With a personal Cursor beside the team's Claude, every file the install
     writes lies under a root the Registry records for one of the active targets."""
-    _bob, _before, written = _install_with_personal_cursor(tmp_path)
+    bob, _before, written = _install_with_personal_cursor(tmp_path)
     allowed = _roots(_TEAM) | _roots(_PERSONAL)
 
     outside = sorted(
@@ -72,7 +72,7 @@ def test_a_personal_harness_deploys_only_under_its_registered_roots(tmp_path: Pa
         and not any(path == root or path.startswith(root + "/") for root in allowed)
     )
 
-    assert written, "the install wrote nothing"
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), sorted(written)
     assert not outside, f"writes outside the registered roots of {_TEAM}/{_PERSONAL}: {outside}"
 
 
