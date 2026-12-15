@@ -738,7 +738,10 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
 )
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
 # https://geminicli.com/docs/hooks/ (the event table in Gemini CLI's docs/hooks/index.md).
-# Update this one list when Gemini CLI documents a new event (#6644).
+# Update this one list when Gemini CLI documents a new event (#6644). The Gemini entry of
+# _HOOK_EVENT_MAP follows Gemini CLI's own Claude migration (EVENT_MAPPING in
+# packages/cli/src/commands/hooks/migrate.ts): Claude's per-turn Stop is AfterAgent, not
+# the once-per-session SessionEnd. Any other event is skipped (representable_hooks).
 GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
     {
         "SessionStart",

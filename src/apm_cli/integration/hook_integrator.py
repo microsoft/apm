@@ -248,21 +248,14 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
-    "gemini": {
-        # Copilot / Claude -> Gemini CLI events (GEMINI_HOOK_EVENTS). Names follow
-        # Gemini CLI's own Claude migration, packages/cli/src/commands/hooks/migrate.ts
-        # (#6644); any other event is skipped with a warning (representable_hooks).
-        "PreToolUse": "BeforeTool",
-        "preToolUse": "BeforeTool",
-        "PostToolUse": "AfterTool",
-        "postToolUse": "AfterTool",
-        **dict.fromkeys(
-            ("UserPromptSubmit", "userPromptSubmit", "userPromptSubmitted"), "BeforeAgent"
-        ),
+    "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
+        **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
+        **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
+        **dict.fromkeys(("UserPromptSubmit", "userPromptSubmit"), "BeforeAgent"),
+        "userPromptSubmitted": "BeforeAgent",
         **dict.fromkeys(("PreCompact", "preCompact"), "PreCompress"),
         "sessionStart": "SessionStart",
         "sessionEnd": "SessionEnd",
-        # Claude's Stop fires per agent turn, as AfterAgent does; SessionEnd fires once.
         "Stop": "AfterAgent",
     },
     "kiro": {

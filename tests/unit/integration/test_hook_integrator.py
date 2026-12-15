@@ -3520,6 +3520,7 @@ class TestGeminiHookIntegration:
         out = " ".join(capsys.readouterr().out.split())
         for skipped in ("SubagentStop", "preTaskExecution"):
             assert out.count(f"event '{skipped}' is not a Gemini CLI hook event") == 1, out
+            assert f"{skipped}: runs" not in out, out  # never reported as a deployed hook
 
     def test_a_stop_hook_an_older_apm_wrote_as_session_end_moves_to_after_agent(
         self, temp_project, monkeypatch
