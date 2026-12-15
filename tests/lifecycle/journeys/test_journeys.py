@@ -74,7 +74,8 @@ Journey YAML schema (``schema: 1``)
         step: 4                  # the step number it fails on
         match: <regex>           # matched against the violation message
 
-Oracles: a step runs the oracles index.yaml assigns to it; O3, O4 and O5 run
+Oracles: a step runs ``effective.effective_oracles`` (each oracle's ``applies``
+predicate plus the oracles index.yaml lists for it); O3, O4 and O5 run
 on every apm command, O13 on every step with ``docs.commands`` and KEY/FORBID
 on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity) needs the real upstream: a step that names it announces a
@@ -116,6 +117,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import normalize as norm
+from tests.lifecycle.journeys.effective import effective_oracles
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import (
@@ -254,7 +256,7 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
     numbers = [step.get("n") for step in data.get("steps") or []]
     if numbers != [step["n"] for step in entry["steps"]]:
         problems.append(f"{jid}: steps {numbers} differ from the index's {len(entry['steps'])}")
-    oracles = {spec["n"]: set(spec.get("oracles") or ()) for spec in entry["steps"]}
+    oracles = {spec["n"]: set(effective_oracles(entry, spec)) for spec in entry["steps"]}
     catalog = _promise_catalog()
     for step in data.get("steps") or []:
         unknown = set(step) - _STEP_KEYS
@@ -1679,7 +1681,7 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
         for step, spec in zip(journey["steps"], index[jid]["steps"], strict=True):
             n = step["n"]
             cell_laws = {c["law"] for c in cells if c["step"] == n}
-            for law in spec["oracles"]:
+            for law in sorted(effective_oracles(index[jid], spec)):
                 key = f"J|{jid}|{n}|{law}"
                 owners = [c for c in cells if c["step"] == n and c["law"] == law]
                 public = [
@@ -1805,8 +1807,7 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
-            oracles = set(spec["oracles"])
-            run.settle(step["n"], run.run_step(step, oracles))
+            run.settle(step["n"], run.run_step(step, set(effective_oracles(entry, spec))))
         run.check_seen()
     finally:
         run.close()
@@ -1823,7 +1824,10 @@ def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, jour
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
-            run.settle(step["n"], run.run_step(step, set(spec["oracles"]) - _VARIANT_DROPPED))
+            run.settle(
+                step["n"],
+                run.run_step(step, set(effective_oracles(entry, spec)) - _VARIANT_DROPPED),
+            )
         run.check_seen()
     finally:
         run.close()

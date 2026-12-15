@@ -2421,6 +2421,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-journey-oracle-owner",
+        rule_id="contracts-tests-journey-oracle-owner",
+        path="tests/lifecycle/obligation_space.py",
+        old="for oracle in sorted(obligation_oracles(journey, step))",
+        new='for oracle in step.get("oracles", ())',
+        intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-shipped-entrypoint-launch",
         rule_id="contracts-tests-shipped-entrypoint-launch",
         path="tests/integration/test_tls_input_startup.py",

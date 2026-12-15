@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "description": "Ceiling on the generated obligation baseline per lane (#5510). The baseline is every generated id that is neither required nor known_failing (tests/lifecycle/obligations.py load_generated). tests/quality/test_generated_obligations.py holds each lane's baseline count equal to its ceiling: over it fails, under it fails until the ceiling is lowered. scripts/check_obligation_status_ratchet.py refuses a ceiling above the base ref's unless the same change adds a bumps row for that lane whose to equals the new ceiling and whose reason cites an issue.",
+  "lanes": {
+    "T-7a": {"ceiling": 31, "burn_down": "1.0.0"},
+    "T-7c": {"ceiling": 28, "burn_down": "1.0.0"},
+    "T-8a": {"ceiling": 58, "burn_down": "1.0.0"},
+    "T-8b": {"ceiling": 14, "burn_down": "1.0.0"},
+    "T-8c": {"ceiling": 19, "burn_down": "1.0.0"},
+    "harness": {"ceiling": 443, "burn_down": "1.0.0"}
+  },
+  "bumps": [
+    {"lane": "T-8a", "from": 15, "to": 58, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates enter as pending (runner checks them in wave 2)"},
+    {"lane": "T-8b", "from": 5, "to": 14, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates enter as pending (runner checks them in wave 2)"},
+    {"lane": "T-8c", "from": 3, "to": 19, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates enter as pending (runner checks them in wave 2)"}
+  ]
+}

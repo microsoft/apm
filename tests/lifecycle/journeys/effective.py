@@ -1,0 +1,100 @@
+"""The one owner of which oracles apply to a journey step (#5510).
+
+``index.yaml`` states, per oracle, where it ``applies``. This module turns the
+predicates behind those words into code, so the oracle set of a step is derived
+instead of hand-listed: an ``apm`` step gets O3 and O4, a step that runs a
+command gets O5. A step's hand-listed ``oracles:`` field is additive only.
+
+Both the obligation generator (``tests/lifecycle/obligation_space.py``) and
+the runner (``tests/lifecycle/journeys/test_journeys.py``) call
+:func:`effective_oracles`; the architecture rule
+``contracts-tests-journey-oracle-owner`` refuses any other reader of a step's
+``oracles`` field.
+
+Derived oracles grow in waves. A ``PENDING`` oracle's predicate already adds
+its ids to the obligation universe, where they stay in the baseline under the
+reviewed ceiling (``tests/quality/obligation_baseline_ceiling.json``) until a
+later wave moves the oracle to ``DERIVED`` and the runner starts checking it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+
+Step = Mapping[str, object]
+Journey = Mapping[str, object]
+Predicate = Callable[[Journey, Step], bool]
+
+_READ_ONLY_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def _argvs(step: Step) -> list[list[str]]:
+    return [list(argv) for argv in step.get("argv") or () if argv]
+
+
+def apm_step(journey: Journey, step: Step) -> bool:
+    """The step runs at least one ``apm`` command."""
+    del journey
+    return any(argv[0] == "apm" for argv in _argvs(step))
+
+
+def command_step(journey: Journey, step: Step) -> bool:
+    """The step runs at least one command (``apm`` or a plain process)."""
+    del journey
+    return bool(_argvs(step))
+
+
+def mutating_step(journey: Journey, step: Step) -> bool:
+    """The step runs an ``apm`` command that may write (not help, version or dry run)."""
+    from tests.lifecycle.oracles import MUTATING_COMMANDS  # the runner's own list
+
+    del journey
+    return any(
+        argv[0] == "apm"
+        and len(argv) > 1
+        and argv[1] in MUTATING_COMMANDS
+        and not _READ_ONLY_FLAGS & set(argv)
+        for argv in _argvs(step)
+    )
+
+
+def golden_step(journey: Journey, step: Step) -> bool:
+    """An ``apm`` step of a golden journey (its transcript is a reviewed golden)."""
+    return bool(journey.get("golden")) and apm_step(journey, step)
+
+
+# Oracles the runner checks on every step it applies to: derived and credited.
+DERIVED: dict[str, Predicate] = {
+    "O3": apm_step,
+    "O4": apm_step,
+    "O5": command_step,
+}
+# The next wave: the ids exist (baseline, under the ceiling); the runner does
+# not check them until the wave moves them to DERIVED.
+PENDING: dict[str, Predicate] = {
+    "O1": golden_step,
+    "O6": mutating_step,
+    "O9": mutating_step,
+}
+
+
+def listed_oracles(step: Step) -> frozenset[str]:
+    """The step's hand-listed ``oracles:`` field (additive to the derived set)."""
+    return frozenset(step.get("oracles") or ())
+
+
+def effective_oracles(journey: Journey, step: Step) -> frozenset[str]:
+    """Every oracle the runner checks and credits on *step* of *journey*."""
+    derived = {law for law, applies in DERIVED.items() if applies(journey, step)}
+    return listed_oracles(step) | derived
+
+
+def pending_oracles(journey: Journey, step: Step) -> frozenset[str]:
+    """Oracles of the next wave that apply to *step* and are not yet effective."""
+    pending = {law for law, applies in PENDING.items() if applies(journey, step)}
+    return frozenset(pending) - effective_oracles(journey, step)
+
+
+def obligation_oracles(journey: Journey, step: Step) -> frozenset[str]:
+    """Every oracle id the obligation universe holds for *step*: effective and pending."""
+    return effective_oracles(journey, step) | pending_oracles(journey, step)
