@@ -194,6 +194,10 @@ class TestViewVersionsRegistryRouting:
                 "apm_cli.deps.registry.config_loader.resolve_effective_registries",
                 return_value=({"my-registry": "https://example.com/r"}, "my-registry"),
             ),
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=True,
+            ),
             patch("apm_cli.deps.registry.auth.resolve_for_url", return_value=None),
             patch("apm_cli.deps.registry.client.RegistryClient") as mock_cls,
         ):
@@ -214,9 +218,15 @@ class TestViewVersionsRegistryRouting:
         monkeypatch.chdir(tmp_path)
         (tmp_path / "apm.yml").write_text("name: test-project\nversion: 1.0.0\n")
 
-        with patch(
-            "apm_cli.deps.registry.config_loader.resolve_effective_registries",
-            return_value=({"known-reg": "https://example.com/r"}, "known-reg"),
+        with (
+            patch(
+                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                return_value=({"known-reg": "https://example.com/r"}, "known-reg"),
+            ),
+            patch(
+                "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                return_value=True,
+            ),
         ):
             runner = CliRunner()
             result = runner.invoke(
