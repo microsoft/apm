@@ -103,14 +103,11 @@ dict = builtins.dict
 def _run_phase(name: str, phase, ctx):
     """Invoke ``phase.run(ctx)`` with verbose-only timing (F6, #1116).
 
-    Return the phase result. Timing output is best-effort and must not
-    mask the phase's own exception.
-
-    Verbose mode shows ``[i] Phase: <name> -> 1.234s`` so users (and
-    CI logs) can locate the phase responsible for a slow install
-    without instrumenting individual sources.
+    Return the phase result; best-effort timing never masks the phase's own
+    exception. Verbose mode shows ``[i] Phase: <name> -> 1.234s`` so users and
+    CI logs can find the phase behind a slow install. A SIGTERM interrupt a
+    finalizer dropped is raised again here, before the phase (#6457).
     """
-    # A SIGTERM whose interrupt a finalizer dropped stops here (#6457).
     raise_if_terminated()
     logger = getattr(ctx, "logger", None)
     verbose = bool(getattr(ctx, "verbose", False))
