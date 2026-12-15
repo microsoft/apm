@@ -1,0 +1,123 @@
+"""I9 / outcome.diagnostics_once: a warning prints once per command (#6368).
+
+Before #6373 an install printed the same unset-variable warning once per
+target. I9 then flagged only consecutive lines and repeated 'integrated' lines
+in one package block, so that per-target repeat passed. These negative
+controls keep the widened law red on the #6368 output and silent on distinct
+warnings.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import oracles
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I9")]
+
+_WARNING = (
+    "[!] Required environment variables have no default value and cannot be "
+    "prompted in non-interactive mode: ['API_KEY']."
+)
+
+
+def _i9(stdout: str, stderr: str = "", command: str = "install") -> list[str] | None:
+    result = CommandResult(("apm", *command.split()), 0, stdout, stderr, Path("."))
+    found = oracles._CHECKS["I9"](None, None, result, None, None)
+    return None if found is None else [violation.message for violation in found]
+
+
+def test_a_warning_repeated_per_target_is_reported_once() -> None:
+    """The #6368 shape: one warning per target, other lines in between."""
+    stdout = "\n".join(
+        ["[*] Configuring MCP for copilot", _WARNING, "[*] Configuring MCP for codex", _WARNING]
+    )
+
+    assert _i9(stdout) == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_one_warning_per_condition_is_silent() -> None:
+    stdout = "\n".join(
+        [
+            "[*] Configuring MCP for copilot",
+            _WARNING,
+            "[*] Configuring MCP for codex",
+            "[!] Another condition",
+        ]
+    )
+
+    assert _i9(stdout) == []
+
+
+def test_a_warning_repeated_on_stderr_is_reported() -> None:
+    stderr = "\n".join([_WARNING, "[*] Configuring MCP for codex", _WARNING])
+
+    assert _i9("[*] Configuring MCP for copilot", stderr) == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_a_warning_once_on_each_stream_is_reported() -> None:
+    assert _i9(_WARNING, _WARNING) == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_the_law_maps_to_its_ledger_property() -> None:
+    assert oracles.ORACLE_LAWS["I9"].ledger_properties == ("outcome.diagnostics_once",)
+
+
+_DRIFT = "[!] Drift detected: 2 file(s)"
+
+
+def test_an_owned_duplicate_earns_no_pass_receipt() -> None:
+    """The known audit drift repeat (#6552) is excused, but I9 is withheld, never passed."""
+    assert _i9(_DRIFT, _DRIFT, command="audit") is None
+
+
+def test_an_owned_duplicate_never_hides_an_unrelated_one() -> None:
+    stdout = "\n".join([_DRIFT, _WARNING, "[*] next", _WARNING])
+
+    assert _i9(stdout, _DRIFT, command="audit") == [f"repeated warning: {_WARNING!r}"]
+
+
+def test_a_known_cell_whose_duplicate_is_gone_fails() -> None:
+    (message,) = _i9(_DRIFT, command="audit")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_an_owned_duplicate_never_hides_a_traceback() -> None:
+    stderr = "\n".join([_DRIFT, "Traceback (most recent call last):", "  boom"])
+
+    assert _i9(_DRIFT, stderr, command="audit") == ["stderr has a Python traceback"]
+
+
+def test_a_fix_that_keeps_only_the_stderr_copy_still_trips_the_cell() -> None:
+    (message,) = _i9("", _DRIFT, command="audit")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+@pytest.mark.parametrize("command", ["audit -f json", "audit -o report.sarif"])
+def test_a_machine_readable_audit_report_is_not_covered_by_the_text_cell(command: str) -> None:
+    assert _i9("{}", _DRIFT, command=command) == []
+
+
+def test_an_error_level_stdout_summary_beside_the_stderr_warning_is_not_covered() -> None:
+    """audit --ci with drift as an error prints '[x]' on stdout: no [!] repeat to own."""
+    assert _i9("[x] Drift detected: 2 file(s)", _DRIFT, command="audit --ci") == []
+
+
+_OPENING = "[!] Policy off for this invocation because the remote catalog said "
+
+
+def test_two_warnings_sharing_a_wrapped_opening_line_are_distinct() -> None:
+    stdout = "\n".join([_OPENING, "alpha is gone", "[*] next", _OPENING, "beta is gone"])
+
+    assert _i9(stdout) == []
+
+
+def test_a_wrapped_warning_repeated_whole_is_reported() -> None:
+    stdout = "\n".join([_OPENING, "alpha is gone", "[*] next", _OPENING, "alpha is gone"])
+
+    assert _i9(stdout) == [f"repeated warning: {_OPENING + 'alpha is gone'!r}"]
