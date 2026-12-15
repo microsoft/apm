@@ -43,6 +43,7 @@ GUARD_UPDATE_REGISTRY_INTEGRITY = "install-deployment-update-registry-integrity"
 GUARD_UNPACK_EXECUTABLES = "install-deployment-unpack-executable-refusal"
 GUARD_BUNDLE_USER_SCOPE_ROOT = "install-deployment-bundle-user-scope-root"
 GUARD_LOCAL_BUNDLE_HOOK_TRUST = "install-deployment-local-bundle-hook-trust"
+GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE = "install-deployment-bundle-markdown-recheck-once"
 GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT = "install-deployment-local-bundle-hook-retirement"
 GUARD_BUNDLE_ADMISSION = "install-deployment-bundle-admission-owner"
 
@@ -476,7 +477,16 @@ def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, .
             for number, line in enumerate(_lines(facts), start=1)
             if any(token in line for token in _MARKER_TOKENS)
         )
-        findings.extend(_markdown_recheck_callers(path, facts))
+    return tuple(findings)
+
+
+def check_bundle_markdown_recheck_once(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Closed world: only the scope re-check runs the Markdown preflight and retirement."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = _facts_for(provider, path, GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE)
+        if not failures:
+            findings.extend(_markdown_recheck_callers(path, facts))
     return tuple(findings)
 
 
@@ -495,7 +505,7 @@ def _markdown_recheck_callers(path: str, facts: object) -> list[Violation]:
         return []
     return [
         violation(
-            GUARD_LOCAL_BUNDLE_HOOK_TRUST,
+            GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
             path,
             "Run the bundle Markdown hook preflight and retirement once, from "
             "reconcile_scope_bundle_hooks only (#6469)",

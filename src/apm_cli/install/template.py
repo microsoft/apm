@@ -868,15 +868,17 @@ def _selects_unrecorded_target(ctx: Any, lockfile: Any) -> bool:
     The evidence is the lock's recorded ``manifest_targets`` and the target of
     every recorded deployment row; it is computed once per command.
     """
-    from apm_cli.commands.uninstall.recorded_targets import lock_recorded_targets
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo("install-unrecorded-target")
     key = (id(lockfile), tuple(target.name for target in ctx.targets))
     if memo is not None and key in memo:
         return memo[key]
-    declared = set(getattr(lockfile, "manifest_targets", None) or ())
-    selects = bool(set(lock_recorded_targets(list(ctx.targets), lockfile)[1]) - declared)
+    recorded = set(getattr(lockfile, "manifest_targets", None) or ())
+    records = DeploymentLedgerCodec.from_lockfile(lockfile).records.values()
+    recorded.update(record.locator.target for record in records)
+    selects = any(target.name not in recorded for target in ctx.targets)
     if memo is not None:
         memo[key] = selects
     return selects

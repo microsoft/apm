@@ -3253,6 +3253,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bundle install re-derives staged instructions from deployed claim paths.",
     ),
     MutationCase(
+        guard_id="install-deployment-bundle-markdown-recheck-once",
+        rule_id="install-deployment-bundle-markdown-recheck-once",
+        path="src/apm_cli/install/services.py",
+        old="    pack_files = _deployable_pack_files(bundle_info)\n",
+        new="    pack_files = _deployable_pack_files(bundle_info)\n"
+        "    retire_unadmitted_bundle_markdown(project_root, targets, allow_executables)\n",
+        intent="A bundle deploy runs a second Markdown hook retirement, so each "
+        "diagnostic prints twice (#6469).",
+    ),
+    MutationCase(
         guard_id="install-deployment-bundle-native-layout",
         rule_id="install-deployment-bundle-native-layout",
         path="src/apm_cli/install/local_bundle_paths.py",
@@ -3477,21 +3487,21 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The install pipeline loses its rollback wrapper (#5645).",
     ),
     MutationCase(
+        guard_id="install-deployment-lifecycle-lock-holder-marker",
+        rule_id="install-deployment-lifecycle-lock-holder-marker",
+        path="src/apm_cli/core/script_executors.py",
+        old="    env.update(lifecycle_script_environment())\n",
+        new="",
+        intent="A lifecycle script no longer learns its runner holds the lock, so a "
+        "nested trust change waits for the timeout (#6460).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",
         old="@serialized_lifecycle\ndef set(",
         new="def set(",
         intent="Config mutation stops routing through the canonical lifecycle lock.",
-    ),
-    MutationCase(
-        guard_id="install-deployment-lifecycle-serialization",
-        rule_id="install-deployment-lifecycle-serialization",
-        path="src/apm_cli/core/script_executors.py",
-        old="    env.update(lifecycle_script_environment())\n",
-        new="",
-        intent="A lifecycle script no longer learns its runner holds the lock, so a "
-        "nested trust change waits for the timeout (#6460).",
     ),
     MutationCase(
         guard_id="install-deployment-lifecycle-serialization-closed-world",
@@ -3525,16 +3535,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        elif None in keys:\n",
         new="        elif not keys:\n",
         intent="A local-bundle hook with no recorded approval key is admitted instead of retired.",
-    ),
-    MutationCase(
-        guard_id="install-deployment-local-bundle-hook-trust",
-        rule_id="install-deployment-local-bundle-hook-trust",
-        path="src/apm_cli/install/services.py",
-        old="    pack_files = _deployable_pack_files(bundle_info)\n",
-        new="    pack_files = _deployable_pack_files(bundle_info)\n"
-        "    retire_unadmitted_bundle_markdown(project_root, targets, allow_executables)\n",
-        intent="A bundle deploy runs a second Markdown hook retirement, so each "
-        "diagnostic prints twice (#6469).",
     ),
     MutationCase(
         guard_id="install-deployment-local-reparent-rule",

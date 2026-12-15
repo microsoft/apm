@@ -2,17 +2,18 @@
   "issue": 6629,
   "pr": 6629,
   "fixed_in": "Unreleased",
-  "summary": "The Copilot skip warning printed only when the Copilot hook file was rewritten, so a matcher-only edit that changed the skipped set went unannounced; it now follows the package content and settles once converged.",
+  "summary": "The Copilot skip warning printed only when the Copilot hook file was rewritten, so a matcher-only edit that changed the skipped set, or a newly selected Copilot target, went unannounced; it now follows the package content and the targets the lock recorded, and settles once converged.",
   "failure_modes": [
     "observation"
   ],
   "properties": [
     "outcome.diagnostics_once"
   ],
-  "why_missed": "the skip warning was keyed on the rendered file, which a matcher-only edit leaves unchanged, and no cell edited only a skipped matcher",
+  "why_missed": "the skip warning was keyed on the rendered file, which a matcher-only edit leaves unchanged, and no cell edited only a skipped matcher; the content key then missed a target added to an unchanged package, and no cell added Copilot after a Claude-only install (#6629 review)",
   "regression_tests": [
     "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_matcher_only_edit_announces_the_new_skipped_set_once",
-    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once"
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_adding_copilot_to_an_unchanged_package_announces_its_skips_once"
   ],
   "negative_control": "mutation: src/apm_cli/install/template.py sets matches_lock_row = True for every package -> test_a_matcher_only_edit_announces_the_new_skipped_set_once fails on the warning count",
   "note": "PR-keyed: #6261 item 4"
