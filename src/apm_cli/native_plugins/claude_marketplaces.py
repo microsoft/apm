@@ -440,16 +440,21 @@ def locked_project_report(project_root: Path, lockfile: Any) -> SharedMarketplac
     from apm_cli.native_plugins.scopes import CLAUDE, PROJECT_MARKETPLACE_PATH
 
     try:
-        # Only plugins declared to Claude Code, as install registers the entry only then.
-        records = [
-            own.record
+        owned = [
+            own
             for own in native_ownership(lockfile).values()
             if own.record.marketplace_path == PROJECT_MARKETPLACE_PATH
             and _PROJECT_MARKETPLACE.match(own.record.marketplace)
-            and CLAUDE in (own.harnesses if own.declared is None else own.declared)
         ]
     except Exception:
         return None  # the lockfile checks own a malformed record
+    # Report only when a plugin is declared to Claude Code (install registers the
+    # entry only then), but compare every plugin the shared marketplace holds.
+    if not any(
+        CLAUDE in (own.harnesses if own.declared is None else own.declared) for own in owned
+    ):
+        return None
+    records = [own.record for own in owned]
     names = {record.marketplace for record in records}
     if len(names) != 1:
         return None

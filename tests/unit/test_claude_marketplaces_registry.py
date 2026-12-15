@@ -740,3 +740,39 @@ def test_audit_reports_only_plugins_declared_to_claude(
 
     assert (report is not None) is (declared == ["claude"])
     assert _registry(tmp_path).read_bytes() == before
+
+
+def test_identical_checkouts_with_a_copilot_only_plugin_stay_one_info_line(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every plugin in the shared marketplace is compared, Copilot-only ones too."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.native_plugins.claude_marketplaces import locked_project_report
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    other = _other_checkout(tmp_path, "same\n")
+    _plugin(other, "cop", "copilot only\n")
+    for root in (env, other):
+        _plugin(root, "kit", "same\n")
+        _plugin(root, "cop", "copilot only\n")
+        _catalog(root)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
+    before = _registry(tmp_path).read_bytes()
+    fingerprints = _fingerprints(env)
+    lockfile = LockFile()
+    for name, declared in (("kit", ["claude"]), ("cop", ["copilot"])):
+        lockfile.add_dependency(
+            LockedDependency(
+                repo_url=f"org/{name}",
+                native_plugin=NativePluginRecord(
+                    name, fingerprints[name], _NAME, "./.agents/plugins"
+                ),
+                native_declared=declared,
+            )
+        )
+
+    report = locked_project_report(env.parents[1], lockfile)
+
+    assert report is not None and report.level == "info"
+    assert "same plugins" in report.message and "Delete the key" not in report.message
+    assert _registry(tmp_path).read_bytes() == before
