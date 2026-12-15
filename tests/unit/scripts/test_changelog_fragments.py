@@ -124,10 +124,10 @@ def test_valid_fragments_pass_check_with_any_line_ending(
         ("12.fixed.md", "- One. (#12)\n- Two. (#12)\n", "exactly one bullet line"),
         ("12.fixed.md", "- One. (#12)\r\n- Two. (#12)\r\n", "exactly one bullet line"),
         ("12.fixed.md", "- One. (#12)\n<!-- ledger: n/a -->\n", "exactly one bullet line"),
-        ("12.fixed.md", "- One. (#12)\nledger: n/a QL-held\n", "exactly one bullet line"),
+        ("12.fixed.md", "- One. (#12)\nledger: n/a test-infra: x\n", "exactly one bullet line"),
         (
             "12.fixed.md",
-            "- One. (#12)\n<!-- ledger: n/a QL-held -->\nx\n",
+            "- One. (#12)\n<!-- ledger: n/a test-infra: x -->\nx\n",
             "exactly one bullet line",
         ),
         ("12.fixed.md", "- One. (#12)\r", "printable ASCII"),

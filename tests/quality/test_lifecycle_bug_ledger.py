@@ -159,12 +159,12 @@ def test_a_forward_law_outside_the_list_family_fails() -> None:
 #
 # Every changelog.d/<PR>.fixed.md has a bug row keyed by that PR (``issue`` or ``pr``)
 # that says why the promise or oracle missed the case and how its negative control
-# goes red. The one escape is a ``<!-- ledger: n/a <reason> -->`` line whose reason is
-# ``test-infra: <why>`` (a CI or test-infra fix) or ``QL-held`` (a row QL keeps privately).
+# goes red. The one escape, for a CI or test-infra fix, is a closing
+# ``<!-- ledger: n/a test-infra: <why> -->`` line.
 
 _FRAGMENTS = _REPOSITORY_ROOT / "changelog.d"
 _NOT_APPLICABLE = re.compile(r"^<!-- ledger: n/a(?: (.*?))? -->$", re.MULTILINE)
-_REASONS = re.compile(r"test-infra: \S.*|QL-held")
+_REASONS = re.compile(r"test-infra: \S.*")
 _PROMISE_FIELDS = ("why_missed", "negative_control")
 
 
@@ -193,7 +193,7 @@ def _unledgered_fixes(fragments: dict[str, str], rows: list[dict]) -> list[str]:
         marker = _NOT_APPLICABLE.search(text)
         if marker is not None:
             if not _REASONS.fullmatch(marker.group(1) or ""):
-                problems.append(f"{name}: 'ledger: n/a' needs 'test-infra: <why>' or 'QL-held'")
+                problems.append(f"{name}: 'ledger: n/a' needs 'test-infra: <why>'")
             continue
         pr = int(name.split(".", 1)[0])
         rows_for_pr = rows_by_number.get(pr, [])
@@ -249,14 +249,14 @@ def test_a_row_missing_its_promise_gap_is_refused() -> None:
 
 
 def test_ledger_not_applicable_needs_an_accepted_reason() -> None:
-    for reason in ("test-infra: a flaky shard timeout", "QL-held"):
-        fragment = f"{_FIX}<!-- ledger: n/a {reason} -->\n"
-        assert _unledgered_fixes({"7001.fixed.md": fragment}, []) == []
-    for reason in ("", " a flake", " test-infra:", " because"):
+    fragment = f"{_FIX}<!-- ledger: n/a test-infra: a flaky shard timeout -->\n"
+    assert _unledgered_fixes({"7001.fixed.md": fragment}, []) == []
+    for reason in ("", " a flake", " test-infra:", " because", " QL-held"):
         fragment = f"{_FIX}<!-- ledger: n/a{reason} -->\n"
         assert _unledgered_fixes({"7001.fixed.md": fragment}, []) == [
-            "7001.fixed.md: 'ledger: n/a' needs 'test-infra: <why>' or 'QL-held'"
+            "7001.fixed.md: 'ledger: n/a' needs 'test-infra: <why>'"
         ]
-    assert _unledgered_fixes({"7001.fixed.md": f"{_FIX}ledger: n/a QL-held\n"}, []) == [
+    bare = f"{_FIX}ledger: n/a test-infra: a flake\n"
+    assert _unledgered_fixes({"7001.fixed.md": bare}, []) == [
         "7001.fixed.md: no bug-ledger row has issue or pr 7001"
     ]
