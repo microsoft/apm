@@ -436,11 +436,11 @@ class TestRuntimeSetupCommand:
     def test_an_option_shaped_version_flag_exits_1_and_runs_no_script(self, flag):
         """#6585: --version=-* is refused after parsing; no setup script runs."""
         runner = CliRunner()
-        with patch.object(RuntimeManager, "run_embedded_script", return_value=True) as mock_run:
-            result = runner.invoke(runtime_group, ["setup", "copilot", flag])
+        result = runner.invoke(runtime_group, ["setup", "copilot", flag])
         assert result.exit_code == 1, result.output
-        mock_run.assert_not_called()
-        assert "Invalid runtime version" in result.output
+        assert f"Invalid runtime version '{flag.split('=', 1)[1]}'" in result.output
+        assert "Setting up copilot runtime:" not in result.output  # refused before any script
+        assert "Installing with APM defaults" not in result.output
 
     def test_setup_with_vanilla_flag(self):
         runner = CliRunner()
