@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json",
   "title": "OpenAPM Manifest (apm.yml) 1.0.0-rc.1",
-  "description": "Structural JSON Schema (Draft 2020-12) for the OpenAPM 1.0.0-rc.1 manifest, the release candidate for 1.0.0. It carries no compatibility guarantee; the guarantee starts at 1.0.0. Its constraints equal schema revision 0.1.48. Where this schema and the specification prose disagree, the prose is authoritative.",
+  "description": "Structural JSON Schema (Draft 2020-12) for the OpenAPM 1.0.0-rc.1 manifest, the release candidate for 1.0.0. It carries no compatibility guarantee; the guarantee starts at 1.0.0. Its constraints equal schema revision 0.1.48. Where this schema and the OpenAPM 1.0.0-rc.1 prose disagree, the prose is authoritative.",
   "type": "object",
   "required": ["name", "version"],
   "properties": {
@@ -86,7 +86,7 @@
         "mcp": { "type": "array", "items": { "$ref": "#/$defs/mcpEntry" } },
         "conflict_resolution": {
           "enum": ["intersection-pick"],
-          "$comment": "v0.1 admits only `intersection-pick` (the default tri-modal policy clause per sec.7.2). The token `nest` is reserved for v0.2; consumers MUST refuse v0.1 manifests declaring `nest` per req-rs-013."
+          "$comment": "Only `intersection-pick` is admitted. The token `nest` is reserved; see req-rs-013 in the OpenAPM 1.0.0-rc.1 prose."
         }
       },
       "patternProperties": { "^x-[a-z][a-z0-9-]*$": {} },
