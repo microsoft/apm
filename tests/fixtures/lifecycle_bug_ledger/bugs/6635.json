@@ -1,8 +1,8 @@
 {
-  "issue": 6609,
+  "issue": 6635,
   "pr": 6635,
   "fixed_in": "Unreleased",
-  "summary": "In a v4 lock, an edit to only the legacy deployed_file_hashes / local_deployed_file_hashes mirror passed `apm audit --ci`, because audit verified the canonical deployments ledger and never compared the mirror. The new lockfile-mirror-consistent check fails and names the file and both hashes.",
+  "summary": "#6609 (T12): In a v4 lock, an edit to only the legacy deployed_file_hashes / local_deployed_file_hashes mirror passed `apm audit --ci`, because audit verified the canonical deployments ledger and never compared the mirror. The new lockfile-mirror-consistent check fails and names the file and both hashes.",
   "failure_modes": [
     "outcome"
   ],
