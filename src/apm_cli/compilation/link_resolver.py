@@ -520,19 +520,21 @@ class UnifiedLinkResolver:
     def _package_root_of(self, source_dir: Path) -> Path:
         """The realpath of the package holding *source_dir* (#6035).
 
-        A dependency under ``apm_modules`` is bounded by the folder above its
-        ``.apm``/``.github`` primitive folder; a local instruction, however deep
-        its ``.apm`` folder sits, by the project root.
+        A local instruction (inside the project, outside ``apm_modules``) is
+        bounded by the project root, however deep its ``.apm`` folder sits. A
+        dependency, under ``apm_modules`` or read from elsewhere, is bounded by
+        the folder above its ``.apm``/``.github`` primitive folder.
         """
         project = self.base_dir.resolve()
-        modules = project / "apm_modules"
         resolved = source_dir.resolve()
-        if not resolved.is_relative_to(modules):
+        if resolved.is_relative_to(project) and not resolved.is_relative_to(
+            project / "apm_modules"
+        ):
             return project
         for folder in (resolved, *resolved.parents):
             if folder.name in {".apm", ".github"}:
                 return folder.parent
-            if folder == modules:
+            if folder == project:
                 break
         return project
 
