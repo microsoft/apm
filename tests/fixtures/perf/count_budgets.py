@@ -61,6 +61,13 @@ CLAUDE_JOURNEYS = (
 # A converged project whose lock records one Claude-format git plugin that no
 # target loads natively (opencode): it deploys loose and replays (#6332).
 LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
+# The same loose-plugin project through the console script of a built wheel: the
+# entrypoint's verified-state record writes on the first no-op and serves the next
+# (tests/integration/test_perf_entrypoint_noop.py, #6578).
+ENTRYPOINT_JOURNEYS = (
+    "install-noop-loose-plugin-entrypoint-record",
+    "install-noop-loose-plugin-entrypoint-hit",
+)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -68,6 +75,7 @@ JOURNEYS = (
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
+    + ENTRYPOINT_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",

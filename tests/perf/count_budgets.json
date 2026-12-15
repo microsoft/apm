@@ -1602,6 +1602,148 @@
         "reason": "baseline: a converged opencode project with one Claude-format git plugin (no native target, deployed loose), installed again, takes the no-op replay (#6332; main declines it as 'plugin package'); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree on main 1e5107b38, Linux",
         "pr": "#6370"
       }
+    },
+    "install-noop-loose-plugin-entrypoint-record": {
+      "fs.files_written": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 785,
+        "measured": 747,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 216099,
+        "measured": 205808,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 800,
+        "measured": 761,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 177,
+        "measured": 168,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 114,
+        "measured": 108,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 74,
+        "measured": 70,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 366,
+        "measured": 348,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      }
+    },
+    "install-noop-loose-plugin-entrypoint-hit": {
+      "fs.files_written": {
+        "budget": 4,
+        "measured": 3,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hash_objects": {
+        "budget": 19,
+        "measured": 18,
+        "reason": "at or under the full path's 33 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.hashed_bytes": {
+        "budget": 109861,
+        "measured": 104629,
+        "reason": "MACs lock + governed dirs + home config; metadata trust excluded by scope; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "at or under the full path's 24 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.lstat_calls": {
+        "budget": 267,
+        "measured": 254,
+        "reason": "at or under the full path's 480 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.open_reads": {
+        "budget": 64,
+        "measured": 60,
+        "reason": "at or under the full path's 150 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.realpath_calls": {
+        "budget": 36,
+        "measured": 34,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.scandir_calls": {
+        "budget": 41,
+        "measured": 37,
+        "reason": "at or under the full path's 55 (QL D1); baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "fs.stat_calls": {
+        "budget": 94,
+        "measured": 88,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "pr": "#6578"
+      }
     }
   },
   "imports": {

@@ -29,12 +29,12 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.perf import serve_offline
-from tests.fixtures.perf.count_budgets import flatten
+from tests.fixtures.perf.count_budgets import ENTRYPOINT_JOURNEYS, flatten
 from tests.fixtures.perf.counters import run_counted
-from tests.integration.test_perf_count_budgets import _claude_plugin_tree
+from tests.integration.test_perf_count_budgets import _assert_within_budget, _claude_plugin_tree
 
 pytestmark = [
-    pytest.mark.e2e,
+    pytest.mark.component,
     pytest.mark.integration,
     pytest.mark.xdist_group("perf-count-budgets"),
     pytest.mark.promise("P-PERF-count-budgets", "P-LAW-replay.equals_full_run"),
@@ -166,3 +166,10 @@ def test_converged_install_writes_nothing_in_the_project(entrypoint_runs, run: s
     result, _counts, changed = entrypoint_runs[run]
     assert result.returncode == 0, result.stderr[-3000:]
     assert changed == [], f"{run} wrote in the project: {changed}"
+
+
+@pytest.mark.parametrize("journey", ENTRYPOINT_JOURNEYS)
+def test_entrypoint_journey_stays_within_its_count_budget(entrypoint_runs, journey: str) -> None:
+    """The record and the hit through the wheel's console script, each within its rows."""
+    result, counts, _changed = entrypoint_runs[journey.rsplit("-", 1)[-1]]
+    _assert_within_budget(journey, result, True, counts)

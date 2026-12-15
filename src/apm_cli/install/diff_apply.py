@@ -703,8 +703,10 @@ def _commit(
             # run's commit; a cleanup that fails is reported there, so it decides.
             if staging.remove_abandoned_roots():
                 raise Decline("abandoned staging cleanup failed")
-            scratch = staging.prepare_replacement(modules / _SCRATCH)
-            scratch.mkdir()
+            scratch = None
+            if files:  # a no-op stages nothing, so it writes nothing in the project (#6578)
+                scratch = staging.prepare_replacement(modules / _SCRATCH)
+                scratch.mkdir()
             replacements = []
             for source, install_path in staged:
                 replacement = staging.prepare_replacement(install_path)

@@ -124,6 +124,8 @@ ENV_ALLOWLIST = (
     "PROXY_REGISTRY_URL",
     "PYTHONIOENCODING",
     "SOURCE_DATE_EPOCH",
+    # Keyed by value, not a miss (#6578): a hit runs no CLI and makes no TLS
+    # connection, and a record expires with the policy cache it was served from.
     "SSL_CERT_DIR",
     "TERM",
     "USER",
@@ -141,6 +143,11 @@ ENV_NOT_VERDICT = (
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
+    # Perf instrumentation (tests/fixtures/perf/counters.py): it counts a run and
+    # never changes its verdict or output, so a counted run can measure a hit (#6578).
+    "APM_PERF_SPAWN_LOG",
+    "APM_PERF_COUNT_FS",
+    "APM_PERF_COUNT_CALLS",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",
     "JENKINS_URL",
@@ -176,7 +183,6 @@ _NO_HIT_ENV = (
     "ARTIFACTORY_BASE_URL",
     "ARTIFACTORY_ONLY",
     "APM_NO_CACHE",
-    "SSL_CERT_DIR",  # a CA directory: its files are not keyed
 )
 
 # Project target roots: every file in them (listing and bytes) is a verdict input,

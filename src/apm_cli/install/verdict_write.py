@@ -317,10 +317,11 @@ def _write(
         record["mac"] = digest.hexdigest()
         from apm_cli.install import lock_projection
 
-        lock_tag = dict(digest.tags).get("lock", "")
+        tags = digest.tags
+        lock_tag = dict(tags).get("lock", "")
         if (projection := _lock_projection(key, lock_tag, lock_text)) is not None:
             record[lock_projection.FIELD] = projection  # keyed on its own, outside the MAC
-        record["tags"] = digest.tags
+        record["tags"] = tags
         import tempfile
 
         path = vr._record_path(root)

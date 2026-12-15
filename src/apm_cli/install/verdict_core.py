@@ -49,14 +49,25 @@ class Digest:
     def __init__(self, key: bytes) -> None:
         self._key = key
         self._mac = hmac.new(key, digestmod=hashlib.sha256)
-        self.tags: list[tuple[str, str]] = []
+        self._inputs: list[tuple[str, bytes]] = []
 
     def put(self, tag: str, data: bytes) -> None:
         encoded = tag.encode("utf-8", "surrogateescape")
         self._mac.update(len(encoded).to_bytes(4, "little") + encoded)
         self._mac.update(len(data).to_bytes(8, "little") + data)
-        # Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
-        self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
+        self._inputs.append((tag, data))
+
+    @property
+    def tags(self) -> list[tuple[str, str]]:
+        """Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
+
+        Computed on demand, when a record is written or a miss is explained, so a
+        hit pays one MAC, not one per input (#6578).
+        """
+        return [
+            (tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16])
+            for tag, data in self._inputs
+        ]
 
     def file(self, tag: str, path: Path | str) -> None:
         data = read_nofollow(path)
