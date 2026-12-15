@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from apm_cli.config import _invalidate_config_cache, get_config_file
 from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
 from apm_cli.utils.yaml_io import dump_yaml
-from tests.utils.config_cache import config_cache_for
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-SPEC-newer-minor-manifest")]
 
@@ -30,13 +31,12 @@ NESTED_UNKNOWN = {
 
 
 @pytest.fixture(autouse=True)
-def _enable_package_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    import apm_cli.config as conf
-
+def _enable_package_registry() -> None:
     clear_apm_yml_cache()
-    monkeypatch.setattr(
-        conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
-    )
+    config_file = Path(get_config_file())
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text(json.dumps({"experimental": {"registries": True}}), encoding="utf-8")
+    _invalidate_config_cache()
 
 
 def _write(tmp_path: Path, schema: str, document: dict) -> Path:

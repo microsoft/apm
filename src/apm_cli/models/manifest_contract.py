@@ -1,7 +1,8 @@
 """Explicit negotiation between normative and working manifest contracts.
 
 OpenAPM versions from 1.0.0-rc.1 on publish manifest resources named
-``manifest-MAJOR.MINOR.PATCH[-rc.N].schema.json``. A ``$schema`` naming a
+``manifest-MAJOR.MINOR.PATCH[-rc.N].schema.json`` (grammar in
+``models/openapm_schema_id.py``). A ``$schema`` naming a
 later version of a major this APM reads loads under the newest version it
 knows of that major (OpenAPM forward compatibility, #6625); an unknown major
 fails closed. ``0.x`` identities match only exactly: 0.x minors may break.
@@ -9,7 +10,6 @@ fails closed. ``0.x`` identities match only exactly: 0.x minors may break.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
+from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS
+from .openapm_schema_id import SchemaVersion, parse_schema_id, parse_version
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
 OPENAPM_V0148_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.48.schema.json"
@@ -25,12 +26,6 @@ OPENAPM_1_0_0_RC1_SCHEMA_URI = f"{_SCHEMAS}manifest-1.0.0-rc.1.schema.json"
 # Candidate working-draft contract for source replacements (issue #3180).
 # Unpublished until doc/schema/spec/release deliverables; do not claim ratified.
 SOURCE_REPLACEMENTS_V1_SCHEMA_URI = f"{_SCHEMAS}manifest-source-replacements-v1.schema.json"
-
-_VERSIONED_SCHEMA = re.compile(
-    re.escape(_SCHEMAS)
-    + r"manifest-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?"
-    + r"\.schema\.json"
-)
 
 
 class ManifestContract(str, Enum):
@@ -66,10 +61,12 @@ class ManifestContractChoice:
     understood_version: str | None = None
 
 
-def _version_key(version: str) -> tuple[int, int, int, bool, int]:
-    core, _, rc = version.partition("-rc.")
-    major, minor, patch = (int(part) for part in core.split("."))
-    return major, minor, patch, not rc, int(rc or 0)
+def _manifest_version(schema_uri: object) -> SchemaVersion | None:
+    """A ``manifest-MAJOR.MINOR.PATCH[-rc.N]`` version from major 1 on; else ``None``."""
+    version = parse_schema_id(schema_uri, "manifest")
+    if version is None or version.v_prefix or version.patch is None or version.major == 0:
+        return None
+    return version
 
 
 def _unsupported(schema_uri: object, reason: str = "") -> UnsupportedManifestContractError:
@@ -88,11 +85,10 @@ def choose_manifest_contract(data: dict) -> ManifestContractChoice:
     exact = _EXACT_CONTRACTS.get(schema_uri) if isinstance(schema_uri, str) else None
     if exact is not None:
         return ManifestContractChoice(exact)
-    match = _VERSIONED_SCHEMA.fullmatch(schema_uri) if isinstance(schema_uri, str) else None
-    if match is None or match.group(1) == "0":
+    named = _manifest_version(schema_uri)
+    if named is None:
         raise _unsupported(schema_uri)
-    major = int(match.group(1))
-    version = ".".join(match.group(1, 2, 3)) + (f"-rc.{match.group(4)}" if match.group(4) else "")
+    major, version = named.major, named.text
     known = _NEWEST_KNOWN.get(major)
     if known is None:
         majors = ", ".join(str(m) for m in sorted(_NEWEST_KNOWN))
@@ -103,7 +99,8 @@ def choose_manifest_contract(data: dict) -> ManifestContractChoice:
             "major). Upgrade APM to read this manifest.",
         )
     understood, contract = known
-    if _version_key(version) <= _version_key(understood):
+    understood_version = parse_version(understood)
+    if understood_version is None or named.sort_key() <= understood_version.sort_key():
         raise _unsupported(schema_uri)
     return ManifestContractChoice(contract, newer_version=version, understood_version=understood)
 
