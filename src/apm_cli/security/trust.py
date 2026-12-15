@@ -1611,7 +1611,7 @@ def _hook_lines(hook_file: Path, data: Any = None, *, read: bool = True) -> tupl
     """
     import logging
 
-    from apm_cli.hook_contract import display_hook_command, walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands, walk_hook_handlers
     from apm_cli.integration.hook_source_selection import _parse_hook_json
     from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
@@ -1621,11 +1621,21 @@ def _hook_lines(hook_file: Path, data: Any = None, *, read: bool = True) -> tupl
         # It deploys nothing either (same parser), but a review never shows nothing.
         return (f"commands could not be listed; full text in {_shown_path(hook_file)}",)
     pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
+    # A prompt or agent handler runs no shell; it is still named (#6261).
+    others = list(
+        dict.fromkeys(
+            (handler.event, kind)
+            for handler in walk_hook_handlers(data)
+            if (kind := handler.value.get("type")) in ("prompt", "agent")
+        )
+    )
+    entries = [*pairs, *((event, None, kind) for event, kind in others)]
     lines = [
-        f"{_ascii(event)}: {display_hook_command(command)}"
-        for event, command in pairs[:HOOK_LINES_SHOWN]
+        f"{_ascii(entry[0])}: "
+        + (display_hook_command(entry[1]) if entry[1] is not None else f"[{entry[2]} hook]")
+        for entry in entries[:HOOK_LINES_SHOWN]
     ]
-    hidden = len(pairs) - len(lines)
+    hidden = len(entries) - len(lines)
     cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
     notes = [f"{hidden} not shown"] if hidden else []
     notes += [f"{cut} cut at the display bound"] if cut else []
