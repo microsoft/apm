@@ -426,9 +426,17 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git tags",
             )
 
+        from ..marketplace.semver import parse_semver, prerelease_allowed
         from ..marketplace.tag_pattern import parse_tag_version
 
+        current_ver = parse_tag_version(
+            current_ref, tag_pattern, name=package_basename
+        ) or _strip_v(current_ref)
+        current_semver = parse_semver(current_ver)
         candidates = _semver_tag_candidates(tag_refs, tag_pattern, package_basename)
+        if current_semver is not None:
+            # A stable pin never moves to a pre-release (OpenAPM v0.1 section 7.3.1).
+            candidates = [c for c in candidates if prerelease_allowed(c[0], current_ver)]
         if not candidates:
             return OutdatedRow(
                 package=package_name,
@@ -438,15 +446,16 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git tags",
             )
 
-        _, latest_tag = candidates[0]
-        current_ver = parse_tag_version(
-            current_ref, tag_pattern, name=package_basename
-        ) or _strip_v(current_ref)
-        latest_ver = parse_tag_version(latest_tag, tag_pattern, name=package_basename) or _strip_v(
-            latest_tag
-        )
+        latest_semver, latest_tag = candidates[0]
+        if current_semver is not None:
+            is_outdated = latest_semver > current_semver
+        else:
+            latest_ver = parse_tag_version(
+                latest_tag, tag_pattern, name=package_basename
+            ) or _strip_v(latest_tag)
+            is_outdated = is_newer_version(current_ver, latest_ver)
 
-        if is_newer_version(current_ver, latest_ver):
+        if is_outdated:
             extra = [name for _, name in candidates[:10]] if verbose else []
             return OutdatedRow(
                 package=package_name,
