@@ -5725,14 +5725,24 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::argument_variable_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g --target {target}",
+      "command": "apm install -g --target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "catalog": [
+        "mcp-user-scope-declared"
+      ]
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::no_reference_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g {flags}",
+      "command": "apm install -g {flags}",
+      "placeholders": [
+        "{flags}"
+      ],
+      "catalog": [
+        "mcp-user-scope-install"
+      ]
     },
     {
       "id": "src/apm_cli/models/apm_package.py::_parse_registries_block | apm config set registry.{name}.token <value>",
