@@ -746,10 +746,138 @@ def test_json_format_renders_an_unexpected_error_as_a_json_document(
     assert json.loads(result.stdout) == {
         "schema_version": 1,
         "ok": False,
-        "errors": [{"code": "RuntimeError", "message": "boom: link"}],
+        "errors": [
+            {
+                "code": "RuntimeError",
+                "message": "apm audit failed; diagnostics were written to stderr (RuntimeError)",
+            }
+        ],
     }
+    assert "boom: link" in result.stderr  # the detail stays on stderr (#6318)
 
     with patch(f"apm_cli.commands.audit.{owner}", side_effect=RuntimeError("boom: link")):
         text = CliRunner().invoke(cli, args[:-2])
 
     assert isinstance(text.exception, RuntimeError)  # text mode: the top-level handler
+
+
+def _audit_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    return CliRunner().invoke(cli, ["audit", *args])
+
+
+@pytest.mark.parametrize("ci", [True, False], ids=["ci", "content-scan"])
+def test_json_format_renders_a_lockfile_directory_as_a_json_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """#6318: an APM ClickException (apm.lock.yaml is a directory) is ONE JSON document."""
+    import json
+
+    (tmp_path / "apm.lock.yaml").mkdir()
+    args = ("--ci", "--format", "json") if ci else ("--format", "json")
+    result = _audit_json(tmp_path, monkeypatch, *args)
+
+    assert result.exit_code == 1, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert error["code"] == "LockfileRefusalExit"
+    # Source-free: the lockfile path stays on stderr only (#6318 option B).
+    assert str(tmp_path) not in result.stdout
+    assert "apm.lock.yaml" not in result.stdout
+    assert "is not a regular file (it is a directory)" in result.stderr
+
+
+def test_json_format_renders_an_unloadable_policy_as_a_json_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318: an explicit --policy that cannot load exits 1 with ONE JSON document;
+    the text format keeps its stderr lines and an empty stdout."""
+    import json
+
+    missing = tmp_path / "missing-policy.yml"
+    result = _audit_json(
+        tmp_path, monkeypatch, "--ci", "--format", "json", "--policy", str(missing)
+    )
+
+    assert result.exit_code == 1, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert error["code"] == "AuditError"
+    # Source-free: the policy source stays on stderr only (#6318 option B).
+    assert str(missing) not in result.stdout
+    assert "missing-policy" not in result.stdout
+    assert f"Policy '{missing}' could not be loaded" in result.stderr
+
+    text = _audit_json(tmp_path, monkeypatch, "--ci", "--policy", str(missing))
+    assert text.exit_code == 1
+    assert text.stdout == ""
+    assert "could not be loaded" in text.stderr
+
+
+def test_json_format_keeps_click_usage_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318 control: a usage error stays Click's exit 2, with nothing on stdout."""
+    result = _audit_json(tmp_path, monkeypatch, "--ci", "--strip", "--format", "json")
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert "--ci cannot be combined" in result.stderr
+
+
+def test_json_format_keeps_a_failing_report_as_the_only_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318 negative control: a report's own failing verdict is not wrapped as an error."""
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    manifest = "name: p\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/tools\n"
+    (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["audit", "--ci", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    report = json.loads(result.stdout)
+    assert report["passed"] is False and "errors" not in report
+    assert report["checks"][0]["name"] == "lockfile-exists"
+
+
+def test_json_format_keeps_an_external_scanner_error_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6318: an external-scanner error keeps its documented exit 3 with ONE JSON document."""
+    import json
+
+    result = _audit_json(tmp_path, monkeypatch, "--format", "json", "--external", "skillspector")
+
+    assert result.exit_code == 3, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    (error,) = document["errors"]
+    assert error["code"] == "AuditError"
+    assert "external-scanners" in result.stderr
+
+
+def test_json_format_keeps_help(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#6318 control: --help stays help text with exit 0, never a JSON document."""
+    result = _audit_json(tmp_path, monkeypatch, "--format", "json", "--help")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("Usage:")
+    assert '"ok"' not in result.stdout

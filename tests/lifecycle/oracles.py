@@ -87,13 +87,15 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "each command writes only its declared write set",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
-    "I6": OracleLaw("output is ASCII; JSON mode prints valid JSON", ()),
+    "I6": OracleLaw(
+        "output is ASCII; JSON mode prints valid JSON", ("outcome.json_mode_single_document",)
+    ),
     "I7": OracleLaw(
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written)",
-        ("transaction.failed_command_preserves_state",),
+        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract, and no command stops on an "
