@@ -55,7 +55,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "allow-list-policy",
     "registry_source": {
@@ -133,7 +134,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "block-mode-policy",
     "registry_source": {
@@ -213,7 +215,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "deny-list-policy",
     "registry_source": {
@@ -291,7 +294,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "extends-missing-parent-policy",
     "registry_source": {
@@ -369,7 +373,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "cycle-policy-b",
     "registry_source": {
@@ -449,7 +454,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "cycle-policy-a",
     "registry_source": {
@@ -529,7 +535,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "depth-leaf-policy",
     "registry_source": {
@@ -607,7 +614,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "fail-on-drift-off-policy",
     "registry_source": {
@@ -685,7 +693,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "fail-on-drift-on-policy",
     "registry_source": {
@@ -763,7 +772,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "integrity-combined-policy",
     "registry_source": {
@@ -849,7 +859,8 @@
           "streamable-http"
         ]
       },
-      "trust_transitive": false
+      "trust_transitive": false,
+      "require_pinned_version": false
     },
     "name": "mcp-enforcement-policy",
     "registry_source": {
@@ -927,7 +938,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "enforcement-off-policy",
     "registry_source": {
@@ -1005,7 +1017,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "require-hashes-off-policy",
     "registry_source": {
@@ -1083,7 +1096,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "require-hashes-on-policy",
     "registry_source": {
@@ -1163,7 +1177,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "required-version-pin-policy",
     "registry_source": {
@@ -1243,7 +1258,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "required-deps-policy",
     "registry_source": {
@@ -1323,7 +1339,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "target-restriction-policy",
     "registry_source": {
@@ -1401,7 +1418,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "warn-mode-policy",
     "registry_source": {
@@ -1488,7 +1506,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "contoso-enterprise-policy",
     "registry_source": {
@@ -1566,7 +1585,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "minimal",
     "registry_source": {
@@ -1668,7 +1688,8 @@
           "streamable-http"
         ]
       },
-      "trust_transitive": false
+      "trust_transitive": false,
+      "require_pinned_version": false
     },
     "name": "devexpgbb-test-policy",
     "registry_source": {
@@ -1748,7 +1769,8 @@
       "transport": {
         "allow": null
       },
-      "trust_transitive": null
+      "trust_transitive": null,
+      "require_pinned_version": false
     },
     "name": "repo-specific-policy",
     "registry_source": {

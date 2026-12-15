@@ -865,6 +865,74 @@ def _check_mcp_self_defined(
     )
 
 
+_UNPINNED_MCP_VERSIONS = frozenset({"", "latest"})
+_MCP_VERSION_RANGE_CHARS = frozenset("^~*<>=|,")
+
+
+def _is_floating_mcp_version(version: object) -> bool:
+    """True when *version* is a floating semver range or wildcard, not an exact pin."""
+    value = str(version if version is not None else "").strip()
+    if any(ch.isspace() or ch in _MCP_VERSION_RANGE_CHARS for ch in value):
+        return True
+    core = value[1:] if value[:1] in "vV" and value[1:] else value
+    core = core.split("+", 1)[0].split("-", 1)[0]
+    return any(seg.lower() == "x" for seg in core.split("."))
+
+
+def _mcp_unpinned_reason(version: object) -> str | None:
+    """Return a violation reason, or None when *version* is an exact pin."""
+    value = str(version if version is not None else "").strip()
+    if value.lower() in _UNPINNED_MCP_VERSIONS:
+        return (
+            "no pinned version; resolves to the registry's latest release "
+            "(declare `version:` in apm.yml)"
+        )
+    if _is_floating_mcp_version(value):
+        return f"floating/range version {value!r}; declare an exact pin in `version:` (e.g. 1.2.0)"
+    return None
+
+
+def _check_mcp_pinned_version(mcp_deps: list, policy: McpPolicy) -> CheckResult:
+    """Check 10a: registry MCP servers in the root apm.yml pin an exact ``version``.
+
+    Skipped (passes vacuously) when ``mcp.require_pinned_version`` is ``False``,
+    the default. Only servers declared in the root apm.yml are judged: the
+    consumer cannot edit a transitive package's own manifest, and a
+    self-defined server (``registry: false``) has no registry release to pin.
+    A pin must be an exact version (for example ``1.2.0`` or ``1.2.0-rc.1``);
+    missing, empty, ``latest``, and floating ranges or wildcards fail.
+    """
+    check_name = "mcp-pinned-version"
+    if not policy.require_pinned_version:
+        return CheckResult(
+            name=check_name,
+            passed=True,
+            message="MCP version pin not required by policy",
+        )
+
+    violations = {
+        m.name: PolicySubject(m.name, reason, remedy=None)
+        for m in mcp_deps
+        if m.registry is not False
+        and not getattr(m, "resolved_by", None)
+        and (reason := _mcp_unpinned_reason(m.version))
+    }
+    if not violations:
+        return CheckResult(
+            name=check_name,
+            passed=True,
+            message="All registry MCP servers pin a version",
+        )
+    return _subjects_result(
+        check_name,
+        f"{len(violations)} registry MCP server(s) do not pin a version",
+        list(violations.values()),
+        hits=value_hits(
+            len(violations), "mcp.require_pinned_version", policy.require_pinned_version
+        ),
+    )
+
+
 def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResult:
     """Check 10b: with ``mcp.trust_transitive`` false, transitive servers need mcp.allow.
 
@@ -884,7 +952,7 @@ def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResul
 
 
 def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
-    """Run org MCP checks 7-10b (allow, deny, transport, self-defined, trust_transitive).
+    """Run org MCP checks 7-10b (allow, deny, transport, self-defined, pinned version, trust_transitive).
 
     The one composition of the MCP checks: the install gate and the native
     Claude plugin route (which vets the servers a plugin declares) both use it.
@@ -894,6 +962,7 @@ def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
         _check_mcp_denylist(mcp_list, policy.mcp),
         _check_mcp_transport(_effective_mcp_transports(mcp_list, policy.mcp), policy.mcp),
         _check_mcp_self_defined(mcp_list, policy.mcp),
+        _check_mcp_pinned_version(mcp_list, policy.mcp),
         _check_mcp_trust_transitive(mcp_list, policy.mcp),
     ]
 
