@@ -434,6 +434,7 @@ def _display_registry_versions(
     # Build the merged registries map (config.json + $APM_HOME/apm.yml + project).
     project_registries = None
     project_default = None
+    manifest_error: Exception | None = None
     try:
         from ..models.apm_package import APMPackage
 
@@ -442,8 +443,8 @@ def _display_registry_versions(
             pkg = APMPackage.from_apm_yml(apm_yml)
             project_registries = pkg.registries
             project_default = pkg.default_registry
-    except Exception:
-        pass
+    except Exception as exc:
+        manifest_error = exc
 
     registries, default_registry = resolve_effective_registries(project_registries, project_default)
     if registries is None:
@@ -455,6 +456,12 @@ def _display_registry_versions(
     registry_url = None
     if explicit:
         registry_url = registries.get(explicit)
+        if not registry_url and manifest_error is not None:
+            # The project's apm.yml could not be read: name that, never "not configured".
+            from ..utils.credential_rendering import redact_embedded_urls
+
+            logger.error(f"Failed to parse apm.yml: {redact_embedded_urls(str(manifest_error))}")
+            sys.exit(1)
         if not registry_url:
             known = ", ".join(sorted(registries)) or "none configured"
             logger.error(f"Registry '{explicit}' is not configured (known: {known})")

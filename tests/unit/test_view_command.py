@@ -364,9 +364,15 @@ class TestViewCommand(_InfoCmdBase):
         """--registry UNKNOWN exits 1 and names the missing registry in the error message."""
         with self._chdir_tmp() as tmp:
             (tmp / "apm.yml").write_text("name: testproject\nversion: 1.0.0\n")
-            with patch(
-                "apm_cli.deps.registry.config_loader.resolve_effective_registries",
-                return_value=({"known-registry": "https://example.com/r"}, "known-registry"),
+            with (
+                patch(
+                    "apm_cli.deps.registry.config_loader.resolve_effective_registries",
+                    return_value=({"known-registry": "https://example.com/r"}, "known-registry"),
+                ),
+                patch(
+                    "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                    return_value=True,
+                ),
             ):
                 result = self.runner.invoke(
                     cli, ["view", "myorg/myrepo", "versions", "--registry", "nonexistent"]
@@ -1112,6 +1118,29 @@ class TestDisplayRegistryVersions:
             _display_registry_versions(
                 dep_ref.repo_url, dep_ref, logger, registry_name="no-such-reg"
             )
+
+    def test_an_unreadable_project_registry_names_the_refusal(self, tmp_path, monkeypatch) -> None:
+        """--registry NAME on an apm.yml that is refused reports the refusal and its
+        hint, never "not configured" (the same text install prints)."""
+        (tmp_path / "apm.yml").write_text(
+            "name: p\nversion: 0.1.0\nregistries:\n"
+            "  corp:\n    url: https://u:Pa0q/Ss0q@reg.example/apm\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        with patch(
+            "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+            return_value=True,
+        ):
+            result = self.runner.invoke(
+                cli, ["view", "acme/web-skills", "versions", "--registry", "corp"]
+            )
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml" in result.output, result.output
+        assert "percent-encode" in result.output, result.output
+        assert "not configured" not in result.output, result.output
+        for part in ("Pa0q", "Ss0q"):
+            assert part not in result.output, result.output
 
     def test_no_registry_configured_exits_with_error(self, tmp_path) -> None:
         """When no registry is configured at all, _display_registry_versions exits 1."""
