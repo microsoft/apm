@@ -331,6 +331,32 @@ def _crashing_apm(tmp_path: Path) -> tuple[str, ...]:
     return (sys.executable, str(script))
 
 
+def test_the_output_oracle_fails_an_uncaught_symlink_loop_error(tmp_path: Path) -> None:
+    """Negative control for links.loop_fails_closed (#6472): a command that stops on
+    pathlib's loop error fails I9; a loop reported as a finding passes."""
+    script = tmp_path / "apm"
+    script.write_text(
+        "import sys\nprint(\"Error: Symlink loop from '/p/apm_modules'\", file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+    runner = ApmLifecycleRunner((sys.executable, str(script)))
+
+    with pytest.raises(OutputOracleError, match="I9: stderr has an uncaught symlink loop error"):
+        runner.run(("audit",), cwd=tmp_path, env=os.environ)
+
+    script.write_text(
+        'print("[!] drift check could not run: drift replay failed: '
+        "Path '/p/apm_modules' is a symlink loop\")\n",
+        encoding="utf-8",
+    )
+    reported = runner.run(("audit",), cwd=tmp_path, env=os.environ)
+    assert reported.returncode == 0
+    assert reported.stdout.splitlines() == [
+        "[!] drift check could not run: drift replay failed: "
+        "Path '/p/apm_modules' is a symlink loop"
+    ]
+
+
 def test_runner_passes_every_apm_result_through_the_output_oracle(tmp_path: Path) -> None:
     runner = ApmLifecycleRunner(_crashing_apm(tmp_path))
 

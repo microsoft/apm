@@ -97,7 +97,10 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "I8": OracleLaw(
         "exit code is in the command's documented contract", ("outcome.status_matches_state",)
     ),
-    "I9": OracleLaw("no duplicated diagnostics", ()),
+    "I9": OracleLaw(
+        "no duplicated diagnostics, traceback or uncaught symlink loop error",
+        ("links.loop_fails_closed",),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -1111,13 +1114,15 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     found.extend(Violation("I9", f"duplicate 'integrated' line: {line!r}") for line in repeated)
     # A duplicate that a strict known output cell owns is reported by the global
     # output hook on the same command; the family law does not report it twice.
-    from tests.utils.lifecycle_evidence import owned_duplicate_lines
+    from tests.utils.lifecycle_evidence import owned_duplicate_lines, stops_on_symlink_loop
 
     owned = owned_duplicate_lines(result)
     found = [v for v in found if _duplicated_line(v.message) not in owned]
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
+        if stops_on_symlink_loop(text):
+            found.append(Violation("I9", f"{stream} has an uncaught symlink loop error"))
     return found
 
 
