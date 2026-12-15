@@ -356,6 +356,7 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
     try:
         rewrite_manifest(manifest, [_subdir_migration()])
         assert b'path: "packages/tool"' in _served(manifest)
+        assert manifest.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
@@ -398,6 +399,7 @@ def test_a_failed_migrating_update_rolls_back_through_a_linked_manifest(
 
     rewrite_manifest(manifest, [_subdir_migration()])
     assert b'path: "packages/tool"' in _served(referent)
+    assert referent.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
     transaction.rollback()  # the pipeline's rollback, then the update's own restore
     restore_manifest(
         manifest,
@@ -438,6 +440,7 @@ def test_a_migration_is_restored_when_the_update_lock_never_commits(
         with lockfile_write_scope(LockfileWriter.UPDATE):
             rewrite_manifest(manifest, [_subdir_migration()])
             assert b'path: "packages/tool"' in _served(manifest)
+            assert manifest.read_bytes() == _ROOT_MANIFEST  # disk untouched before the commit
             stage_lockfile(lock, "lockfile_version: '1'\n")
             transaction.commit(InstallResult())
             if abandon == "interrupt":
@@ -497,6 +500,7 @@ def test_a_pin_written_after_the_migration_is_journaled_too(workspace: Path) -> 
             manifest, [RevisionPinUpdate("org/pkg", old, new, "v2.0.0", "org/pkg")]
         )
         assert new.encode() in _served(manifest)
+        assert manifest.read_bytes() == before  # disk untouched before the commit
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)

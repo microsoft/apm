@@ -206,7 +206,9 @@ def test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun(
     Every command that reads the project without replaying the record stops,
     changes nothing and names the exact ``apm install <package>``. An install
     entry replays it (#5454): apm.yml goes away again and the same retry is
-    named. That one rerun converges to what an uninterrupted add leaves.
+    named. That replay entry then exits 1 with "No apm.yml found", exactly as a
+    bare ``apm install`` does in the project before the add (it has no apm.yml).
+    The named retry converges to what an uninterrupted add leaves.
     """
     control, delta = _bootstrap_world(tmp_path / "control", apm_binary_path)
     added = control.install(*_TARGET, delta)
@@ -229,12 +231,15 @@ def test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun(
 
     restored = world.install()
     output = " ".join(f"{restored.stdout} {restored.stderr}".split())
+    assert restored.returncode == 1, evidence(restored)  # the pre-state has no apm.yml
+    assert "No apm.yml found" in restored.stderr, evidence(restored)
     assert retry in output, evidence(restored)
     assert _state(world) == before
 
     rerun = world.install(*_TARGET, delta)
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
+    world.assert_converges()
 
 
 @pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
@@ -398,16 +403,23 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """The overlay keeps apm.yml off disk until the lockfile commits: an add killed at
-    ``publish:after`` leaves the project as it was, so audit passes with no advice."""
+    ``publish:after`` leaves the project as it was, so audit passes with no advice.
+
+    The killed add's install record stays in APM home (it is opened before apm.yml is
+    staged); audit reads past it and leaves it byte for byte for the next install.
+    """
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
     before = _state(world)
     _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
     assert _state(world) == before
+    journal = _records(world)
+    assert journal, "the killed add left no install record"
     audit = world.apm("audit", "--ci", "--no-policy")
     assert audit.returncode == 0, evidence(audit)
     assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
     assert _state(world) == before, "audit changed the project"
+    assert _records(world) == journal, "audit wrote to the install record"
 
 
 @pytest.mark.parametrize(
