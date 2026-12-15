@@ -256,13 +256,14 @@ def _stdin_is_tty() -> bool:
 def _module_cache_needs_rehydration(
     lockfile: LockFile | None,
     modules_dir: Path,
+    keys: frozenset[str] | None = None,
 ) -> bool:
-    """Return whether a locked dependency tree has no materialized cache."""
+    """Return whether a locked dependency tree (or only *keys*) has no materialized cache."""
     if lockfile is None:
         return False
     has_locked_dependency = False
     for key, dependency in lockfile.dependencies.items():
-        if key == ".":
+        if key == "." or (keys is not None and key not in keys):
             continue
         has_locked_dependency = True
         install_path = dependency.to_dependency_ref().get_install_path(modules_dir)
@@ -271,8 +272,11 @@ def _module_cache_needs_rehydration(
     return has_locked_dependency
 
 
-def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> bool:
-    """Whether a materialized locked package no longer matches its ``content_hash``.
+def _locked_copy_contradicts_lock(
+    lockfile: LockFile | None, modules_dir: Path, keys: frozenset[str] | None = None
+) -> bool:
+    """Whether a materialized locked package (of *keys*, when given) no longer matches
+    its ``content_hash``.
 
     An update with no ref change still runs install when a copy contradicts
     the lock, so install's locked-source verdict
@@ -287,6 +291,8 @@ def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) 
         # Local packages re-copy from their source on every install, so their
         # copy carries no locked-source verdict (as audit's replay skips them).
         if key == "." or not dependency.content_hash or dependency.source == "local":
+            continue
+        if keys is not None and key not in keys:
             continue
         install_path = dependency.to_dependency_ref().get_install_path(modules_dir)
         if install_path.is_dir() and locked_content_mismatch(
@@ -1493,7 +1499,7 @@ def _run_dep_update_locked(
             if not has_pin_repairs:
                 plan_state.cache_rehydration_requested, plan_state.cache_restore_required = (
                     True,
-                    _cache_rehydration_required,
+                    _selected_restore_required,
                 )
 
         rendered_pin_repairs = _render_pin_repairs_plan(pin_repairs)
@@ -1565,6 +1571,14 @@ def _run_dep_update_locked(
         _existing_lock,
         _modules_dir,
     ) or _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
+    # The report claims a restoration only for the selected packages: a named
+    # update never resolves or downloads the others, so their copies stay as found.
+    _selected_keys = frozenset(only_packages) if only_packages else None
+    _selected_restore_required = _cache_rehydration_required and (
+        _selected_keys is None
+        or _module_cache_needs_rehydration(_existing_lock, _modules_dir, _selected_keys)
+        or _locked_copy_contradicts_lock(_existing_lock, _modules_dir, _selected_keys)
+    )
     _exec_reconcile_required = not _cache_rehydration_required and _executables_need_reconcile(
         _existing_lock, _modules_dir, scope, apm_package
     )

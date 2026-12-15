@@ -248,3 +248,43 @@ def test_update_adding_an_unpinned_git_dependency_is_observed_applied(
         assert f"ref: - ({head.sha[:7]}, new)" in added.stdout, _evidence(added)
         assert "1 added" in added.stdout, _evidence(added)
         assert "unknown" not in added.stdout + added.stderr, _evidence(added)
+
+
+def test_a_named_update_reports_no_restore_for_an_unselected_stale_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """cache_restored names only the selected packages: a named update of unchanged
+    moving-pkg never restores other-pkg's stale copy, so it reports none."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    packages = LocalPackageFactory(isolated.package_root)
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    remotes = {}
+    for name in ("moving-pkg", "other-pkg"):
+        source = packages.create(name, version="1.0.0")
+        packages.add_skill(source, name, f"---\nname: {name}\ndescription: m\n---\nm\n")
+        repo = repos.create(name, source_tree=source.root)
+        repos.commit(repo, message="first")
+        remote = f"https://github.com/apm-fixture-org/{name}.git"
+        repos.install_url_rewrite(repo, remote)
+        remotes[name] = remote
+    project = packages.create("consumer", targets=("claude",))
+    manifest = load_yaml(project.root / "apm.yml")
+    manifest["dependencies"] = {
+        "apm": [{"git": remote, "ref": "main"} for remote in remotes.values()]
+    }
+    dump_yaml(manifest, project.root / "apm.yml")
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project.root, env=env, scenario_id=" ".join(args))
+
+    assert apm("install").returncode == 0
+    stale = project.root / "apm_modules" / "apm-fixture-org" / "other-pkg" / "apm.yml"
+    stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+
+    named = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert named.returncode == 0, _evidence(named)
+    assert _document(named)["data"]["cache_restored"] is False, _evidence(named)
