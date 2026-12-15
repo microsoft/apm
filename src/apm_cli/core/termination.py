@@ -5,49 +5,75 @@
 that exception when the signal lands in a ``__del__`` finalizer or a weakref
 callback ("Exception ignored in ..."), so the install would keep running.
 Install calls :func:`raise_if_terminated` at each safe point before anything
-durable, which raises the interrupt again there. Once the lockfile is on disk
-(:func:`note_durable_commit`) the install is committed and a rollback would
-leave the lockfile, deployed files and manifest disagreeing: the run then
-finishes, and :func:`exit_if_terminated` still exits as interrupted. Reading
-the flags costs no syscall.
+durable, which raises the interrupt again there. Once a write scope's lockfile
+is on disk (:func:`note_durable_commit`) a rollback would leave the lockfile,
+deployed files and manifest disagreeing: a SIGTERM is then deferred, the
+command finishes, and :func:`raise_deferred_termination` raises it as the CLI
+context closes, so Click's own Ctrl+C handler gives the exit code a delivered
+SIGTERM gives. Reading the flags costs no syscall.
 """
 
 from __future__ import annotations
 
 _requested = False
 _durable = False
+_deferred = False
 
 
 def request_termination() -> None:
-    """Record that SIGTERM asked this process to stop, then raise ``KeyboardInterrupt``."""
-    global _requested
+    """Record that SIGTERM asked this process to stop; raise ``KeyboardInterrupt`` unless committed."""
+    global _requested, _deferred
     _requested = True
+    if _durable:
+        _deferred = True
+        return
     raise KeyboardInterrupt
 
 
 def raise_if_terminated() -> None:
     """Raise ``KeyboardInterrupt`` again once a SIGTERM was requested, even if it was dropped.
 
-    After the lockfile commit nothing rolls back any more, so this does nothing.
+    After a lockfile commit nothing rolls back any more, so this does nothing.
     """
-    if _requested and not _durable:
+    if _requested and not (_durable or _deferred):
         raise KeyboardInterrupt
 
 
 def note_durable_commit() -> None:
-    """The lockfile is on disk: from here a SIGTERM finishes the run instead of rolling back."""
-    global _durable
+    """The lockfile is on disk: until its scope closes a SIGTERM finishes instead of rolling back."""
+    global _durable, _deferred
     _durable = True
+    _deferred = _deferred or _requested
 
 
-def exit_if_terminated() -> None:
-    """Exit as an interrupted command (Click's code 1) if SIGTERM asked to stop."""
-    if _requested:
-        raise SystemExit(1)
+def close_durable_window() -> None:
+    """A write scope opens or closes: a previous scope's commit does not cover the next one."""
+    global _durable
+    _durable = False
+
+
+def note_interrupt_handled() -> None:
+    """A command stopped on the interrupt by design (``compile --watch``): nothing is left to raise."""
+    global _requested
+    _requested = False
+
+
+def termination_deferred() -> bool:
+    """Whether a SIGTERM waits for the committed command to finish: start no more user code."""
+    return _deferred
+
+
+def raise_deferred_termination() -> None:
+    """The command finished: raise the interrupt it deferred; the next command starts clean."""
+    deferred = _deferred
+    _forget_termination_request()
+    if deferred:
+        raise KeyboardInterrupt
 
 
 def _forget_termination_request() -> None:
     """Clear the request; one CLI process never does, a test worker runs many."""
-    global _requested, _durable
+    global _requested, _durable, _deferred
     _requested = False
     _durable = False
+    _deferred = False

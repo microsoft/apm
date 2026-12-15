@@ -177,42 +177,6 @@ def test_a_sigterm_dropped_before_a_frozen_commit_restores_the_deploys(
     assert not transaction.committed
 
 
-def test_a_sigterm_dropped_after_the_lockfile_commit_finishes_the_install(
-    tmp_path: Path, apm_home: Path
-) -> None:
-    """Once the lockfile is on disk a dropped SIGTERM (e.g. during native registration)
-    cannot roll back: lockfile, deployed files and manifest agree, and the run still
-    exits as interrupted (#6457)."""
-    from types import SimpleNamespace
-
-    from apm_cli.core.termination import exit_if_terminated, request_termination
-    from apm_cli.install.pipeline import _run_phase
-    from apm_cli.models.results import InstallResult
-
-    project = tmp_path / "project"
-    lock, deployed, manifest = project / "apm.lock.yaml", project / "a.md", project / "apm.yml"
-    transaction = _transaction(project)
-    manifest.write_text("name: p\n", encoding="utf-8")
-    with lockfile_write_scope(LockfileWriter.INSTALL):
-        transaction.journal_deploy_writes()
-        write_seam.write_text_lf(deployed, "a\n")
-        stage_lockfile(lock, "lockfile_version: '1'\n")
-        transaction.release_deploy_targets()
-    with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
-        request_termination()
-
-    finished = _run_phase("finalize", SimpleNamespace(run=lambda _ctx: "done"), SimpleNamespace())
-    transaction.commit(InstallResult())
-
-    assert finished == "done"
-    assert lock.read_text(encoding="utf-8") == "lockfile_version: '1'\n"
-    assert deployed.read_text(encoding="utf-8") == "a\n"
-    assert manifest.read_text(encoding="utf-8") == "name: p\n"
-    with pytest.raises(SystemExit) as exited:
-        exit_if_terminated()
-    assert exited.value.code == 1
-
-
 class _no_error:
     def __enter__(self) -> None:
         return None

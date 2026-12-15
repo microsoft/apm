@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
+
+from apm_cli.cli import cli
+from apm_cli.core.termination import request_termination
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
 
@@ -70,3 +77,93 @@ def test_main_does_not_glob_expand_arguments_on_windows() -> None:
 
     assert probe.returncode == 0, probe.stdout + probe.stderr
     assert probe.stdout.strip() == "[('obj', {}), ('windows_expand_args', False)]"
+
+
+def _local_package_project(root: Path) -> None:
+    (root / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets:\n  - copilot\n", encoding="utf-8"
+    )
+    (root / ".github").mkdir()
+    instructions = root / "pkg" / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    (root / "pkg" / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (instructions / "x.instructions.md").write_text(
+        "---\ndescription: x\napplyTo: '**'\n---\nx\n", encoding="utf-8"
+    )
+
+
+def _sigterm_after_the_lockfile_publishes(
+    monkeypatch: pytest.MonkeyPatch, *, dropped: bool
+) -> list:
+    """SIGTERM right after apm.lock.yaml is written, delivered or dropped by a finalizer."""
+    import apm_cli.deps.lockfile_write_authority as authority
+
+    published = authority.forget_lockfile_read
+    closed: list[str] = []
+
+    def signal_after(key: Path) -> None:
+        published(key)
+        if key.name != "apm.lock.yaml" or closed:
+            return
+        click.get_current_context().find_root().call_on_close(lambda: closed.append("closed"))
+        with contextlib.suppress(KeyboardInterrupt) if dropped else contextlib.nullcontext():
+            request_termination()
+
+    monkeypatch.setattr(authority, "forget_lockfile_read", signal_after)
+    return closed
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+def test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Delivered or dropped after the lockfile commit, a SIGTERM never rolls back: apm.yml,
+    lockfile and deployed files agree, and the exit and stderr match (#6457)."""
+    outcomes = []
+    for dropped in (False, True):
+        root = tmp_path / str(dropped)
+        root.mkdir()
+        _local_package_project(root)
+        monkeypatch.chdir(root)
+        monkeypatch.setenv("APM_HOME", str(root / "home"))
+        if command == "uninstall":
+            assert CliRunner().invoke(cli, ["install", "./pkg"]).exit_code == 0
+        with monkeypatch.context() as patch:
+            closed = _sigterm_after_the_lockfile_publishes(patch, dropped=dropped)
+            result = CliRunner().invoke(cli, [command, "./pkg"])
+        manifest = "pkg" in (root / "apm.yml").read_text(encoding="utf-8")
+        locked = "pkg" in (root / "apm.lock.yaml").read_text(encoding="utf-8")
+        deployed = (root / ".github" / "instructions" / "x.instructions.md").exists()
+        assert manifest == locked == deployed == (command == "install"), result.output
+        assert closed == ["closed"]  # other close callbacks still run
+        outcomes.append((result.exit_code, result.stderr.strip().splitlines()[-1]))
+        # The next command in the same process starts clean.
+        assert CliRunner().invoke(cli, ["install"]).exit_code == 0
+
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[0][0] != 0
+
+
+def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``compile --watch`` serves the interrupt as its stop request (#6457)."""
+    import time as real_time
+    from types import SimpleNamespace
+
+    _local_package_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    assert CliRunner().invoke(cli, ["install", "./pkg"]).exit_code == 0
+    exits = []
+    for stop in (request_termination, lambda: (_ for _ in ()).throw(KeyboardInterrupt)):
+
+        def sleep(_seconds: float, stop=stop) -> None:
+            stop()
+
+        clock = SimpleNamespace(**{**vars(real_time), "sleep": sleep})
+        with monkeypatch.context() as patch:
+            patch.setattr("apm_cli.commands.compile.watcher.time", clock)
+            exits.append(CliRunner().invoke(cli, ["compile", "--watch"]).exit_code)
+
+    assert exits[0] == exits[1] == 0

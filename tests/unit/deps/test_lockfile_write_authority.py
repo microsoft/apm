@@ -321,6 +321,18 @@ def test_a_sigterm_dropped_in_a_pre_commit_mark_stops_before_publication(lock: P
     assert ran == ["mark", "abandoned"]
 
 
+def test_a_second_scope_keeps_its_own_safe_points_after_a_first_commit(lock: Path) -> None:
+    """One process, two writer scopes: the first commit does not cover the second (#6457)."""
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_B)
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+    assert lock.read_text(encoding="utf-8") == DOC_A
+
+
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:
     target = tmp_path / "real.yaml"
     target.write_text(DOC_B, encoding="utf-8")

@@ -595,6 +595,7 @@ class LifecycleScriptRunner:
         """
         from apm_cli.core.invocation_memo import forget_invocation_memos
         from apm_cli.core.script_executors import dispatch_http_batch, execute_script
+        from apm_cli.core.termination import termination_deferred
 
         self._emit_skip_notice()
 
@@ -612,6 +613,8 @@ class LifecycleScriptRunner:
         # many http entries cannot spawn an unbounded number of threads.
         http_scripts: list[ScriptEntry] = []
         for script in matching:
+            if termination_deferred():  # SIGTERM after the lock commit: no more user code (#6457)
+                return []
             if script.script_type == "http":
                 http_scripts.append(script)
                 continue
@@ -642,6 +645,8 @@ class LifecycleScriptRunner:
                 # whether it succeeded, failed or raised.
                 forget_invocation_memos()
 
+        if termination_deferred():
+            return []
         return dispatch_http_batch(
             http_scripts,
             event,

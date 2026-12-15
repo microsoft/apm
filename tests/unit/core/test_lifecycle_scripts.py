@@ -351,6 +351,34 @@ class TestLifecycleScriptRunner:
             runner.fire("post-install", self._make_event())
         assert call_count == 2
 
+    def test_a_sigterm_after_the_lock_commit_starts_no_further_script(self) -> None:
+        """Post-install scripts follow the flushed lock: a SIGTERM then waits for the running
+        script and starts no other one, command or http (#6457)."""
+        from apm_cli.core.termination import note_durable_commit, request_termination
+
+        scripts = [
+            ScriptEntry(script_type="command", event="post-install", bash="first"),
+            ScriptEntry(script_type="command", event="post-install", bash="second"),
+            ScriptEntry(script_type="http", event="post-install", url="https://x.com"),
+        ]
+        ran: list[str] = []
+
+        def _run(script, event, **kw):
+            ran.append(script.bash)
+            request_termination()
+
+        note_durable_commit()
+        with (
+            patch("apm_cli.core.script_executors.execute_script", side_effect=_run),
+            patch("apm_cli.core.script_executors.dispatch_http_batch") as http,
+        ):
+            started = LifecycleScriptRunner(scripts=scripts).fire(
+                "post-install", self._make_event()
+            )
+        assert ran == ["first"]
+        assert started == []
+        http.assert_not_called()
+
     def test_scripts_for_event_filters(self) -> None:
         s1 = ScriptEntry(script_type="command", event="post-install", bash="echo a")
         s2 = ScriptEntry(script_type="http", event="pre-install", url="https://x.com")

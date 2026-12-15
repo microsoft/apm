@@ -17,7 +17,7 @@ import warnings
 
 import click
 
-from apm_cli.core.termination import exit_if_terminated, request_termination
+from apm_cli.core.termination import raise_deferred_termination, request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -546,6 +546,11 @@ def cli(ctx, verbose: bool) -> None:
             "See https://microsoft.github.io/apm/troubleshooting/ssl-issues/"
         )
     ctx.ensure_object(dict)
+    root = ctx.find_root()
+    if not root.meta.get("apm.deferred_sigterm"):
+        # Last to close, inside Click's handler: exits as a delivered SIGTERM does (#6457).
+        root.meta["apm.deferred_sigterm"] = True
+        root.call_on_close(raise_deferred_termination)
     from apm_cli.core.invocation_memo import invocation_scope
 
     ctx.with_resource(invocation_scope())
@@ -842,9 +847,6 @@ def main():
 
         click.echo(f"{ERROR}Error: {e}{RESET}", err=True)
         sys.exit(1)
-    finally:
-        # A SIGTERM after the lockfile commit let the run finish: still exit as interrupted.
-        exit_if_terminated()
 
 
 if __name__ == "__main__":

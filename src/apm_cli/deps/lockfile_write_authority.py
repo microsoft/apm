@@ -52,7 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from ..core.termination import note_durable_commit, raise_if_terminated
+from ..core.termination import close_durable_window, note_durable_commit, raise_if_terminated
 from .lockfile_read_memo import forget_lockfile_read
 
 _P = ParamSpec("_P")
@@ -243,6 +243,7 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     if _active_writer.get() is not None:
         yield
         return
+    close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
     active = _Writer(writer)
@@ -261,6 +262,7 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
             _commit_or_abandon(active.scope, seam=True)
     finally:
         _active_writer.reset(token)
+        close_durable_window()
 
 
 _seam_held = False
@@ -573,10 +575,11 @@ def _commit(scope: _WriteScope) -> None:
                 atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
             except OSError as exc:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+        note_durable_commit()  # on disk: from here nothing rolls back (#6457)
         del scope.pending[key]
         forget_lockfile_read(key)
     # The lockfile is on disk: a later failing action must not undo the deploys it records,
-    # and a later SIGTERM finishes the run instead of rolling it back (#6457).
+    # and a later SIGTERM lets the command finish instead of rolling it back (#6457).
     scope.if_uncommitted.clear()
     note_durable_commit()
     actions, scope.after_commit = scope.after_commit, []
