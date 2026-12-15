@@ -73,7 +73,10 @@ def test_only_the_paths_an_install_writes_are_copied(tmp_path: Path, apm_home: P
     write_seam.write_text_lf(agents / "touched.md", "v3\n")
 
     [store] = (apm_home / "install-snapshots").iterdir()
-    copies = [p.read_bytes() for p in store.iterdir() if p.name != "journal.jsonl"]
+    # The journal and its owner lock (held, so unreadable on Windows) are not copies.
+    copies = [
+        p.read_bytes() for p in store.iterdir() if p.name not in ("journal.jsonl", "journal.owner")
+    ]
     assert copies == [b"v1\n"]
     transaction.rollback()
     assert (agents / "touched.md").read_bytes() == b"v1\n"

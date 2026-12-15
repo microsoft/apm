@@ -67,7 +67,7 @@ _REVIEW_BY = "2027-03-31"
 
 KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
     (f"{_DEPLOY}:DeployJournal.restore", "before"): (
-        KnownFailure("#6383", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
+        KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.record", "before"): (

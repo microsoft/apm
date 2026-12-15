@@ -920,12 +920,6 @@ def test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_
 # -- QL rulings on the #6467 review: the gate reads where the command reads apm.yml --
 
 
-def _stopped(result: CommandResult, retry: str) -> None:
-    output = " ".join(f"{result.stdout} {result.stderr}".split())
-    assert result.returncode == 1, evidence(result)
-    assert retry in output, evidence(result)
-
-
 def test_compile_with_root_stops_on_the_unfinished_install_of_the_apm_yml_it_reads(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -938,7 +932,9 @@ def test_compile_with_root_stops_on_the_unfinished_install_of_the_apm_yml_it_rea
 
     result = world.apm("compile", "--root", str(clean))
 
-    _stopped(result, retry)
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
     assert _state(world) == half, "compile changed the half-applied project"
     assert not any(clean.iterdir()), "compile wrote into the root"
 
@@ -956,7 +952,9 @@ def test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install(
 
     result = world.runner.run(reader, cwd=nested, env=world.env)
 
-    _stopped(result, retry)
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
     assert _state(world) == half, f"{reader} changed the half-applied project"
 
 
@@ -970,7 +968,9 @@ def test_deps_list_all_with_g_stops_on_an_unfinished_project_install(
 
     result = world.apm("deps", "list", "--all", "-g")
 
-    _stopped(result, retry)
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
     assert _state(world) == half, "deps list changed the half-applied project"
 
 
@@ -1009,7 +1009,9 @@ def test_deps_why_naming_a_package_update_is_still_gated(
 
     result = world.apm("deps", "why", "update")
 
-    _stopped(result, retry)
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
     assert _state(world) == half, "deps why changed the half-applied project"
 
 

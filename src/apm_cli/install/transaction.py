@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
-from apm_cli.install.deploy_replay_state import report_deploy_restore
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -829,6 +828,7 @@ class InstallTransaction:
         """
         from apm_cli.deps import lockfile_write_authority as authority
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.install.deploy_replay_state import report_deploy_restore
         from apm_cli.install.journal_modes import note_abort
 
         lock = get_lockfile_path(self.apm_modules_dir.parent)
@@ -856,6 +856,8 @@ class InstallTransaction:
         if not journal.units:
             journal.discard()
             return
+        from apm_cli.install.deploy_replay_state import report_deploy_restore
+
         report_deploy_restore(self._logger, journal.restore())
 
     def rollback(self) -> None:
