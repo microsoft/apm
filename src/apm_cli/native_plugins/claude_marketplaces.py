@@ -27,7 +27,8 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -235,12 +236,19 @@ def claude_trusts(checkout: Path) -> bool:
     return False
 
 
-def register_project_marketplace(name: str, root: Path, logger: Any = None) -> None:
+def register_project_marketplace(
+    name: str,
+    root: Path,
+    logger: Any = None,
+    fingerprints: Mapping[str, str] | None = None,
+) -> None:
     """List project marketplace *name* in Claude's registry at absolute *root*.
 
     Only adds an entry: one already under *name* (this checkout's, another
     clone's or worktree's, or Claude's own) is kept unchanged, with a warning
-    when it names another root. *name* must be the one derived from this
+    when it names another root (:func:`shared_marketplace_report`, against
+    *fingerprints*, this checkout's ``{plugin: lock fingerprint}``). *name*
+    must be the one derived from this
     checkout's own project identity. The receipt is recorded before the
     entry is published and undone if publishing fails, so APM never leaves an
     entry it wrote without a record of it.
@@ -274,18 +282,17 @@ def register_project_marketplace(name: str, root: Path, logger: Any = None) -> N
     _owned()  # an unreadable receipt refuses before anything is written
     target = _registry()
 
-    def warn_if_elsewhere() -> None:
-        existing = _registered_path(_read(target)[1].get(name))
-        if existing is not None and existing != location:
-            _warn(
-                logger,
-                f"{_text(target)} already lists marketplace '{_text(name)}' at "
-                f"{_text(existing)}; APM only overwrites an entry it owns for this checkout, "
-                "so Claude Code may load this project's plugins from there.",
-            )
+    def report_elsewhere() -> None:
+        report = shared_marketplace_report(name, root, fingerprints or {})
+        if report is None:
+            return
+        if report.level == "warning":
+            _warn(logger, report.message)
+        elif logger is not None:
+            logger.info(report.message)
 
     if name in _read(target)[1]:
-        warn_if_elsewhere()
+        report_elsewhere()
         return
 
     def add(known: dict[str, Any]) -> bool:
@@ -308,7 +315,178 @@ def register_project_marketplace(name: str, root: Path, logger: Any = None) -> N
         raise
     if not published:
         _record(key, None)  # an entry appeared meanwhile: it is not APM's
-        warn_if_elsewhere()
+        report_elsewhere()
+
+
+SHARED_MARKETPLACE_CHECK = "claude-shared-marketplace"
+"""``apm audit --ci`` check name for another checkout's registry entry (#6431)."""
+
+
+def _same_plugins(other: Path, here: Path, fingerprints: Mapping[str, str]) -> bool:
+    """Whether *other* advertises and deploys exactly this checkout's plugins, same bytes.
+
+    The catalog Claude Code reads (``.claude-plugin/marketplace.json``) must be
+    byte-equal to this checkout's too: matching plugin folders behind a missing
+    or different catalog do not load the same plugins.
+    """
+    from apm_cli.claude_plugins.admission import fingerprint_native_claude_source
+    from apm_cli.native_plugins.layout import CATALOG_RELATIVE
+
+    if not fingerprints:
+        return False  # nothing to compare: never claim the same bytes
+    try:
+        names = {
+            entry.name
+            for entry in os.scandir(other)
+            if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".")
+        }
+        if names != set(fingerprints):
+            return False
+        if _regular_bytes(other / CATALOG_RELATIVE) != _regular_bytes(here / CATALOG_RELATIVE):
+            return False
+        return all(
+            fingerprint_native_claude_source(other / plugin, portable=True) == digest
+            for plugin, digest in fingerprints.items()
+        )
+    except Exception:  # an unreadable or vanished copy is not the same bytes
+        return False
+
+
+def _shown_path(path: Path) -> str:
+    """*path* for ASCII output without losing it: a JSON string when it is not ASCII."""
+    text = str(path)
+    return text if text.isascii() and text.isprintable() else json.dumps(text)
+
+
+def shared_marketplace_remedy(name: str, registry: Path) -> tuple[Any, str]:
+    """``(remediation, display sentence)``: Claude Code's own removal, else the exact key.
+
+    The remediation keeps the real registry path for structured output; the
+    sentence shows it ASCII-safe (a JSON string when it is not plain ASCII).
+    """
+    from apm_cli.core.remediation import CLAUDE_SHARED_MARKETPLACE
+    from apm_cli.utils.git_env import trusted_executable
+
+    if trusted_executable("claude"):
+        remedy = CLAUDE_SHARED_MARKETPLACE.bind(
+            remove=f"run 'claude plugin marketplace remove {_text(name)}'"
+        )
+        return remedy, remedy.sentence()
+    remedy = CLAUDE_SHARED_MARKETPLACE.bind(
+        remove=f"delete the key '{_text(name)}' from {registry}"
+    )
+    shown = CLAUDE_SHARED_MARKETPLACE.bind(
+        remove=f"delete the key '{_text(name)}' from {_shown_path(registry)}"
+    )
+    return remedy, shown.sentence()
+
+
+@dataclass(frozen=True)
+class SharedMarketplace:
+    """Claude's registry lists this project's marketplace at another checkout (#6431)."""
+
+    level: str
+    """``info`` (same plugin bytes there) or ``warning`` (different bytes)."""
+    message: str
+    remedy: Any = None
+    """The catalog remediation, for a ``warning``."""
+
+
+def shared_marketplace_report(
+    name: str, root: Path, fingerprints: Mapping[str, str]
+) -> SharedMarketplace | None:
+    """Report Claude's registry entry for *name* when it names another checkout (#6431).
+
+    Claude Code rewrites the entry to the checkout that last started a session.
+    Sessions started inside a checkout load its own plugins; consumers that
+    resolve the marketplace by name load the registered checkout's copy. Same
+    plugin bytes there give an ``info`` report; different bytes give a
+    ``warning`` with the remedy. ``None`` when the entry is this checkout's,
+    absent, or the registry cannot be read. Read only: one JSON read, and a
+    fingerprint of the other copy only when the paths differ.
+    """
+    location = str(Path(root).absolute())
+    try:
+        registry = known_marketplaces_path()
+        existing = _registered_path(_read(registry)[1].get(name))
+    except (_Skip, OSError, ValueError):
+        return None
+    if not isinstance(existing, str) or existing == location:
+        return None
+    other = _shown_path(Path(existing))
+    where = f"{_shown_path(registry)} lists marketplace '{_text(name)}' at {other}"
+    if _same_plugins(Path(existing), Path(location), fingerprints):
+        return SharedMarketplace(
+            "info",
+            f"{where}, another checkout of this project with the same plugins, so "
+            "Claude Code loads the same plugin bytes from either checkout.",
+        )
+    remedy, sentence = shared_marketplace_remedy(name, registry)
+    return SharedMarketplace(
+        "warning",
+        f"{where}, another checkout of this project with different plugins. Sessions "
+        f"started in this checkout load its own plugins. Sessions that resolve "
+        f"'{_text(name)}' by name (a user-scope enable, a session outside the checkout, "
+        f"or 'claude plugin marketplace update') load {other}, the last "
+        f"checkout a Claude Code session ran in. {sentence}",
+        remedy,
+    )
+
+
+def locked_project_report(project_root: Path, lockfile: Any) -> SharedMarketplace | None:
+    """:func:`shared_marketplace_report` for the project marketplace *lockfile* records."""
+    from apm_cli.claude_plugins.registrar import native_ownership
+    from apm_cli.native_plugins.layout import plugins_root
+    from apm_cli.native_plugins.scopes import CLAUDE, PROJECT_MARKETPLACE_PATH
+
+    try:
+        owned = [
+            own
+            for own in native_ownership(lockfile).values()
+            if own.record.marketplace_path == PROJECT_MARKETPLACE_PATH
+            and _PROJECT_MARKETPLACE.match(own.record.marketplace)
+        ]
+    except Exception:
+        return None  # the lockfile checks own a malformed record
+    # Report only when a plugin is declared to Claude Code (install registers the
+    # entry only then), but compare every plugin the shared marketplace holds.
+    if not any(
+        CLAUDE in (own.harnesses if own.declared is None else own.declared) for own in owned
+    ):
+        return None
+    records = [own.record for own in owned]
+    names = {record.marketplace for record in records}
+    if len(names) != 1:
+        return None
+    return shared_marketplace_report(
+        names.pop(),
+        plugins_root(Path(project_root)),
+        {record.name: record.fingerprint for record in records},
+    )
+
+
+def shared_marketplace_check(project_root: Path, lockfile: Any) -> Any:
+    """The ``apm audit --ci`` advisory check for :func:`locked_project_report`, or ``None``.
+
+    Different plugins give a warned check; the audit verdict and exit code
+    never change.
+    """
+    report = locked_project_report(project_root, lockfile)
+    if report is None:
+        return None
+    from apm_cli.policy.models import CheckResult
+
+    if report.level == "info":
+        return CheckResult(name=SHARED_MARKETPLACE_CHECK, passed=True, message=report.message)
+    return CheckResult(
+        name=SHARED_MARKETPLACE_CHECK,
+        passed=True,
+        warned=True,
+        advisory=True,
+        message="Claude Code resolves this project's marketplace from another checkout",
+        details=[report.message],
+        remediations=(report.remedy,),
+    )
 
 
 def unregister_project_marketplace(name: str, root: Path, logger: Any = None) -> None:
@@ -399,7 +577,13 @@ def _is_linked_worktree(checkout: Path) -> bool:
 
 
 def sync_project_marketplace(
-    name: str, root: Path, *, user_scope: bool, claude_declared: bool, logger: Any = None
+    name: str,
+    root: Path,
+    *,
+    user_scope: bool,
+    claude_declared: bool,
+    logger: Any = None,
+    fingerprints: Mapping[str, str] | None = None,
 ) -> None:
     """Register *name* while Claude declares project plugins from it; unregister after.
 
@@ -411,7 +595,7 @@ def sync_project_marketplace(
         return
     try:
         if claude_declared:
-            register_project_marketplace(name, root, logger)
+            register_project_marketplace(name, root, logger, fingerprints)
         else:
             unregister_project_marketplace(name, root, logger)
     except (_Skip, OSError, ValueError) as exc:

@@ -542,6 +542,35 @@ def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     )
 
 
+def _report_shared_marketplace(project_root: Path) -> None:
+    """Name another checkout's Claude registry entry for this project (#6431), on stderr."""
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_marketplaces import (
+        SHARED_MARKETPLACE_CHECK,
+        locked_project_report,
+    )
+
+    if is_user_workspace(project_root):
+        return
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    report = (
+        locked_project_report(get_workspace_deploy_root(project_root), lockfile)
+        if lockfile is not None
+        else None
+    )
+    if report is None:
+        return
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
+        _rich_warning(line, symbol="warning", err=True)
+    else:
+        _rich_echo(line, color="blue", symbol="info", err=True)
+
+
 def _ci_report_format(cfg: _AuditConfig) -> str:
     """The format a CI report is written in: ``--format``, else the output file's extension."""
     if cfg.output_path and cfg.output_format == "text":
@@ -1982,6 +2011,7 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     if not file_path:
         _warn_claude_marketplace_policy(project_root)
+        _report_shared_marketplace(project_root)
     with _json_error_envelope(output_format):
         _audit_content_scan(
             cfg,
