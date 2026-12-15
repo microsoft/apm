@@ -111,3 +111,24 @@ def test_user_scope_has_no_team_set_even_with_a_declared_manifest(tmp_path: Path
 
     assert split is not None
     assert (split.mode, split.team, split.outside) == ("legacy", ("cursor",), ())
+
+
+def test_a_service_split_uses_the_runs_inferred_team(tmp_path: Path) -> None:
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.team_split import split_against_team
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(manifest)
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=tmp_path,
+        scope=None,
+        target_split=TargetSplit(None, ("claude",), (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK),
+    )
+
+    split = split_against_team(ctx, package, ["claude", "cursor"])
+
+    assert (split.mode, split.team, split.outside) == ("inferred", ("claude",), ("cursor",))

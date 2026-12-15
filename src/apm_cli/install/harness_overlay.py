@@ -844,16 +844,12 @@ def team_service_decision(ctx, decision, package):
     if decision is None or package is None:
         return decision
     from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.team_split import split_against_team
 
     value = decision.value
     names = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    split = split_against_team(ctx, package, names or None)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     if split.mode == "legacy" or not outside & set(names):
         return decision

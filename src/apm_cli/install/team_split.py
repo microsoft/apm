@@ -50,6 +50,22 @@ def team_split(ctx) -> TargetSplit | None:
     return ctx.target_split
 
 
+def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
+    """Split a service decision's *names* against the run's team set.
+
+    MCP and LSP decide their runtimes apart from the targets phase; this keeps
+    that split in the one owner, against the same team (declared, or inferred
+    for this run) the package targets use.
+    """
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    inferred = getattr(ctx, "inferred_team", None) if team_split(ctx) is not None else None
+    return split_declared_targets(
+        package_target_selection(package), names, inferred=inferred, user_scope=_user_scope(ctx)
+    )
+
+
 def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDecision:
     """Deploy the inferred team when only a saved default chose the targets (#6612).
 

@@ -3,8 +3,8 @@
 The team set is what the team already shares in git, so both inputs come from
 git, never from the working tree: the deployment records of the COMMITTED
 ``apm.lock.yaml`` (``HEAD``) and the harness root markers git tracks. Git
-access and this clone's state dir route through the personal overlay owner
-(``install/harness_overlay``), so per-clone state has one home.
+access routes through ``install/overlay_state``; the once-per-clone notice is a
+``notices`` state file of ``personal/store.py``, the one owner of ``<git-dir>/apm/``.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def gather_team_inputs(
     working-tree lock, so callers keep today's behaviour.
     """
     from apm_cli.core.target_detection import SIGNAL_WHITELIST
-    from apm_cli.install.harness_overlay import git_dir, tracked_paths
+    from apm_cli.install.overlay_state import git_dir, tracked_paths
 
     if git_dir(project_root) is None:
         return None, None
@@ -40,7 +40,7 @@ def _committed_lock_records(project_root: Path) -> dict[str, DeploymentRecord] |
     """The deployment records of the lock ``HEAD`` holds, or ``None``."""
     from apm_cli.deps.lockfile import LOCKFILE_NAME, LockFile
     from apm_cli.deps.lockfile_support import LockfileRefusal
-    from apm_cli.install.harness_overlay import git_run
+    from apm_cli.install.overlay_state import git_run
 
     done = git_run(project_root, "show", f"HEAD:./{LOCKFILE_NAME}")
     if done is None or done.returncode != 0:
