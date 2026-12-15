@@ -64,7 +64,7 @@ from .discovery_support import (
     _redact_policy_ref,
     _strip_source_prefix,
 )
-from .explicit_source import compose_explicit_policy, is_explicit_policy_source
+from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
 from .parser import PolicyValidationError, forget_authorship, load_policy
 from .project_config import (
@@ -317,7 +317,7 @@ def discover_policy_with_chain(
         from .outcome_routing import classify_project_policy
 
         # A valid addition cannot rescue a missing replacement or a blocked base.
-        if is_explicit_policy_source(policy_override) and not fetch_result.found:
+        if audit_policy_is_required(policy_override, project_root) and not fetch_result.found:
             return fetch_result
         if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
             return fetch_result

@@ -24,7 +24,6 @@ from apm_cli.install.local_edits import (
     is_merged_hook_config,
     local_edit_hint,
     merged_entry_remediation,
-    rendering_change_hint,
     unedited_modified_paths,
 )
 from apm_cli.utils.console import STATUS_SYMBOLS
@@ -161,8 +160,6 @@ def render_drift_text(
         overwritten = sum(1 for path in exportable if not install_keeps_edit(path))
         hint = local_edit_hint(len(exportable), overwritten=overwritten)
         lines.append(f"  {STATUS_SYMBOLS['info']} {hint}")
-    if unedited:
-        lines.append(f"  {STATUS_SYMBOLS['info']} {rendering_change_hint(len(unedited))}")
 
     if by_kind.get("unmanaged-conflict"):
         lines.append(
@@ -176,10 +173,11 @@ def render_drift_text(
     elif by_kind.get("unrecorded"):
         lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_UNRECORDED.sentence()}")
     else:
+        # A file whose bytes still match the lock is an edit too unless a retired
+        # renderer proves it (mark_stale re-kinds those): its hash may have been edited
+        # with it, so it gets the restore remedy, never a rendering change (RA-020).
         edited = [
-            finding
-            for finding in by_kind.get("modified", [])
-            if finding.path not in unedited and not finding.owned_entries_only
+            finding for finding in by_kind.get("modified", []) if not finding.owned_entries_only
         ]
         # A merged hook config gets the entry-level remedy, never a file move (R191).
         from apm_cli.core.scope import get_workspace_deploy_root

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -237,11 +238,11 @@ def test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote(
     assert before.returncode == 1, before.stdout + before.stderr
     said = " ".join((before.stdout + before.stderr).split())
     assert _COPILOT in said, said
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
+    assert "renders them differently" not in said, said
     assert (
-        "1 file(s) still match apm.lock.yaml but this APM version renders them differently; "
-        "run 'apm install' to adopt the new rendering, then commit the result"
-    ) in said, said
-    assert "aside" not in said, said
+        "move the edited files aside, then run 'apm install' to restore the locked content"
+    ) in said.lower(), said
 
     upgrade = _install(apm_binary_path, env, root, "copilot-flat-hooks-audit-install")
     assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
@@ -295,12 +296,12 @@ def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
 
     assert frozen.returncode == 1, frozen.stdout + frozen.stderr
     said = " ".join((frozen.stdout + frozen.stderr).split())
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
     assert (
-        "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
-        "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root DIR "
-        "or --global if specified), then commit the result"
+        "Tip: 1 file(s) differ from what the locked packages render; move the listed files "
+        "aside, then run 'apm install --no-frozen' to restore the locked content, then commit "
+        "the result"
     ) in said, said
-    assert "aside" not in said, said
     assert "were still deployed" not in said, said
     assert generated.read_bytes() == earlier
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
@@ -333,3 +334,40 @@ def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
     assert "Move the edited files aside, then run 'apm install'" in said, said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
+
+
+def test_the_frozen_restore_tip_runs_as_printed_under_ci(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """RA-020: the frozen tip's restore runs as printed with CI=true still set (plain
+    'apm install' would re-enter frozen mode and refuse) and restores the package render."""
+    import re
+    import shlex
+
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-ci-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    env = {**env, "CI": "true"}
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install",), scenario_id="ci-frozen", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    printed = re.search(r"move the listed files aside, then run '([^']+)'", said)
+    assert printed is not None, said
+    argv = shlex.split(printed.group(1))
+    assert argv[:3] == ["apm", "install", "--no-frozen"], argv
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    shutil.move(str(generated), str(aside / generated.name))  # the remedy, as printed
+
+    restored = runner.run(tuple(argv[1:]), scenario_id="ci-restore", cwd=root, env=env)
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert generated.read_bytes() == flat_bytes
+    clean = runner.run(("audit", "--ci"), scenario_id="ci-audit", cwd=root, env=env)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
