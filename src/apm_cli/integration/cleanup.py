@@ -674,6 +674,7 @@ class DeploymentEvidence:
         Receipts are not consulted: an overwrite takes receipts only from the
         lock-bound session (#4360).
         """
+        from apm_cli.install.retired_renders import retired_render_owned
         from apm_cli.utils.content_hash import compute_file_hash
 
         try:
@@ -691,6 +692,8 @@ class DeploymentEvidence:
                 return self._legacy_claude_rule_verdict(claim, physical)
             actual = compute_file_hash(physical)
             same = any(compute_file_hash(path) == actual for path in rendered)
+            # Or a retired renderer's output of the same locked inputs (#6382).
+            same = same or retired_render_owned(rendered, physical, self._locked, claim)
         except OSError:
             return UNREADABLE
         return AUTHORIZED if same else EDITED
