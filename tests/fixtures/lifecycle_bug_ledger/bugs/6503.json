@@ -1,0 +1,20 @@
+{
+  "issue": 6503,
+  "pr": 6531,
+  "fixed_in": "0.42.0",
+  "summary": "A Git subdirectory dependency from a SHA-256 repository failed with a misleading clone and local-mirror error; install now refuses it before any fetch with a clear message naming the dependency.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "the install oracles never ran a dependency whose repository uses Git's SHA-256 object format",
+  "regression_tests": [
+    "tests/integration/test_sha256_repository_dependency.py::test_a_sha256_repository_dependency_fails_clearly_and_writes_nothing",
+    "tests/integration/test_sha256_repository_dependency.py::test_the_clear_refusal_oracle_rejects_the_mirror_message",
+    "tests/unit/cache/test_commit_reachability_contact.py::test_a_sha256_object_id_is_refused_before_any_fetch"
+  ],
+  "negative_control": "tests/integration/test_sha256_repository_dependency.py::test_the_clear_refusal_oracle_rejects_the_mirror_message"
+}
