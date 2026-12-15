@@ -273,12 +273,9 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
         dep = lockfile.dependencies.get(key)
         if dep is None:
             continue
-        if _records_declared_origin(dep, alias):
-            dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
-            restored.append(f"{key} ({plugin}@{alias})")
-            continue
         if _declared_elsewhere(dep, declared):
-            # Another declaration holds this source's one lock label (#6406).
+            # Another declaration holds this source's one lock label (#6406): refuse
+            # before any restore, so the caller's catalog-cache rollback keeps it all.
             raise MarketplaceProvenanceError(
                 shared_source_message(
                     declaration_label(dep.discovered_via, dep.marketplace_plugin_name),
@@ -286,6 +283,10 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
                     key,
                 )
             )
+        if _records_declared_origin(dep, alias):
+            dep.discovered_via, dep.marketplace_plugin_name = alias, plugin
+            restored.append(f"{key} ({plugin}@{alias})")
+            continue
         raise MarketplaceProvenanceError(
             f"apm.yml declares {plugin}@{alias}, but apm.lock.yaml records {key} "
             f"without its marketplace provenance. {_NEXT_STEP}"

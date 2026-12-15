@@ -671,6 +671,13 @@ MARKETPLACE_INVALID_SUBDIR = _entry(
     "apm uninstall {plugin}",
     "drop it until its catalog entry is fixed",
 )
+MARKETPLACE_SHARED_SOURCE = _entry(
+    "marketplace-shared-source",
+    "apm install",
+    "record the one you keep in apm.lock.yaml",
+    before="keep one of them in apm.yml",
+    then="run 'apm update'",
+)
 # -- end W2 marketplace --
 # -- W2 bundle --
 PACK_LOCKFILE_MISSING = _entry(

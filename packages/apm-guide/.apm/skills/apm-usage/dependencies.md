@@ -431,7 +431,7 @@ Unknown keys in a marketplace entry are rejected.
 Two root marketplace entries that resolve to the same Git source are refused
 by `apm install` before any write (the lockfile records one marketplace per
 source); keep one. `apm update` names the same cause for a project already
-installed that way.
+installed that way: keep one entry, run `apm install`, then `apm update`.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
 version). If the catalog later points that version at another commit, install

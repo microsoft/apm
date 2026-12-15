@@ -33,9 +33,13 @@ _REMOTE = f"https://{_HOST}/acme/skills"
 _NAME = "review"
 _SOURCE = f"{_HOST}/acme/skills/packages/review"
 _INSTALL = ("install", "--parallel-downloads", "0")
+_RECOVERY = (
+    "Keep one of them in apm.yml, then run 'apm install' to record the one you keep "
+    "in apm.lock.yaml, then run 'apm update'."
+)
 _NAMED = (
     f"review@acme and review@mirror resolve to the same Git source {_SOURCE}",
-    "Keep one of them in apm.yml",
+    _RECOVERY,
 )
 
 
@@ -186,3 +190,93 @@ def test_two_catalogs_on_different_sources_install_and_update(
     assert updated.returncode == 0
     lock = load_yaml(world.root / "apm.lock.yaml")
     assert sorted(dep["discovered_via"] for dep in lock["dependencies"]) == ["acme", "mirror"]
+
+
+@pytest.mark.parametrize("keep", ["acme", "mirror"])
+def test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaration(
+    tmp_path: Path, apm_binary_path: Path, keep: str
+) -> None:
+    """Keep one declaration, install so the lock records it, then update (#6406)."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", "packages/review")
+    world.declare("acme")
+    world.run(*_INSTALL, expected=0)
+    world.declare("acme", "mirror")
+    assert _RECOVERY in _one_line(world.run("update", "--yes", expected=1))
+
+    world.declare(keep)
+    world.run(*_INSTALL, expected=0)
+    updated = world.run("update", "--yes", expected=0)
+
+    assert updated.returncode == 0
+    rows = load_yaml(world.root / "apm.lock.yaml")["dependencies"]
+    assert [(row.get("discovered_via"), row.get("marketplace_plugin_name")) for row in rows] == [
+        (keep, _NAME)
+    ]
+
+
+def _tree_bytes(*roots: Path) -> dict[str, bytes]:
+    return {
+        str(path): path.read_bytes()
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.parts
+    }
+
+
+def test_update_refuses_two_aliases_of_one_remote_catalog_and_changes_no_marketplace_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The shared-source refusal comes before re-verification restores a row (#6406)."""
+    from tests.integration.test_marketplace_origin_evidence_lifecycle import (
+        _INSTALL_FLAGS,
+        _PLUGIN,
+        _REMOTE_A,
+        _UPDATE_FLAGS,
+        _publish_catalog,
+    )
+
+    isolated = IsolatedApmEnvironment.create(
+        tmp_path.resolve() / "world", base_env=dict(os.environ)
+    )
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    catalog, _ = _publish_catalog(repositories, "catalog-a", _REMOTE_A, "from catalog A")
+    env = repositories.url_rewrite_subprocess_env_many(((catalog, _REMOTE_A),))
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", targets=("codex",), dependencies=({"name": _PLUGIN, "marketplace": "acme"},)
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    runner.run_sequence(
+        (
+            ("marketplace", "add", _REMOTE_A, "--name", "acme", "--ref", "main"),
+            ("marketplace", "add", _REMOTE_A, "--name", "mirror", "--ref", "main"),
+            ("install", *_INSTALL_FLAGS),
+        ),
+        expected_returncodes=(0, 0, 0),
+        scenario_id="duplicate-marketplace-source-remote",
+        cwd=consumer.root,
+        env=env,
+    )
+    manifest = load_yaml(consumer.root / "apm.yml")
+    manifest["dependencies"]["apm"] = [
+        {"name": _PLUGIN, "marketplace": "acme"},
+        {"name": _PLUGIN, "marketplace": "mirror"},
+    ]
+    dump_yaml(manifest, consumer.root / "apm.yml")
+    before = _tree_bytes(isolated.config_root, isolated.cache_root, consumer.root)
+
+    result = runner.run(
+        ("update", "--yes", *_UPDATE_FLAGS),
+        scenario_id="duplicate-marketplace-source-remote",
+        cwd=consumer.root,
+        env=env,
+    )
+
+    output = _one_line(result)
+    assert result.returncode == 1, output
+    assert f"{_PLUGIN}@acme and {_PLUGIN}@mirror resolve to the same Git source" in output
+    assert _RECOVERY in output
+    assert _tree_bytes(isolated.config_root, isolated.cache_root, consumer.root) == before

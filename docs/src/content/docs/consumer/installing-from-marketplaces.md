@@ -132,7 +132,8 @@ plus where it was found:
   `review@contoso` and `review@mirror`), `apm install` refuses before writing
   anything and names both entries and the source; keep one of them. A project
   an older APM already installed that way gets the same message from
-  `apm update`.
+  `apm update`: keep one entry, run `apm install` so the lockfile records it,
+  then run `apm update`.
 - The name `contoso` is local to your machine. If it later points at a
   different marketplace, `apm update`, `apm install <plugin>@contoso` (with or
   without `-g`), `apm outdated` and any other re-resolution fail and name both

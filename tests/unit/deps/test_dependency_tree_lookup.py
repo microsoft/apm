@@ -93,7 +93,9 @@ class TestClaimMarketplaceSource:
         assert tree.declaration_errors == [
             "review@acme and review@mirror resolve to the same Git source "
             "git.example.invalid/acme/skills; apm.lock.yaml records one marketplace per "
-            "Git source, so the project could not be updated. Keep one of them in apm.yml."
+            "Git source, so the project could not be updated. Keep one of them in apm.yml, "
+            "then run 'apm install' to record the one you keep in apm.lock.yaml, then run "
+            "'apm update'."
         ]
 
     def test_distinct_sources_and_a_repeated_label_are_not_this_rule(self):
