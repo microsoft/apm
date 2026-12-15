@@ -305,7 +305,10 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     if retired is not None and retired.deleted:
         _rich_info(f"Removed {len(retired.deleted)} file(s) APM wrote for you")
     for path in retired.kept_edited if retired is not None else ():
-        _rich_warning(f"Kept {path}: you changed it after APM wrote it; delete it yourself")
+        _rich_warning(
+            f"Kept {path}: you changed it after APM wrote it; delete it yourself",
+            symbol="warning",
+        )
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":

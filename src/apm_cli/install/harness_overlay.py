@@ -728,18 +728,44 @@ def remove_personal_target(
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
     receipt = load_receipt(project_root)
-    kept_merged = _remove_merged_entries(project_root, receipt, set(removed))
+    kept_merged, edited = _remove_merged_entries(project_root, receipt, set(removed))
     keep = [
         path
         for path, entry in receipt.items()
         if entry.harness not in removed or path in kept_merged
     ]
-    return updated, unchanged, retire_personal(project_root, keep)
+    retired = retire_personal(project_root, keep)
+    return updated, unchanged, RetireResult(retired.deleted, (*retired.kept_edited, *edited))
+
+
+def _edited_hook_entries(file: Path, sidecar: Path, container: str) -> list[str]:
+    """Events whose APM entries in *file* no longer match what APM wrote (user-edited)."""
+    import copy
+
+    from apm_cli.integration.hook_event_validation import reinject_apm_source_from_sidecar
+    from apm_cli.integration.hook_ownership import read_merge_sidecar
+
+    try:
+        hooks = json.loads(file.read_text(encoding="utf-8")).get(container) or {}
+        recorded = read_merge_sidecar(sidecar)
+    except (OSError, ValueError, AttributeError):
+        return []
+    marked = copy.deepcopy(hooks) if isinstance(hooks, dict) else {}
+    reinject_apm_source_from_sidecar(marked, recorded)
+    edited = []
+    for event, entries in recorded.items():
+        wrote = sum(1 for e in entries or () if isinstance(e, dict) and "_apm_source" in e)
+        found = sum(
+            1 for e in marked.get(event) or () if isinstance(e, dict) and "_apm_source" in e
+        )
+        if found < wrote:
+            edited.append(event)
+    return sorted(edited)
 
 
 def _remove_merged_entries(
     project_root: Path, receipt: Mapping[str, ReceiptEntry], removed: set[str]
-) -> set[str]:
+) -> tuple[set[str], list[str]]:
     """Remove APM's entries from the merged files of *removed* harnesses.
 
     The hook owner removes exactly the entries its ownership sidecar marks as
@@ -749,6 +775,7 @@ def _remove_merged_entries(
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
 
     kept: set[str] = set()
+    edited: list[str] = []
     for path, entry in receipt.items():
         if not entry.merged or entry.harness not in removed:
             continue
@@ -756,6 +783,13 @@ def _remove_merged_entries(
         config = _MERGE_HOOK_TARGETS.get(entry.harness)
         local = _NATIVE_LOCAL_HOOK_FILES.get(entry.harness)
         if config is not None and local is not None and file.name == local and file.is_file():
+            # An entry the user changed no longer matches APM's record, so the
+            # owner's cleaner keeps it; name it so it is never lost silently.
+            events = _edited_hook_entries(
+                file, file.parent / "apm-hooks.json", config.event_container_key
+            )
+            if events:
+                edited.append(f"{path} ({', '.join(events)} hook entries)")
             HookIntegrator._clean_apm_entries_from_json(
                 file,
                 {"files_removed": 0, "errors": 0},
@@ -771,7 +805,7 @@ def _remove_merged_entries(
             file.unlink()
         elif file.exists():
             kept.add(path)
-    return kept
+    return kept, edited
 
 
 # --- Install wiring ----------------------------------------------------------
