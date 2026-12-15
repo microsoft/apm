@@ -443,7 +443,13 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
     argv = (*driver.driver_command(), "init")
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        argv, cwd=project, env=world.env, stdin=worker, stdout=worker, stderr=worker, close_fds=True
+        argv,
+        cwd=project,
+        env=driver.driver_env(world.env),
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
     )
     os.close(worker)
     raw, answered, toggled = "", 0, False

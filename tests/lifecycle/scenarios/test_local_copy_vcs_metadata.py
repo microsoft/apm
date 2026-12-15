@@ -19,7 +19,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +26,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.utils.apm_launcher import apm_command, preloaded_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -193,15 +193,10 @@ def _install_as_before_the_fix(world: _World, source: Path | None, *flags: str) 
     through a ``sitecustomize`` shim reproduces the earlier deployment, with its
     real lock rows and deployment receipts. Only this setup step uses the shim.
     """
-    shim = world.root / "pre-fix-shim"
-    shim.mkdir(exist_ok=True)
-    (shim / "sitecustomize.py").write_text(_PRE_FIX_SHIM, encoding="ascii")
-    env = {**world.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(shim), *sys.path]))}
+    env = preloaded_env(world.env, _PRE_FIX_SHIM, world.root / "pre-fix-shim")
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "apm_cli.cli",
+            *apm_command(instrumented=True),
             "install",
             *flags,
             *([source.as_posix()] if source is not None else []),

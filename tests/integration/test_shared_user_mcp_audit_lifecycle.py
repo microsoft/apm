@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-LAW-list.audit_is_the_gate"),
+    pytest.mark.windows_compat,
 ]
 
 _SERVER = {
@@ -232,7 +234,12 @@ def test_install_gives_main_s_verdict_on_a_removed_or_edited_shared_entry(
 _RUNTIMES = {
     "windsurf": (["windsurf"], (), "mcpServers", "apm install"),
     "hermes": (["hermes"], (), "mcp_servers", "apm install"),
-    "intellij": (["copilot"], ("--target", "intellij"), "servers", "apm install --target intellij"),
+    "intellij": (
+        ["copilot"],
+        ("--target", "intellij"),
+        "servers",
+        "apm install --target copilot,intellij",
+    ),
 }
 _WIDE = {"COLUMNS": "250"}
 
@@ -573,7 +580,7 @@ def test_a_looping_link_shared_config_never_aborts_the_audit(
         "entries to the shared user-wide config again"
     ], output
     assert "missing from" not in output, output
-    assert link.is_symlink() and os.readlink(link) == str(link)
+    assert link.is_symlink() and os.readlink(link).removeprefix("\\\\?\\") == str(link)
     assert_unchanged(project_before, ArtifactSnapshot.capture(root))
 
 
@@ -629,7 +636,12 @@ def test_a_switched_profile_config_is_never_judged_by_another_profile_s_record(
         },
         project / "apm.yml",
     )
-    variable = "HERMES_HOME" if runtime == "hermes" else "XDG_CONFIG_HOME"
+    # IntelliJ reads %LOCALAPPDATA% on Windows and $XDG_CONFIG_HOME elsewhere (#6474):
+    # switch the root its runtime really uses, or the cell would prove nothing there.
+    variable = {
+        "hermes": "HERMES_HOME",
+        "intellij": "LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME",
+    }[runtime]
     profile_a = dict(isolated.subprocess_env(overrides=_WIDE))
     profile_b = dict(profile_a)
     if runtime == "hermes":
@@ -763,3 +775,241 @@ def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_pa
     assert audit.returncode == 0, output
     assert "shared-mcp-entries" not in output, output
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+
+
+_UNUSABLE_ROW = (
+    "[!] shared-mcp-entries 1 shared MCP config(s) cannot be read -- fix or remove the "
+    "unreadable shared MCP config, then run 'apm install' to write this project's MCP "
+    "entries to the shared user-wide config again"
+)
+
+
+def test_a_looping_shared_config_folder_is_unverifiable_not_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The folder holding the shared config is a symlink to itself (#6472): the config
+    cannot be walked, so audit reports it as unverifiable (exit 0), never as absent."""
+    projects = _projects(tmp_path, apm_binary_path)
+    folder = projects.shared.parent
+    shutil.rmtree(folder)
+    try:
+        folder.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    root = projects.project("alpha")
+    project_before = ArtifactSnapshot.capture(root)
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [_UNUSABLE_ROW], output
+    assert "missing from" not in output, output
+    assert folder.is_symlink() and os.readlink(folder).removeprefix("\\\\?\\") == str(folder)
+    assert_unchanged(project_before, ArtifactSnapshot.capture(root))
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the current user",
+)
+def test_an_unreadable_shared_config_folder_is_unverifiable_not_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The folder holding the shared config cannot be read (#6472): ``lstat`` fails
+    with a permission error, which is unverifiable, not absent; audit exits 0."""
+    projects = _projects(tmp_path, apm_binary_path)
+    data = json.loads(projects.shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    folder = projects.shared.parent
+    folder.chmod(0)
+    try:
+        audit = _wide_audit(projects)
+    finally:
+        folder.chmod(0o755)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [_UNUSABLE_ROW], output
+    assert "missing from" not in output, output
+
+
+def test_the_remedy_keeps_a_claimed_mcp_only_runtime_selected(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """targets [windsurf, copilot], installed with ``--target windsurf,intellij`` so the
+    lock claims IntelliJ. Only the Windsurf entry is removed. The printed remedy names
+    IntelliJ too (#6481): running it restores Windsurf and keeps IntelliJ's healthy
+    entry, where plain ``apm install`` would deselect IntelliJ and remove it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "mixed", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": ["windsurf", "copilot"],
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=project,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id="shared-mcp-mixed-remedy",
+        )
+
+    installed = run("install", "--target", "windsurf,intellij", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    windsurf = _shared_config(isolated, "windsurf")
+    intellij = _shared_config(isolated, "intellij")
+    _drop_entry(windsurf, "mcpServers", "notes")
+
+    report = run("audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+
+    assert report.returncode == 0, report.stdout + report.stderr
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    assert [(c["passed"], c.get("warned"), len(c["details"])) for c in shared] == [(True, True, 1)]
+    assert shared[0]["remediation"]["command"] == "apm install --target copilot,intellij,windsurf"
+    restored = run(*shlex.split(shared[0]["remediation"]["command"])[1:], "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "notes" in _read_servers(windsurf, "mcpServers")
+    assert "notes" in _read_servers(intellij, "servers")
+    clean = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "shared-mcp-entries" not in clean.stdout + clean.stderr
+
+
+def test_an_advisory_shared_warning_is_never_told_it_fails_under_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """shared-mcp-entries only ever warns, under any policy (#6473): the footer calls
+    it advisory and never says it fails once the policy switches to block."""
+    projects = _projects(tmp_path, apm_binary_path)
+    _drop_entry(projects.shared, "mcpServers", "notes")
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert [
+        line.strip()
+        for line in output.splitlines()
+        if "check(s) passed" in line or "advisory warning" in line
+    ] == [
+        "[*] All 16 check(s) passed",
+        "1 advisory warning(s); they never fail the audit.",
+    ], output
+    assert "switches to block" not in output, output
+    assert "notes" not in projects.servers()
+
+
+def test_a_looping_intellij_config_folder_is_unverifiable_not_an_abort(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """IntelliJ's ``github-copilot/intellij`` folder is a symlink to itself (#6472):
+    looking its config up is refused by containment, which audit reports as an
+    unreadable shared config (exit 0), never an abort."""
+    targets, flags, _, _ = _RUNTIMES["intellij"]
+    isolated = IsolatedApmEnvironment.create(tmp_path / "ij", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=project,
+            env=isolated.subprocess_env(overrides={"COLUMNS": "400"}),  # one row for --target
+            scenario_id="shared-mcp-intellij-loop",
+        )
+
+    installed = run("install", *flags, "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    folder = _shared_config(isolated, "intellij").parent
+    shutil.rmtree(folder)
+    try:
+        folder.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+
+    audit = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [
+        _UNUSABLE_ROW.replace("'apm install'", "'apm install --target copilot,intellij'")
+    ], output
+    assert "missing from" not in output, output
+    assert folder.is_symlink()
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_the_remedy_keeps_the_project_targets_that_configure_lsp(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """targets [windsurf, copilot] with an LSP dependency only Copilot configures, and
+    an IntelliJ claim. The Windsurf entry is removed: the printed remedy keeps the
+    project's own targets in its --target set (#6481), so the LSP preflight accepts it
+    and running it restores Windsurf and keeps IntelliJ."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lsp", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    lsp = {"name": "fx-lsp", "command": "fixture-lsp", "extensionToLanguage": {".fx": "fixture"}}
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": ["windsurf", "copilot"],
+            "dependencies": {"mcp": [_SERVER], "lsp": [lsp]},
+        },
+        project / "apm.yml",
+    )
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=project,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id="shared-mcp-lsp-remedy",
+        )
+
+    for args in (
+        ("install", "--no-policy"),
+        ("install", "--target", "copilot,intellij", "--no-policy"),
+    ):
+        installed = run(*args)
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+    windsurf = _shared_config(isolated, "windsurf")
+    intellij = _shared_config(isolated, "intellij")
+    _drop_entry(windsurf, "mcpServers", "notes")
+
+    report = run("audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+
+    assert report.returncode == 0, report.stdout + report.stderr
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    command = shared[0]["remediation"]["command"]
+    assert command == "apm install --target copilot,intellij,windsurf"
+    restored = run(*shlex.split(command)[1:], "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "notes" in _read_servers(windsurf, "mcpServers")
+    assert "notes" in _read_servers(intellij, "servers")
+    assert (
+        "fx-lsp" in json.loads((project / ".github" / "lsp.json").read_text("utf-8"))["lspServers"]
+    )

@@ -176,6 +176,9 @@ class UpdatePlan:
     verified_sources: Mapping[tuple[str, str], DependencyReference] = field(
         default_factory=dict, compare=False
     )
+    # The lock keys this run installs: install's effective selection (a named
+    # update's resolved subtree), so a report claims only what was restored.
+    selected_keys: frozenset[str] = field(default_factory=frozenset, compare=False)
 
     @property
     def has_changes(self) -> bool:
@@ -381,7 +384,11 @@ def build_update_plan(
         )
 
     plan_entries.sort(key=lambda e: (_ACTION_ORDER.get(e.action, 99), e.display_name or e.dep_key))
-    return UpdatePlan(entries=tuple(plan_entries), verified_sources=dict(verified_sources or {}))
+    return UpdatePlan(
+        entries=tuple(plan_entries),
+        verified_sources=dict(verified_sources or {}),
+        selected_keys=frozenset(seen_keys),
+    )
 
 
 _ACTION_ORDER = {
@@ -400,12 +407,11 @@ def _recorded_ref(
     A git dependency declared without a ref follows the remote default
     branch. The resolver names that branch, but the lockfile records the
     declared (absent) ref, so the plan compares absent with absent; a moved
-    branch still differs by commit (#4166).
+    branch still differs by commit (#4166). A new dependency has no row yet
+    and is recorded the same way, so its planned ref is absent too.
     """
     if (
         new_ref is not None
-        and old is not None
-        and old.resolved_ref is None
         and getattr(dep, "reference", None) is None
         and getattr(dep, "source", None) != "registry"
     ):

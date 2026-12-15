@@ -37,6 +37,7 @@ counting ``sitecustomize`` loads; a frozen binary would not load it.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -54,6 +55,7 @@ from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
+    NATIVE_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -67,6 +69,21 @@ from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 from tests.fixtures.perf.recipes import TreeRecipe
 from tests.fixtures.perf.restore import restore_in_place
 
+
+def _measures_the_installed_build() -> bool:
+    """Whether this environment's apm is the installed build users run (#6346).
+
+    The entrypoint's verdict build identity reads a wheel's RECORD, but walks and
+    hashes every file of an editable install (verdict_core.compute_build_identity),
+    a cost no user pays. Lifecycle Smoke installs --no-editable and measures here.
+    """
+    import apm_cli
+    from apm_cli.install.verdict_core import installed_record
+
+    package = os.path.dirname(os.path.realpath(apm_cli.__file__))
+    return getattr(sys, "frozen", False) or installed_record(package) is not None
+
+
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
@@ -75,6 +92,21 @@ pytestmark = [
     pytest.mark.promise("P-PERF-count-budgets"),
     pytest.mark.skipif(sys.platform != "linux", reason="budgets are measured on Linux"),
 ]
+
+
+# Lifecycle Smoke sets this: there an editable apm is a broken setup, not a skip.
+_REQUIRED_ENV = "APM_REQUIRE_COUNT_BUDGETS"
+
+
+@pytest.fixture(autouse=True)
+def _installed_build_only() -> None:
+    if _measures_the_installed_build():
+        return
+    reason = "count budgets measure the installed wheel (#6346); this apm is an editable install"
+    if os.environ.get(_REQUIRED_ENV) == "1":
+        pytest.fail(f"{_REQUIRED_ENV}=1 but {reason}: install with uv sync --no-editable")
+    pytest.skip(f"{reason}; Lifecycle Smoke runs them --no-editable")
+
 
 _TREE = "tree-10"
 # Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
@@ -451,9 +483,25 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
         )
         copies = 2 * _SKILLS
         listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
-        return {
+        runs = {
             "list-50-skills-2-targets": (result, listed, flatten(counts, world.traffic().as_dict()))
         }
+        # A reader with the journal directory present but only retained copies in it
+        # (#6383): the interrupted-install gate pays one scandir and reads nothing else.
+        retained = world.apm_home / "install-snapshots" / "retained-perf"
+        retained.mkdir(parents=True)
+        (retained / "RETAINED").write_text("kept\n", encoding="ascii")
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "list"], cwd=project, env=env, log=work / "list-retained-journal.jsonl"
+        )
+        listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
+        runs["list-50-skills-retained-journal"] = (
+            result,
+            listed,
+            flatten(counts, world.traffic().as_dict()),
+        )
+        return runs
 
 
 _NOOP_REPLAY = "install fast path: no-op (desired state already deployed)"
@@ -466,6 +514,18 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     try:
         yield _run_plugin_noop_journey(
             work, list(apm_engine_command), "install-noop-loose-plugin", ("opencode",)
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """The same plugin on claude + copilot, a native plugin, installed again (#6361)."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_noop_journey(
+            work, list(apm_engine_command), "install-noop-native-plugin", ("claude", "copilot")
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -503,6 +563,10 @@ def _run_plugin_noop_journey(
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
+        if "claude" in targets:
+            # Claude registers a project marketplace only for a checkout it trusts.
+            trusted = {"projects": {str(project.resolve()): {"hasTrustDialogAccepted": True}}}
+            (world.isolated.home / ".claude.json").write_text(json.dumps(trusted), "utf-8")
         # trace only writes the fast path's one decision line to stderr.
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
         first, _ = run_counted(
@@ -517,6 +581,12 @@ def _run_plugin_noop_journey(
         )
         replayed = _NOOP_REPLAY in result.stderr
         return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
+def test_native_journey_stays_within_its_count_budget(journey: str, native_runs) -> None:
+    """#6361: a repeat install of a native plugin project replays within its budget."""
+    _assert_within_budget(journey, *native_runs[journey])
 
 
 @pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)
@@ -549,6 +619,32 @@ def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
     _assert_within_budget(journey, *skill_runs[journey])
+
+
+def test_every_budget_journey_runs_the_shipped_apm_command(apm_engine_command) -> None:
+    """Budgets measure what users run: the ``apm`` console script, never an interpreter
+    running ``python -m apm_cli.cli``, which skips the entrypoint's verdict and local
+    re-pass records and so hides their cost (#6346)."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    fixtures = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.endswith("_runs")
+    ]
+    launches = [
+        (fixture.name, ast.unparse(call.args[1]))
+        for fixture in fixtures
+        for call in ast.walk(fixture)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id.startswith("_run_")
+        and len(call.args) > 1
+    ]
+
+    assert {name for name, _ in launches} == {fixture.name for fixture in fixtures}
+    assert all(argv == "list(apm_engine_command)" for _, argv in launches), launches
+    assert len(apm_engine_command) == 1, f"budget journeys launch {apm_engine_command}"
+    assert Path(apm_engine_command[0]).name in {"apm", "apm.exe"}, apm_engine_command
 
 
 @pytest.mark.parametrize("journey", TREE_JOURNEYS)

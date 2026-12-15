@@ -98,7 +98,9 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
-        "exit code is in the command's documented contract", ("outcome.status_matches_state",)
+        "exit code is in the command's documented contract, and no command stops on an "
+        "uncaught symlink loop error",
+        ("outcome.status_matches_state", "links.loop_fails_closed"),
     ),
     "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
     "R": OracleLaw(
@@ -967,6 +969,13 @@ def _exact_write(
     return False
 
 
+# The shipped entrypoint's install verdict store under the APM home (#6295) is
+# bookkeeping for I2 and I5: any command may record or probe it, and its listing
+# probe moves directory times on every run. Its own scenarios pin its contents
+# (tests/lifecycle/scenarios/test_converged_install_writes_nothing.py).
+_VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -986,6 +995,8 @@ def _i5_write_set(
             exact = (compile_home_record(output), compile_outputs_record(output))
         existed = {entry.relative_path for entry in snapshot.entries}
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
+        if root_id == "home":
+            observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path
@@ -1054,7 +1065,7 @@ def _i7_failure_preserves_state(
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
-    if not _FAILURE_ANNOUNCEMENT.search(result.stdout + result.stderr):
+    if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
@@ -1200,6 +1211,23 @@ _FAILURE_ANNOUNCEMENT = re.compile(
     r"\[x\]|\berror\b|\bfail|\bdenied\b|\bnot found\b|\babort|\bcannot\b|\binvalid\b|\brefus",
     re.I,
 )
+# I7 and O5: 'apm audit' exits 2 on warning-only findings (reference/cli/audit.md, Exit
+# codes) and says so in its summary line; only that command and exit qualify.
+_AUDIT_WARNING_EXIT = re.compile(r"^\[!\] \d+ warning\(s\) in \d+ file\(s\)", re.M)
+
+
+def audit_warning_exit(command: str, returncode: int, output: str) -> bool:
+    """An 'apm audit' that exits 2 and announces its warning-only findings (I7, O5)."""
+    return command == "audit" and returncode == 2 and bool(_AUDIT_WARNING_EXIT.search(output))
+
+
+def _announced(op: Operation, result: CommandResult) -> bool:
+    """Whether a failed command says why it failed (I7)."""
+    output = result.stdout + result.stderr
+    command = op.command or op.name.split("-", 1)[0]
+    return bool(_FAILURE_ANNOUNCEMENT.search(output)) or audit_warning_exit(
+        command, result.returncode, output
+    )
 
 
 def _i8_exit_code(
@@ -1208,10 +1236,20 @@ def _i8_exit_code(
     del before, after, model
     if result is None:
         return None
+    from tests.utils.lifecycle_evidence import stops_on_symlink_loop
+
     contract = op.exit_contract
-    if result.returncode in contract:
-        return []
-    return [Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")]
+    found = []
+    if result.returncode not in contract:
+        found.append(
+            Violation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
+        )
+    found.extend(
+        Violation("I8", f"{stream} has an uncaught symlink loop error")
+        for stream, text in (("stdout", result.stdout), ("stderr", result.stderr))
+        if stops_on_symlink_loop(text)
+    )
+    return found
 
 
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
@@ -1251,12 +1289,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1320,12 +1359,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
@@ -1381,6 +1421,8 @@ def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> l
     changed = []
     for root_id, snapshot in before.snapshots:
         for path in sorted(_durable_changes(snapshot, after.snapshot(root_id))):
+            if root_id == "home" and any(_within(path, store) for store in _VERDICT_STORE):
+                continue
             if path.rsplit("/", 1)[-1] != "apm.lock.yaml":
                 changed.append(f"{root_id}:{path}")
     return changed

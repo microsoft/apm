@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import load_yaml
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.empty_lock import is_empty_lock_text
@@ -25,12 +26,11 @@ pytestmark = [
 ]
 
 # Inject only the OS deletion failure, not command logic or persisted state.
-_ENTRYPOINT = """
+_DELETION_FAULT = """
 import errno
 import os
 import shutil
 from pathlib import Path
-from apm_cli.cli import cli
 
 original_rmtree = shutil.rmtree
 original_rename = Path.rename
@@ -59,17 +59,12 @@ def noted_sleep(seconds):
         Path(marker).write_text("retried", encoding="utf-8")
     original_sleep(seconds)
 file_ops._retry_sleep = noted_sleep
-cli()
 """
 
 
 def _child_env(isolated: IsolatedApmEnvironment) -> dict[str, str]:
-    """Return a hermetic child environment that can import the source CLI."""
-    env = isolated.subprocess_env()
-    env["PYTHONPATH"] = os.pathsep.join(
-        [env["PYTHONPATH"], *(str(Path(path).resolve()) for path in sys.path if path)]
-    )
-    return env
+    """Apply only the deletion fault before the guarded engine starts."""
+    return preloaded_env(isolated.subprocess_env(), _DELETION_FAULT, isolated.root / "fault")
 
 
 def _skill_text(name: str, marker: str) -> str:
@@ -159,7 +154,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
                 (repository, f"https://github.com/{owners[package.name]}/{package.name}")
             )
         env = repositories.url_rewrite_subprocess_env_many(rewrites)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="deletion-failure-install",
@@ -223,7 +218,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     package = factory.create("global-package", targets=("copilot",))
     factory.add_skill(package, "global-skill", _skill_text("global-skill", "Global skill"))
     factory.add_instruction(package, "global", _instruction_text("Global instruction"))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         (
             "install",
@@ -311,7 +306,7 @@ def test_shared_local_slot_rename_failure_restores_original_until_retry(
     first_path = Path(os.path.relpath(first.root, project.root)).as_posix()
     second_path = Path(os.path.relpath(second.root, project.root)).as_posix()
     project_factory.replace_apm_dependencies(project, (first_path, second_path))
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="shared-slot-install",
@@ -378,7 +373,7 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     consumer = factory.create("consumer", targets=("copilot",))
     factory.add_relative_dependency(consumer, package)
     declared_path = Path(os.path.relpath(package.root, consumer.root)).as_posix()
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     install = runner.run(
         ("install", "--target", "copilot", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="target-refusal-install",
@@ -454,7 +449,7 @@ def _installed_skill_world(tmp_path: Path) -> tuple[ApmLifecycleRunner, dict, Pa
     factory.add_skill(package, "held-skill", _skill_text("held-skill", "Held skill"))
     consumer = factory.create("consumer", targets=("copilot",))
     factory.add_relative_dependency(consumer, package)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _ENTRYPOINT))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     installed = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="held-file-install",
