@@ -17,6 +17,7 @@ import warnings
 
 import click
 
+from apm_cli.core.termination import request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -834,10 +835,12 @@ def _configure_encoding() -> None:
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
-    Default handling is restored first, so a second SIGTERM terminates.
+    Default handling is restored first, so a second SIGTERM terminates. The
+    request is recorded, so install raises the interrupt again at its next safe
+    point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise KeyboardInterrupt
+    request_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:

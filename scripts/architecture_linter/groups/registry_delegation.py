@@ -46,6 +46,9 @@ from scripts.architecture_linter.checks.registry_semantic_rules import (
     COLLECTORS as _SEMANTIC_COLLECTORS,
 )
 from scripts.architecture_linter.checks.registry_semantic_rules import RULES as _SEMANTIC_RULES
+from scripts.architecture_linter.checks.registry_termination_request import (
+    RULES as _TERMINATION_REQUEST_RULES,
+)
 
 RULES = (
     _OWNER_RULES
@@ -59,6 +62,7 @@ RULES = (
     + _HARNESS_LITERAL_RULES
     + _LENS_OBSERVATION_RULES
     + _MCP_EFFECTIVE_REGISTRIES_RULES
+    + _TERMINATION_REQUEST_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

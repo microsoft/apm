@@ -354,6 +354,20 @@ def _reset_marketplace_registry_cache():
 
 
 @pytest.fixture(autouse=True)
+def _forget_termination_request():
+    """Clear a SIGTERM request an in-process handler recorded (#6457).
+
+    A CLI process that saw SIGTERM stops; a test worker runs on, and a left
+    request would interrupt every later install at its first phase boundary.
+    """
+    from apm_cli.core import termination
+
+    termination._forget_termination_request()
+    yield
+    termination._forget_termination_request()
+
+
+@pytest.fixture(autouse=True)
 def _reset_once_per_process_warnings():
     """Forget which once-per-process CLI notices were shown (#4242, #4256).
 

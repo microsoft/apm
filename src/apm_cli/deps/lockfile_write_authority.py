@@ -52,6 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from ..core.termination import raise_if_terminated
 from .lockfile_read_memo import forget_lockfile_read
 
 _P = ParamSpec("_P")
@@ -605,15 +606,16 @@ def _commit(scope: _WriteScope) -> None:
     from .lockfile_document import holds_document, same_document
     from .lockfile_regular import decode_lockfile_bytes
 
+    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).
+    raise_if_terminated()
     marks, scope.before_commit = scope.before_commit, []
     notes, scope.before_write = scope.before_write, []
     if scope.pending:
         for mark in marks:
             mark()
-    while scope.pending:
-        key = next(iter(scope.pending))
-        document = scope.pending[key]
-        prior = None
+    rendered = []
+    for key, document in scope.pending.items():
+        prior, on_disk = None, True
         if not isinstance(document, _Removed):
             prior = _disk_bytes(key)  # one read: compared as text, put back as bytes
             text = None if prior is None else decode_lockfile_bytes(prior)
@@ -622,10 +624,14 @@ def _commit(scope: _WriteScope) -> None:
                 document = document.text()
             else:
                 on_disk = same_document(text, document)
+            document = normalize_crlf_to_lf(document)
+        rendered.append((key, document, on_disk, prior))
+    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
+    raise_if_terminated()
+    for key, document, on_disk, prior in rendered:
         if not isinstance(document, _Removed) and not on_disk:
             ensure_lockfile_writable(key)
-            document = normalize_crlf_to_lf(document)
-            for note in notes:
+            for note in notes:  # the exact bytes, named durably just before they are written
                 note(key, document.encode("utf-8"))
             try:
                 atomic_write_text(

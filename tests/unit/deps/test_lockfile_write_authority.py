@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -9,10 +10,12 @@ import click
 import pytest
 import yaml
 
+from apm_cli.core.termination import request_termination
 from apm_cli.deps.lockfile_write_authority import (
     LockfileCommitError,
     LockfileWriter,
     after_lockfile_commit,
+    before_lockfile_commit,
     flush_lockfile_writes,
     has_staged_lockfile,
     lockfile_exists,
@@ -24,6 +27,7 @@ from apm_cli.deps.lockfile_write_authority import (
     stage_document,
     stage_lockfile,
     staged_lockfile_text,
+    unless_lockfile_commits,
 )
 from apm_cli.install.errors import PolicyViolationError
 
@@ -283,6 +287,38 @@ def test_the_kill_seam_fires_only_at_a_successful_commit_point(
         if fails:
             raise RuntimeError("deploy failed")
     assert lock.exists() is fails
+
+
+def test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark(
+    lock: Path,
+) -> None:
+    """A SIGTERM whose interrupt a finalizer dropped abandons the commit (#6457)."""
+    ran: list[str] = []
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        before_lockfile_commit(lambda: ran.append("mark"))
+        unless_lockfile_commits(lambda: ran.append("abandoned"))
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+    assert not lock.exists()
+    assert ran == ["abandoned"]
+
+
+def test_a_sigterm_dropped_in_a_pre_commit_mark_stops_before_publication(lock: Path) -> None:
+    """A finalizer drops the SIGTERM after the entry check: nothing publishes (#6457)."""
+    ran: list[str] = []
+
+    def mark() -> None:
+        ran.append("mark")
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        before_lockfile_commit(mark)
+        unless_lockfile_commits(lambda: ran.append("abandoned"))
+    assert not lock.exists()
+    assert ran == ["mark", "abandoned"]
 
 
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:

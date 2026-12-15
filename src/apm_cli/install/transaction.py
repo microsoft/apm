@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
+from apm_cli.core.termination import raise_if_terminated
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -492,6 +493,8 @@ class InstallTransaction:
                 raise RuntimeError("Cannot commit an install transaction after rollback")
             try:
                 if not self.committed:
+                    if self._deploy_journal is not None:  # nothing durable yet (#6457)
+                        raise_if_terminated()
                     if not self._settle_at_lockfile_commit():
                         self._settle_deploy_journal()
                     cleanup_issues = self._resolution.commit() or []
@@ -770,11 +773,10 @@ class InstallTransaction:
     def _settle_at_lockfile_commit(self) -> bool:
         """Keep a released journal until the staged lockfile reaches disk (#4664).
 
-        A command that runs the pipeline inside its own lockfile writer (``apm
-        update``, ``apm deps update``) completes this transaction before the
-        writer commits. The journal then still restores every deployed path if
-        that commit fails or the command is abandoned; a successful commit
-        settles it (:meth:`release_deploy_targets`).
+        A command running the pipeline in its own lockfile writer (``apm update``,
+        ``apm deps update``) completes this transaction before the writer commits.
+        The journal then still restores every deployed path if that commit fails or
+        the command is abandoned; a successful commit settles it (release_deploy_targets).
         """
         from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
