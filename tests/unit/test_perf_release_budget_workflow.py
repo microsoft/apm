@@ -40,37 +40,78 @@ def _uses(workflow: dict) -> list[str]:
     ]
 
 
-def test_every_job_is_least_privilege_and_only_upload_writes_contents() -> None:
+_RELEASE = "build-release.yml"
+_RECOVERY = "perf-release-budget-recovery.yml"
+# Caller file -> (the read-only budget job, its separate write jobs).
+_CALLERS = {
+    _RELEASE: ("perf-budget", {"perf-budget-upload": "contents", "perf-budget-notify": "issues"}),
+    _RECOVERY: ("budget", {"upload": "contents", "notify": "issues"}),
+}
+
+
+def _load(name: str) -> dict:
+    return load_workflow(WORKFLOWS / name)
+
+
+def test_the_reusable_budget_workflow_is_read_only() -> None:
     workflow = _budget()
     jobs = workflow["jobs"]
 
+    assert set(workflow["on"]) == {"workflow_call"}
     assert workflow["permissions"] == {}
     assert {name: job["permissions"] for name, job in jobs.items()} == {
         "plan": _READ_ONLY,
         "bench": _READ_ONLY,
         "report": _READ_ONLY,
         "assemble": _READ_ONLY,
-        "upload": {"contents": "write"},
-        "notify": {"issues": "write"},
     }
     assert all("secrets" not in job for job in jobs.values())
+    assert set(workflow["on"]["workflow_call"]["outputs"]) == {"asset", "attempt"}
 
 
-def test_the_upload_job_only_validates_and_attaches_this_runs_asset() -> None:
-    upload = workflow_job(_budget(), "upload")
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_callers_grant_the_budget_read_only_and_write_in_separate_jobs(caller_file) -> None:
+    workflow = _load(caller_file)
+    budget_job, write_jobs = _CALLERS[caller_file]
+    caller = workflow_job(workflow, budget_job)
+
+    assert caller["uses"] == "./.github/workflows/perf-release-budget.yml"
+    assert caller["permissions"] == _READ_ONLY
+    assert "secrets" not in caller
+    assert workflow.get("permissions") in ({}, _READ_ONLY)
+    for name, scope in write_jobs.items():
+        job = workflow_job(workflow, name)
+        assert job["permissions"] == {scope: "write"}, name
+        assert budget_job in job["needs"] and "secrets" not in job and "uses" not in job
+        assert job["timeout-minutes"] == 5
+        assert all(_PINNED.match(u) for u in (s["uses"] for s in job["steps"] if "uses" in s))
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file) -> None:
+    budget_job, write_jobs = _CALLERS[caller_file]
+    name = next(n for n, scope in write_jobs.items() if scope == "contents")
+    upload = workflow_job(_load(caller_file), name)
     steps = upload["steps"]
     text = json.dumps(steps)
 
-    assert upload["timeout-minutes"] == 5
     checkout = steps[0]["with"]
     assert checkout["sparse-checkout"] == "scripts/perf/release_budget_asset.py"
     assert checkout["persist-credentials"] is False
-    download = steps[1]["with"]
-    assert download == {"name": "perf-budget-asset", "path": "asset"}
+    assert steps[1]["with"] == {"name": "perf-budget-asset", "path": "asset"}
     assert "ci_bench" not in text and "uv " not in text
     assert "release_budget_asset.py validate" in steps[2]["run"]
     assert 'gh release upload "$TAG" "${files[@]}" --clobber' in steps[2]["run"]
-    assert "refs/heads/main" in upload["if"]
+    assert f"needs.{budget_job}.outputs.asset == 'true'" in upload["if"]
+
+
+def test_recovery_writes_only_from_main() -> None:
+    _budget_job, write_jobs = _CALLERS[_RECOVERY]
+    workflow = _load(_RECOVERY)
+
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    for name in write_jobs:
+        assert "github.ref == 'refs/heads/main'" in workflow_job(workflow, name)["if"]
 
 
 def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
@@ -86,30 +127,30 @@ def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
     assert all("timeout-minutes" in job for job in workflow["jobs"].values())
 
 
-def test_the_release_pipeline_calls_it_non_gating_after_create_release() -> None:
-    release = load_workflow(WORKFLOWS / "build-release.yml")
+def test_the_release_pipeline_calls_it_non_gating_after_a_published_release() -> None:
+    release = _load(_RELEASE)
     caller = workflow_job(release, "perf-budget")
+    ours = {"perf-budget", *_CALLERS[_RELEASE][1]}
 
-    assert caller["uses"] == "./.github/workflows/perf-release-budget.yml"
     assert caller["needs"] == ["create-release", "publish-pypi"]
     assert caller["if"] == (
         "${{ !cancelled() && needs.create-release.result == 'success' && "
+        "needs.publish-pypi.result == 'success' && "
         "needs.create-release.outputs.is_prerelease != 'true' }}"
     )
-    assert caller["permissions"] == {"contents": "write", "issues": "write"}
-    assert "secrets" not in caller
     needed: list[str] = []
-    for job in release["jobs"].values():
+    for name, job in release["jobs"].items():
         needs = job.get("needs") or []
-        needed += [needs] if isinstance(needs, str) else needs
-    assert "perf-budget" not in needed
+        needed += [] if name in ours else [needs] if isinstance(needs, str) else needs
+    assert not ours & set(needed)
 
 
 def test_the_budget_timeouts_fit_the_release_ceiling() -> None:
     jobs = _budget()["jobs"]
-    chain = ("plan", "bench", "report", "assemble", "upload", "notify")
+    release = _load(_RELEASE)["jobs"]
+    chain = sum(jobs[n]["timeout-minutes"] for n in ("plan", "bench", "report", "assemble"))
 
-    assert sum(jobs[name]["timeout-minutes"] for name in chain) <= 150
+    assert chain + sum(release[n]["timeout-minutes"] for n in _CALLERS[_RELEASE][1]) <= 150
 
 
 # -- the upload gate ---------------------------------------------------------------

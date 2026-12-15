@@ -3,12 +3,13 @@ name: Perf release budget
 # The #6279 per-release check (docs/src/content/docs/reference/performance-budget.md).
 # It benches the published wheel and release binary of this release against the
 # previous release, judges each cell against scripts/perf/budget/<os>-<install>.json,
-# and attaches perf-budget-<tag>.{json,md} to the release.
+# and leaves the validated perf-budget-asset artifact in the run.
 #
-# Non-gating: build-release.yml calls it after create-release and no job needs it.
-# A red run is a budget gap, not a failed release; never re-tag for it.
-# Manual dispatch (from main only for the upload) is for recorded recovery and for
-# the one rerun of an INCONCLUSIVE run (prior_run_id; 30 pairs).
+# READ-ONLY: every job here gets contents: read and nothing else. The callers
+# (build-release.yml after a release, perf-release-budget-recovery.yml for
+# recovery and the one rerun) attach the asset and report in their own separate,
+# least-privilege jobs. A red run is a budget gap, not a failed release; never
+# re-tag for it.
 
 on:
   workflow_call:
@@ -27,17 +28,13 @@ on:
         required: false
         type: string
         default: ''
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: The release tag (vX.Y.Z).
-        required: true
-      previous:
-        description: Previous version (X.Y.Z); empty picks the latest earlier stable release.
-        default: ''
-      prior_run_id:
-        description: The INCONCLUSIVE run whose one rerun this is; empty for attempt 1.
-        default: ''
+    outputs:
+      asset:
+        description: "'true' when the validated perf-budget-asset artifact exists in this run."
+        value: ${{ jobs.assemble.outputs.asset }}
+      attempt:
+        description: 1, or 2 for the one rerun.
+        value: ${{ jobs.plan.outputs.attempt }}
 
 permissions: {}
 
@@ -236,6 +233,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      asset: ${{ steps.build.outputs.asset }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -247,6 +246,7 @@ jobs:
         pattern: perf-budget-result-*
         path: results
     - name: Build and validate
+      id: build
       env:
         TAG: ${{ inputs.tag }}
         PREVIOUS: ${{ needs.plan.outputs.previous }}
@@ -256,60 +256,9 @@ jobs:
         python3 scripts/perf/release_budget_asset.py build --tag "$TAG" --previous "$PREVIOUS" \
           --attempt "$ATTEMPT" --run-id "$GITHUB_RUN_ID" --results results --out asset
         python3 scripts/perf/release_budget_asset.py validate --tag "$TAG" --attempt "$ATTEMPT" asset
+        echo "asset=true" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: perf-budget-asset
         path: asset/
         if-no-files-found: error
-
-  upload:
-    name: Attach to the release
-    needs: [plan, assemble]
-    # Recovery dispatches upload only from main; a called run is the tag's own run.
-    if: >-
-      ${{ !cancelled() && needs.assemble.result == 'success' &&
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-    # Only the validator, from this run's trusted ref; no bench runs here.
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-        sparse-checkout: scripts/perf/release_budget_asset.py
-        sparse-checkout-cone-mode: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: perf-budget-asset
-        path: asset
-    - name: Validate and upload
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG: ${{ inputs.tag }}
-        ATTEMPT: ${{ needs.plan.outputs.attempt }}
-      run: |
-        set -euo pipefail
-        mapfile -t files < <(python3 scripts/perf/release_budget_asset.py validate \
-          --tag "$TAG" --attempt "$ATTEMPT" asset)
-        gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-        printf '[+] attached %s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
-
-  notify:
-    name: Report a budget gap
-    needs: [plan, bench, report, assemble, upload]
-    if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    steps:
-    - name: Comment on the 1.0 scorecard
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG: ${{ inputs.tag }}
-        RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: |
-        gh issue comment 6272 --repo "$GITHUB_REPOSITORY" --body \
-          "[!] perf-budget ${TAG}: red (budget gap or VOID, not a failed release; never re-tag for it). Run: ${RUN}"

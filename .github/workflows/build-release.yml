@@ -1545,18 +1545,74 @@ jobs:
           verbose: true
 
   # The #6279 release performance budget (.github/workflows/perf-release-budget.yml).
-  # Non-gating: no job needs it, and it never blocks or undoes a release. A red
-  # perf-budget is a budget gap, not a failed release; never re-tag for it. It waits
-  # for publish-pypi because it benches the published wheel, and skips prereleases.
-  # A recover-tag re-publish skips create-release, so it never starts a second
-  # budget run; a dispatch for a tag already running queues (concurrency per tag).
+  # Non-gating: no release job needs these, and they never block or undo a release.
+  # A red perf-budget is a budget gap, not a failed release; never re-tag for it.
+  # perf-budget is READ-ONLY (it benches the published wheel, so it waits for
+  # publish-pypi, and it skips prereleases). Attaching the asset and reporting run
+  # in the separate least-privilege jobs after it. A recover-tag re-publish skips
+  # create-release, so it never starts a second budget run; a dispatch for a tag
+  # already running queues (concurrency per tag).
   perf-budget:
     name: Perf release budget (non-gating, #6279)
     needs: [create-release, publish-pypi]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.create-release.outputs.is_prerelease != 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.create-release.result == 'success' &&
+      needs.publish-pypi.result == 'success' &&
+      needs.create-release.outputs.is_prerelease != 'true' }}
     permissions:
-      contents: write   # the separate upload job attaches perf-budget-<tag>.{json,md}
-      issues: write     # the notify job comments on #6272 when the budget is red
+      contents: read
     uses: ./.github/workflows/perf-release-budget.yml
     with:
       tag: ${{ github.ref_name }}
+
+  perf-budget-upload:
+    name: Attach the perf budget to the release (#6279)
+    needs: [perf-budget]
+    if: >-
+      ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+    # Only the validator, from this run's trusted ref; no bench runs here.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/perf/release_budget_asset.py
+        sparse-checkout-cone-mode: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: perf-budget-asset
+        path: asset
+    - name: Validate and upload
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        ATTEMPT: ${{ needs.perf-budget.outputs.attempt }}
+      run: |
+        set -euo pipefail
+        mapfile -t files < <(python3 scripts/perf/release_budget_asset.py validate \
+          --tag "$TAG" --attempt "$ATTEMPT" asset)
+        gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+        printf '[+] attached %s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
+
+  perf-budget-notify:
+    name: Report a perf budget gap (#6279)
+    needs: [perf-budget, perf-budget-upload]
+    if: >-
+      ${{ !cancelled() && needs.perf-budget.result != 'skipped' &&
+      (needs.perf-budget.result == 'failure' || needs.perf-budget-upload.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+    - name: Comment on the 1.0 scorecard
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        gh issue comment 6272 --repo "$GITHUB_REPOSITORY" --body \
+          "[!] perf-budget ${TAG}: red (budget gap or VOID, not a failed release; never re-tag for it). Run: ${RUN}"
