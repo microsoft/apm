@@ -3921,6 +3921,19 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-add-orphaned"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install -g",
+      "command": "apm install -g",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/install/manifest_journal.py::replay_abandoned_manifest | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3951,14 +3964,6 @@
       "placeholders": [],
       "catalog": [
         "interrupted-update-retry"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "interrupted-add-orphaned"
       ]
     },
     {
