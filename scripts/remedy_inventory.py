@@ -68,8 +68,9 @@ _PROSE = frozenset(
 )  # fmt: skip
 _END = ",;.:)"
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
-# {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r).
-_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>|%(?:\(\w+\))?[sdr]")
+# {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r);
+# an escaped %% is a literal percent, never a slot (#6462).
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>|(?<!%)%(?:\(\w+\))?[sdr]")
 # Interpolated command words the AST cannot read, resolved by reading the code.
 # Each entry is checked: an unresolved "apm {...}" fails the scan, and an entry
 # no template uses any more is stale.
@@ -83,7 +84,6 @@ RESOLUTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
     ),
 }
 _STEP = re.compile(r"(?P<journey>[A-Z]\d+):(?P<n>\d+)")
-_ISSUE = re.compile(r"#\d+")
 
 
 def command_names() -> frozenset[str]:
@@ -418,7 +418,7 @@ def load(path: Path = INVENTORY) -> dict:
 
 
 def unmapped(rows: Iterable[Mapping]) -> list[str]:
-    return [row["id"] for row in rows if not row.get("step") and not row.get("known")]
+    return [row["id"] for row in rows if not row.get("step")]
 
 
 def merge(
@@ -592,8 +592,10 @@ def check(
 
 def _mapping_problems(row: Mapping, steps: Mapping[str, Mapping]) -> list[str]:
     step_id, known = row.get("step"), row.get("known")
-    if known and not _ISSUE.fullmatch(str(known)):
-        return [f"known {known!r} must cite an issue '#<n>'"]
+    if known:
+        # No issue-state owner reads these yet, so "#0" or a closed issue would
+        # exempt a remedy forever: map the row to the step that executes it.
+        return [f"known {known!r} exempts no remedy: map it to a journey step"]
     if not step_id:
         return []
     if not _STEP.fullmatch(str(step_id)):

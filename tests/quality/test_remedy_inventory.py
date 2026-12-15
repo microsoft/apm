@@ -251,3 +251,24 @@ def test_logging_substitutions_and_grown_argv_lists_are_placeholders(tmp_path: P
         _NAMES,
     )
     assert tail not in {row["command"] for row in mutated}
+
+
+def test_a_logging_slot_maps_a_concrete_value_and_an_escaped_percent_does_not() -> None:
+    """#6462: ``%s`` is a slot; ``%%`` prints one literal percent, never a slot."""
+    slot = inventory._pattern("apm audit --file %s")
+    assert slot.fullmatch("apm audit --file /home/u/.codex/AGENTS.md")
+    literal = inventory._pattern("apm audit --file /tmp/%%safe")
+    assert not literal.fullmatch("apm audit --file /tmp/%wrongafe")
+
+
+def test_a_known_exemption_counts_as_unmapped_and_fails(tmp_path: Path) -> None:
+    """No issue-state owner reads ``known`` yet, so ``#0`` must not exempt a remedy."""
+    src = _package(tmp_path, 'def f():\n    _rich_info("Run apm install to fix it")\n')
+    generated = inventory.collect(src, _NAMES)
+    recorded = {"unmapped_ceiling": 0, "rows": [{**generated[0], "known": "#0"}]}
+    assert inventory.check(recorded, generated, steps={}) == [
+        "src/apm_cli/commands/fixture.py::f | apm install: known '#0' exempts no remedy: "
+        "map it to a journey step",
+        "1 unmapped remedies exceed the ratchet (0): map each new remedy to the journey "
+        "step that executes it",
+    ]
