@@ -335,3 +335,23 @@ def test_a_link_alias_declaration_keeps_its_source(tmp_path: Path, apm_binary_pa
     assert switched.returncode == 0, _evidence(switched)
     assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
     assert world.source() == original, _evidence(switched)
+
+
+def test_uninstalling_an_in_place_local_dependency_keeps_its_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Uninstall: the in-place source survives; the copilot copy APM made is removed."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest("claude, copilot")
+    world.apm("install")
+    assert (world.root / _COPY / "SKILL.md").is_file()
+    original = world.source()
+
+    removed = world.apm("uninstall", f"./{_SOURCE}")
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert world.source() == original, _evidence(removed)
+    assert not (world.root / _COPY).exists(), _evidence(removed)
+    assert _SOURCE not in (world.root / "apm.yml").read_text(encoding="ascii")
+    assert _SOURCE not in (world.root / "apm.lock.yaml").read_text(encoding="utf-8")

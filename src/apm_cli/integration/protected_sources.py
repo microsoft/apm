@@ -7,9 +7,11 @@ then both the package source and its own deployment, so no cleanup caller
 whatever dependency key the caller passes. The set is built once per project
 root and scope from the canonical local-source resolver
 (:func:`~apm_cli.deps.path_anchoring.resolve_local_dep_dirs`) over the
-lockfile, plus the manifest's local paths, so each source is canonicalized
-once; every per-path check is then lexical and case-folded, with no
-filesystem call. A false match only releases a claim and never deletes.
+lockfile (its staged view and the committed run-start bytes, so an
+uninstalled dependency's source still counts) plus the manifest's local
+paths, so each source is canonicalized once; every per-path check is then
+lexical and case-folded, with no filesystem call. A false match only
+releases a claim and never deletes.
 """
 
 from __future__ import annotations
@@ -31,6 +33,22 @@ def _lexical(anchor: Path, local_path: str) -> str:
     return _key(joined)
 
 
+def _committed_lock(path: Path):
+    """The lockfile as committed on disk, before this command staged any change.
+
+    A command stages its lockfile writes until it completes, so these are the
+    bytes the run started with: an uninstalled dependency is still named.
+    """
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
+
+    try:
+        text = read_lockfile_text(path)
+    except FileNotFoundError:
+        return None
+    return LockFile.from_yaml(text) if text else None
+
+
 def _declared_source_keys(anchor: Path) -> set[str]:
     """Each local source the lockfile or manifest at *anchor* declares, as compare keys.
 
@@ -42,19 +60,20 @@ def _declared_source_keys(anchor: Path) -> set[str]:
     from apm_cli.models.apm_package import APMPackage
 
     keys: set[str] = set()
-    try:
-        lockfile = LockFile.read(get_lockfile_path(anchor))
-        if lockfile is not None:
-            keys.update(
-                _key(str(path)) for path in resolve_local_dep_dirs(lockfile, anchor).values()
-            )
-            keys.update(
-                _lexical(anchor, row.local_path)
-                for row in lockfile.get_package_dependencies()
-                if row.source == "local" and row.local_path and not row.resolved_by
-            )
-    except Exception:  # an unreadable lock protects nothing it cannot name
-        pass
+    lock_path = get_lockfile_path(anchor)
+    for read in (LockFile.read, _committed_lock):  # staged view and the run-start bytes
+        try:
+            lockfile = read(lock_path)
+            if lockfile is not None:
+                resolved = resolve_local_dep_dirs(lockfile, anchor).values()
+                keys.update(_key(str(path)) for path in resolved)
+                keys.update(
+                    _lexical(anchor, row.local_path)
+                    for row in lockfile.get_package_dependencies()
+                    if row.source == "local" and row.local_path and not row.resolved_by
+                )
+        except Exception:  # an unreadable lock protects nothing it cannot name
+            pass
     try:
         package = APMPackage.from_apm_yml(anchor / "apm.yml", create_config=False)
         keys.update(
