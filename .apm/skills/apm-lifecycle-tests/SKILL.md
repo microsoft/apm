@@ -187,7 +187,11 @@ lint contract before pushing.
   `tests/fixtures/lifecycle_bug_ledger/bugs/<issue>.json` (template in
   `assets/templates.md`). Validate with
   `uv run --extra dev pytest tests/quality/test_lifecycle_bug_ledger.py -q`.
-  Every Fixed line in `CHANGELOG.md` maps to a ledger row.
+  Every Fixed line in `CHANGELOG.md` maps to a ledger row. A
+  `changelog.d/<pr>.fixed.md` fragment needs a row with `issue` or `pr`
+  equal to that PR, carrying `why_missed` (the promise or oracle that
+  missed the case) and `negative_control`. A CI or test-infra fix instead
+  ends its fragment with `<!-- ledger: n/a test-infra: <why> -->`.
 - New promise: when a promise catalog exists, add its id there.
 
 ### Step 9 -- execute every printed hint

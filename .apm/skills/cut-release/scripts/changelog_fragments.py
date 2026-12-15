@@ -79,6 +79,8 @@ NON_FRAGMENT_FILES = frozenset({"README.md", ".gitkeep"})
 
 _FRAGMENT_NAME = re.compile(r"(?P<pr>[1-9][0-9]*)\.(?P<slug>[a-z-]+)\.md")
 _TRAILING_REFS = re.compile(r"\(([^()]*)\)$")
+# A fixed fragment may close with this one comment line: why it has no bug-ledger row.
+_LEDGER_NOT_APPLICABLE = re.compile(r"<!-- ledger: n/a [ -~]+ -->")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[0-9A-Za-z.]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PATCH = re.compile(r"[0-9]+\.[0-9]+\.(?P<patch>[0-9]+)")
@@ -105,8 +107,14 @@ class Fragment:
 
 
 def fragment_line(text: str) -> str:
-    """Return the fragment body: CRLF or LF line endings, one trailing newline dropped."""
-    return text.replace("\r\n", "\n").removesuffix("\n")
+    """Return the fragment body: CRLF or LF line endings, one trailing newline dropped.
+
+    A closing ``<!-- ledger: n/a <reason> -->`` line is for the bug-ledger gate, never the
+    changelog.
+    """
+    body = text.replace("\r\n", "\n").removesuffix("\n")
+    line, newline, marker = body.partition("\n")
+    return line if newline and _LEDGER_NOT_APPLICABLE.fullmatch(marker) else body
 
 
 def route_section(section: str, line: str) -> str:

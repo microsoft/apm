@@ -37,6 +37,11 @@ For example, `changelog.d/3784.fixed.md` holds:
 `(closes #N, #PR)`, several PR numbers, and `-- by @user (#PR)` credits are
 fine, as long as the file's PR number comes last.
 
+A `fixed` fragment needs a bug-ledger row
+(`tests/fixtures/lifecycle_bug_ledger/bugs/`) whose `issue` or `pr` is the
+PR. A CI or test-infra fix adds instead one closing line,
+`<!-- ledger: n/a test-infra: <why> -->`, which never reaches `CHANGELOG.md`.
+
 ## Commands
 
 ```bash
