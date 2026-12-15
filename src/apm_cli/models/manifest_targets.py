@@ -417,10 +417,12 @@ class ManifestTargetDeclaration:
         if user_scope and self.legacy_all:
             return None
         try:
+            if not adding:
+                return rewrite_target_names(self) or ()
             names = rewrite_target_names(self) or ()
         except (ValueError, TypeError, click.UsageError):
             return None
-        return tuple(dict.fromkeys([*names, *adding])) if adding else names
+        return tuple(dict.fromkeys([*names, *adding]))
 
     def validate_for_install(self) -> None:
         """Reject declared targets ``apm install`` cannot deploy.
