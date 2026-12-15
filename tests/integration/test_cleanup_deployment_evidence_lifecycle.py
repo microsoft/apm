@@ -565,3 +565,138 @@ def test_root_apm_edited_stale_file_is_named_once(tmp_path: Path, apm_binary_pat
         "Kept .claude/rules/local-rules.md: edited since APM deployed it. "
         "Move it aside or restore it, or delete it if you no longer need it."
     ) in combined, combined
+
+
+# #5865: a carried-forward lock claim the evidence disproves is dropped, never
+# the file. Disproved: this run did not deploy it, it is not a kept value, the
+# receipts were read and none names it, and the locked render ran without it.
+_CLAIM_DROPPED = f"lock entry for {_FORGED} not proven; dropped"
+_UNMANAGED_POLICY = (
+    "enforcement: warn\nunmanaged_files:\n  action: warn\n  directories: ['.github']\n"
+)
+
+
+def _lock_text(root: Path) -> str:
+    return (root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+def _audit_unmanaged(world: _World, root: Path) -> str:
+    policy = world.isolated.work_root / "unmanaged-policy.yml"
+    policy.write_text(_UNMANAGED_POLICY, encoding="ascii")
+    return world.apm(root, "audit", "--ci", "--no-drift", "--policy", str(policy))
+
+
+def test_install_drops_a_disproved_claim_and_keeps_the_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A forged claim on a user file leaves the lock; audit and uninstall then agree."""
+    world = _world(tmp_path, apm_binary_path)
+    clone = world.clone()
+    user_bytes = _forge_row(clone)
+    assert _FORGED in _lock_text(clone), "premise: the lock claims the user file"
+
+    output = world.apm(clone, "install", "--no-policy")
+
+    assert _FORGED not in _lock_text(clone), output
+    assert output.count(_CLAIM_DROPPED) == 1, output
+    assert f"Kept {_FORGED}:" not in output, output
+    assert (clone / _FORGED).read_bytes() == user_bytes
+    for relative in _DEPLOYED:
+        assert relative in _lock_text(clone), relative
+    audit = _audit_unmanaged(world, clone)
+    assert _FORGED in audit, audit
+    uninstall = world.apm(clone, "uninstall", _DEP)
+    assert (clone / _FORGED).read_bytes() == user_bytes, uninstall
+    for relative in _DEPLOYED:
+        assert not (clone / relative).exists(), relative
+
+
+def test_unreadable_receipts_keep_the_claim_and_both_files(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Inconclusive evidence (receipts that cannot be read) keeps today's retention."""
+    world = _world(tmp_path, apm_binary_path)
+    user_bytes = _forge_row(world.project)
+    receipts = sorted(world.receipts.rglob("*.json"))
+    assert receipts, "premise: the deploying machine holds receipts"
+    for receipt in receipts:
+        receipt.write_text("{not json", encoding="ascii")
+    instruction = (world.project / _INSTRUCTION).read_bytes()
+
+    output = world.apm(world.project, "install", "--no-policy")
+
+    assert _FORGED in _lock_text(world.project), output
+    assert _CLAIM_DROPPED not in output, output
+    assert (world.project / _FORGED).read_bytes() == user_bytes
+    assert (world.project / _INSTRUCTION).read_bytes() == instruction
+
+
+def test_an_orphans_disproved_claim_is_dropped_with_its_row(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package removed from apm.yml keeps no claim the evidence disproves."""
+    world = _world(tmp_path, apm_binary_path)
+    clone = world.clone()
+    user_bytes = _forge_row(clone)
+    _drop_dependency(clone)
+
+    output = world.apm(clone, "install", "--no-policy")
+
+    for relative in _DEPLOYED:
+        assert not (clone / relative).exists(), relative
+    assert _FORGED not in _lock_text(clone), output
+    assert _DEP not in _lock_text(clone), output
+    assert output.count(_CLAIM_DROPPED) == 1, output
+    assert (clone / _FORGED).read_bytes() == user_bytes
+
+
+def _release_v2(world: _World, *, orphan_history: bool = False) -> None:
+    """Publish v0.2.0 without the dropped and edited instructions.
+
+    *orphan_history* republishes v0.2.0 as a new root commit and deletes
+    v0.1.0, so the locked v0.1.0 commit can no longer be rendered.
+    """
+    for relative in ("dropped", "edited"):
+        (world.package.worktree / f".apm/instructions/{relative}.instructions.md").unlink()
+    manifest = load_yaml(world.package.worktree / "apm.yml")
+    dump_yaml({**manifest, "version": "0.2.0"}, world.package.worktree / "apm.yml")
+    second = world.repositories.commit(world.package, message="release v0.2.0")
+    world.repositories.tag(world.package, "v0.2.0", second)
+    if not orphan_history:
+        return
+    origin = world.package.origin
+    tree = _git(origin, world.env, "rev-parse", "v0.2.0^{tree}").strip()
+    root = _git(origin, world.env, "commit-tree", tree, "-m", "release v0.2.0").strip()
+    branch = _git(origin, world.env, "symbolic-ref", "--short", "HEAD").strip()
+    _git(origin, world.env, "update-ref", f"refs/heads/{branch}", root)
+    _git(origin, world.env, "tag", "-f", "v0.2.0", root)
+    _git(origin, world.env, "tag", "-d", "v0.1.0")
+    _git(origin, world.env, "reflog", "expire", "--expire=now", "--all")
+    _git(origin, world.env, "gc", "--prune=now", "--quiet")
+
+
+@pytest.mark.parametrize("locked_render", ["renders", "unavailable"])
+def test_a_version_move_judges_the_claim_by_the_locked_render(
+    tmp_path: Path, apm_binary_path: Path, locked_render: str
+) -> None:
+    """The locked (previous) version's render decides; without it the claim stays."""
+    world = _world(tmp_path, apm_binary_path, dependency=f"{_DEP}#>=0.1.0")
+    _release_v2(world, orphan_history=locked_render == "unavailable")
+    clone = world.clone()
+    user_bytes = _forge_row(clone)
+    edited = b"---\napplyTo: '**'\n---\n# Locally edited\n"
+    (clone / _EDITED).write_bytes(edited)
+
+    output = world.apm(clone, "update", "--yes")
+
+    # Without the locked render nothing proves the dropped file either: it stays.
+    assert (clone / _DROPPED).exists() is (locked_render == "unavailable"), output
+    assert (clone / _EDITED).read_bytes() == edited
+    assert _EDITED in _lock_text(clone), output
+    assert (clone / _FORGED).read_bytes() == user_bytes
+    if locked_render == "renders":
+        assert _FORGED not in _lock_text(clone), output
+        assert output.count(_CLAIM_DROPPED) == 1, output
+    else:
+        assert _FORGED in _lock_text(clone), output
+        assert _CLAIM_DROPPED not in output, output
