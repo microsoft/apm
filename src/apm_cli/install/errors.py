@@ -79,6 +79,31 @@ def reject_duplicate_local_declarations(apm_package: Any) -> None:
     )
 
 
+def _plain_local(ref: Any) -> bool:
+    """Whether *ref* is owned at ``apm_modules/_local/<name>`` (a local source, no alias)."""
+    owner = ref.ownership_reference
+    return bool(owner.is_local and owner.local_path and not owner.alias)
+
+
+def _nesting_candidates(roots: list[Any]) -> list[Any]:
+    """*roots* whose directories can nest, judged on canonical ownership paths.
+
+    A plain local root lands at ``apm_modules/_local/<name>``, beside every
+    other root, so it is dropped (sparing its path resolution) unless another
+    root's directory starts with ``_local`` (an alias or a repository owner
+    spelled so). A local replacement of a Git root keeps its Git ownership path.
+    """
+    others = [ref for ref in roots if not _plain_local(ref)]
+    shares_local = any(
+        str(ref.ownership_reference.alias or ref.ownership_reference.repo_url or "")
+        .split("/", 1)[0]
+        .casefold()
+        == "_local"
+        for ref in others
+    )
+    return roots if shares_local else others
+
+
 def reject_nested_root_declarations(apm_package: Any) -> None:
     """Refuse a repository declared beside its own subdirectory package (#3699).
 
@@ -96,9 +121,7 @@ def reject_nested_root_declarations(apm_package: Any) -> None:
         refs = project_manifest_dependencies(apm_package)
     except (ValueError, TypeError):
         return  # an unbindable or rootless replace table is the resolver's to report
-    # A plain local root lands at apm_modules/_local/<name>, beside every other
-    # root, so it nests with none; skipping it spares its path resolution.
-    roots = [ref for ref in refs if not ref.is_marketplace and not (ref.is_local and not ref.alias)]
+    roots = _nesting_candidates([ref for ref in refs if not ref.is_marketplace])
     nested = nested_materialization_pairs(roots, Path("apm_modules"))
     if nested:
         raise DirectDependencyError(

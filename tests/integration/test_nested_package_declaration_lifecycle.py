@@ -111,3 +111,49 @@ def test_nested_declarations_refuse_before_any_pre_install_script(
     output = " ".join((result.stdout + result.stderr).split())
     assert (_REJECTED in output) is (code == 1), output
     assert marker.exists() is (code == 0), output
+
+
+_REPLACEMENTS_SCHEMA = (
+    "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json"
+)
+
+
+def _replaced_root(world: World) -> None:
+    """Declare test/mono and its subdirectory; replace the root with a local checkout."""
+    checkout = world.isolated.package_root / "mono-local"
+    write_package(checkout, "mono")
+    world.manifest(["test/mono", "test/mono/packages/x"])
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["$schema"] = _REPLACEMENTS_SCHEMA
+    manifest["replace"] = [{"for": {"git": remote("mono")}, "with": {"path": str(checkout)}}]
+    dump_yaml(manifest, world.project / "apm.yml")
+
+
+def _alias_local_parent(world: World) -> None:
+    """A Git root aliased ``_local`` holds every plain local root's directory."""
+    write_package(world.project / "pkgs" / "y", "y")
+    world.manifest([{"git": remote("mono"), "alias": "_local"}, "./pkgs/y"])
+
+
+@pytest.mark.parametrize(
+    "declare",
+    [
+        pytest.param(_replaced_root, id="mono-root-replaced-local"),
+        pytest.param(_alias_local_parent, id="alias-_local-parent"),
+    ],
+)
+def test_nesting_through_a_local_root_refuses_before_any_pre_install_script(
+    tmp_path: Path, apm_binary_path: Path, declare
+) -> None:
+    """#6448: a local root still nests when its ownership path or a sibling alias overlaps."""
+    world = _world(tmp_path, apm_binary_path, root_deps=[])
+    marker = tmp_path / "pre-install.ran"
+    declare(world)
+    _with_pre_install_marker(world, marker)
+
+    result = world.apm("install", NO_POLICY, expect=1)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "cannot both be declared" in output, output
+    assert not marker.exists(), output
+    assert not (world.project / "apm.lock.yaml").exists(), output
