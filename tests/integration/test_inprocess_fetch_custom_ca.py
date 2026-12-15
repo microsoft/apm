@@ -168,3 +168,32 @@ def test_in_process_fetch_trusts_the_windows_store_under_schannel(
     assert fetched.stderr.count(_REFUSED) == 0, _output(fetched)
     assert fetched.stderr.count(_ENGAGED) == len(tree.packages) == 10, _output(fetched)
     assert (project / "apm.lock.yaml").is_file()
+
+
+# RED-FIRST (#6259), DO NOT MERGE: the pre-fix cell, kept beside the new one so
+# one Windows run shows the old negative control survives the schannel mutant.
+@pytest.mark.skipif(sys.platform != "win32", reason="schannel is Windows only")
+@pytest.mark.skipif(
+    not may_trust_mirror_ca(), reason="adds the test CA to the machine store: hosted runners only"
+)
+def test_redfirst_old_cell_negative_control_under_openssl(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    tree = build_tree(TREE_RECIPES["tree-10-sha"], tmp_path / "fixture")
+    with serve_offline(tree, tmp_path / "cold-world") as world:
+        _announce(world)
+        cold = tmp_path / "cold"
+        shutil.copytree(tree.project, cold)
+        _negative_control(apm_binary_path, cold, dict(world.env))
+
+    with serve_offline(tree, tmp_path / "store-world", tls_mode="system") as world:
+        _announce(world)
+        named = _without_ca_sources(dict(world.env))
+        _git_config(named, "http.sslBackend", "schannel")
+        project = tmp_path / "store"
+        shutil.copytree(tree.project, project)
+        fetched = _install(apm_binary_path, project, named)
+
+    assert fetched.returncode == 0, _output(fetched)
+    assert fetched.stderr.count(_REFUSED) == 0, _output(fetched)
+    assert fetched.stderr.count(_ENGAGED) == len(tree.packages) == 10, _output(fetched)
