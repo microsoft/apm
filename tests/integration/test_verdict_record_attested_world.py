@@ -555,7 +555,7 @@ def _copilot_hook_files(project: Path) -> dict[str, bytes]:
 def _skipped_sources(stdout: str) -> list[str]:
     """The hook source each skip warning names; it deploys to ``<package>-<source>``."""
     lines = [" ".join(line.split()) for line in stdout.splitlines() if _SKIPPED in line]
-    assert all("matcher 'Write'" in line for line in lines), lines
+    assert all("matcher 'Notebook.*'" in line for line in lines), lines
     return [re.search(r"\((\S+\.json)\)", line).group(1) for line in lines]
 
 

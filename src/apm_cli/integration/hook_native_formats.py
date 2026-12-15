@@ -189,6 +189,50 @@ def is_hook_module_type_metadata(document: object) -> bool:
 MATCH_ALL_MATCHERS = (None, "", "*", ".*")
 
 
+# Copilot's documented Claude tool names and the runtime tools each one stands
+# for: https://docs.github.com/en/copilot/reference/hooks-reference, section
+# "Claude-format matchers (PascalCase PreToolUse)". A Claude name maps to every
+# runtime tool the table lists, so a guard is never narrowed (#6530).
+COPILOT_TOOLS_FOR_CLAUDE: dict[str, tuple[str, ...]] = {
+    "Bash": ("bash", "powershell"),
+    "Read": ("view",),
+    "Write": ("create",),
+    "Edit": ("edit", "str_replace_editor", "apply_patch"),
+    "Grep": ("grep", "rg"),
+    "Glob": ("glob",),
+    "WebFetch": ("web_fetch",),
+    "WebSearch": ("web_search",),
+    "AskUserQuestion": ("ask_user",),
+    "TodoWrite": ("update_todo",),
+    "Agent": ("task",),
+    "Task": ("task",),
+}
+# Copilot events whose per-entry ``matcher`` is tested against ``toolName``.
+_COPILOT_TOOL_EVENTS = frozenset({"pretooluse", "posttooluse", "permissionrequest"})
+_PLAIN_TOOL_LIST = re.compile(r"[A-Za-z_]+(?:\|[A-Za-z_]+)*")
+
+
+def copilot_tool_matcher(matcher: str, event: str) -> tuple[str | None, tuple[str, ...]]:
+    """The Copilot ``matcher`` for a Claude tool-name *matcher* on *event* (#6530).
+
+    The one Claude-to-Copilot tool-name mapping. Only a plain name or a ``|``
+    list of plain names on ``preToolUse``, ``postToolUse`` or
+    ``permissionRequest`` whose every name is in :data:`COPILOT_TOOLS_FOR_CLAUDE`
+    translates, to the escaped runtime names joined by ``|``. Anything else
+    returns ``(None, unknown names)`` and the group is skipped, never widened.
+    """
+    if event.lower() not in _COPILOT_TOOL_EVENTS or not isinstance(matcher, str):
+        return None, ()
+    if not _PLAIN_TOOL_LIST.fullmatch(matcher):
+        return None, ()
+    names = matcher.split("|")
+    unknown = tuple(name for name in names if name not in COPILOT_TOOLS_FOR_CLAUDE)
+    if unknown:
+        return None, unknown
+    tools = dict.fromkeys(tool for name in names for tool in COPILOT_TOOLS_FOR_CLAUDE[name])
+    return "|".join(re.escape(tool) for tool in tools), ()
+
+
 def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | None:
     """Translate only explicitly representable Claude tool-name alternatives."""
     if matcher is not None and not isinstance(matcher, str):
@@ -798,11 +842,17 @@ def warn_skipped_copilot_groups(
 
     for event, matcher, groups in skipped:
         counted = f" ({groups} groups)" if groups > 1 else ""
+        _, unknown = copilot_tool_matcher(matcher, event)
+        if unknown:
+            names = ", ".join(f"'{printable_ascii_text(name)}'" for name in unknown)
+            reason = f"unknown tool name {names}"
+        else:
+            reason = "only plain tool names such as 'Bash' or 'Edit|Write' on tool events translate"
         _rich_warning(
             f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
             f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
-            f"'{printable_ascii_text(matcher)}'{counted} has no Copilot equivalent, because "
-            "Copilot hook entries take no matcher. Claude and other targets keep it.",
+            f"'{printable_ascii_text(matcher)}'{counted} has no Copilot equivalent ({reason}). "
+            "Claude and other targets keep it.",
             symbol="warning",
         )
 
@@ -814,10 +864,11 @@ def to_copilot_hook_entries(
 
     Copilot CLI skips an entry that wraps its handlers in a ``hooks`` group.
     A group with no matcher or a match-all matcher becomes one flat entry per
-    handler (``timeout`` -> ``timeoutSec``); a group with any other matcher
-    is skipped for Copilot only and recorded in *skipped* as one
-    ``(event, matcher, groups)`` row per distinct matcher, for
-    :func:`warn_skipped_copilot_groups`. An entry that is already flat is
+    handler (``timeout`` -> ``timeoutSec``); a plain tool-name guard on a tool
+    event keeps its translated per-entry ``matcher`` (:func:`copilot_tool_matcher`,
+    #6530); a group with any other matcher is skipped for Copilot only and
+    recorded in *skipped* as one ``(event, matcher, groups)`` row per distinct
+    matcher, for :func:`warn_skipped_copilot_groups`. An entry that is already flat is
     kept as written.
     """
     flat: list = []
@@ -827,9 +878,12 @@ def to_copilot_hook_entries(
             flat.append(copy.deepcopy(entry))
             continue
         matcher = entry.get("matcher")
+        translated = None
         if matcher not in MATCH_ALL_MATCHERS:
-            counts[str(matcher)] = counts.get(str(matcher), 0) + 1
-            continue
+            translated, _ = copilot_tool_matcher(matcher, event)
+            if translated is None:
+                counts[str(matcher)] = counts.get(str(matcher), 0) + 1
+                continue
         for handler in entry["hooks"]:
             rendered = copy.deepcopy(handler)
             if isinstance(rendered, dict):
@@ -837,6 +891,8 @@ def to_copilot_hook_entries(
                     rendered["timeoutSec"] = rendered.pop("timeout")
                 if "_apm_source" in entry:
                     rendered.setdefault("_apm_source", entry["_apm_source"])
+                if translated is not None:
+                    rendered["matcher"] = translated
             flat.append(rendered)
     if skipped is not None:
         skipped.extend((event, matcher, groups) for matcher, groups in counts.items())

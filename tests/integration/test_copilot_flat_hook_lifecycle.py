@@ -55,7 +55,8 @@ _DOCUMENT = {
         "PreToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     }
 }
@@ -92,7 +93,8 @@ _EARLIER_NESTED = {
         "preToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
-            _group("echo bash-too", matcher="Bash"),
+            _group("echo notebook-only", matcher="Notebook.*"),
+            _group("echo notebook-too", matcher="Notebook.*"),
         ],
     },
     "version": 1,
@@ -121,21 +123,32 @@ def test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups(
         ("command", "echo start", 10)
     ]
     assert "timeout" not in session[0]
-    assert [e["command"] for e in hooks["preToolUse"]] == ["echo any-tool"]
+    # #6530: the 'Bash' guard keeps Copilot's tool names; match-all has no matcher.
+    assert [(e["command"], e.get("matcher")) for e in hooks["preToolUse"]] == [
+        ("echo any-tool", None),
+        ("echo bash-only", "bash|powershell"),
+    ]
 
     output = " ".join((result.stdout + result.stderr).split())
-    # I9: two 'Bash' groups under one event give one line, not two identical ones.
-    assert output.count("matcher 'Bash'") == 1, output
-    assert "matcher 'Bash' (2 groups) has no Copilot equivalent" in output, output
+    # I9: two 'Notebook.*' groups under one event give one line, not two identical ones.
+    assert output.count("matcher 'Notebook.*'") == 1, output
+    assert "matcher 'Notebook.*' (2 groups) has no Copilot equivalent" in output, output
+    assert "matcher 'Bash'" not in output, output
     assert "skipped for Copilot only" in output
     assert "Claude and other targets keep it" in output
 
     claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
-    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash", "Bash"]
+    assert [group.get("matcher") for group in claude["PreToolUse"]] == [
+        "*",
+        "Bash",
+        "Notebook.*",
+        "Notebook.*",
+    ]
     assert [group["hooks"][0]["command"] for group in claude["PreToolUse"]] == [
         "echo any-tool",
         "echo bash-only",
-        "echo bash-too",
+        "echo notebook-only",
+        "echo notebook-too",
     ]
     assert claude["SessionStart"][0]["hooks"][0]["command"] == "echo start"
 

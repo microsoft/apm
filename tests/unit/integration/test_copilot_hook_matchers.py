@@ -15,11 +15,30 @@ import copy
 import pytest
 
 from apm_cli.integration.hook_native_formats import (
+    COPILOT_TOOLS_FOR_CLAUDE,
     to_copilot_hook_entries,
     warn_skipped_copilot_groups,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-neutral-hook-contract")]
+
+
+def test_the_mapping_is_copilots_documented_table() -> None:
+    """Pinned to the hooks reference's "Claude-format matchers" table; never wider."""
+    assert COPILOT_TOOLS_FOR_CLAUDE == {
+        "Bash": ("bash", "powershell"),
+        "Read": ("view",),
+        "Write": ("create",),
+        "Edit": ("edit", "str_replace_editor", "apply_patch"),
+        "Grep": ("grep", "rg"),
+        "Glob": ("glob",),
+        "WebFetch": ("web_fetch",),
+        "WebSearch": ("web_search",),
+        "AskUserQuestion": ("ask_user",),
+        "TodoWrite": ("update_todo",),
+        "Agent": ("task",),
+        "Task": ("task",),
+    }
 
 
 def _group(matcher: str | None, command: str = "./guard.sh") -> dict:
