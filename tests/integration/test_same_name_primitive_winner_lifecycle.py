@@ -163,6 +163,8 @@ def test_distinct_names_from_two_packages_deploy_both_without_a_warning(
 
     assert set(sources.values()) == {"alpha", "beta"}, (sources, text)
     for name in ("alpha", "beta"):
+        assert (consumer / ".opencode" / "agents" / f"{name}-reviewer.md").exists(), text
+    for name in ("alpha", "beta"):
         own = [path for path, source in sources.items() if source == name]
         assert all(f"{name}-" in path for path in own), (name, own)
     assert "both ship" not in text and _UNMANAGED not in text and "skipped" not in text, text
