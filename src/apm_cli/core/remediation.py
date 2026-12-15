@@ -208,6 +208,7 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"

@@ -111,7 +111,7 @@ def test_audit_fails_when_only_the_legacy_hash_mirror_is_edited(
     assert "[x]      | lockfile-mirror-consistent | lockfile mirror disagrees" in result.stdout
     detail = f"- {_SKILL}: apm-fixture-org/mirror-source deployed_file_hashes has {_FORGED}, deployments has {recorded}"
     assert detail in result.stderr, result.stderr
-    assert "or run 'apm install' to rewrite the mirror" in result.stderr
+    assert "Run 'apm install' to rewrite the lockfile mirror." in result.stderr
     assert _snapshot(world) == before
 
     _run(world, "install", "--parallel-downloads", "0", expected=0, scenario_id="install-hint")

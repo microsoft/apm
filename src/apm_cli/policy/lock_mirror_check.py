@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
+from ..core.remediation import LOCK_MIRROR_REWRITE
 from .models import CheckResult
 
 if TYPE_CHECKING:
@@ -24,10 +25,6 @@ if TYPE_CHECKING:
 
 CHECK_NAME = "lockfile-mirror-consistent"
 _SELF = "."
-_REMEDY = (
-    "Restore apm.lock.yaml from version control, or run 'apm install' to rewrite "
-    "the mirror from the deployments ledger."
-)
 
 
 def _mirror(lock: LockFile) -> dict[str, dict[str, str]]:
@@ -79,5 +76,5 @@ def check_lock_mirror(lock: LockFile) -> CheckResult:
         passed=False,
         message=f"lockfile mirror disagrees with deployments for {len(details)} file(s)",
         details=details,
-        next_step=_REMEDY,
+        next_step=LOCK_MIRROR_REWRITE.sentence(),
     )
