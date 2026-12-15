@@ -937,6 +937,43 @@ def test_an_unlistable_claim_keeps_audit_exit_code_and_reports_once(
     assert world.attributes.read_bytes() == block
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="chmod cannot make a directory unreadable"
+)
+def test_an_unopted_locked_project_is_never_walked_for_marking(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6621: a locked project with no block and no opt-in line is never marked, so an
+    unlistable claim prints no warning from a syncing command, no audit line, and no
+    exit change."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    skill = ".claude/skills/alpha-skill"
+    _claim_directory_only(world.root / "apm.lock.yaml", skill)
+    unopted = b"*.md text\n"
+    world.attributes.write_bytes(unopted)
+
+    (world.root / skill).chmod(0)
+    try:
+        audit = world.apm("audit")
+        # Control: the same unreadable tree with marking opted out.
+        world.attributes.write_bytes(f"{_OPT_OUT}\n".encode() + unopted)
+        control = world.apm("audit")
+        world.attributes.write_bytes(unopted)
+        # prune runs the same marking owner as install without writing the skill.
+        synced = world.apm("prune")
+    finally:
+        (world.root / skill).chmod(0o755)
+
+    assert audit.returncode == control.returncode, _evidence(audit) + _evidence(control)
+    assert "generated-marking" not in audit.stdout + audit.stderr, _evidence(audit)
+    assert synced.returncode == 0, _evidence(synced)
+    assert "could not be listed" not in synced.stdout + synced.stderr, _evidence(synced)
+    assert "generated-marking" not in synced.stdout + synced.stderr, _evidence(synced)
+    assert world.attributes.read_bytes() == unopted
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
