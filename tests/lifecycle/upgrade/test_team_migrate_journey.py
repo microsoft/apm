@@ -46,13 +46,12 @@ pytestmark = [
 ]
 
 # #6621 retired the .gitattributes write on upgrade. Today Ben's untracked
-# .cursor/ beside the team's committed .claude/ stops install as an ambiguous
-# second harness (T3); #6607 fixes it, and #6616/#6637 follow (QL walk).
+# .cursor/ beside the team's committed .claude/ no longer stops install (T3, #6607);
+# it now rewrites the team lockfile, which #6616/#6637 follow (QL walk).
 _SEAMLESS = KnownFailure(
     "#5955",
-    "an untracked harness folder after an upgrade stops install as ambiguous",
-    r"ben's install with an untracked \.cursor/ exited 2: "
-    r"\['Error: Multiple harnesses detected: claude, cursor'\]",
+    "an untracked harness folder after an upgrade rewrites the team lockfile",
+    r"cursor entered the lock",
     kind="deferred-design",
 )
 # The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.
