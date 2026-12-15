@@ -1260,9 +1260,13 @@ def _strip_extended_prefix(p: Path) -> Path:
     both paths share the same physical root (#886).
     """
     s = str(p)
-    if s.startswith("\\\\?\\"):
-        return Path(s[4:])
-    return p
+    stripped = strip_extended_prefix_text(s)
+    return p if stripped == s else Path(stripped)
+
+
+def strip_extended_prefix_text(text: str) -> str:
+    """*text* without a leading Windows ``\\\\?\\`` extended-length prefix, else as is."""
+    return text[4:] if text.startswith("\\\\?\\") else text
 
 
 def ensure_path_within(path: Path, base_dir: Path) -> Path:

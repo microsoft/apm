@@ -55,6 +55,7 @@ from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     safe_rmtree,
+    strip_extended_prefix_text,
     validate_path_segments,
 )
 
@@ -581,7 +582,7 @@ def _link_target(path: Path) -> str:
     except OSError:
         return "a target APM cannot read"
     # Shown to the user: Windows reports links and junctions with the \\?\ prefix.
-    return target[4:] if target.startswith("\\\\?\\") else target
+    return strip_extended_prefix_text(target)
 
 
 def _raise(error: OSError) -> None:
