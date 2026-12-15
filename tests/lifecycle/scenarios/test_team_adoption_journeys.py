@@ -1,5 +1,8 @@
 """Team adoption journeys T1-T5, T8 and T10 through the real CLI (Refs #5955).
 
+T3 (several harnesses never cause an ambiguity error) ships and holds; the
+others stay strict known failures until their slices land.
+
 Developers on different harnesses share one remote through the team world
 (tests/lifecycle/team_world.py): Ana sets the team project up and pushes it, a
 teammate clones it and runs ``apm``. Main breaks each promise today, so each
@@ -111,7 +114,6 @@ def test_t2_a_fresh_clone_deploys_into_your_own_harness(tmp_path: Path) -> None:
     assert {path: after.get(path) for path in shared} == shared, evidence
 
 
-@_breaks("T3", r"Multiple harnesses detected")
 def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> None:
     """T3: a clone holding several harnesses' folders installs to each, never stops."""
     world = TeamWorld(tmp_path)
