@@ -513,9 +513,10 @@ def run(ctx: InstallContext) -> None:
         ctx.target_override = target_decision.value
         ctx.target_override_source = target_decision.source
 
-    from apm_cli.install.team_split import announce_inferred_team, team_decision
+    from apm_cli.install.team_split import announce_inferred_team, team_decision, team_split
 
     if ctx.scope is not InstallScope.USER:
+        team_split(ctx)
         teamed = team_decision(ctx, target_decision)
         if teamed is not target_decision:
             target_decision = ctx.target_decision = teamed
