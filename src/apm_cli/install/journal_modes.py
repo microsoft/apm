@@ -431,6 +431,41 @@ def append_held(owner: Any, path: Path, text: str) -> None:
     os.write(held[1], text.encode("utf-8"))
 
 
+def sync_held(owner: Any, path: Path) -> None:
+    """Make every line appended to *path* durable, with its entry in its directory (#6383)."""
+    held = getattr(owner, "_held_journal", None)
+    if held is not None and held[0] == path:
+        os.fsync(held[1])
+    else:  # Windows opens per line
+        fd = open_private_append(path)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    sync_directory(path.parent)
+
+
+def write_synced(path: Path, data: bytes) -> None:
+    """Create the private file *path* holding *data*, durably (#6383)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    sync_directory(path.parent)
+
+
+def sync_directory(path: Path) -> None:
+    """Make the entries of directory *path* durable; Windows cannot open a directory."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def close_held(owner: Any) -> None:
     """Close the journal fd *owner* holds, if any."""
     held = getattr(owner, "_held_journal", None)

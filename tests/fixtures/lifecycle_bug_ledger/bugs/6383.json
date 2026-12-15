@@ -6,6 +6,14 @@
   "regression_tests": [
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install",
-    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun"
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_commit_intent_before_the_lockfile_write_rolls_back",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_mark_of_a_removal_only_install_settles",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_changed_lockfile_claiming_part_of_a_journal_keeps_the_copies",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_lockfile_edited_after_a_kill_past_its_write_is_never_trusted",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_in_the_rollback_of_a_failed_deploy_mark_still_replays_apm_yml",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_rollback_of_a_failed_commit_converges_on_one_install",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_commit_mark_puts_the_lockfile_back_byte_for_byte",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml"
   ]
 }
