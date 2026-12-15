@@ -1,0 +1,18 @@
+{
+  "issue": 6608,
+  "pr": 6608,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml declaring targets: [pi] and copilot installed in the developer's home folder (a personal target), an Agent Plugins v1 dependency was admitted through the personal copilot: it deployed to .agents/plugins/ and was declared in the team's .github/copilot/settings.json instead of being refused for pi. Personal targets are now excluded from the native-plugin verdict and its writes, and the skip hint names only the team's targets.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin"
+  ],
+  "why_missed": "the world opt-in (8ba8b2a2) left project-scope cells without home harnesses, so no personal target existed and the personal-overlay path was unreachable from every refusal cell; the native-plugin rows passed vacuously (red-first: both regression tests' [home-harnesses] ids)",
+  "negative_control": "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint[no-home-harness]"
+}

@@ -1226,15 +1226,24 @@ def _write_agent_plugin(plugin: Path) -> None:
     )
 
 
-@pytest.mark.home_harnesses
+# A developer with harnesses at home (they are personal targets, #6608) and one
+# without (no personal target): the Agent Plugins refusal holds for both.
+_HOMES = (
+    pytest.param(True, marks=pytest.mark.home_harnesses, id="home-harnesses"),
+    pytest.param(False, id="no-home-harness"),
+)
+
+
+@pytest.mark.parametrize("home", _HOMES)
 def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
-    lifecycle_world: World,
+    lifecycle_world: World, home: bool
 ) -> None:
     """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
     naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
     run as printed, installs the skill (skill Step 9: execute every printed hint).
     """
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     use_policy(world, "allow")
     _write_agent_plugin(world.project / "vendor" / AGENT_PLUGIN)
     data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
@@ -1325,13 +1334,16 @@ def _plugin_writes(before: dict, after: dict) -> list[str]:
     )
 
 
-@pytest.mark.home_harnesses
-def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("home", _HOMES)
+def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(
+    lifecycle_world: World, home: bool
+) -> None:
     """HC-PLUGIN-01.refuse (req-tg-011, dependency-scoped skip): in one install with an
     Agent Plugins v1 dep and an ordinary skill dep, Pi skips only the plugin with one
     [!] line naming it, and the ordinary skill still deploys. Exit 0, as for any other
     non-host target."""
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     _mixed_batch(world)
     roots = {"project": world.project, "home": world.home}
     before, pre = _all_files(roots), ArtifactSnapshotSet.capture(roots)
