@@ -3469,6 +3469,56 @@ class TestGeminiHookIntegration:
         settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
         assert "BeforeAgent" in settings["hooks"]
 
+    def test_events_are_written_under_the_names_gemini_cli_runs(self, temp_project, capsys):
+        """#6644: Claude and Copilot spellings map to Gemini CLI events; no dead hook is written.
+
+        Gemini CLI's own Claude migration (packages/cli/src/commands/hooks/migrate.ts)
+        and its hooks reference (docs/hooks/index.md) name the events. An event with
+        no Gemini equivalent is skipped with one warning instead of a key Gemini ignores.
+        """
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        names = (
+            "UserPromptSubmit",
+            "userPromptSubmitted",
+            "PreCompact",
+            "preCompact",
+            "sessionStart",
+            "sessionEnd",
+            "Stop",
+            "SubagentStop",
+            "preTaskExecution",
+        )
+        # A distinct command per source event, so merged entries stay countable.
+        events = {
+            name: [{"hooks": [{"type": "command", "command": f"echo {name}"}]}] for name in names
+        }
+        events["PreToolUse"] = [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo PreToolUse"}]}
+        ]
+        (pkg_dir / "hooks" / "guard.json").write_text(json.dumps({"hooks": events}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert sorted(settings["hooks"]) == [
+            "BeforeAgent",
+            "BeforeTool",
+            "PreCompress",
+            "SessionEnd",
+            "SessionStart",
+        ]
+        assert len(settings["hooks"]["BeforeAgent"]) == 2
+        assert len(settings["hooks"]["PreCompress"]) == 2
+        assert len(settings["hooks"]["SessionEnd"]) == 2  # sessionEnd, and Stop as before
+        out = " ".join(capsys.readouterr().out.split())
+        for skipped in ("SubagentStop", "preTaskExecution"):
+            assert out.count(f"event '{skipped}' is not a Gemini CLI hook event") == 1, out
+
     def test_flat_copilot_entries_become_nested_gemini(self, temp_project):
         """Flat Copilot hook entries (bash, timeoutSec) are transformed to Gemini format."""
         from apm_cli.integration.targets import KNOWN_TARGETS
