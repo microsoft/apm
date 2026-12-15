@@ -3413,6 +3413,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
     MutationCase(
+        guard_id="install-deployment-harness-overlay-owner",
+        rule_id="install-deployment-harness-overlay-owner",
+        path="src/apm_cli/commands/targets.py",
+        old="_LOCAL_HELP = (",
+        new='_EXCLUDE = Path(".git") / "info" / "exclude"\n_LOCAL_HELP = (',
+        intent="A second module names the git exclude file the overlay owner keeps its block in.",
+    ),
+    MutationCase(
         guard_id="install-deployment-hook-pin-frozen-audit-parity",
         rule_id="install-deployment-hook-pin-frozen-audit-parity",
         path="src/apm_cli/install/service.py",

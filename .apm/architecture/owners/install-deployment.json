@@ -646,6 +646,13 @@
       "owner": "integration/primitive_carriers.py (PRIMITIVE_CARRIERS, COMPILE_CARRIED, carries, uncarried_primitives); consumers: install/target_warnings.py warn_unsupported_primitives, tests/lifecycle/harness_contract.py any_command_primitive",
       "selectors": ["src/apm_cli/integration/primitive_carriers.py", "src/apm_cli/install/target_warnings.py"],
       "guards": ["install-deployment-carry-equivalence"]
+    },
+    {
+      "id": "personal-harness-overlay",
+      "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules, the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
+      "owner": "install/harness_overlay.py (personal_choice, personal_targets, plan_personal, sync_exclude, save_receipt, reconcile_writes, retire_personal)",
+      "selectors": ["src/apm_cli/install/harness_overlay.py"],
+      "guards": ["install-deployment-harness-overlay-owner"]
     }
   ]
 }
