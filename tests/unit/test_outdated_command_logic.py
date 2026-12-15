@@ -82,6 +82,11 @@ class TestTagPinComparison:
 
         assert (row.status, row.latest) == ("outdated", "v1.0.0-rc.2")
 
+    def test_prerelease_pin_is_outdated_by_a_prerelease_of_a_later_version(self):
+        row = self._check("v1.0.0-rc.1", ["v1.0.0-rc.1", "v1.1.0-rc.1"])
+
+        assert (row.status, row.latest) == ("outdated", "v1.1.0-rc.1")
+
     def test_prerelease_pin_is_outdated_once_its_release_exists(self):
         row = self._check("v1.0.0-rc.1", ["v1.0.0-rc.1", "v1.0.0"])
 

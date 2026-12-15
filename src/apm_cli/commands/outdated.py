@@ -426,7 +426,7 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git tags",
             )
 
-        from ..marketplace.semver import parse_semver, prerelease_allowed
+        from ..marketplace.semver import parse_semver
         from ..marketplace.tag_pattern import parse_tag_version
 
         current_ver = parse_tag_version(
@@ -434,9 +434,10 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
         ) or _strip_v(current_ref)
         current_semver = parse_semver(current_ver)
         candidates = _semver_tag_candidates(tag_refs, tag_pattern, package_basename)
-        if current_semver is not None:
-            # A stable pin never moves to a pre-release (OpenAPM v0.1 section 7.3.1).
-            candidates = [c for c in candidates if prerelease_allowed(c[0], current_ver)]
+        if current_semver is not None and not current_semver.is_prerelease:
+            # A stable pin compares against stable tags only; a pre-release pin
+            # compares against every tag in SemVer order (#6646).
+            candidates = [c for c in candidates if not c[0].is_prerelease]
         if not candidates:
             return OutdatedRow(
                 package=package_name,
