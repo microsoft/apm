@@ -12,6 +12,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from apm_cli.core.command_logger import DOCUMENTED_SUMMARY_FORMS
 from apm_cli.models.apm_package import (
     APMPackage,
     GitReferenceType,
@@ -127,6 +128,11 @@ def test_second_noop_install_reports_no_changes_in_summary(
     second = _run_install(runner, project, monkeypatch)
     assert second.exit_code == 0, second.output
     assert downloader.calls == 1
-    assert "(files unchanged)" in second.output
+    # A converged reinstall prints the transcript's one documented line (S7, #6637).
+    summary = [line for line in second.output.splitlines() if line.startswith("[+]")]
+    assert any(form.fullmatch(line) for line in summary for form in DOCUMENTED_SUMMARY_FORMS)
+    assert any(
+        line.startswith("[+] Up to date: 1 package -> copilot (team)  ") for line in summary
+    ), second.output
+    assert "Installed" not in second.output
     assert "Installed 1 APM dependency" not in second.output
-    assert "No changes" in second.output

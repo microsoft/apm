@@ -62,3 +62,5 @@ harness_variants:
     # The skill already sits in the shared skills dir copilot deployed; nothing new lands, not even a lock row.
     2:
       files: []
+      # Converged: the one line names the same three harnesses as the team set (S7).
+      key_lines: ["[+] Up to date: 1 package -> claude (team), copilot (team), {harness} (team)"]

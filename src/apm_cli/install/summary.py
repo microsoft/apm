@@ -124,7 +124,11 @@ def render_post_install_summary(
     # gets the full summary.
     if settle is not None and (
         settle(
-            succeeded=result.disposition is InstallDisposition.SUCCESS and error_count == 0,
+            # Configured MCP or LSP servers are a change the full summary reports.
+            succeeded=result.disposition is InstallDisposition.SUCCESS
+            and error_count == 0
+            and not mcp_count
+            and not lsp_count,
             diagnostics=apm_diagnostics,
             elapsed_seconds=elapsed_seconds,
         )

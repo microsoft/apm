@@ -89,7 +89,7 @@ steps:
       the index expects "plugin skills deployed"; producer/build-a-plugin.mdx says apm
       install inside the plugin repository deploys its dependencies, not its root
       folders, and the scaffold has neither, so nothing changes.
-    key_lines: ["[i] No changes -- install state already up to date"]
+    key_lines: ["[+] Up to date"]
     forbidden_lines: ["[x]", "[!]"]
   - n: 8
     run: [apm marketplace add ./my-plugin/apm.yml --name alice-dev, apm install my-plugin@alice-dev]

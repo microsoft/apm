@@ -11,11 +11,6 @@ Upgrade, then retry:
 $ apm install --frozen
 [exit 0]
 --- stdout
-[>] Installing dependencies from apm.yml...
-[i] Targets: claude, copilot  (source: apm.yml)
-  [+] acme/bot-kit #v1.0.0 @<SHA8> (cached)
-  |-- (files unchanged)
-
-[i] No changes -- install state already up to date in <DUR>.
+[+] Up to date: 1 package -> claude (team), copilot (team)  <DUR>
 [i] Deployed files verified against apm.lock.yaml.
 --- stderr

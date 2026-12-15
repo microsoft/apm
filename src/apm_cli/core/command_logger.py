@@ -486,6 +486,8 @@ class InstallLogger(CommandLogger):
             if kind == "mcp":
                 noun = "MCP server" if count == 1 else "MCP servers"
                 what, where = f"{count} {noun} not added for you", "MCP"
+            elif kind == "hooks-import":
+                what, where = f"your {harness} hooks ({count}) not added", "hook"
             else:
                 what, where = f"your {harness} hooks not added", "hook"
             _rich_warning(

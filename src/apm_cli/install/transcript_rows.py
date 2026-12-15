@@ -80,7 +80,8 @@ def locked_replay(ctx) -> bool:
 def start_install_transcript(ctx, outcome) -> None:
     """Open the install's transcript: hold a locked replay's detail, then the header."""
     logger = ctx.logger
-    if locked_replay(ctx):
+    # A --target run's harnesses are the flag's, not the team's: it keeps its full output.
+    if locked_replay(ctx) and not getattr(ctx, "target", None):
         logger.begin_locked_replay()
     logger.resolution_start(
         to_install_count=len(ctx.only_packages or []) if ctx.packages else 0,
@@ -189,6 +190,10 @@ def record_rows(ctx, records: Mapping[str, object], prior_ledger) -> None:
         return
     from apm_cli.install.harness_overlay import load_receipt
 
+    if getattr(getattr(ctx, "target_decision", None), "from_flag", False):
+        # Flag-selected harnesses carry no ownership claim (team or yours).
+        logger.record_harness_rows((), reported_only=False)
+        return
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     team = [t.name for t in getattr(ctx, "targets", ()) if t.name not in personal]
     touched, removed = _journal(ctx)

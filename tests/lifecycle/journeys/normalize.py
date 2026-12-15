@@ -60,6 +60,8 @@ _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(in|after) \d+(?:\.\d+)?s\b"), r"\1 <DUR>"),
     # N3: the age of a cached policy ("cached, fetched 6s ago").
     (re.compile(r"\bfetched \d+[smhd] ago\b"), "fetched <AGE> ago"),
+    # The install transcript's converged line ends in its duration (S7, #6637).
+    (re.compile(r"^(\[\+\] Up to date[^\n]*?  )\d+(?:\.\d+)?s$", re.M), r"\1<DUR>"),
     (
         re.compile(
             r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"
