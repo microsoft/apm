@@ -91,7 +91,7 @@ def _read_document(path: Path) -> tuple[dict | None, str | None]:
     if len(raw) > _MAX_BYTES:
         return None, f"{path} is larger than {_MAX_BYTES} bytes"
     try:
-        document = json.loads(raw.decode("utf-8-sig"))
+        document = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None, f"{path} is not valid JSON"
     if not isinstance(document, dict):
