@@ -133,7 +133,7 @@ _NOISE_DIRS = (
 
 def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
-    path = key.removesuffix(_LINK)
+    path = key.removesuffix(_LINK).removesuffix(_DIR)
     return path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS)
 
 
@@ -157,14 +157,16 @@ def candidate_command() -> tuple[str, ...]:
 
 
 _LINK = "@symlink"
+_DIR = "@dir"
 
 
 def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
-    """Durable entries by ``<root>/<path>``: file bytes, and each link's target.
+    """Durable entries by ``<root>/<path>``: file bytes, link targets, directories.
 
-    A link is keyed ``<path>@symlink`` with its target, as ArtifactSnapshot
-    captures kind and target, so an added, removed, repointed or dangling link
-    is a difference and a file replaced by a link (or the reverse) is too.
+    A link is keyed ``<path>@symlink`` with its target and a directory
+    ``<path>@dir``, as ArtifactSnapshot captures kind and target, so an added,
+    removed, repointed or dangling link, an orphan or a deleted empty directory,
+    and a change of kind are all differences.
     """
     entries: dict[str, bytes] = {}
     for name, root in roots.items():
@@ -174,6 +176,8 @@ def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
                 continue
             if path.is_symlink():
                 entries[key + _LINK] = os.fsencode(os.readlink(path))
+            elif path.is_dir():
+                entries[key + _DIR] = b""
             elif path.is_file():
                 entries[key] = path.read_bytes()
     return entries

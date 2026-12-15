@@ -20,19 +20,28 @@ pytestmark = [
 _POINT = KILL_POINTS["apm_cli.install.deploy_snapshot:DeployJournal.record"]
 
 
-def _state(root: Path, links: dict[str, str]) -> dict[str, bytes]:
+def _state(root: Path, links: dict[str, str], dirs: tuple[str, ...] = ()) -> dict[str, bytes]:
     root.mkdir(parents=True)
     (root / "a.md").write_text("a\n", encoding="ascii")
     (root / "c.md").write_text("c\n", encoding="ascii")
     for name, target in links.items():
         (root / name).symlink_to(target)
+    for name in dirs:
+        (root / name).mkdir(parents=True)
     return snapshot({"project": root})
 
 
-def _cell(tmp: Path, *, pre: dict[str, str], after: dict[str, str]) -> Cell:
+def _cell(
+    tmp: Path,
+    *,
+    pre: dict[str, str],
+    after: dict[str, str],
+    pre_dirs: tuple[str, ...] = (),
+    after_dirs: tuple[str, ...] = (),
+) -> Cell:
     """A killed run whose converged state equals its pre-state; only *after* varies."""
-    before = _state(tmp / "pre", pre)
-    killed = _state(tmp / "after", after)
+    before = _state(tmp / "pre", pre, pre_dirs)
+    killed = _state(tmp / "after", after, after_dirs)
     done = SimpleNamespace(returncode=0, stdout="", stderr="")
     return Cell(
         point=_POINT,
@@ -89,4 +98,22 @@ def test_a_deployed_file_named_like_a_record_is_still_compared(tmp_path: Path) -
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text("{}\n", encoding="ascii")
     state = snapshot({"project": project, "home": home})
-    assert sorted(state) == sorted(f"project/{rel}" for rel in _LOOKALIKES)
+    files = sorted(key for key in state if not key.endswith("@dir"))
+    assert files == sorted(f"project/{rel}" for rel in _LOOKALIKES)
+    assert not [
+        key for key in state if key.startswith(("home/.apm/deployment", "home/.apm/install"))
+    ]
+
+
+def test_an_orphan_empty_directory_left_by_the_crash_breaks_the_law(tmp_path: Path) -> None:
+    cell = _cell(tmp_path, pre={}, after={}, after_dirs=(".claude/skills/orphan",))
+    assert (tmp_path / "after" / ".claude" / "skills" / "orphan").is_dir()
+    problems = law_problems(cell)
+    assert any("extra: project/.claude/skills/orphan@dir" in p for p in problems), problems
+
+
+def test_a_deleted_empty_user_directory_breaks_the_law(tmp_path: Path) -> None:
+    cell = _cell(tmp_path, pre={}, after={}, pre_dirs=(".claude/agents",))
+    assert not (tmp_path / "after" / ".claude" / "agents").exists()
+    problems = law_problems(cell)
+    assert any("missing: project/.claude/agents@dir" in p for p in problems), problems

@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import datetime
+from itertools import pairwise
 
 import pytest
 
-from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED, KNOWN_RED_CEILING, SIDES
+from tests.lifecycle.crash.kill_points import (
+    KILL_POINTS,
+    KNOWN_RED,
+    KNOWN_RED_CEILING,
+    KNOWN_RED_CEILING_HISTORY,
+    SIDES,
+)
 from tests.lifecycle.crash.seam import differences
 
 pytestmark = [
@@ -24,7 +31,7 @@ def test_each_known_red_cell_names_a_kill_point_its_bug_and_an_unexpired_review(
     today = datetime.date.today().isoformat()
     for (phase, side), (known, expiry) in KNOWN_RED.items():
         assert phase in KILL_POINTS and side in SIDES, (phase, side)
-        assert known.tracking == "#6383", known
+        assert known.tracking in {"#6383", "#6464"}, known
         assert expiry >= today, (
             f"{phase}:{side} known-red expired on {expiry}: review {known.tracking}"
         )
@@ -38,3 +45,16 @@ def test_an_empty_lockfile_differs_from_a_missing_one() -> None:
     assert differences({}, "/w", {"project/apm.lock.yaml": b"null\n"}, "/w") == [
         "extra: project/apm.lock.yaml"
     ]
+
+
+def test_the_ceiling_history_ends_at_the_ceiling_and_raises_once() -> None:
+    """Shrink-only, except the one raise QL ruled (PRRT_kwDOPyZEpc7EK8aG, #6464)."""
+    ceilings = [ceiling for ceiling, _ in KNOWN_RED_CEILING_HISTORY]
+    assert ceilings[-1] == KNOWN_RED_CEILING
+    raises = [
+        reason
+        for (before, _), (after, reason) in pairwise(KNOWN_RED_CEILING_HISTORY)
+        if after > before
+    ]
+    assert len(raises) <= 1, raises
+    assert all(reason.startswith("one-time raise: newly measured") for reason in raises), raises

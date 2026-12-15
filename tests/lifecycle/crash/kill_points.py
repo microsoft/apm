@@ -53,11 +53,16 @@ SIDES = ("before", "after")
 
 # Cells that break the law on a filed bug. Strict: a fix turns them green and
 # the entry must go. Never credited. Growing this set needs QL's ruling, and
-# tests/lifecycle/crash/test_kill_points.py ratchets its size. All eight share
-# one root cause (#6383): the commit marker is durable before apm.lock.yaml
-# reaches disk; they flip green together, never one by one.
-# Every known-red cell breaks the same clause of the law on #6383.
+# tests/unit/test_kill_point_registry.py ratchets its size. The #6383 cells share
+# one root cause: the commit marker is durable before apm.lock.yaml reaches
+# disk; they flip green together, never one by one. The #6464 cells leave only
+# empty target directories APM created.
+# Every #6383 cell breaks the same clause of the law.
 _SIGNATURE = r"neither the pre-state nor the converged state"
+# #6464: the only difference from the pre-state is empty directories APM created.
+_EMPTY_DIRS = (
+    r"neither the pre-state nor the converged state: vs pre \[('extra: [^']+@dir'(, )?)+\]"
+)
 _REVIEW_BY = "2027-03-31"
 
 
@@ -94,5 +99,35 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         KnownFailure("#6383", "apm.yml names the package, nothing deployed", _SIGNATURE),
         _REVIEW_BY,
     ),
+    (f"{_DEPLOY}:DeployJournal.record", "before"): (
+        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        _REVIEW_BY,
+    ),
+    (f"{_DEPLOY}:DeployJournal.record", "after"): (
+        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        _REVIEW_BY,
+    ),
+    (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
+        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        _REVIEW_BY,
+    ),
+    (f"{_DEPLOY}:DeployJournal.after_write", "after"): (
+        KnownFailure("#6464", "empty target directories left after the kill", _EMPTY_DIRS),
+        _REVIEW_BY,
+    ),
+    (f"{_DEPLOY}:DeployJournal.restore", "after"): (
+        KnownFailure("#6464", "empty target directories left after the rollback", _EMPTY_DIRS),
+        _REVIEW_BY,
+    ),
 }
-KNOWN_RED_CEILING = 8
+KNOWN_RED_CEILING = 13
+# Every change of the ceiling, oldest first. It only shrinks, except the one
+# raise QL ruled for residue the crash law could not see before (directories).
+KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
+    (8, "#6383 commit-window cells, QL rulings R-O18-1 and R-O18-4"),
+    (
+        13,
+        "one-time raise: newly measured pre-existing residue, not a new defect "
+        "(directory capture, PRRT_kwDOPyZEpc7EK8aG, #6464)",
+    ),
+)
