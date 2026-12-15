@@ -831,16 +831,11 @@ def representable_hooks(
                     f"(see {CLAUDE_HOOKS_DOC})",
                 )
             continue
-        if (
-            target == "gemini"
-            and isinstance(event, str)
-            and _EVENT_NAME.fullmatch(event)
-            and event not in GEMINI_HOOK_EVENTS
-        ):
-            # Gemini CLI ignores any other key, so writing it would leave a dead hook (#6644).
+        if target == "gemini" and event not in GEMINI_HOOK_EVENTS:
+            # Gemini CLI ignores any other key (a malformed one included), so writing it
+            # would leave a dead hook (#6644). Not kept: the next install retires an
+            # entry an older APM wrote under it, as for any event no longer produced.
             dropped = "events"
-            if keep_events is not None:
-                keep_events.add(event)
             if warn_for is not None:
                 _warn_unrepresentable(
                     target,

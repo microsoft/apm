@@ -3550,6 +3550,53 @@ class TestGeminiHookIntegration:
         assert hooks["SessionEnd"] == [mine]
         assert [e["hooks"][0]["command"] for e in hooks["AfterAgent"]] == ["echo stop"]
 
+    def test_a_malformed_event_name_never_bypasses_the_gemini_list(self, temp_project, capsys):
+        """#6644 review: a name with a stray space or punctuation is skipped like any other."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo x"}]}]
+        events = {"UserPromptSubmit ": hook, "Before-Tool": hook, "PreToolUse": hook}
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": events}))
+
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "pkg"), temp_project
+        )
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert sorted(settings["hooks"]) == ["BeforeTool"]
+        out = " ".join(capsys.readouterr().out.split())
+        for bad in ("UserPromptSubmit ", "Before-Tool"):
+            assert out.count(f"event '{bad}' is not a Gemini CLI hook event") == 1, out
+
+    def test_an_older_apms_own_undocumented_entry_is_retired_on_reinstall(
+        self, temp_project, monkeypatch
+    ):
+        """#6644 review: APM's SubagentStop entry goes once no longer produced; the user's stays."""
+        from apm_cli.integration import hook_native_formats
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "pkg"
+        (pkg_dir / "hooks").mkdir(parents=True)
+        hook = [{"hooks": [{"type": "command", "command": "echo apm"}]}]
+        (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {"SubagentStop": hook}}))
+        info = _make_package_info(pkg_dir, "pkg")
+        older = hook_native_formats.GEMINI_HOOK_EVENTS | {"SubagentStop"}
+        with monkeypatch.context() as patch:  # an older APM wrote SubagentStop as is
+            patch.setattr(hook_native_formats, "GEMINI_HOOK_EVENTS", older)
+            HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+        path = temp_project / ".gemini" / "settings.json"
+        settings = json.loads(path.read_text())
+        assert len(settings["hooks"]["SubagentStop"]) == 1
+        mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+        settings["hooks"]["SubagentStop"].append(mine)
+        path.write_text(json.dumps(settings))
+
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
+
+        assert json.loads(path.read_text())["hooks"]["SubagentStop"] == [mine]
+
     def test_flat_copilot_entries_become_nested_gemini(self, temp_project):
         """Flat Copilot hook entries (bash, timeoutSec) are transformed to Gemini format."""
         from apm_cli.integration.targets import KNOWN_TARGETS
