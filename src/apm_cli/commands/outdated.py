@@ -10,7 +10,6 @@ import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 import click
 
@@ -498,30 +497,13 @@ class _OutdatedAbort(Exception):
         self.public = public or message
 
 
-def _source_free(prefix: str, exc: BaseException) -> str:
-    """*prefix* with the exception class and, when known, file name and line only.
-
-    Parser errors quote the offending source line, which may hold MCP
-    environment values; the JSON report never repeats it.
-    """
-    where = ""
-    seen: BaseException | None = exc
-    while seen is not None and not where:
-        mark = getattr(seen, "problem_mark", None) or getattr(seen, "context_mark", None)
-        if mark is not None and getattr(mark, "line", None) is not None:
-            raw = str(getattr(mark, "name", "") or "")
-            # A mark from parsed text is named "<unicode string>"; the file is apm.yml.
-            name = "apm.yml" if not raw or raw.startswith("<") else Path(raw).name
-            where = f" at {name}:{mark.line + 1}"
-        seen = seen.__cause__ or seen.__context__
-    return f"{prefix} ({type(exc).__name__}{where})"
-
-
 def _manifest_abort(exc: Exception) -> _OutdatedAbort:
+    from ..core.json_envelope import source_free_message
+
     return _OutdatedAbort(
         "manifest-invalid",
         f"Failed to parse apm.yml: {exc}",
-        public=_source_free("Failed to parse apm.yml", exc),
+        public=source_free_message("Failed to parse apm.yml", exc),
     )
 
 
@@ -738,7 +720,13 @@ def outdated(global_, verbose, parallel_checks, output_format="text"):
 
 def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
     """Emit one ``outdated`` JSON document and keep the text-mode exit codes."""
-    from ..core.json_envelope import emit, error_entry, report, reserved_stdout
+    from ..core.json_envelope import (
+        emit,
+        error_entry,
+        report,
+        reserved_stdout,
+        source_free_message,
+    )
     from ..deps.outdated_report import COMMAND, SCHEMA_VERSION, build_outdated_report
 
     with reserved_stdout():
@@ -764,7 +752,9 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
             doc = report(
                 COMMAND,
                 ok=False,
-                errors=[error_entry("outdated-failed", _source_free("apm outdated failed", exc))],
+                errors=[
+                    error_entry("outdated-failed", source_free_message("apm outdated failed", exc))
+                ],
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
