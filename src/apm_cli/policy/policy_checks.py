@@ -1646,6 +1646,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
     require_deps: Iterable[DependencyReference] | None = None,
+    root_mcp_deps: Sequence | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1823,7 +1824,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
-        mcp_checks.append(check_mcp_pinned_version(mcp_list, policy.mcp))
+        # Pins judge the root declarations themselves when the caller has them.
+        pinned = mcp_list if root_mcp_deps is None else list(root_mcp_deps)
+        mcp_checks.append(check_mcp_pinned_version(pinned, policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
     if effective_target is not None:
@@ -1979,6 +1982,7 @@ def run_policy_checks(
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
+        root_mcp_deps=manifest.get_all_mcp_dependencies(),
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,

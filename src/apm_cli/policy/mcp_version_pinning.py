@@ -22,10 +22,6 @@ if TYPE_CHECKING:
 
 CHECK_NAME = "mcp-pinned-version"
 _RULE = "mcp.require_pinned_version"
-_EXACT = re.compile(
-    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
-)
 _WILDCARD = re.compile(r"(^|[.\s])[xX*](?=$|[.\s])")
 _RANGE = re.compile(r"[\^~<>=|]|\s-\s")
 _FIX = "declare an exact version such as 1.2.3"
@@ -33,12 +29,14 @@ _FIX = "declare an exact version such as 1.2.3"
 
 def unpinned_reason(version: object) -> str | None:
     """Why *version* does not pin one server release, or ``None`` when it is exact."""
+    from ..marketplace.semver import parse_semver
+
     if version is None:
         return f"no version ({_FIX})"
     text = str(version).strip()
     if not text:
         return f"empty version ({_FIX})"
-    if _EXACT.match(text):
+    if parse_semver(text) is not None:  # the one exact-version parser (SemVer 2.0.0)
         return None
     if text.lower() == "latest":
         return f"'latest' moves ({_FIX})"
@@ -56,7 +54,12 @@ def _is_root_registry_server(server: object) -> bool:
 
 
 def check_mcp_pinned_version(mcp_deps: Sequence[object], policy: McpPolicy) -> CheckResult:
-    """Check: every root-declared registry MCP server names an exact version."""
+    """Check: every root-declared registry MCP server names an exact version.
+
+    *mcp_deps* are the root manifest's own declarations, every one of them:
+    a deployment view that deduplicates names or adds bundle servers is not
+    what the author pinned.
+    """
     if not policy.require_pinned_version:
         return CheckResult(CHECK_NAME, True, "Pinned MCP server version requirement disabled")
     subjects = list(

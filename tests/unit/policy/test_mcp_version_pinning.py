@@ -8,7 +8,7 @@ from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.mcp_version_pinning import check_mcp_pinned_version, unpinned_reason
 from apm_cli.policy.schema import McpPolicy
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-policy-mcp-require-pinned-version")]
 
 _ON = McpPolicy(require_pinned_version=True)
 
@@ -27,6 +27,9 @@ def test_an_exact_semver_version_is_pinned(version: str) -> None:
         ("=1.2.3", "version range '=1.2.3'"),
         ("1.2.3 - 1.4.0", "version range '1.2.3 - 1.4.0'"),
         ("1.2.X", "wildcard version '1.2.X'"),
+        ("1.2.3-01", "'1.2.3-01' is not an exact version"),
+        ("1.2.3-rc.01", "'1.2.3-rc.01' is not an exact version"),
+        ("\uff11.2.3", "'\uff11.2.3' is not an exact version"),
     ],
 )
 def test_a_version_that_can_name_more_than_one_release_is_not_pinned(

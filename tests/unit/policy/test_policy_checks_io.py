@@ -25,6 +25,7 @@ from apm_cli.policy.schema import (
     DependencyPolicy,
     IntegrityPolicy,
     ManifestPolicy,
+    McpPolicy,
     SecurityPolicy,
     UnmanagedFilesPolicy,
 )
@@ -1268,3 +1269,28 @@ class TestRunPolicyChecksMalformedManifest:
         policy = ApmPolicy()
         result = run_policy_checks(tmp_path, policy)
         assert not result.passed, "Malformed apm.yml must not silently pass policy checks"
+
+
+def test_audit_judges_every_root_mcp_declaration_not_the_deployed_view(tmp_path: Path) -> None:
+    """With a lockfile, audit's MCP view keeps one entry per server; the pin check still
+    judges each root declaration, so a dev ``latest`` behind a pinned prod entry fails (#5542)."""
+    server = "io.example/pinned"
+    _write_apm_yml(
+        tmp_path,
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "dependencies": {"mcp": [{"name": server, "version": "1.2.3"}]},
+            "devDependencies": {"mcp": [{"name": server, "version": "latest"}]},
+        },
+    )
+    _write_lockfile(
+        tmp_path,
+        {"lockfile_version": "1", "generated_at": "2025-01-01T00:00:00Z", "dependencies": []},
+    )
+
+    result = run_policy_checks(tmp_path, ApmPolicy(mcp=McpPolicy(require_pinned_version=True)))
+
+    check = {c.name: c for c in result.checks}["mcp-pinned-version"]
+    assert check.passed is False
+    assert check.details == [f"{server}: 'latest' moves (declare an exact version such as 1.2.3)"]

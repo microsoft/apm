@@ -34,12 +34,7 @@
       },
       "patternProperties": { "^x-[a-z][a-z0-9-]*$": {} }
     },
-    "mcp": {
-      "type": "object",
-      "properties": {
-        "require_pinned_version": { "type": "boolean", "default": false }
-      }
-    },
+    "mcp": { "type": "object" },
     "compilation": { "type": "object" },
     "manifest": { "type": "object" },
     "unmanaged_files": { "type": "object" }
