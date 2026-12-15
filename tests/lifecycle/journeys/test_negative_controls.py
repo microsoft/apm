@@ -211,11 +211,11 @@ def test_every_journey_oracle_kills_its_seeded_faults(lifecycle_world, capsys) -
             outcomes[control.id] = "killed"
         else:
             outcomes[control.id] = f"survived: {control.fault}"
-    report = {"oracles": adequacy(outcomes), "gaps": coverage_gaps()}
+    report = {"per_oracle": adequacy(outcomes), "gaps": coverage_gaps()}
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="ascii")
     with capsys.disabled():
-        for oracle, row in report["oracles"].items():
+        for oracle, row in report["per_oracle"].items():
             known = (
                 f", {len(row['known_survivors'])} known survivor" if row["known_survivors"] else ""
             )
@@ -224,4 +224,4 @@ def test_every_journey_oracle_kills_its_seeded_faults(lifecycle_world, capsys) -
     with open(REPORT, encoding="ascii") as handle:
         written = json.load(handle)
     assert written["gaps"] == []
-    assert [s for row in written["oracles"].values() for s in row["survivors"]] == []
+    assert [s for row in written["per_oracle"].values() for s in row["survivors"]] == []
