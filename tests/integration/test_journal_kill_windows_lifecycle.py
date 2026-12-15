@@ -915,3 +915,85 @@ def test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_
     assert "left by an interrupted install" in replayed.stdout + replayed.stderr, evidence(replayed)
     assert _state(world) == converged
     assert list(snapshots.glob("deploy-*")) == [], sorted(snapshots.iterdir())
+
+
+# -- QL rulings on the #6467 review: the gate reads where the command reads apm.yml --
+
+
+def _stopped(result: CommandResult, retry: str) -> None:
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+
+
+def test_compile_with_root_stops_on_the_unfinished_install_of_the_apm_yml_it_reads(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``--root`` moves where compile deploys, not where it reads apm.yml: an unfinished
+    install in the current directory stops it, however clean the root is."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    clean = tmp_path / "elsewhere"
+    clean.mkdir()
+    half = _state(world)
+
+    result = world.apm("compile", "--root", str(clean))
+
+    _stopped(result, retry)
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the root"
+
+
+@pytest.mark.parametrize("reader", [("lock",), ("update", "--dry-run")], ids=["lock", "update"])
+def test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """``lock`` and ``update`` find the project in the closest ancestor holding apm.yml:
+    from a subdirectory, that project's unfinished install stops them."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    nested = world.project / "docs"
+    nested.mkdir()
+    half = _state(world)
+
+    result = world.runner.run(reader, cwd=nested, env=world.env)
+
+    _stopped(result, retry)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+def test_deps_list_all_with_g_stops_on_an_unfinished_project_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``deps list --all`` reads both scopes even with ``-g``: an unfinished project
+    install stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("deps", "list", "--all", "-g")
+
+    _stopped(result, retry)
+    assert _state(world) == half, "deps list changed the half-applied project"
+
+
+@pytest.mark.parametrize("verb", ["approve", "deny"])
+def test_a_user_trust_decision_outside_a_project_stops_on_an_unfinished_user_install(
+    tmp_path: Path, apm_binary_path: Path, verb: str
+) -> None:
+    """Outside a project, ``approve --user`` and ``deny --user`` read the user workspace:
+    a killed ``-g`` add there stops them before any trust decision is written."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    package = str(world.project / world.write_package("delta"))
+    _install_killed(
+        world, "-g", "--target", "claude", package, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    journal = _records(world)
+    assert journal, "the user-scope kill left no install record"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    result = world.runner.run((verb, "--user", "delta"), cwd=outside, env=world.env)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output, evidence(result)
+    assert _records(world) == journal, f"{verb} wrote to the install record"
+    assert not any(outside.iterdir()), f"{verb} wrote outside the project"

@@ -657,8 +657,9 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     advice = next(
         (
             found
-            for scope, workspace in candidate_workspaces(raw_args, Path.cwd())
-            if (found := unfinished_install_advice(scope, workspace, stops=stops)) is not None
+            for scope, workspace, deploys in candidate_workspaces(raw_args, Path.cwd())
+            if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
+            is not None
         ),
         None,
     )

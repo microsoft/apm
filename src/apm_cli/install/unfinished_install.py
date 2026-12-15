@@ -14,7 +14,7 @@ from typing import Any
 
 
 def unfinished_install_advice(
-    scope: Any, workspace: Path | None = None, *, stops: bool = True
+    scope: Any, workspace: Path | None = None, *, stops: bool = True, deploys: bool = True
 ) -> str | None:
     """The reason to stop and the command to run, or ``None`` when nothing is left.
 
@@ -23,6 +23,8 @@ def unfinished_install_advice(
     deploy journal counts only once the process that wrote it is dead (its own
     owner lock): while it runs, readers wait or read as they always did.
     ``stops=False`` words the advice for ``apm audit``, which reports instead.
+    ``deploys=False`` checks only the manifest record: the workspace is where the
+    command reads ``apm.yml``, not where it deploys (``--root``).
     """
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
     from apm_cli.core.scope import get_apm_home, get_modules_dir
@@ -47,7 +49,7 @@ def unfinished_install_advice(
         # Its owner is dead: read the record once more, since its install may just have
         # finished and removed it between the first read and the owner check (#6502).
         manifest = unfinished_manifest_advice(workspace, stops=stops)
-    if manifest is not None:
+    if manifest is not None or not deploys:
         return manifest
     stores = unfinished_deploy(
         get_apm_home() / "install-snapshots",
@@ -63,23 +65,41 @@ def unfinished_install_advice(
     return None
 
 
-def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path | None]]:
-    """The ``(scope, workspace)`` a command with *raw_args* reads (#6383): exactly one,
-    or both scopes for ``deps list --all``.
+def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path | None, bool]]:
+    """``(scope, workspace, deploys)`` for each workspace a command with *raw_args* reads
+    (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
+    only ``apm.yml`` is read there.
 
-    ``--root DIR`` names the workspace; else ``-g`` reads the user workspace;
-    else the current directory's project. No ancestor is walked.
+    - ``--root DIR`` deploys into DIR; ``install`` and ``compile`` still read
+      ``apm.yml`` from the current directory.
+    - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
+    - ``-g`` reads the user workspace.
+    - ``lock`` and ``update`` find the project in the closest ancestor holding an
+      ``apm.yml``.
+    - ``approve`` and ``deny --user`` outside a project read the user workspace.
+    - Anything else reads the current directory's project; no ancestor is walked.
     """
-    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.scope import InstallScope, manifest_file
 
     args = list(raw_args)
-    for i, arg in enumerate(args):
-        if arg == "--root" and i + 1 < len(args):
-            return [(InstallScope.PROJECT, Path(args[i + 1]))]
-        if arg.startswith("--root="):
-            return [(InstallScope.PROJECT, Path(arg.split("=", 1)[1]))]
-    if {"-g", "--global"} & set(args):
-        return [(InstallScope.USER, None)]
     verbs = [arg for arg in args if not arg.startswith("-")]
-    both = verbs[:2] == ["deps", "list"] and "--all" in args
-    return [(InstallScope.PROJECT, None)] + ([(InstallScope.USER, None)] if both else [])
+    verb = verbs[0] if verbs else ""
+    for i, arg in enumerate(args):
+        root = args[i + 1] if arg == "--root" and i + 1 < len(args) else None
+        if arg.startswith("--root="):
+            root = arg.split("=", 1)[1]
+        if root is not None:
+            source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
+            return [(InstallScope.PROJECT, Path(root), True), *source]
+    if verbs[:2] == ["deps", "list"] and "--all" in args:
+        return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
+    if {"-g", "--global"} & set(args):
+        return [(InstallScope.USER, None, True)]
+    if verb in ("lock", "update"):
+        from apm_cli.commands._helpers import discover_project_manifest
+
+        found, _ = discover_project_manifest(cwd)
+        return [(InstallScope.PROJECT, None if found is None else found.parent, True)]
+    if verb in ("approve", "deny") and "--user" in args and not manifest_file(cwd).is_file():
+        return [(InstallScope.USER, None, True)]
+    return [(InstallScope.PROJECT, None, True)]
