@@ -2482,12 +2482,27 @@ INTEGRATION_WORKERS = 4
 INTEGRATION_OVERHEAD_SECONDS = 75
 
 
+def _xdist_group(rest: str) -> str | None:
+    """The ``@<group>`` xdist appends to a node ID; an ``@`` inside its parameters is not one."""
+    tail = rest[rest.rfind("]") + 1 :]
+    return tail.rpartition("@")[2] if "@" in tail else None
+
+
 def _integration_shard_loads(
-    plan: ci_sharding.FilePartition, durations: Mapping[str, float]
+    plan: ci_sharding.FilePartition,
+    durations: Mapping[str, float],
+    sources: Mapping[str, str],
 ) -> list[tuple[float, float]]:
     """Each shard's serial seconds as the planner counts them (split-module residuals
-    and nightly-only weights included) and its longest serial unit: one test, or the
-    tests of one xdist group (node IDs ending ``@<group>``)."""
+    and nightly-only weights included) and its longest serial unit: one test, the
+    measured tests of one xdist group, or a grouped module with no measured group
+    nodes at its planned weight."""
+    weights = ci_sharding.module_weights(list(sources), durations)
+    measured_groups = {
+        module
+        for module, _, rest in (node.partition("::") for node in durations)
+        if rest and _xdist_group(rest)
+    }
     loads = []
     for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
         entries = set(shard)
@@ -2498,11 +2513,19 @@ def _integration_shard_loads(
             top = re.split(r"::|\[|@", rest, maxsplit=1)[0]
             if not rest or (module not in entries and f"{module}::{top}" not in entries):
                 continue
-            if "@" in rest:
-                groups[rest.rsplit("@", 1)[1]] += node_seconds
+            group = _xdist_group(rest)
+            if group:
+                groups[group] += node_seconds
             else:
                 tests.append(node_seconds)
-        loads.append((seconds, max([0.0, *tests, *groups.values()])))
+        fallback = [
+            weights[module]
+            for module in entries
+            if module in sources
+            and module not in measured_groups
+            and ci_sharding._GROUP_NAME.search(sources[module])
+        ]
+        loads.append((seconds, max([0.0, *tests, *groups.values(), *fallback])))
     return loads
 
 
@@ -2529,9 +2552,10 @@ def test_integration_shards_fit_their_timeout() -> None:
     step = workflow_step(
         workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
     )
-    _args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    args, plan, durations = _job_plan("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    sources = ci_sharding.select_test_modules(args.targets, args.marker_expression, REPO_ROOT)
     _assert_integration_shard_budget(
-        _integration_shard_loads(plan, durations), int(step["timeout-minutes"])
+        _integration_shard_loads(plan, durations, sources), int(step["timeout-minutes"])
     )
 
 
@@ -2581,7 +2605,41 @@ def test_integration_shard_budget_counts_what_the_planner_counts(
     sources = {"tests/integration/test_a.py": _TWO_TESTS, "tests/integration/test_b.py": _ONE_TEST}
     plan = ci_sharding.partition_modules(sources, 2, durations)
     with pytest.raises(AssertionError, match="integration shard"):
-        _assert_integration_shard_budget(_integration_shard_loads(plan, durations), 25)
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+_GROUPED = (
+    'import pytest\n\npytestmark = pytest.mark.xdist_group(name="g")\n\n\n'
+    "def test_p():\n    pass\n\n\ndef test_q():\n    pass\n"
+)
+
+
+def test_an_at_sign_in_a_parameter_id_is_not_an_xdist_group() -> None:
+    durations = {
+        "tests/integration/test_a.py::test_x[a@1.1.0]": 700.0,
+        "tests/integration/test_a.py::test_x[b@1.1.0]": 700.0,
+    }
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(1400.0, 700.0)]
+
+
+@pytest.mark.parametrize("measured", [True, False], ids=["module-total", "nightly-only"])
+def test_a_grouped_module_without_group_nodes_keeps_its_serial_pole(measured: bool) -> None:
+    """A grouped module known only by its module total runs serially at that weight,
+    beside a measured module in the same shard."""
+    grouped = {"tests/integration/test_g.py": 3000.0}
+    other = {"tests/integration/test_b.py::test_z": 10.0}
+    durations = ci_sharding.merge_time_durations(
+        {} if measured else grouped, {**other, **grouped} if measured else other
+    )
+    sources = {"tests/integration/test_g.py": _GROUPED, "tests/integration/test_b.py": _ONE_TEST}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    assert _integration_shard_loads(plan, durations, sources) == [(3010.0, 3000.0)]
+    with pytest.raises(AssertionError, match="integration shard 1"):
+        _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
