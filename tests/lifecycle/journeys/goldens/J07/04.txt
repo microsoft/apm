@@ -14,19 +14,9 @@ $ rm -rf apm_modules .agents .github
 $ apm install --frozen
 [exit 0]
 --- stdout
-[>] Installing dependencies from apm.yml...
-[>] Resolving acme/live-kit...
-[>] Resolving acme/release-kit...
-[>] Resolving lifecycle/p-skill...
 [i] Targets: copilot  (source: apm.yml)
-  [+] acme/live-kit #main @<SHA8>
-  |-- 1 instruction(s) integrated -> .github/instructions/
-  |-- 1 skill(s) integrated -> .agents/skills/
-  [+] acme/release-kit #<SHA40> @<SHA8>
-  |-- 2 skill(s) integrated -> .agents/skills/
-  [+] lifecycle/p-skill #v1.0.0 @<SHA8>
-  |-- 1 skill(s) integrated -> .agents/skills/
-
-[*] Installed 3 APM dependencies in <DUR>.
+[+] 3 packages from apm.lock.yaml (lockfile unchanged)
+  copilot  4 skills, 1 rule -> .agents/skills/, .github/instructions/  committed by team
+Done in <DUR>
 [i] Deployed files verified against apm.lock.yaml.
 --- stderr
