@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
 import pytest
 
-from scripts.real_harness import crosscheck
+from scripts.real_harness import crosscheck, probe
 from scripts.real_harness.crosscheck import Report
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
@@ -180,3 +181,47 @@ def test_harness_reports_keep_their_basis(tmp_path: Path) -> None:
     assert ("instruction", "r", str(tmp_path / ".github/instructions/r.instructions.md")) in {
         (r.kind, r.name, r.path) for r in copilot
     }
+
+
+def _deploy_run(out: Path, cells: list[str]) -> Path:
+    expected = out.parent / "expected.json"
+    expected.write_text(
+        json.dumps({"cells": {cell: {"verdict": "LOADS"} for cell in cells}}), encoding="utf-8"
+    )
+    for cell in cells:
+        (out / cell).mkdir(parents=True)
+        (out / cell / "cell.json").write_text(
+            json.dumps({"cell": cell, "verdict": "LOADS", "reason": "fixture"}), encoding="utf-8"
+        )
+    return expected
+
+
+def test_check_fails_when_an_expected_world_ran_no_cross_check(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    expected = _deploy_run(out, ["claude-deploy-mcp-project", "pi-deploy-mcp-project"])
+    assert probe.check(out, expected) == [
+        "claude-deploy-project: no apm list cross-check ran (missing crosscheck.json)"
+    ]
+
+
+def test_check_fails_on_a_cross_check_mismatch_naming_both_values(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    expected = _deploy_run(out, ["copilot-deploy-skill-user"])
+    row = {
+        "item": "skill s (user)",
+        "field": "path",
+        "basis": "configured",
+        "verdict": "mismatch",
+        "apm_list": "/h/.agents/skills/s",
+        "harness": "/h/.copilot/skills/s",
+        "reason": "",
+    }
+    result = {"compared": 1, "mismatches": [row], "controls": []}
+    (out / "copilot-deploy-user").mkdir()
+    (out / "copilot-deploy-user" / "crosscheck.json").write_text(
+        json.dumps(result), encoding="utf-8"
+    )
+    assert probe.check(out, expected) == [
+        "copilot-deploy-user: skill s (user) path: apm list says /h/.agents/skills/s, "
+        "the harness (configured) says /h/.copilot/skills/s"
+    ]

@@ -1297,6 +1297,7 @@ def check(
             )
         elif not unproven:
             counts["known_red" if want.get("issue") else "passed"] += 1
+    problems.extend(crosscheck_problems(out, wanted))
     missing = [cell for cell in wanted if cell not in seen]
     if not counts["executed"]:
         problems.append(f"no expected cell ran ({counts['expected']} expected)")
@@ -1310,6 +1311,36 @@ def check(
         {"harnesses": list(harnesses), **counts, "missing": missing, "ok": not problems},
     )
     return problems
+
+
+def crosscheck_problems(out: Path, wanted: list[str]) -> list[str]:
+    """The apm list cross-check of every expected Claude and Copilot deploy world (#5751).
+
+    A world without a crosscheck.json fails: the expected worlds come from the
+    expected deploy cells, never from what ran.
+    """
+    from scripts.real_harness import crosscheck
+    from scripts.real_harness.deploy import CROSSCHECK_HARNESSES
+
+    worlds = sorted(
+        {
+            f"{cell.split('-', 1)[0]}-deploy-{cell.rsplit('-', 1)[1]}"
+            for cell in wanted
+            if "-deploy-" in cell and cell.split("-", 1)[0] in CROSSCHECK_HARNESSES
+        }
+    )
+    found = []
+    for world in worlds:
+        path = out / world / "crosscheck.json"
+        if not path.is_file():
+            found.append(f"{world}: no apm list cross-check ran (missing crosscheck.json)")
+            continue
+        result = json.loads(path.read_text(encoding="utf-8"))
+        if result.get("error"):
+            found.append(f"{world}: apm list cross-check: {result['error']}")
+            continue
+        found.extend(crosscheck.problems(result, world))
+    return found
 
 
 def cells_line(out: Path) -> str:

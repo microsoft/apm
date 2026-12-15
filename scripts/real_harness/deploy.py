@@ -37,7 +37,7 @@ import shutil
 import threading
 from pathlib import Path
 
-from scripts.real_harness import probe
+from scripts.real_harness import crosscheck, probe
 from scripts.real_harness.probe import _ANSI, _PROBE_JS, SCOPES, Cell, _json, _read, _tail, _write
 
 PACKAGE = "rh-deploy"
@@ -53,6 +53,9 @@ SUPPORTED: dict[str, dict[str, tuple[str, ...]]] = {
     "pi": {"skill": SCOPES, "mcp": SCOPES, "instructions": ("project",)},
 }
 STUB_MODEL = "rh-model"
+# Harnesses whose reports the apm list cross-check compares (#5751).
+CROSSCHECK_HARNESSES = ("claude", "copilot")
+_COPILOT_LISTS = ("skill", "mcp", "instruction", "plugin")
 
 
 def cell_id(harness: str, primitive: str, scope: str) -> str:
@@ -121,6 +124,8 @@ class DeployRun(Cell):
         self.requests = self.logs / "model-requests.jsonl"
         self.agent_dir = self.root / "pi-agent"
         self.stub_url = probe.DEAD_ANTHROPIC
+        self.init_event: dict | None = None
+        self.copilot_lists: dict[str, object] = {}
 
     @property
     def fixture(self) -> str:
@@ -235,6 +240,7 @@ class DeployRun(Cell):
             return "tools/list" in self.mcp_methods() and "/v1/messages" in self.model_requests()
 
         output, init = self.claude_session("session", self.project, ready)
+        self.init_event = init
         self.evidence["session_tail"] = _tail(output, 2000)
         if init is not None:
             self.evidence["init"] = {k: init.get(k) for k in ("skills", "mcp_servers")}
@@ -311,6 +317,34 @@ class DeployRun(Cell):
             for server in listed.get("servers") or []
         ]
 
+    # -- apm list cross-check (#5751) ------------------------------------------
+
+    def copilot_configured(self) -> None:
+        """Copilot's list commands as JSON, before the session (configured, never loaded)."""
+        for kind in _COPILOT_LISTS:
+            argv = ["copilot", kind, "list", "--json"]
+            proc = self.run(f"list-{kind}-json", argv, self.project, timeout=90)
+            self.copilot_lists[kind] = crosscheck.load_json(proc.stdout)
+
+    def cross_check(self) -> None:
+        """Compare ``apm list -f json`` with the harness reports; write crosscheck.json."""
+        flags = ["-g"] if self.scope == "user" else []
+        argv = [*probe.apm_argv(), "list", "-f", "json", *flags]
+        listing = crosscheck.load_json(self.run("apm-list", argv, self.project).stdout)
+        root = self.project if self.scope == "project" else self.home
+        lock = root / ("apm.lock.yaml" if self.scope == "project" else ".apm/apm.lock.yaml")
+        if self.harness == "claude":
+            _json(self.logs / "init-event.json", self.init_event or {})
+            reports = crosscheck.claude_reports(self.init_event, self.project, self.home)
+        else:
+            reports = crosscheck.copilot_reports(self.copilot_lists, self.project)
+        if not isinstance(listing, dict):
+            result = {"harness": self.harness, "error": "apm list -f json printed no JSON"}
+        else:
+            recorded = crosscheck.lock_hashes(_read(lock))
+            result = crosscheck.crosscheck(listing, self.harness, reports, root, recorded)
+        _json(self.root / "crosscheck.json", result)
+
     # -- signals and verdicts ------------------------------------------------
 
     def handshake(self) -> bool:
@@ -383,10 +417,14 @@ class DeployRun(Cell):
             self.evidence["cli_missing"] = f"pinned {self.harness} CLI not found on PATH"
         elif self.apm("apm-install", "install") and self.apm("apm-compile", "compile"):
             self.write_control_hook()
+            if self.harness == "copilot":
+                self.copilot_configured()
             self.reset_markers()
             with ModelStub(self.requests) as stub:
                 self.stub_url = stub.url
                 getattr(self, self.harness)()
+            if self.harness in CROSSCHECK_HARNESSES:
+                self.cross_check()
         version = self.harness_version() if binary else "missing"
         return [
             self.finish_cell(primitive, version)
