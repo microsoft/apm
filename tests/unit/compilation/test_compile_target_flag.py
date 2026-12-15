@@ -2,7 +2,7 @@
 
 Tests cover:
 - --target vscode only generates AGENTS.md
-- --target agents is alias for vscode
+- --target agents was removed in v1.0.0 (use copilot)
 - --target claude only generates CLAUDE.md
 - --target all generates both files (default)
 - Invalid target value raises error
@@ -1126,14 +1126,15 @@ Use type hints in Python code.
         finally:
             os.chdir(original_dir)
 
-    def test_target_flag_accepts_agents(self, runner, temp_project):
-        """Test that --target agents is accepted."""
+    def test_target_flag_refuses_removed_agents_alias(self, runner, temp_project):
+        """--target agents was removed in v1.0.0 (#6296) and names its replacement."""
         original_dir = os.getcwd()
         try:
             os.chdir(temp_project)
             result = runner.invoke(cli, ["compile", "--target", "agents", "--dry-run"])
 
-            assert "Invalid value for '--target'" not in result.output
+            assert result.exit_code == 2
+            assert "'--target agents' was removed in v1.0.0" in result.output
         finally:
             os.chdir(original_dir)
 

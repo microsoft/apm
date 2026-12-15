@@ -14,7 +14,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.deprecations import deprecation_message
 from apm_cli.integration import write_seam
 
 if TYPE_CHECKING:
@@ -513,18 +512,6 @@ def run(ctx: InstallContext) -> None:
         from apm_cli.core.target_catalog import expand_all
 
         _explicit = list(expand_all("install"))
-
-    # ------------------------------------------------------------------
-    # Deprecation warning for legacy '--target agents' alias (cli-review §1)
-    # Driven by the raw-token flag set in parse_target_field() so that
-    # multi-token inputs like "--target copilot,agents" still surface the
-    # warning even after alias resolution collapses "agents" away.
-    # ------------------------------------------------------------------
-    from apm_cli.core.target_detection import agents_alias_was_detected
-
-    if agents_alias_was_detected():
-        if ctx.logger:
-            ctx.logger.warning(deprecation_message("target-agents"))
 
     _is_user = ctx.scope is InstallScope.USER
 

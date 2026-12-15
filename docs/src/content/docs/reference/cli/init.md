@@ -60,7 +60,7 @@ Target precedence: `--target` flag > interactive prompt > auto-detect at
 compile time (used with `--yes` or in non-TTY shells).
 
 `init` writes only manifest-safe stable targets, canonicalizing aliases first.
-For example, `--target agents` and `--target vscode` persist `copilot`,
+For example, `--target vscode` persists `copilot`,
 `--target agy` persists `antigravity`, and `--target all` expands to the
 default stable set. `--target intellij` names an IDE, not a target: `init`
 exits `1` before writing anything (use `copilot` for GitHub Copilot in

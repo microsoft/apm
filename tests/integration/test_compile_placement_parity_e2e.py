@@ -89,7 +89,7 @@ def _compile(project_root: Path) -> list[ContextOptimizer]:
         optimizers.append(self)
 
     with patch.object(ContextOptimizer, "__init__", spy_init):
-        result = CliRunner().invoke(cli, ["compile", "--target", "agents"], catch_exceptions=False)
+        result = CliRunner().invoke(cli, ["compile", "--target", "copilot"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     return optimizers
 

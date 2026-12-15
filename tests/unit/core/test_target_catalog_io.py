@@ -36,17 +36,17 @@ def test_command_help_and_errors_advertise_every_accepted_value(command: str) ->
     )
     labels = [target.strip() for target in valid_line.partition(":")[2].split(",")]
     error_values = {label.split(" (")[0] for label in labels}
-    assert error_values == set(accepted_target_values(command))
+    flag_values = accepted_target_values(command) - {"agents"}
+    assert error_values == set(flag_values)
     # RA-037: every alias names its target; a deprecated one says so.
     assert "vscode (deprecated alias of copilot)" in labels
-    assert "agents (alias of copilot)" in labels
     assert "agy (alias of antigravity)" in labels
+    # '--target agents' was removed in v1.0.0 (#6296): never advertised.
+    assert not [label for label in labels if label.startswith("agents")]
     assert [label for label in labels if "(" not in label] == sorted(
-        value
-        for value in accepted_target_values(command)
-        if value not in {"vscode", "agents", "agy"}
+        value for value in flag_values if value not in {"vscode", "agy"}
     )
-    for value in accepted_target_values(command):
+    for value in flag_values:
         assert value in help_result.output
 
 

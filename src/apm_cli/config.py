@@ -268,6 +268,9 @@ def unset_temp_dir() -> None:
     _unset_config_key("temp_dir")
 
 
+_SET_TARGET_COMMAND = "apm config set target"
+
+
 def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
     """Get the configured default target used by ``apm install``.
 
@@ -277,9 +280,14 @@ def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
     Returns:
         Parsed target value from config, or ``None`` when unset/invalid.
     """
-    from apm_cli.core.target_detection import parse_target_field
+    from apm_cli.core.target_detection import (
+        parse_target_field,
+        refuse_removed_flag_target_alias,
+    )
 
     value = get_config(create=create_config).get(_INSTALL_TARGET_KEY)
+    # A default saved before v1.0.0 names its fix rather than silently going away.
+    refuse_removed_flag_target_alias(value, flag=_SET_TARGET_COMMAND)
     try:
         return parse_target_field(value)
     except ValueError:
@@ -298,8 +306,14 @@ def set_install_target(target: str) -> str | list[str]:
     Raises:
         ValueError: If *target* is not a valid target expression.
     """
+    from apm_cli.core.target_catalog import (
+        removed_flag_target_alias,
+        removed_flag_target_alias_message,
+    )
     from apm_cli.core.target_detection import parse_target_field
 
+    if removed_flag_target_alias(target) is not None:
+        raise ValueError(removed_flag_target_alias_message(_SET_TARGET_COMMAND))
     parsed = parse_target_field(target)
     if parsed is None:
         raise ValueError("Invalid target: target value must not be empty")

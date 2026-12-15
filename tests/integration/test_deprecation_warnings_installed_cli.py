@@ -184,18 +184,6 @@ SCENARIOS: dict[str, Scenario] = {
         "[!] marketplace.yml is deprecated. Run 'apm marketplace migrate' to fold "
         "marketplace.yml into apm.yml.",
     ),
-    "target-agents": Scenario(
-        {
-            "apm.yml": _MANIFEST + "dependencies:\n  apm:\n    - ./pkg\n",
-            ".github/.keep": "",
-            **_LOCAL_DEP,
-        },
-        ("install", "--target", "agents"),
-        "stdout",
-        "[!] '--target agents' is deprecated -- it maps to 'copilot' (.github/), not "
-        "'.agents/'. Use '--target copilot' or '--target agent-skills' "
-        "(.agents/skills/). Removal in v1.0.",
-    ),
     "mcp-angle-var": Scenario(
         {
             "apm.yml": _MANIFEST
