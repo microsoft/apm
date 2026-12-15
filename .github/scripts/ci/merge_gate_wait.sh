@@ -117,10 +117,12 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       continue
     fi
 
-    # Prefer the newest run that was not cancelled: re-toggling a label can
-    # start a duplicate workflow run that concurrency cancels while the live
-    # run continues. Only when every run is cancelled does that verdict stand.
-    pick='.check_runs | sort_by(.started_at) | reverse | (map(select(.conclusion != "cancelled")) | .[0]) // .[0]'
+    # When the newest run was cancelled (re-toggling a label can start a
+    # duplicate run that concurrency cancels while the live run continues),
+    # fall back to the newest run that was neither cancelled nor skipped; an
+    # older skipped run never stands in for a cancelled one. Otherwise the
+    # newest run decides, as before.
+    pick='.check_runs | sort_by(.started_at) | reverse | if (.[0].conclusion != "cancelled") then .[0] else ((map(select(.conclusion != "cancelled" and .conclusion != "skipped")) | .[0]) // .[0]) end'
     status=$(echo "$payload" | jq -r "$pick | .status")
     conclusion=$(echo "$payload" | jq -r "$pick | .conclusion")
     url=$(echo "$payload" | jq -r "$pick | .html_url")
