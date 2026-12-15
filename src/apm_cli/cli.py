@@ -683,7 +683,7 @@ def _unfinished_advice(
     )
 
     verb = ctx.invoked_subcommand
-    global_scope, root = _scope_options(ctx, raw_args)
+    global_scope, root = _scope_and_root(ctx, raw_args)
     candidates = candidate_workspaces(
         raw_args,
         Path(cwd),
@@ -711,7 +711,7 @@ def _stop_if_unfinished(advice: str | None) -> None:
         raise SystemExit(1)
 
 
-def _scope_options(ctx: click.Context, raw_args: list[str]) -> tuple[bool, str | None]:
+def _scope_and_root(ctx: click.Context, raw_args: list[str]) -> tuple[bool, str | None]:
     """``(-g/--global set, --root value)`` of the command this invocation runs (#6383).
 
     Click itself parses *raw_args*: each group's own options, then the subcommand

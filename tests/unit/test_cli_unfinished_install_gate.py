@@ -196,3 +196,51 @@ def test_a_deploy_store_committed_during_the_owner_check_stops_no_reader(
 
     assert unfinished_install_advice(InstallScope.PROJECT, project, stops=True) is None
     assert not store.exists()
+
+
+_SCOPE_FLAGS = ("global_", "global", "global_scope")
+
+
+def _registered_commands(group: click.Group, path: list[str]):
+    ctx = click.Context(group, resilient_parsing=True)
+    for name in group.list_commands(ctx):
+        command = group.get_command(ctx, name)
+        command = command.resolved() if hasattr(command, "resolved") else command
+        if isinstance(command, click.Group):
+            yield from _registered_commands(command, [*path, name])
+        elif command is not None:
+            yield [*path, name], command
+
+
+def _argv_shapes(command: click.Command):
+    """-g, --root, and every option of the command taking "-g"/"--root" as its value."""
+    names = {param.name for param in command.params}
+    if names & set(_SCOPE_FLAGS):
+        yield ["-g"] if any("-g" in p.opts for p in command.params) else ["--global"]
+    if "root" in names:
+        yield ["--root", "elsewhere"]
+    for param in command.params:
+        if isinstance(param, click.Option) and not param.is_flag and param.nargs == 1:
+            yield [param.opts[0], "-g"]
+            yield [param.opts[0], "--root"]
+
+
+def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
+    """#6467 review: -g/--root come from Click's own parse of the invoked command, for
+    every registered command, never from a second parser of argv."""
+    from apm_cli.cli import _scope_and_root, cli
+
+    gate = click.Context(cli, info_name="apm", resilient_parsing=True)
+    checked = 0
+    for path, command in _registered_commands(cli, []):
+        for shape in _argv_shapes(command):
+            params = command.make_context(path[-1], list(shape), resilient_parsing=True).params
+            root = params.get("root")
+            expected = (
+                any(params.get(flag) for flag in _SCOPE_FLAGS),
+                root if isinstance(root, str) and root else None,
+            )
+            assert _scope_and_root(gate, [*path, *shape]) == expected, (path, shape)
+            checked += 1
+
+    assert checked > 50
