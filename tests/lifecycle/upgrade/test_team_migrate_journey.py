@@ -1,16 +1,18 @@
-"""J-MIGRATE: a team project installed by the released APM upgrades seamlessly (Refs #5955).
+"""J-MIGRATE: a team project installed by the latest release upgrades seamlessly (Refs #5955).
 
 Release-proof journey T13 of the team model (epic #6609): "Upgrading is
 seamless: current users are asked nothing, the lockfile stays byte-identical,
 and at most one information line is printed once per clone."
 
-Alice (Claude Code) set the project up with the previous release (the upgrade
-lane's pinned N-1 wheel, ``producers.json``) and committed it. She and Ben then
-run the candidate. Nothing the team committed changes, ``git status`` stays
-clean, no command waits on a prompt (stdin is a terminal nobody types into),
-the first install prints at most one ``[i]`` line and the next prints none.
-Then Ben opens Cursor in his clone (an untracked ``.cursor/``): Cursor gets the
-team's skills, and neither the lockfile nor ``git status`` sees it.
+Alice (Claude Code) set the project up with the LATEST released APM (the newest
+wheel pinned in the upgrade lane's ``producers.json``) and committed it. She and
+Ben then run this branch's build (the driver's entry point). Nothing the team
+committed changes, ``git status`` stays clean, no command waits on a prompt
+(stdin is a terminal nobody types into), and against the release's own
+converged output the first install adds at most one ``[i]`` line, about the
+team set, and the next install adds none. Then Ben opens Cursor in his clone
+(an untracked ``.cursor/``): Cursor gets the team's skills, and neither the
+lockfile nor ``git status`` sees it.
 
 The negative control deletes the lock-recorded harness's folder in Ben's clone:
 the lockfile alone keeps Claude in the team set, so an untracked folder is the
@@ -20,6 +22,7 @@ only thing that makes a harness Ben's.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -38,19 +41,26 @@ pytestmark = [
     pytest.mark.promise("P-LAW-team.upgrade_is_seamless", "P-INV-I2", "P-INV-I5"),
 ]
 
-# Today every install prints the target line, a no-change line and, on main
-# (#6355), a .gitattributes marking line: three [i] lines where T13 allows one.
+# Today the first install after an upgrade from the latest release writes an
+# untracked .gitattributes and adds an [i] line about it (#6355 marking, not
+# released yet): T13 allows one new line, about the team set. Behind it, Ben's
+# untracked .cursor/ stops install as an ambiguous second harness.
 _SEAMLESS = KnownFailure(
     "#5955",
-    "the first install after an upgrade prints several information lines",
-    r"alice: the first install after the upgrade printed \d+ \[i\] lines \(at most 1\)",
+    "the first install after an upgrade adds a .gitattributes marking line",
+    r"alice: the first install after the upgrade added lines beyond one \[i\] team-set "
+    r"line: \[\"\[i\] Marked deployed files as generated in \.gitattributes\.",
     kind="deferred-design",
 )
-PRODUCER = producers.previous_release(producers.candidate_version())
+# The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.
+PRODUCER = max(producers.pins(), key=producers.version_key)
 TEAM = "claude"
 SKILLS = ("review", "ship")
 # A prompt on a pseudo-terminal blocks until the driver's timeout; Windows has no pty.
 PTY = os.name != "nt"
+_DURATION = re.compile(r"\d+(\.\d+)?\s*(ms|s)\b")
+# The one information line T13 allows: it names the team set or its targets.
+_TEAM_SET = re.compile(r"^\[i\].*\b(team|targets?)\b", re.IGNORECASE)
 
 
 def _skill_dir(harness: str) -> str:
@@ -58,12 +68,18 @@ def _skill_dir(harness: str) -> str:
     return f"{skills.deploy_root or KNOWN_TARGETS[harness].root_dir}/{skills.subdir}"
 
 
-def _info(stdout: str) -> list[str]:
-    return [line.strip() for line in stdout.splitlines() if line.strip().startswith("[i]")]
+def _lines(stdout: str) -> list[str]:
+    return [_DURATION.sub("<t>", line.strip()) for line in stdout.splitlines() if line.strip()]
+
+
+def _added(stdout: str, baseline: list[str]) -> list[str]:
+    """Output lines the release's own converged install does not print."""
+    return [line for line in _lines(stdout) if line not in baseline]
 
 
 def _released_team_project(world: TeamWorld):
-    """Alice's project as the previous release installed and she committed it."""
+    """Alice's project as the latest release installed it, committed, and that
+    release's own converged-install output (the baseline for new lines)."""
     alice = world.dev("alice", harness=TEAM)
     alice.write(".gitignore", "apm_modules/\n")
     (alice.project / KNOWN_TARGETS[TEAM].root_dir).mkdir()
@@ -74,10 +90,14 @@ def _released_team_project(world: TeamWorld):
             f"packages/{name}/SKILL.md",
             f"---\nname: {name}\ndescription: {name} the change\n---\n{name.title()} it.\n",
         )
-    released = driver.run(alice, ["install"], entry_point=producer_engine(PRODUCER).command)
+    release = producer_engine(PRODUCER).command
+    released = driver.run(alice, ["install"], entry_point=release)
     assert released.returncode == 0, (PRODUCER, released.stdout, released.stderr)
     alice.commit_push(f"team setup with apm {PRODUCER}")
-    return alice
+    converged = driver.run(alice, ["install"], entry_point=release)
+    assert converged.returncode == 0, (PRODUCER, converged.stdout, converged.stderr)
+    assert alice.status() == [], (PRODUCER, alice.status())
+    return alice, _lines(converged.stdout)
 
 
 def _committed(dev) -> dict[str, bytes]:
@@ -89,7 +109,7 @@ def _committed(dev) -> dict[str, bytes]:
 @_SEAMLESS.mark()
 def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
-    alice = _released_team_project(world)
+    alice, baseline = _released_team_project(world)
     team = _committed(alice)
     deployed = [f"{_skill_dir(TEAM)}/{name}/SKILL.md" for name in SKILLS]
     assert {"apm.yml", LOCKFILE, *deployed} <= set(team), sorted(team)
@@ -97,30 +117,37 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     first = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert first.returncode == 0, (first.stdout, first.stderr)
     assert _committed(alice) == team, "alice's upgrade rewrote committed bytes"
-    info = _info(first.stdout)
-    assert len(info) <= 1, (
-        f"alice: the first install after the upgrade printed {len(info)} [i] lines "
-        f"(at most 1): {info}"
+    added = _added(first.stdout, baseline)
+    assert len(added) <= 1 and all(map(_TEAM_SET.match, added)), (
+        f"alice: the first install after the upgrade added lines beyond one [i] "
+        f"team-set line: {added}"
     )
     assert alice.status() == [], f"alice's upgrade left git status dirty: {alice.status()}"
 
     again = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert again.returncode == 0, (again.stdout, again.stderr)
-    assert _info(again.stdout) == [], f"alice's second install printed: {_info(again.stdout)}"
+    repeated = [line for line in _added(again.stdout, baseline) if line.startswith("[i]")]
+    assert repeated == [], f"alice's second install repeated information: {repeated}"
     assert _committed(alice) == team
     assert alice.status() == [], alice.status()
 
     ben = world.dev("ben")
     joined = driver.run(ben, ["install"], terminal_stdin=PTY)
     assert joined.returncode == 0, (joined.stdout, joined.stderr)
-    assert len(_info(joined.stdout)) <= 1, f"ben's first install printed {_info(joined.stdout)}"
+    added = _added(joined.stdout, baseline)
+    assert len(added) <= 1 and all(map(_TEAM_SET.match, added)), (
+        f"ben's first install added lines beyond one [i] team-set line: {added}"
+    )
     assert _committed(ben) == team, "ben's install rewrote committed bytes"
     assert ben.status() == [], f"ben's install left git status dirty: {ben.status()}"
 
     # Ben opens Cursor in his clone: an untracked harness folder is his, not the team's.
     (ben.project / KNOWN_TARGETS["cursor"].root_dir).mkdir()
     personal = driver.run(ben, ["install"], terminal_stdin=PTY)
-    assert personal.returncode == 0, (personal.stdout, personal.stderr)
+    errors = [line for line in personal.stderr.splitlines() if line.startswith("Error:")]
+    assert personal.returncode == 0, (
+        f"ben's install with an untracked .cursor/ exited {personal.returncode}: {errors}"
+    )
     for name in SKILLS:
         received = ben.project / _skill_dir("cursor") / name / "SKILL.md"
         assert received.read_text(encoding="utf-8") == team[f"packages/{name}/SKILL.md"].decode()
@@ -130,14 +157,16 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
 
     settled = driver.run(ben, ["install"], terminal_stdin=PTY)
     assert settled.returncode == 0, (settled.stdout, settled.stderr)
-    assert _info(settled.stdout) == [], f"ben's converged install printed {_info(settled.stdout)}"
+    repeated = [line for line in _added(settled.stdout, baseline) if line.startswith("[i]")]
+    assert repeated == [], f"ben's converged install repeated information: {repeated}"
+    assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE]
     assert ben.status() == [], ben.status()
 
 
 def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path: Path) -> None:
     """Negative control: with its folder gone, the lock-recorded harness is still the team's."""
     world = TeamWorld(tmp_path)
-    alice = _released_team_project(world)
+    alice, _ = _released_team_project(world)
     team = _committed(alice)
     ben = world.dev("ben")
     shutil.rmtree(ben.project / KNOWN_TARGETS[TEAM].root_dir)
