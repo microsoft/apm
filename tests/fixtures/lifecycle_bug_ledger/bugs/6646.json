@@ -1,0 +1,17 @@
+{
+  "issue": 6646,
+  "pr": 6687,
+  "fixed_in": "Unreleased",
+  "summary": "apm outdated reported a tag-pinned dependency as up-to-date whenever the highest remote tag was a SemVer pre-release, and a newer pre-release even hid a newer stable tag: the comparison used the CLI update checker's release precedence, which treats any pre-release as not comparable. It now uses the one SemVer parser: a stable pin compares against the latest stable tag, a pre-release pin against every tag in SemVer order.",
+  "why_missed": "outdated cells never placed a pre-release tag on the remote",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_outdated_prerelease_tags.py::test_outdated_compares_pre_release_tags_by_the_pin_kind"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_outdated_prerelease_tags.py::test_outdated_compares_pre_release_tags_by_the_pin_kind[control-no-pre-release]"
+}
