@@ -535,7 +535,7 @@ def test_a_name_surrogate_reparse_point_is_a_link(
 
 # -- Symlink loops at the containment owner (#6472) ---------------------------
 
-_OUTSIDE_REFUSAL = r"^Path '.+' resolves to '.+' which is outside the allowed base directory '.+'$"
+_LOOP_REFUSAL = r"^Path '.+' is a symlink loop$"
 
 
 def _loop(tmp_path, shape: str):
@@ -562,28 +562,31 @@ def _loop(tmp_path, shape: str):
 
 
 @pytest.mark.parametrize("shape", ["self", "two-cycle", "through-outside"])
-def test_a_looping_path_is_refused_as_outside_the_root(tmp_path, shape: str) -> None:
-    """A path whose resolution loops (``Path.resolve`` raises RuntimeError before
-    Python 3.13, OSError ELOOP after) is refused as outside the root, with the
-    existing refusal type and wording; the links are left as they were."""
+def test_a_looping_path_is_refused_as_a_symlink_loop(tmp_path, shape: str) -> None:
+    """A path whose resolution loops (``Path.resolve`` raises RuntimeError on 3.12 and
+    returns the looping path on 3.13+) is refused on every Python with the existing
+    refusal type, and its message says it is a loop, never that it leaves the root;
+    the links are left alone."""
     path, root = _loop(tmp_path, shape)
 
-    with pytest.raises(PathTraversalError, match=_OUTSIDE_REFUSAL):
+    with pytest.raises(PathTraversalError, match=_LOOP_REFUSAL) as refused:
         ensure_path_within(path, root)
+
+    assert str(refused.value) == f"Path '{path}' is a symlink loop"
 
     assert (root / "a").is_symlink()
 
 
-def test_a_looping_base_is_refused_as_outside_itself(tmp_path) -> None:
+def test_a_looping_base_is_refused_as_a_symlink_loop(tmp_path) -> None:
     """The base itself loops (``apm_modules`` replaced by a link to itself): every
-    path below it is refused with the existing outside-root refusal."""
+    path below it is refused with the existing refusal type, naming the base."""
     base = tmp_path / "apm_modules"
     try:
         base.symlink_to(base)
     except OSError:
         pytest.skip("symbolic links are not available")
 
-    with pytest.raises(PathTraversalError, match=_OUTSIDE_REFUSAL):
+    with pytest.raises(PathTraversalError, match=_LOOP_REFUSAL):
         ensure_path_within(base / "owner" / "repo", base)
 
     assert base.is_symlink()

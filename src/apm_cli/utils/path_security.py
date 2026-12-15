@@ -1266,17 +1266,19 @@ def _strip_extended_prefix(p: Path) -> Path:
 
 
 def _is_symlink_loop(exc: BaseException) -> bool:
-    """Whether *exc* is a symlink loop: pathlib's RuntimeError before 3.13, ELOOP after."""
+    """Whether *exc* is a symlink loop: pathlib's RuntimeError, or ELOOP from the walk."""
     if isinstance(exc, OSError):
         return exc.errno == errno.ELOOP
     return isinstance(exc, RuntimeError) and str(exc).startswith("Symlink loop")
 
 
-def _loop_refusal(path: Path, base: Path) -> PathTraversalError:
-    """A looping path resolves nowhere, so it is outside *base*: the existing refusal (#6472)."""
-    return PathTraversalError(
-        f"Path '{path}' resolves to '{path}' which is outside the allowed base directory '{base}'"
-    )
+def _loop_refusal(looping: Path) -> PathTraversalError:
+    """A looping path resolves nowhere, so containment refuses it (fail closed, #6472).
+
+    The type is the existing refusal's; the text names only the path the refusal
+    already names, and says what it is instead of claiming it leaves the root.
+    """
+    return PathTraversalError(f"Path '{looping}' is a symlink loop")
 
 
 def ensure_path_within(path: Path, base_dir: Path) -> Path:
@@ -1294,7 +1296,7 @@ def ensure_path_within(path: Path, base_dir: Path) -> Path:
     except (OSError, RuntimeError) as exc:
         if not _is_symlink_loop(exc):
             raise
-        raise _loop_refusal(path, base_dir) from exc
+        raise _loop_refusal(base_dir) from exc
     return ensure_path_within_resolved(path, _strip_extended_prefix(resolved_base))
 
 
@@ -1339,7 +1341,7 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     except (OSError, RuntimeError) as exc:
         if not _is_symlink_loop(exc):
             raise
-        raise _loop_refusal(path, resolved_base) from exc
+        raise _loop_refusal(path) from exc
     try:
         outside = not is_within(resolved, resolved_base) and not escapes_through_user_link(
             path, resolved, resolved_base

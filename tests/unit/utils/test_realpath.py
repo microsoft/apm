@@ -76,16 +76,20 @@ def test_a_subclass_resolves_its_own_filesystem_path(tree: Path) -> None:
 
 
 @_LINKS
-def test_a_symlink_loop_ends_as_pathlib_ends_it(tree: Path) -> None:
-    """Python 3.12 raises RuntimeError here; 3.13+ returns a path. Match either."""
+def test_a_symlink_loop_ends_as_pathlib_3_12_ends_it(tree: Path) -> None:
+    """Python 3.12 raises RuntimeError here; 3.13+ pathlib returns the looping path,
+    which resolve_path never does (#6472): it raises 3.12's error on every Python."""
 
     def outcome(resolve):
         try:
             return resolve(tree / "loop_a")
         except (OSError, RuntimeError) as exc:
-            return type(exc)
+            return type(exc), str(exc).startswith("Symlink loop from ")
 
-    assert outcome(resolve_path) == outcome(Path.resolve)
+    assert outcome(resolve_path) == (RuntimeError, True)
+    if sys.version_info < (3, 13) and sys.platform != "win32":
+        assert outcome(Path.resolve) == (RuntimeError, True)
+    assert (tree / "loop_a").is_symlink()
 
 
 def test_a_relative_path_matches_pathlib(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:

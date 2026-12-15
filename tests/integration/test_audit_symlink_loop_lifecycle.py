@@ -1,9 +1,9 @@
 """Installed-CLI contract: ``apm audit --ci`` never aborts on a symlink loop (#6472).
 
 ``apm_modules`` is a folder users and tools sometimes replace with a link. When it
-is a link to itself, ``Path.resolve`` raises RuntimeError before Python 3.13 (an
-OSError after), and audit must still render its report instead of stopping with
-``Error: Symlink loop``.
+is a link to itself, ``Path.resolve`` raises RuntimeError on Python 3.12 and
+returns the looping path on 3.13+; either way audit must render its report instead
+of stopping with ``Error: Symlink loop`` or skipping the package silently.
 """
 
 from __future__ import annotations
@@ -41,14 +41,17 @@ def _check_names(output: str) -> list[str]:
     return list(_rows(output))
 
 
-@pytest.mark.parametrize("modules", ["loop", "folder"])
-def test_audit_renders_its_report_when_apm_modules_is_a_symlink_loop(
-    tmp_path: Path, apm_binary_path: Path, modules: str
-) -> None:
-    """A local dependency is installed, then ``apm_modules`` is replaced by a link to
-    itself: audit still reports every check and never stops on the loop. The control
-    keeps the installed folder and passes."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / modules, base_env=dict(os.environ))
+_HOOK_ROW = (
+    "[x]",
+    "1 withheld package(s) whose hook paths cannot be checked -- fix the reported read "
+    "error or directory location, then run 'apm audit --ci' to check the withheld "
+    "package's hook paths again",
+)
+
+
+def _installed(tmp_path: Path, apm_binary_path: Path, name: str):
+    """alpha, with a local dependency ``./pkg`` installed under ``apm_modules``."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / name, base_env=dict(os.environ))
     runner = ApmLifecycleRunner((str(apm_binary_path),))
     project = isolated.work_root / "alpha"
     instructions = project / "pkg" / ".apm" / "instructions"
@@ -75,33 +78,80 @@ def test_audit_renders_its_report_when_apm_modules_is_a_symlink_loop(
 
     installed = run("install", "--no-policy")
     assert installed.returncode == 0, installed.stdout + installed.stderr
-    link = project / "apm_modules"
-    if modules == "loop":
-        shutil.rmtree(link)
-        try:
-            link.symlink_to(link)
-        except OSError:
-            pytest.skip("symbolic links are not available")
+    return isolated, project, run
+
+
+def _make_loop(isolated: IsolatedApmEnvironment, project: Path, shape: str) -> Path:
+    """Replace ``apm_modules`` or the package entry with a loop; return the looping path."""
+    modules = project / "apm_modules"
+    entry = modules / "_local" / "pkg"
+    looping = modules if shape == "modules" else entry
+    shutil.rmtree(looping)
+    try:
+        if shape in ("modules", "entry-self"):
+            looping.symlink_to(looping)
+        elif shape == "entry-two-cycle":
+            looping.symlink_to(modules / "_local" / "b")
+            (modules / "_local" / "b").symlink_to(looping)
+        else:
+            outside = isolated.root / "outside"
+            outside.mkdir()
+            looping.symlink_to(outside / "x")
+            (outside / "x").symlink_to(looping)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    return looping
+
+
+@pytest.mark.parametrize("mode", ["ci", "plain"])
+@pytest.mark.parametrize("shape", ["modules", "entry-self", "entry-two-cycle", "entry-outside"])
+def test_audit_renders_its_report_when_a_package_path_is_a_symlink_loop(
+    tmp_path: Path, apm_binary_path: Path, shape: str, mode: str
+) -> None:
+    """``apm_modules`` or a package entry is replaced by a loop (a self-link, a 2-cycle,
+    or a cycle through a folder outside the project): ``apm audit --ci`` and plain
+    ``apm audit`` both render their report with the loop as a finding, never stop on
+    it, and leave the links and the lock as they were."""
+    isolated, project, run = _installed(tmp_path, apm_binary_path, f"{shape}-{mode}")
+    looping = _make_loop(isolated, project, shape)
     lock_before = (project / "apm.lock.yaml").read_bytes()
 
-    audit = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+    args = ("audit", "--ci", "--no-policy", "--no-fail-fast") if mode == "ci" else ("audit",)
+    audit = run(*args)
 
     output = audit.stdout + audit.stderr
-    assert "Symlink loop" not in output, output
     assert "Traceback" not in output, output
-    assert _check_names(output)[:2] == ["lockfile-exists", "ref-consistency"], output
-    assert (project / "apm.lock.yaml").read_bytes() == lock_before
-    if modules == "folder":
+    assert [line for line in output.splitlines() if line.startswith("Error:")] == [], output
+    assert "outside the allowed base" not in output, output
+    if mode == "ci":
+        assert audit.returncode == 1, output
+        rows = _rows(output)
+        assert _check_names(output)[:2] == ["lockfile-exists", "ref-consistency"], output
+        assert rows["hook-approval-pins"] == _HOOK_ROW, output
+        assert rows["drift"][0] == "[x]", output
+    else:
         assert audit.returncode == 0, output
-        return
-    assert audit.returncode == 1, output
-    assert _rows(output)["hook-approval-pins"] == (
-        "[x]",
-        "1 withheld package(s) whose hook paths cannot be checked -- fix the reported read "
-        "error or directory location, then run 'apm audit --ci' to check the withheld "
-        "package's hook paths again",
-    ), output
-    assert link.is_symlink() and os.readlink(link) == str(link)
+        assert [line for line in output.splitlines() if "drift check could not run" in line] == [
+            f"[!] drift check could not run: drift replay failed: Path '{looping}' is a symlink loop"
+        ], output
+    assert looping.is_symlink()
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+@pytest.mark.parametrize("mode", ["ci", "plain"])
+def test_audit_of_a_normal_apm_modules_is_unchanged(
+    tmp_path: Path, apm_binary_path: Path, mode: str
+) -> None:
+    """Control: the installed folder audits clean in both modes."""
+    _, project, run = _installed(tmp_path, apm_binary_path, f"control-{mode}")
+    args = ("audit", "--ci", "--no-policy", "--no-fail-fast") if mode == "ci" else ("audit",)
+
+    audit = run(*args)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert "symlink loop" not in output, output
+    assert (project / "apm_modules" / "_local" / "pkg").is_dir()
 
 
 def test_install_with_a_looping_apm_modules_ends_in_a_clear_refusal(

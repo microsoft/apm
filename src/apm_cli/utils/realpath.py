@@ -398,6 +398,29 @@ def forget_proofs(under: object = None) -> None:
             memo.clear()
 
 
+# Python 3.13 dropped pathlib's final loop check: ``Path.resolve`` returns a looping
+# path instead of raising. Before 3.13 pathlib stats the answer and turns ELOOP into
+# RuntimeError; that same stat and error are restored here on 3.13+ (#6472), so the
+# answer, the error and the syscall count match Python 3.12 on every version. Windows
+# reports a loop as ERROR_CANT_RESOLVE_FILENAME, which pathlib's errno check never
+# matched, so the check runs there on every version.
+_PATHLIB_CHECKS_LOOPS = sys.version_info < (3, 13) and not _WINDOWS
+_WINDOWS_LOOP_ERROR = 1921  # ERROR_CANT_RESOLVE_FILENAME
+
+
+def _stock_resolve(path: Path) -> Path:
+    """``path.resolve()``, raising pathlib's 3.12 RuntimeError on a symlink loop."""
+    resolved = path.resolve()
+    if _PATHLIB_CHECKS_LOOPS:
+        return resolved
+    try:
+        os.stat(resolved)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == _WINDOWS_LOOP_ERROR:
+            raise RuntimeError(f"Symlink loop from {exc.filename!r}") from None
+    return resolved
+
+
 def _platform_resolve(path: Path, text: str) -> Path:
     if (
         _FAST
@@ -414,7 +437,7 @@ def _platform_resolve(path: Path, text: str) -> Path:
                 resolved = None
             if resolved is not None:
                 return type(path)(resolved)
-    return path.resolve()
+    return _stock_resolve(path)
 
 
 if _WINDOWS:
@@ -424,4 +447,4 @@ if _WINDOWS:
 
     def _platform_resolve(path: Path, text: str) -> Path:
         fast = _resolve_windows(path)
-        return fast if fast is not None else path.resolve()
+        return fast if fast is not None else _stock_resolve(path)

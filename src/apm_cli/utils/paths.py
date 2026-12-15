@@ -108,7 +108,7 @@ def resolved_or_none(path: Path) -> Path | None:
     a None as unreadable, never as a crash or as a missing path.
     """
     try:
-        return Path(path).resolve()
+        return resolve_path(Path(path))
     except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
         return None
 

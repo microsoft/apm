@@ -209,12 +209,12 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         """
         from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
         from apm_cli.core.scope import InstallScope
-        from apm_cli.utils.paths import resolved_or_none
 
         scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-        if resolved_or_none(Path(project_root)) is None:
-            raise OSError(f"MCP write evidence for {project_root} cannot be read: its path loops")
-        session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        try:
+            session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        except RuntimeError as exc:  # a symlink loop (#6472): unreadable, per the contract
+            raise OSError(f"MCP write evidence for {project_root} cannot be read: {exc}") from exc
         store = cls(session, Path(project_root), user_scope=user_scope)
         if store._existed:
             try:

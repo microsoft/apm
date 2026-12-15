@@ -1609,4 +1609,28 @@ def test_write_evidence_of_a_looping_project_root_is_unreadable_not_a_crash(
     with pytest.raises(OSError, match="cannot be read"):
         McpWriteReceipts.open(root, user_scope=False)
 
-    assert root.is_symlink() and os.readlink(root) == str(root)
+    assert root.is_symlink() and os.readlink(root).removeprefix("\\\\?\\") == str(root)
+
+
+def test_opening_write_evidence_resolves_the_project_root_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost (#6472): opening the evidence walks the project root once. A second
+    resolve of the root showed up as a repeated os-level lstat of every component."""
+    McpWriteReceipts.open(project, user_scope=False)
+    walked: list[str] = []
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        walked.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+
+    root_walk = {os.fspath(path) for path in (project, *project.parents)}
+    repeated = sorted({path for path in walked if path in root_walk and walked.count(path) > 1})
+    assert repeated == [], walked
+    assert store.writes == {}
+    assert project.is_dir()

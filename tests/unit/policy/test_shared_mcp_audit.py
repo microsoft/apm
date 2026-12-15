@@ -196,7 +196,7 @@ def test_profile_entries_of_a_looping_config_path_are_unusable(
     client = ClientFactory.create_client("windsurf", project_root=tmp_path / "project")
 
     assert profile_mcp_entries(client, config) is None
-    assert link.is_symlink() and os.readlink(link) == str(link)
+    assert link.is_symlink() and os.readlink(link).removeprefix("\\\\?\\") == str(link)
 
 
 def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
@@ -309,4 +309,4 @@ def test_native_plugin_roots_with_a_looping_scratch_modules_root_never_raise(
     )
 
     assert dict(roots) == {}
-    assert modules.is_symlink() and os.readlink(modules) == str(modules)
+    assert modules.is_symlink() and os.readlink(modules).removeprefix("\\\\?\\") == str(modules)

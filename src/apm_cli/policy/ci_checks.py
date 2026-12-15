@@ -1419,6 +1419,7 @@ def _check_drift(
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
+    from ..utils.path_security import PathTraversalError
 
     logger = CheckLogger(verbose=verbose)
     deployment_root = get_workspace_deploy_root(project_root)
@@ -1470,9 +1471,10 @@ def _check_drift(
                 ),
                 [],
             )
-        except LocalPackageError as exc:
+        except (LocalPackageError, PathTraversalError) as exc:
             # A failed check, not an uncaught error: JSON and SARIF output
-            # still carry one document with the failure (#4287).
+            # still carry one document with the failure (#4287); a refused
+            # package path (a symlink loop, #6472) fails the same way.
             return (
                 CheckResult(
                     name="drift",
