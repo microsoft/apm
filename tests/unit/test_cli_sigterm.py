@@ -17,7 +17,10 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.core.termination import request_termination
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="POSIX signals"),
+    pytest.mark.promise("P-LAW-transaction.committed_command_finishes"),
+]
 
 _PROBE = textwrap.dedent(
     """
@@ -187,6 +190,35 @@ def test_a_failing_exit_keeps_its_code_over_a_deferred_sigterm(
 
     assert result.exit_code == 2, result.output
     assert "No such option" in result.stderr
+
+
+def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted commit that cannot put the lockfile back says so; the command still
+    exits as interrupted (#6457)."""
+    _local_package_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    assert CliRunner().invoke(cli, ["install", "./pkg"]).exit_code == 0
+    replace, locks = os.replace, []
+
+    def drop_then_block_the_restore(source: str, destination: str) -> None:
+        if Path(destination).name == "apm.lock.yaml":
+            locks.append(destination)
+            if len(locks) == 2:
+                raise PermissionError(13, "Permission denied")
+        replace(source, destination)
+        if len(locks) == 1 and Path(destination).name == "apm.lock.yaml":
+            with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+                request_termination()
+
+    monkeypatch.setattr(os, "replace", drop_then_block_the_restore)
+    result = CliRunner().invoke(cli, ["uninstall", "./pkg"])
+
+    assert "Could not restore apm.lock.yaml: Permission denied" in result.stderr
+    assert result.stderr.strip().splitlines()[-1] == "Aborted!"
+    assert result.exit_code == 1
 
 
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(

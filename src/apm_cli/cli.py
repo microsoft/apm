@@ -17,7 +17,6 @@ import warnings
 
 import click
 
-from apm_cli.core.termination import raise_deferred_termination, request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -551,6 +550,8 @@ def cli(ctx, verbose: bool) -> None:
             "See https://microsoft.github.io/apm/troubleshooting/ssl-issues/"
         )
     ctx.ensure_object(dict)
+    from apm_cli.core.termination import raise_deferred_termination
+
     root = ctx.find_root()
     if not root.meta.get("apm.deferred_sigterm"):
         # Last to close, inside Click's handler: exits as a delivered SIGTERM does (#6457).
@@ -850,12 +851,15 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     request is recorded, so install raises the interrupt again at its next safe
     point if Python drops this one inside a finalizer (#6457).
     """
+    from apm_cli.core.termination import request_termination  # loaded before routing
+
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     request_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` for this process (main thread)."""
+    importlib.import_module("apm_cli.core.termination")  # the handler never runs an import
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
 

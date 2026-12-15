@@ -511,6 +511,28 @@ def test_a_sigterm_dropped_while_publishing_puts_every_lockfile_back(
     assert not second.exists()
 
 
+def test_a_sigterm_delivered_right_after_a_lockfile_replace_restores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replaced lockfile is always recorded, so a SIGTERM right after it rolls back."""
+    first, second = _two_locks(tmp_path)
+    replace, calls = os.replace, []
+
+    def signal_after_first(source: str, destination: str) -> None:
+        replace(source, destination)
+        calls.append(destination)
+        if len(calls) == 1:
+            request_termination()
+
+    monkeypatch.setattr(os, "replace", signal_after_first)
+    with pytest.raises(KeyboardInterrupt), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(first, DOC_B)
+        stage_lockfile(second, DOC_B)
+
+    assert first.read_bytes() == DOC_A.encode("utf-8")
+    assert not second.exists()
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
 def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
     lock: Path, monkeypatch: pytest.MonkeyPatch

@@ -52,7 +52,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from ..core.termination import close_durable_window, note_durable_commit, raise_if_terminated
 from .lockfile_read_memo import forget_lockfile_read
 
 _P = ParamSpec("_P")
@@ -248,6 +247,8 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     if _active_writer.get() is not None:
         yield
         return
+    from ..core.termination import close_durable_window
+
     close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
@@ -621,10 +622,15 @@ def _unpublish(
             else:
                 restore_lockfile_bytes(key, before)
         except OSError as exc:
-            error.add_note(f"Could not restore {key.name}: {exc.strerror or type(exc).__name__}")
+            from ..utils.console import _rich_warning
+
+            failure = f"Could not restore {key.name}: {exc.strerror or type(exc).__name__}"
+            error.add_note(failure)
+            _rich_warning(failure, symbol="warning", err=True)
 
 
 def _commit(scope: _WriteScope) -> None:
+    from ..core.termination import note_durable_commit, raise_if_terminated, termination_held
     from ..utils.atomic_io import atomic_write_text, normalize_crlf_to_lf, umask_file_mode
     from .lockfile import ensure_lockfile_writable
     from .lockfile_document import holds_document, same_document
@@ -659,17 +665,18 @@ def _commit(scope: _WriteScope) -> None:
                 ensure_lockfile_writable(key)
                 for note in notes:  # the exact bytes, named durably just before they are written
                     note(key, document.encode("utf-8"))
-                try:
-                    atomic_write_text(
-                        key,
-                        document,
-                        new_file_mode=umask_file_mode(key),
-                        normalize_line_endings=False,
-                    )
-                except OSError as exc:
-                    raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
-                published.append((key, prior))  # the registered read above, put back as bytes
-                scope.replaced[key] = prior
+                with termination_held():  # replaced and recorded as one step; raised below
+                    try:
+                        atomic_write_text(
+                            key,
+                            document,
+                            new_file_mode=umask_file_mode(key),
+                            normalize_line_endings=False,
+                        )
+                    except OSError as exc:
+                        raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+                    published.append((key, prior))  # the registered read above, put back as bytes
+                    scope.replaced[key] = prior
             del scope.pending[key]
             forget_lockfile_read(key)
         # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.

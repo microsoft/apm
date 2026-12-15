@@ -17,10 +17,13 @@ Reading the flags costs no syscall.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 _requested = False
 _durable = False
 _deferred = False
+_held = False
 
 
 def request_termination() -> None:
@@ -30,7 +33,8 @@ def request_termination() -> None:
     if _durable:
         _deferred = True
         return
-    raise KeyboardInterrupt
+    if not _held:
+        raise KeyboardInterrupt
 
 
 def raise_if_terminated() -> None:
@@ -47,6 +51,17 @@ def note_durable_commit() -> None:
     global _durable, _deferred
     _durable = True
     _deferred = _deferred or _requested
+
+
+@contextmanager
+def termination_held() -> Iterator[None]:
+    """A SIGTERM inside only records itself; the caller's next safe point raises it."""
+    global _held
+    _held = True
+    try:
+        yield
+    finally:
+        _held = False
 
 
 def close_durable_window() -> None:
@@ -87,7 +102,8 @@ def _failing(error: BaseException | None) -> bool:
 
 def _forget_termination_request() -> None:
     """Clear the request; one CLI process never does, a test worker runs many."""
-    global _requested, _durable, _deferred
+    global _requested, _durable, _deferred, _held
     _requested = False
     _durable = False
     _deferred = False
+    _held = False

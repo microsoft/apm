@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
-from apm_cli.core.termination import raise_if_terminated
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -481,10 +480,7 @@ class InstallTransaction:
         if self._validation is None or not self._validation.all_failed:
             return None
         self.rollback()
-        return InstallResult(
-            disposition=InstallDisposition.VALIDATION_FAILED,
-            exit_code=1,
-        )
+        return InstallResult(disposition=InstallDisposition.VALIDATION_FAILED, exit_code=1)
 
     def commit(self, result: InstallResult) -> InstallResult:
         """Finalize staged resolution paths and mark *result* committed."""
@@ -493,6 +489,8 @@ class InstallTransaction:
                 raise RuntimeError("Cannot commit an install transaction after rollback")
             try:
                 if not self.committed:
+                    from apm_cli.core.termination import raise_if_terminated
+
                     if self._deploy_journal is not None:  # nothing durable yet (#6457)
                         raise_if_terminated()
                     if not self._settle_at_lockfile_commit():
