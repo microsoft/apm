@@ -280,7 +280,7 @@ class _SetupCtx(journeys.Context):
         home = self.work / "home"
         newest = max((p.stat().st_mtime for p in home.rglob("*")), default=0.0)
         self.settled_s = time.time() - newest  # how long the last setup write had settled
-        return self.timed_code, self.timed_tail, 0.0
+        return self.timed_code, self.timed_tail, 0.0, 0
 
     timed_tail = "boom"
 

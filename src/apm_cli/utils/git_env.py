@@ -113,10 +113,10 @@ _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
-    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/@\n'\"]*@)?[^\s'\"<>]+"
+    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/\n'\"]*@)?[^\s'\"<>]+"
 )
 _URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
-    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@]*[^\w\s'\"<>@.:-])?)"
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
     r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
 )
 _URL_SECRET_QUERY_RE = re.compile(

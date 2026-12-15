@@ -32,11 +32,16 @@ def read_package_text(path: str | os.PathLike[str]) -> str:
     its seal verified, with the universal-newline translation ``read_text``
     applies (CRLF and a bare CR become LF), so text positions match an unsealed
     read. A member changed after its seal raises the sealed-image refusal.
+    Any other file is read only if it is a regular file
+    (``path_security.read_regular_file``): a FIFO, socket or device raises
+    ``NotRegularFileError`` instead of blocking (#6397).
     """
     registry = loaded_sealed_files()
     verified = None if registry is None else registry.read_sealed(path)
     if verified is None:
-        return Path(path).read_text(encoding="utf-8")
+        from apm_cli.utils.path_security import read_regular_file
+
+        verified = read_regular_file(Path(path), follow_links=True)
     return verified.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 

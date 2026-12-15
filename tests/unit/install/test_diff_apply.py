@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -942,3 +943,79 @@ def test_a_locked_marketplace_root_takes_the_full_pipeline(
     assert applied is False
     assert "full run (locked marketplace root)" in capsys.readouterr().err
     assert (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8") == text
+
+
+def _marketplace_edge_project(tmp_path: Path, catalog: str):
+    """An object-form declaration of a catalog entry locked at a repository subdirectory."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    (tmp_path / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\n"
+        f"marketplaces:\n  - name: mk\n    source: {catalog}\n"
+        "dependencies:\n  apm:\n    - { name: tool, marketplace: mk }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "apm_modules" / "acme" / "tools" / "plugins" / "tool").mkdir(parents=True)
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/tools",
+            host="github.com",
+            resolved_commit="a" * 40,
+            virtual_path="plugins/tool",
+            is_virtual=True,
+            content_hash="sha256:" + "d" * 64,
+            discovered_via="mk",
+            marketplace_plugin_name="tool",
+            source_url="https://github.com/acme/catalog",
+        )
+    )
+    return lock
+
+
+def test_a_locked_marketplace_declaration_replays_its_lock_row(tmp_path: Path) -> None:
+    """#6332 (red at main: every marketplace edge declined): the resolver's replay owner
+    admits a declaration its lock row still matches, under the project's map."""
+    lock = _marketplace_edge_project(tmp_path, "https://github.com/acme/catalog")
+    before = (tmp_path / "apm.yml").read_bytes()
+    assert diff_apply._refuse_unproven_edges(tmp_path, lock, []) is None
+    assert (tmp_path / "apm.yml").read_bytes() == before
+
+
+def test_a_marketplace_the_project_map_moved_declines(tmp_path: Path) -> None:
+    """The map now names another catalog: the full run re-resolves (origin-changed)."""
+    lock = _marketplace_edge_project(tmp_path, "https://github.com/acme/other")
+    with pytest.raises(Decline, match=r"marketplace entry \(origin-changed\)"):
+        diff_apply._refuse_unproven_edges(tmp_path, lock, [])
+
+
+@pytest.mark.parametrize("marketplace", [False, True])
+def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
+    tmp_path: Path, marketplace: bool
+) -> None:
+    """#6332 (red at main: "virtual package" / "marketplace source"): a subdirectory row
+    keys on its lock row like any other; only a missing copy takes the full run."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.cache_pin import write_marker
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    copy = tmp_path / "apm_modules" / "o" / "p" / "skills" / "s"
+    copy.mkdir(parents=True)
+    (copy / "SKILL.md").write_text("---\nname: s\n---\n", encoding="utf-8")
+    write_marker(copy, "a" * 40)
+    row = LockedDependency(
+        repo_url="o/p",
+        host="github.com",
+        resolved_commit="a" * 40,
+        virtual_path="skills/s",
+        is_virtual=True,
+        content_hash=compute_package_hash(copy, framed=True),
+        content_hash_framed=True,
+        **({"discovered_via": "mk", "marketplace_plugin_name": "s"} if marketplace else {}),
+    )
+    lock = LockFile(lockfile_version="4")
+    lock.add_dependency(row)
+    assert diff_apply._plan_packages(tmp_path, lock) == []
+    shutil.rmtree(copy)
+    with pytest.raises(Decline, match="virtual package copy missing"):
+        diff_apply._plan_packages(tmp_path, lock)

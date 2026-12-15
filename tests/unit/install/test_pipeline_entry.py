@@ -19,10 +19,13 @@ from apm_cli.install.errors import (
 from apm_cli.install.insecure_policy import InsecureDependencyPolicyError
 from apm_cli.install.pipeline_entry import (
     PipelinePreview,
+    declared_policy_subjects,
     install_pipeline_options,
     pipeline_preview,
     record_preview_resolution,
+    verified_marketplace_sources,
 )
+from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-entry-routing")]
 
@@ -243,3 +246,107 @@ def test_marketplace_provenance_needs_requested_packages_and_an_outcome(
         _install_ctx(packages=packages), outcome, logger=None, install_mcp=True, lsp_preflight=None
     )
     assert options["marketplace_provenance"] is None
+
+
+def _resolution(provenance: dict, *refs: str, lock_rows: dict | None = None) -> SimpleNamespace:
+    """A resolve-phase context: resolved roots, fresh provenance and lock rows."""
+    rows = {
+        key: SimpleNamespace(discovered_via=via, marketplace_plugin_name=plugin)
+        for key, (via, plugin) in (lock_rows or {}).items()
+    }
+    return SimpleNamespace(
+        dependency_graph=None,
+        deps_to_install=[DependencyReference.parse(ref) for ref in refs],
+        existing_lockfile=SimpleNamespace(dependencies=rows),
+        marketplace_provenance={
+            key: {"discovered_via": via, "marketplace_plugin_name": plugin}
+            for key, (via, plugin) in provenance.items()
+        },
+    )
+
+
+def test_a_marketplace_declaration_is_judged_as_its_verified_source(tmp_path) -> None:
+    """#6321: the no-change policy pass judges the source install judges."""
+    ctx = _resolution(
+        {"git.example.invalid/acme/skills/packages/review": ("acme", "review")},
+        "git.example.invalid/acme/skills/packages/review#review-v1.0.0",
+        "git.example.invalid/acme/raw",
+        lock_rows={"git.example.invalid/acme/raw": ("acme", "raw")},
+    )
+    review = DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"})
+    raw = DependencyReference.parse_from_dict({"name": "raw", "marketplace": "acme"})
+    plain = DependencyReference.parse("git.example.invalid/acme/plain")
+
+    subjects = declared_policy_subjects(
+        tmp_path, [review, raw, plain], verified_marketplace_sources(ctx)
+    )
+
+    assert [dep.get_unique_key() for dep in subjects.sources] == [
+        "git.example.invalid/acme/skills/packages/review",
+        "git.example.invalid/acme/raw",
+        "git.example.invalid/acme/plain",
+    ]
+    # The authored declarations stay the subjects of every other check.
+    assert list(subjects.deps) == [review, raw, plain]
+
+
+def test_an_unproven_marketplace_declaration_keeps_its_declared_identity(tmp_path) -> None:
+    """A label two resolved sources share, or none resolved, proves no source."""
+    ctx = _resolution(
+        {
+            "git.example.invalid/acme/one": ("acme", "review"),
+            "git.example.invalid/acme/two": ("acme", "review"),
+            "git.example.invalid/acme/gone": ("acme", "gone"),
+        },
+        "git.example.invalid/acme/one",
+        "git.example.invalid/acme/two",
+    )
+    declared = [
+        DependencyReference.parse_from_dict({"name": "review", "marketplace": "acme"}),
+        DependencyReference.parse_from_dict({"name": "gone", "marketplace": "acme"}),
+    ]
+
+    assert verified_marketplace_sources(ctx) == {}
+    subjects = declared_policy_subjects(tmp_path, declared, verified_marketplace_sources(ctx))
+    assert list(subjects.deps) == declared
+    assert subjects.sources is None
+
+
+@pytest.mark.parametrize(
+    ("version", "tag"),
+    [(">=1.0.0", "review-v2.0.0"), ("^1.0.0", "release/review/1.0.0")],
+    ids=["unbounded-declaration-to-tag", "bounded-declaration-to-custom-tag"],
+)
+def test_pin_policy_judges_the_authored_marketplace_constraint(
+    tmp_path, version: str, tag: str
+) -> None:
+    """The verified source feeds allow/deny only; the pin verdict is the
+    authored declaration's, unchanged by the substitution."""
+    from apm_cli.policy.install_preflight import _full_dependency_checks
+    from apm_cli.policy.parser import load_policy
+
+    source = "git.example.invalid/acme/skills/packages/review"
+    ctx = _resolution({source: ("acme", "review")}, f"{source}#{tag}")
+    declared = [
+        DependencyReference.parse_from_dict(
+            {"name": "review", "marketplace": "acme", "version": version}
+        )
+    ]
+    policy, _ = load_policy(
+        "name: p\nversion: '1'\nenforcement: warn\n"
+        "dependencies:\n  allow: ['git.example.invalid/acme/**']\n"
+        "  require_pinned_constraint: true\n"
+    )
+
+    def verdicts(sources) -> dict[str, bool]:
+        subjects = declared_policy_subjects(tmp_path, declared, sources)
+        result = _full_dependency_checks(
+            list(subjects.deps), policy, bundled_deps=(), source_deps=subjects.sources
+        )
+        return {check.name: check.passed for check in result.checks}
+
+    verified = verdicts(verified_marketplace_sources(ctx))
+    authored = verdicts({})
+    assert verified["dependency-allowlist"] is True
+    assert authored["dependency-allowlist"] is False
+    assert verified["dependency-pinned-constraint"] == authored["dependency-pinned-constraint"]

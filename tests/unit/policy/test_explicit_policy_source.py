@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -291,3 +292,106 @@ def test_install_logger_names_an_explicit_source_once_even_when_off(
     text = out.out + out.err
     assert "Policy: file:/p.yml" in text
     assert text.count("Discovered policy source org:contoso/.github could not be loaded") == 1
+
+
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [
+        ("https://policies.example.com/apm-policy.yml", True),
+        ("/etc/apm/apm-policy.yml", True),
+        ("./apm-policy.yml", True),
+        ("http://policies.example.com/apm-policy.yml", False),
+        ("contoso/.github", False),
+        ("org", False),
+    ],
+)
+def test_selected_source_accepts_only_a_file_or_https_url(ref: str, accepted: bool) -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source(ref)
+
+    assert (reason is None) is accepted
+    if not accepted:
+        assert "APM_POLICY_SOURCE" in reason and "https://" in reason
+
+
+@pytest.mark.parametrize("ref", ["org", "contoso/.github"])
+def test_selected_source_never_treats_a_directory_as_a_policy_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    """A directory named like a ref must not route the selection to discovery or a repo."""
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    (tmp_path / ref).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    reason = unsupported_selected_source(ref)
+
+    assert reason is not None and "APM_POLICY_SOURCE" in reason
+
+
+def test_rejected_selected_source_never_prints_url_credentials() -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source("http://user:canary-5547@policies.example.com/p.yml")
+
+    assert reason is not None and "canary-5547" not in reason
+
+
+@pytest.mark.skipif(os.name == "nt", reason="':' cannot appear in a Windows path segment")
+def test_selected_https_source_is_never_shadowed_by_a_checkout_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://policies.example.com/policy.yml"
+    shadow = tmp_path / "https:" / "policies.example.com" / "policy.yml"
+    shadow.parent.mkdir(parents=True)
+    shadow.write_text("name: shadow\nversion: '1.0'\nenforcement: off\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", url)
+
+    result = discover_policy_with_chain(tmp_path, cache_only=True)
+
+    assert result.policy is None, result
+    (failed,) = result.unavailable_sources
+    assert failed.source.startswith("APM_POLICY_SOURCE https://")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_selected_source_load_error_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "policy.yml").write_text("name: p\nversion: '1.0'\n", encoding="utf-8")
+    locked.chmod(0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", "./locked/policy.yml")
+    try:
+        result = discover_policy_with_chain(tmp_path, no_cache=True)
+    finally:
+        locked.chmod(0o700)
+
+    assert result.policy is None
+    (failed,) = result.unavailable_sources
+    assert failed.explicit and failed.source.startswith("APM_POLICY_SOURCE ")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_binding_an_unreadable_selection_never_crashes_user_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.policy.selected_source import bind_selected_policy_source
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APM_POLICY_SOURCE", "locked/policy.yml")
+    try:
+        bind_selected_policy_source(user_scope=True)
+        assert os.environ["APM_POLICY_SOURCE"] == "locked/policy.yml"
+        bind_selected_policy_source()
+    finally:
+        locked.chmod(0o700)
+
+    assert os.environ["APM_POLICY_SOURCE"] == str(Path.cwd() / "locked" / "policy.yml")

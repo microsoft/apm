@@ -44,7 +44,6 @@ from urllib.parse import urlparse
 from apm_cli.core.deprecations import deprecation_message
 
 from ..utils.credential_rendering import redact_url_userinfo
-from ..utils.http_credentials import default_port, origin_key
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency
@@ -155,6 +154,8 @@ class RegistryConfig:
         parsed = urlparse(url)
         if parsed.scheme not in ("https", "http"):
             return None
+        from ..utils.http_credentials import default_port, origin_key
+
         host = parsed.hostname
         prefix = parsed.path.strip("/")
         origin = origin_key(url)
@@ -300,6 +301,8 @@ def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
     """
     if not authority or any(mark in authority for mark in "@/?#"):
         return None
+    from ..utils.http_credentials import origin_key
+
     return origin_key(f"{scheme}://{authority}")
 
 

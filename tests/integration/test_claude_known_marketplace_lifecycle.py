@@ -520,3 +520,62 @@ def test_a_failed_uninstall_cleanup_converges_on_the_next_install(
     assert not world.receipt.exists() or name not in json.dumps(
         json.loads(world.receipt.read_text("utf-8"))
     )
+
+
+_ROOT_HINT = (
+    "[i] Claude Code loads this project's plugins only in sessions started at the project root"
+)
+
+
+def test_the_first_registering_install_names_the_project_root_rule_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6443: Claude Code reads .claude/settings.json only from a session's start directory.
+
+    The install that first registers the project marketplace says so once; a
+    later install, which registers nothing new, stays silent.
+    """
+    world = _World(tmp_path, apm_binary_path)
+
+    first = world.ok("install", "--no-policy")
+    again = world.ok("install", "--no-policy")
+
+    assert world.marketplace().startswith("apm-p-")
+    assert " ".join(first.stdout.split()).count(_ROOT_HINT) == 1, _evidence(first)
+    assert _ROOT_HINT not in " ".join(f"{again.stdout} {again.stderr}".split()), _evidence(again)
+
+
+def test_no_project_marketplace_means_no_project_root_hint(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6443: without a project-scope plugin nothing is registered, so no hint."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest([])
+
+    result = world.ok("install", "--no-policy")
+
+    assert "extraKnownMarketplaces" not in (
+        (world.project / ".claude/settings.json").read_text("utf-8")
+        if (world.project / ".claude/settings.json").exists()
+        else ""
+    )
+    assert _ROOT_HINT not in _text(result), _evidence(result)
+
+
+def test_a_user_scope_plugin_install_prints_no_project_root_hint(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6443: user-scope plugins load in every session, so the hint is project-scope only."""
+    world = _World(tmp_path, apm_binary_path)
+    root = world.isolated.config_root
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text(
+        "name: user\nversion: 0.0.1\ntargets: [claude]\n"
+        f"dependencies:\n  apm:\n    - {world.plugin.as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    result = world.ok("install", "--global", "--no-policy")
+
+    assert (world.isolated.home / ".agents/plugins/kit").is_dir(), _evidence(result)
+    assert _ROOT_HINT not in _text(result), _evidence(result)

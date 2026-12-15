@@ -82,7 +82,7 @@ Copilot or Claude Code.
    One line in `apm.yml`, and APM writes the configuration each harness reads. No hand-edited
    JSON, and the same server on every machine.
 
-5. **Commit the manifest, the lockfile and the plugin.**
+5. **Commit what APM wrote.**
 
    ```yaml title="apm.yml"
    dependencies:
@@ -99,8 +99,8 @@ Copilot or Claude Code.
    ```
 
    ```bash frame="terminal"
-   git add apm.yml apm.lock.yaml .gitignore
-   git add .agents/plugins .claude/settings.json .github/copilot/settings.json
+   git add apm.yml apm.lock.yaml .gitignore .gitattributes
+   git add .agents .claude .github .mcp.json
    git commit -m "Add agent dependencies"
    ```
 
@@ -116,11 +116,10 @@ Copilot or Claude Code.
        .claude/skills/deploy-to-vercel/SKILL.md: sha256:418ca2a60d35...
    ```
 
-   APM added its download cache,
-   `apm_modules/`, to `.gitignore`. The plugin and the two settings files let a clone load the
-   plugin without APM. Committing the other files APM wrote is optional: any clone rebuilds
-   them from the lockfile
-   ([should I commit them?](../concepts/how-apm-works/#common-questions)).
+   APM added its download cache, `apm_modules/`, to `.gitignore`; that folder is never
+   committed. Everything else APM wrote is: Copilot, Claude Code and cloud agents read it from
+   the repository without running APM
+   ([what to commit](../concepts/how-apm-works/#what-to-commit)).
 
 6. **Be your teammate.** Clone the repository into a second folder and install from the
    lockfile.
@@ -137,18 +136,19 @@ Copilot or Claude Code.
    [i] Deployed files verified against apm.lock.yaml.
    ```
 
-   `--frozen` installs exactly what the lockfile records and fails if `apm.yml` disagrees. Use
-   it in CI. Your teammate now has:
+   `--frozen` installs exactly what the lockfile records and fails if `apm.yml` or a committed
+   file disagrees. Use it in CI. Your teammate now has:
 
    <FileTree>
    - .agents/
-     - plugins/commit-commands/ committed
+     - plugins/commit-commands/
      - skills/deploy-to-vercel/SKILL.md
    - .claude/
-     - settings.json committed
+     - settings.json
      - skills/deploy-to-vercel/SKILL.md
-   - .github/copilot/settings.json committed
+   - .github/copilot/settings.json
    - .mcp.json
+   - apm_modules/ not committed
    </FileTree>
 
 7. **Check the files against the lockfile.**
