@@ -499,6 +499,15 @@ class TestHintNamesTheDeclarationCompileNeeds:
             "files for codex.",
         ]
 
+    def test_a_respelled_singular_target_keeps_its_vendor_entries(self, tmp_path):
+        """#6588 review: the respelled list keeps an x- vendor entry the user declared."""
+        lines = self._hint(tmp_path, "name: u\ntarget: [copilot, x-acme-agent]\n", "codex")
+        assert lines == [
+            "Applicable instructions are available. Replace target: with targets: "
+            f"[copilot, x-acme-agent, codex] in {tmp_path / 'apm.yml'}, then run "
+            "'apm compile -g' to update root context files for codex."
+        ]
+
     def test_a_singular_target_is_respelled_before_compiling(self, tmp_path):
         """#6588 review: target: and targets: cannot both be declared, so the hint respells."""
         lines = self._hint(tmp_path, "name: u\ntarget: copilot\n", "codex")
