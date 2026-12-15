@@ -636,3 +636,53 @@ def test_a_reader_during_a_running_install_reads_as_it_always_did(
     assert listed.returncode == 0, evidence(listed)
     assert "interrupted" not in output.lower(), evidence(listed)
     assert "delta" in output, evidence(listed)
+
+
+@pytest.mark.parametrize(
+    "reader", [("deps", "why", "update"), ("deps", "info", "update")], ids=["why", "info"]
+)
+def test_a_reader_asking_about_a_package_named_update_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """Only the ``deps update`` subcommand replays the record; a reader whose package
+    argument is ``update`` reads the project, so an unfinished install stops it."""
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    delta = world.write_package("delta")
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    half = _state(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert f"Run 'apm install {delta}'" in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+def test_a_full_journal_filesystem_at_the_commit_mark_still_rolls_the_whole_add_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6398 review (ENOSPC): the commit mark fails, then the abort record fails too (the
+    journal filesystem is full). The rollback still runs from the in-memory record, so
+    apm.yml, the lockfile and the deployed files go back together; one rerun converges."""
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "full", apm_binary_path)
+    world.write_package("delta")
+    before = _state(world)
+    failed = _install_faulted(
+        world,
+        delta,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_FAIL_PHASE=f"{_DEPLOY}._note_abort",
+    )
+    assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+    assert _state(world) == before
+
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged

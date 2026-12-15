@@ -827,11 +827,12 @@ class InstallTransaction:
         """
         from apm_cli.deps import lockfile_write_authority as authority
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.install.journal_modes import note_abort
 
         lock = get_lockfile_path(self.apm_modules_dir.parent)
         written, prior = authority.replaced_lockfile(lock)
-        if written:
-            journal._note_abort(prior)
+        if written:  # durable if it can be; the rollback below runs from memory either way
+            note_abort(journal, prior)
         issues = journal.restore(keep=written)
         authority.put_back_replaced_lockfile(lock)
         self._restore_manifest()

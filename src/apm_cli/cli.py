@@ -640,7 +640,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     replays = verb in ("install", "update") and "--dry-run" not in raw_args
     if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
         return
-    if verb == "deps" and "update" in raw_args:
+    if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
         return
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
 

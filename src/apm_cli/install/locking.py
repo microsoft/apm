@@ -8,6 +8,7 @@ import inspect
 import logging
 import os
 import threading
+import time
 import weakref
 from collections.abc import Callable, Iterator
 from functools import wraps
@@ -178,6 +179,37 @@ def _lock_fd(fd: int) -> bool | None:
     return True
 
 
+def _probe_fd(fd: int) -> bool | None:
+    """Whether *fd*'s owner lock is free, without contending with other probes (#6383).
+
+    POSIX takes a shared lock, which only an owner's exclusive lock refuses, so
+    readers probing at once never see each other as a live owner. msvcrt has no
+    shared lock: a probe is held for an instant, so a refused one is retried
+    briefly and only a lock that stays held is an owner's. Values as
+    :func:`_lock_fd`.
+    """
+    if os.name == "nt":
+        for _ in range(_PROBE_TRIES - 1):
+            taken = _lock_fd(fd)
+            if taken is not False:
+                return taken
+            time.sleep(_PROBE_PAUSE)
+        return _lock_fd(fd)
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        return False if exc.errno in _CONTENDED else None
+    return True
+
+
+_PROBE_TRIES = 5
+_PROBE_PAUSE = 0.005
+
+
 def _unlock_fd(fd: int) -> None:
     with contextlib.suppress(OSError):
         if os.name == "nt":
@@ -240,10 +272,10 @@ def record_owner_alive(record: Path) -> bool:
     except OSError:
         return False
     try:
-        taken = _lock_fd(fd)
+        taken = _probe_fd(fd)
         if taken:
             _unlock_fd(fd)
-        return taken is False  # only contention is a live owner; no locks here fails closed
+        return taken is False  # only an owner's lock refuses a probe; no locks here fails closed
     finally:
         os.close(fd)
 

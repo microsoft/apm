@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import logging
 import os
 import stat
 import sys
@@ -22,6 +23,7 @@ from typing import Any
 
 from apm_cli.utils.realpath_win import release_held
 
+_log = logging.getLogger(__name__)
 _PERMISSION_BITS = 0o777
 
 
@@ -626,3 +628,16 @@ def for_destination(path: Path, mode: int | dict[str, int], copy: Path) -> int |
         else bits & (_NEW_DIR if not rel or (copy / rel).is_dir() else _NEW_FILE) & ~umask
         for rel, bits in mode.items()
     }
+
+
+def note_abort(journal: Any, prior: bytes | None) -> None:
+    """Make a failed commit's abort record durable, before anything is restored (#6398).
+
+    On a journal filesystem with no room left (the commit mark failed there too),
+    the record cannot be written: the rollback still runs, from the in-memory
+    record, so the deployed files, the lockfile and apm.yml go back together.
+    """
+    try:
+        journal._note_abort(prior)
+    except OSError as exc:
+        _log.warning("Could not record the rollback in the deploy journal: %s", exc)
