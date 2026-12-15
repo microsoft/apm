@@ -48,27 +48,22 @@ def unfinished_install_advice(scope: Any, workspace: Path | None = None) -> str 
 
 
 def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path | None]]:
-    """Every ``(scope, workspace)`` a command with *raw_args* run in *cwd* may read (#6383).
+    """The ``(scope, workspace)`` a command with *raw_args* reads (#6383): exactly one,
+    or both scopes for ``deps list --all``.
 
-    ``--root DIR`` names a workspace; a project command reads the current
-    directory or the nearest ancestor holding an apm.yml; ``-g`` reads the user
-    workspace; ``deps list --all`` reads both scopes.
+    ``--root DIR`` names the workspace; else ``-g`` reads the user workspace;
+    else the current directory's project. No ancestor is walked.
     """
-    from apm_cli.core.scope import InstallScope, manifest_file
+    from apm_cli.core.scope import InstallScope
 
     args = list(raw_args)
-    found: list[tuple[Any, Path | None]] = []
-    if {"-g", "--global"} & set(args) or "--all" in args:
-        found.append((InstallScope.USER, None))
-    if {"-g", "--global"} & set(args) and "--all" not in args:
-        return found
     for i, arg in enumerate(args):
         if arg == "--root" and i + 1 < len(args):
-            found.append((InstallScope.PROJECT, Path(args[i + 1])))
-        elif arg.startswith("--root="):
-            found.append((InstallScope.PROJECT, Path(arg.split("=", 1)[1])))
-    found.append((InstallScope.PROJECT, None))
-    for parent in Path(os.path.abspath(cwd)).parents:
-        if manifest_file(parent).is_file():
-            found.append((InstallScope.PROJECT, parent))
-    return found
+            return [(InstallScope.PROJECT, Path(args[i + 1]))]
+        if arg.startswith("--root="):
+            return [(InstallScope.PROJECT, Path(arg.split("=", 1)[1]))]
+    if {"-g", "--global"} & set(args):
+        return [(InstallScope.USER, None)]
+    verbs = [arg for arg in args if not arg.startswith("-")]
+    both = verbs[:2] == ["deps", "list"] and "--all" in args
+    return [(InstallScope.PROJECT, None)] + ([(InstallScope.USER, None)] if both else [])

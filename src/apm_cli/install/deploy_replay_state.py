@@ -557,13 +557,15 @@ def unfinished_deploy(
         stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
     except OSError:
         return False
-    ours = (os.path.realpath(root), os.path.realpath(workspace))
     for store in stores:
+        # Replay's own filter (#6383): the stores replay would act on for this root.
         if store.is_symlink() or not store.is_dir():
             continue
         if os.path.lexists(store / journal._RETAINED_MARKER):
             continue
-        if not os.path.lexists(store / journal._MANIFEST) or journal._store_identity(store) != ours:
+        if not os.path.lexists(store / journal._MANIFEST):
+            continue  # an in-memory journal: replay reclaims it, nothing to stop for
+        if not journal._replays_for(store, root, workspace):
             continue
         try:
             header, body = journal._read_manifest(store, allow_group_home=True)
