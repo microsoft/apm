@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -14,6 +15,7 @@ from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
     replay_abandoned_manifest,
+    restore_manifest_from_snapshot,
     shell_words,
 )
 
@@ -518,3 +520,33 @@ def test_a_killed_update_s_advice_repeats_its_scope_and_packages(workspace: Path
     command = f"apm update {shell_words(['--global', 'tool@mk'])}"
     assert message.startswith(f"An interrupted '{command}' never locked"), message
     assert message.endswith(f"Run '{command}' to apply it again."), message
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("mode", [0o644, 0o640], ids=["0644", "0640"])
+def test_a_replayed_apm_yml_keeps_its_file_mode(workspace: Path, mode: int) -> None:
+    """A kill after publish, then one replay: apm.yml is its prior bytes AND mode (#6398)."""
+    manifest = workspace / "apm.yml"
+    manifest.chmod(mode)
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal.publish(_PRIOR.decode("ascii") + "dependencies:\n  apm: [./x]\n")
+    assert stat.S_IMODE(manifest.stat().st_mode) == mode
+
+    replay_abandoned_manifest(workspace, MagicMock(), manifest)
+
+    assert manifest.read_bytes() == _PRIOR
+    assert stat.S_IMODE(manifest.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("mode", [0o644, 0o640], ids=["0644", "0640"])
+def test_a_rolled_back_apm_yml_keeps_its_file_mode(tmp_path: Path, mode: int) -> None:
+    """The in-process rollback writes through the same restore: the mode survives (#6398)."""
+    manifest = tmp_path / "apm.yml"
+    manifest.write_bytes(b"mutated: true\n")
+    manifest.chmod(mode)
+
+    restore_manifest_from_snapshot(manifest, _PRIOR)
+
+    assert manifest.read_bytes() == _PRIOR
+    assert stat.S_IMODE(manifest.stat().st_mode) == mode

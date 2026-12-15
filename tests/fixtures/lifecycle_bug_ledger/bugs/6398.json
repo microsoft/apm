@@ -1,0 +1,18 @@
+{
+  "issue": 6398,
+  "pr": 6398,
+  "fixed_in": "Unreleased",
+  "summary": "After a kill in the apm.yml journal (commit marks, publish or seal) and one rerun, or after an in-process rollback, the restored apm.yml kept its prior bytes but became mode 0600, so it differed from an uninterrupted run. Restore now writes with the file's own mode.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_manifest_journal.py::test_a_replayed_apm_yml_keeps_its_file_mode",
+    "tests/unit/install/test_manifest_journal.py::test_a_rolled_back_apm_yml_keeps_its_file_mode"
+  ],
+  "why_missed": "restore wrote through a 0600 temp file and never re-applied the destination's mode, and no oracle compared file modes until O18 (#6422) captured them.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py:549 drop os.fchmod(fd, mode) -> tests/unit/install/test_manifest_journal.py::test_a_replayed_apm_yml_keeps_its_file_mode fails its mode assertion (0o600 != 0o644)"
+}

@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 import tempfile
 import weakref
 from collections.abc import Iterator
@@ -531,12 +532,23 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
     as amended); renaming onto the link would replace it.
     """
+    from apm_cli.utils.atomic_io import umask_file_mode
+
     destination = _resolved(manifest_path)
+    try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
+        mode = stat.S_IMODE(os.stat(destination).st_mode)
+    except FileNotFoundError:
+        mode = umask_file_mode(destination)
     fd, temporary_name = tempfile.mkstemp(
         prefix="apm-restore-",
         dir=str(destination.parent),
     )
     try:
+        if mode is not None:  # mkstemp creates 0600
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            else:
+                os.chmod(temporary_name, mode)
         with os.fdopen(fd, "wb") as handle:
             handle.write(snapshot)
     except BaseException:
