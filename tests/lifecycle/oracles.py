@@ -22,13 +22,14 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -94,7 +95,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
-        "files it names as written)",
+        "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
+        "declared as a user write is the user's, not the command's)",
         ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
@@ -223,6 +225,24 @@ MUTATING_COMMANDS = frozenset(
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -238,7 +258,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -910,14 +930,43 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
+    root, _, relative = path.partition(":")
+    if root != "project":
+        return False
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    if relative in held:
+        return True
+    created = relative not in before.artifacts.snapshot("project").paths
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    folder = after.deploy_root / relative
+    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
+    return created and real and any(rel.startswith(relative + "/") for rel in held)
+
+
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:
@@ -1062,6 +1111,7 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
+        and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
