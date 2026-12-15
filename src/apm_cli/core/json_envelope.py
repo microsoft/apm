@@ -83,7 +83,7 @@ def report(
 
 
 def source_free_message(prefix: str, exc: BaseException) -> str:
-    """*prefix* with the exception class and, when known, file name and line only.
+    """*prefix* with the exception class, a click option name, and file name and line only.
 
     The one way a handled ``--format json`` failure names its exception:
     exception text (a parser excerpt, a URL, a value) is never repeated, since
@@ -99,7 +99,9 @@ def source_free_message(prefix: str, exc: BaseException) -> str:
             name = "apm.yml" if not raw or raw.startswith("<") else PurePath(raw).name
             where = f" at {name}:{mark.line + 1}"
         seen = seen.__cause__ or seen.__context__
-    return f"{prefix} ({type(exc).__name__}{where})"
+    opts = getattr(getattr(exc, "param", None), "opts", None)
+    option = f" for {opts[0]}" if opts and isinstance(opts[0], str) else ""
+    return f"{prefix} ({type(exc).__name__}{option}{where})"
 
 
 def safe_text(value: object, *, known: Iterable[object] = ()) -> str | None:

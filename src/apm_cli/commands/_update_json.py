@@ -17,7 +17,7 @@ from pathlib import Path
 
 import click
 
-from ..core.json_envelope import emit, reserved_stdout, safe_text
+from ..core.json_envelope import emit, reserved_stdout, safe_text, source_free_message
 from ._update_report import (
     MANIFEST_NOT_FOUND,
     PROJECT_SCOPE_REQUIRED,
@@ -33,6 +33,8 @@ from ._update_report import (
 
 # ``ctx.meta`` key holding ``apm update --format`` (the option is not a parameter).
 FORMAT_META = "apm_update_output_format"
+# A handled failure names only its exception class in JSON; details go to stderr.
+_FAILED = "apm update failed"
 
 
 class JsonOutcome(Exception):
@@ -124,13 +126,14 @@ def _json_outcome(command: Callable[..., None], ctx: click.Context, *args, **kwa
         raise
     except click.ClickException as exc:
         exc.show()
-        return JsonOutcome(refusal_report(UPDATE_FAILED, exc.format_message()), exc.exit_code or 1)
+        message = source_free_message(_FAILED, exc)
+        return JsonOutcome(refusal_report(UPDATE_FAILED, message), exc.exit_code or 1)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) and exc.code else 1
         return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update failed."), code)
     except Exception as exc:
         print(f"[x] {safe_text(exc)}", file=sys.stderr)
-        return JsonOutcome(refusal_report(UPDATE_FAILED, str(exc)), 1)
+        return JsonOutcome(refusal_report(UPDATE_FAILED, source_free_message(_FAILED, exc)), 1)
     return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update produced no report."), 1)
 
 
@@ -171,7 +174,7 @@ def run_update_json(
             except click.ClickException as exc:
                 # A handled refusal (for example an unsupported lockfile) is a report.
                 exc.show()
-                observer.refusal = (UPDATE_FAILED, exc.format_message())
+                observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))
                 exit_code = exc.exit_code
             except Exception as exc:
                 # An unexpected failure still yields one document; details stay on stderr.

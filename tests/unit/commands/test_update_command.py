@@ -1909,7 +1909,7 @@ def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeyp
 
     def refuse(**_kwargs):
         seen["non_interactive"] = os.environ.get("APM_NON_INTERACTIVE")
-        raise click.ClickException("apm.lock.yaml has unresolved merge conflicts")
+        raise click.ClickException("unsupported host_type 'sekret-host-7f3a' in apm.lock.yaml")
 
     with _patch("apm_cli.commands.update._run_dep_update", refuse):
         result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
@@ -1917,9 +1917,32 @@ def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeyp
     assert result.exit_code == 1, result.output
     doc = json.loads(result.stdout)
     assert doc["errors"][0]["code"] == "update-failed"
-    assert "merge conflicts" in doc["errors"][0]["message"]
+    assert doc["errors"][0]["message"] == "apm update failed (ClickException)"
+    assert "sekret-host-7f3a" not in result.stdout
     assert seen["non_interactive"] == "1"
     assert "APM_NON_INTERACTIVE" not in os.environ
+
+
+@pytest.mark.parametrize("error", [click.ClickException, RuntimeError])
+def test_json_update_failure_outside_the_flow_never_echoes_exception_text(
+    tmp_path, monkeypatch, error
+):
+    """#2070: a failure before the flow runs names only its class in the JSON document."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def boom(*_args, **_kwargs):
+        raise error("lockfile value sekret-outer-7f3a")
+
+    with _patch("apm_cli.commands._update_json._resolve_scope", boom):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["errors"][0]["message"] == f"apm update failed ({error.__name__})"
+    assert "sekret-outer-7f3a" not in result.stdout
 
 
 def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, monkeypatch):

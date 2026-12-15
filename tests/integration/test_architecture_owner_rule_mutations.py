@@ -6317,6 +6317,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
         intent="The Codex legacy migration drops its verified-names gate (#4792).",
     ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/_update_json.py",
+        old="observer.refusal = (UPDATE_FAILED, source_free_message(_FAILED, exc))",
+        new="observer.refusal = (UPDATE_FAILED, exc.format_message())",
+        intent="An apm update --format json refusal repeats a Click message that may quote lockfile values.",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS

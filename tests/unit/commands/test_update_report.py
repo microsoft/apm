@@ -179,3 +179,29 @@ def test_target_equal_to_before_row_is_never_reported_applied() -> None:
     row = {"acme/x": ("main", A, None)}
     failed = _single(entry, row, dict(row), exit_code=1)
     assert failed["data"]["plan"]["changes"][0]["observed"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "path", ["/home/Alice Smith/Client-One/tool", "C:\\Users\\Alice Smith\\Client-One\\tool"]
+)
+def test_a_local_path_with_spaces_is_replaced_whole_in_package_and_lock_key(path: str) -> None:
+    """#2070: a local package's absolute path never leaks a suffix after its first space."""
+    key = f"local:{path}"
+    entry = PlanEntry(key, "update", path, None, None, "h1", None, None, "h2")
+    observer = UpdateObserver(
+        state=_State(UpdatePlan(entries=(entry,))), lock_before={key: (None, None, "h1")}
+    )
+    doc, _ = build_update_report(
+        observer,
+        scope="project",
+        selected=(path,),
+        dry_run=False,
+        assume_yes=True,
+        exit_code=0,
+        lock_after={key: (None, None, "h2")},
+    )
+    change = doc["data"]["plan"]["changes"][0]
+    assert change["package"] == "[local-path]"
+    assert change["lock_key"] == "local:[local-path]"
+    assert doc["data"]["selected"] == ["[local-path]"]
+    assert "Smith" not in str(doc) and "Client-One" not in str(doc)

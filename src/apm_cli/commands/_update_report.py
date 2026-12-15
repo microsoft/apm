@@ -12,7 +12,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core.json_envelope import error_entry, report, safe_text
+from ..core.json_envelope import (
+    dependency_key_field,
+    error_entry,
+    local_path_field,
+    report,
+    safe_text,
+)
 
 COMMAND = "update"
 SCHEMA_VERSION = 1
@@ -116,10 +122,17 @@ def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:
     return UNKNOWN
 
 
+def _package(name: str) -> str | None:
+    """A package name, key or local path; an absolute path is replaced whole."""
+    if name.startswith("local:"):
+        return dependency_key_field(name)
+    return local_path_field(name)
+
+
 def _change_entry(entry, before: dict, after, *, observe_outcome: bool) -> dict:
     return {
-        "package": safe_text(entry.display_name or entry.dep_key),
-        "lock_key": safe_text(entry.dep_key),
+        "package": _package(entry.display_name or entry.dep_key),
+        "lock_key": dependency_key_field(entry.dep_key),
         "action": entry.action,
         "from": _pin(entry.old_resolved_ref, entry.old_resolved_commit),
         "to": _pin(entry.new_resolved_ref, entry.new_resolved_commit),
@@ -139,8 +152,8 @@ def _change_entry(entry, before: dict, after, *, observe_outcome: bool) -> dict:
 
 def _pin_entry(update, before: dict, after, *, observe_outcome: bool) -> dict:
     return {
-        "package": safe_text(update.display_name or update.dep_key),
-        "lock_key": safe_text(update.dep_key),
+        "package": _package(update.display_name or update.dep_key),
+        "lock_key": dependency_key_field(update.dep_key),
         "action": "revision-pin",
         "from": _pin(None, update.old_sha),
         "to": {"ref": safe_text(update.tag), "commit": safe_text(update.new_sha)},
@@ -199,7 +212,7 @@ def build_update_report(
             counts[change["observed"]] += 1
     data = {
         "scope": scope,
-        "selected": [safe_text(name) for name in selected],
+        "selected": [_package(name) for name in selected],
         "dry_run": dry_run,
         "assume_yes": assume_yes,
         "outcome": _outcome(exit_code=exit_code, dry_run=dry_run, state=state, changes=changes),
