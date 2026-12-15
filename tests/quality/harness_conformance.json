@@ -661,8 +661,6 @@
     "HC-UNSUP-01|antigravity|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[antigravity-user]",
     "HC-UNSUP-01|codex|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[codex-project]",
     "HC-UNSUP-01|codex|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[codex-user]",
-    "HC-UNSUP-01|gemini|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[gemini-project]",
-    "HC-UNSUP-01|gemini|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[gemini-user]",
     "HC-UNSUP-01|grok-bot|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[grok-bot-project]",
     "HC-UNSUP-01|grok-bot|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[grok-bot-user]",
     "HC-UNSUP-01|grok-build|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_unsup_01[grok-build-project]",
