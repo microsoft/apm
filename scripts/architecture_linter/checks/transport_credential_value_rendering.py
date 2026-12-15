@@ -544,6 +544,7 @@ _REF_RULE_ID = "transport-platform-resolved-ref-display"
 # a new reader is reviewed and added here.
 _RAW_REF_READERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("src/apm_cli/commands/_update_report.py", "lock_rows"),
         ("src/apm_cli/commands/outdated.py", "_check_marketplace_ref"),
         ("src/apm_cli/commands/outdated.py", "_check_selected_dep"),
         ("src/apm_cli/commands/view.py", "_lookup_lockfile_ref"),
