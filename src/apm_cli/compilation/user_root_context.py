@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     import logging as _logging_module
 
     from ..integration.targets import TargetProfile
+    from ..models.manifest_targets import ManifestTargetDeclaration
     from ..primitives.models import Instruction
 
 # Root filename by compile_family.  Targets whose compile_family is not in
@@ -403,15 +404,17 @@ def declared_compile_targets(source_root: Path) -> list[str] | None:
     return compile_target_declaration(source_root)[0]
 
 
-def compile_target_declaration(source_root: Path) -> tuple[list[str] | None, str | None]:
-    """:func:`declared_compile_targets` and the key that declares them (``target``/``targets``)."""
+def compile_target_declaration(
+    source_root: Path,
+) -> tuple[list[str] | None, ManifestTargetDeclaration | None]:
+    """:func:`declared_compile_targets` and the declaration that holds them (or ``None``)."""
     from ..core.scope import manifest_file
     from ..models.manifest_targets import read_manifest_target_declaration
 
     declaration = read_manifest_target_declaration(manifest_file(source_root))
     if declaration is None or declaration.spelling is None:
         return None, None
-    return declaration.restriction(strict=True) or None, declaration.spelling
+    return declaration.restriction(strict=True) or None, declaration
 
 
 def _write_pending(

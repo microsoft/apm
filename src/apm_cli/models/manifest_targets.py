@@ -392,8 +392,13 @@ class ManifestTargetDeclaration:
             return []
         return [name.strip() for name in str(value).split(",") if name.strip()]
 
-    def targets_replacement(self, *, user_scope: bool = False) -> tuple[str, ...] | None:
+    def targets_replacement(
+        self, *, user_scope: bool = False, adding: tuple[str, ...] = ()
+    ) -> tuple[str, ...] | None:
         """The ``targets:`` list the deprecated ``target:`` warning suggests.
+
+        *adding* appends targets the list must also select (the ``apm compile -g``
+        hint after an install with another ``--target``, #6572), each once.
 
         A thin view over :func:`rewrite_target_names` (the one target rewrite
         mapping, shared with ``apm init`` re-init), so the suggestion always
@@ -412,9 +417,10 @@ class ManifestTargetDeclaration:
         if user_scope and self.legacy_all:
             return None
         try:
-            return rewrite_target_names(self) or ()
+            names = rewrite_target_names(self) or ()
         except (ValueError, TypeError, click.UsageError):
             return None
+        return tuple(dict.fromkeys([*names, *adding])) if adding else names
 
     def validate_for_install(self) -> None:
         """Reject declared targets ``apm install`` cannot deploy.
