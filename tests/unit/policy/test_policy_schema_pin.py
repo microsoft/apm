@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.command_logger import InstallLogger
 from apm_cli.policy import discovery
 from apm_cli.policy.discovery import (
     _load_from_file,
@@ -27,6 +28,7 @@ from apm_cli.policy.discovery import (
 from apm_cli.policy.outcome_routing import (
     POLICY_DISCOVERY_OUTCOMES,
     classify_discovery_outcome,
+    route_discovery_outcome,
 )
 from apm_cli.policy.parser import (
     PolicyValidationError,
@@ -202,3 +204,44 @@ def test_a_parent_with_an_unknown_major_blocks_the_chain(tmp_path: Path, cache_r
     assert result.policy is None
     route = classify_discovery_outcome(result, fetch_failure_default="warn")
     assert route.blocks
+
+
+def test_a_newer_minor_is_announced_once_across_extends_and_phases(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Leaf pins 0.2, its parent 0.3: one ``[!]`` line naming 0.3, even routed twice."""
+    parent = tmp_path / "parent.yml"
+    parent.write_text(
+        f"$schema: '{_SCHEMAS}policy-v0.3.schema.json'\nname: parent\n"
+        "dependencies:\n  deny: [old/*]\n",
+        encoding="utf-8",
+    )
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(
+        f"$schema: '{_SCHEMAS}policy-v0.2.schema.json'\nname: leaf\nextends: '{parent}'\n",
+        encoding="utf-8",
+    )
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    assert result.outcome == "found", result
+    logger = InstallLogger()
+    for _phase in ("packages", "mcp"):
+        policy = route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
+        assert policy is not None
+    out = capsys.readouterr()
+    lines = [line for line in (out.out + out.err).splitlines() if "newer than this apm" in line]
+    assert lines == [
+        "[!] policy uses schema 0.3, newer than this apm supports (0.1); "
+        "unknown fields are ignored -- upgrade apm"
+    ], out
+
+
+def test_a_known_pin_announces_nothing(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: a known pin routes with no schema notice."""
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text(f"$schema: '{KNOWN}'\nname: leaf\ndependencies:\n  deny: [x/*]\n")
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
+    out = capsys.readouterr()
+    assert "newer than this apm" not in out.out + out.err

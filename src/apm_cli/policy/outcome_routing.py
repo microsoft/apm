@@ -297,6 +297,20 @@ def outcome_cause(outcome: str, source: str | None, err_text: str | None) -> str
     return f"Policy fetch failed: {err_text or outcome}"
 
 
+def _announce_schema_notice(fetch_result: PolicyFetchResult, logger) -> None:
+    """Say once that the enforced policy pins a newer schema minor (#6626).
+
+    Non-blocking: the policy is enforced under this APM's rules, and unknown
+    fields are ignored, so a user must see that enforcement may be partial.
+    """
+    from .parser import schema_notice
+
+    notice = schema_notice(list(getattr(fetch_result, "warnings", None) or ()))
+    announce = getattr(logger, "policy_schema_notice", None)
+    if notice is not None and announce is not None:
+        announce(notice)
+
+
 def route_discovery_outcome(
     fetch_result: PolicyFetchResult,
     *,
@@ -362,6 +376,7 @@ def route_discovery_outcome(
                 chain=fetch_result.chain_sources,
                 explicit=getattr(fetch_result, "explicit", False),
             )
+            _announce_schema_notice(fetch_result, logger)
         # A fetch_failure_default block raises, and the exception (which
         # carries any hint) is its only report: the miss wording ("proceeding
         # without policy enforcement") would contradict it (#4180).

@@ -57,6 +57,10 @@ _PERMISSIVE = {
     "dependencies": {"deny": ["nobody/nothing"]},
 }
 _STATE_FILES = ("apm.yml", "apm.lock.yaml")
+_NOTICE = (
+    "policy uses schema 0.9, newer than this apm supports (0.1); "
+    "unknown fields are ignored -- upgrade apm"
+)
 
 
 def _serve_policy(world, org: str, document: dict) -> None:
@@ -187,6 +191,7 @@ def test_a_known_pin_refuses_exactly_as_the_unpinned_policy(lifecycle_world) -> 
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     assert _lines(pinned, "policy-pin-known") == _lines(unpinned, "policy-pin-none")
     assert "$schema" not in _text(pinned), _text(pinned)
+    assert "newer than this apm" not in _text(pinned), _text(pinned)
 
 
 def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> None:
@@ -198,6 +203,7 @@ def test_a_known_pin_deploys_exactly_as_the_unpinned_policy(lifecycle_world) -> 
     deployed = _deployed(world)
     assert any(path.endswith(".instructions.md") for path in deployed), deployed
     assert "$schema" not in _text(pinned), _text(pinned)
+    assert "newer than this apm" not in _text(pinned), _text(pinned)
 
 
 # -- a later minor of the supported major: enforced, one notice --------------------
@@ -212,6 +218,9 @@ def test_a_later_minor_pin_is_enforced_with_one_notice(lifecycle_world) -> None:
     assert _deployed(world) == [], _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     assert "content_types" in _text(result), _text(result)
+    # Install itself says once that enforcement may be partial.
+    notices = [line for line in _lines(result, "policy-pin-minor") if _NOTICE in line]
+    assert notices == [f"[!] {_NOTICE}"], _lines(result, "policy-pin-minor")
     report = _status_json(world)
     assert report["outcome"] == "found", report
     assert report["schema_pin"] == LATER_MINOR, report
@@ -226,6 +235,8 @@ def test_a_later_minor_pin_still_deploys_what_it_allows(lifecycle_world) -> None
     result, _ = _install(world, "policy-pin-minor-ok", _pinned(_PERMISSIVE, LATER_MINOR), spec)
     assert result.returncode == 0, _text(result)
     assert any(path.endswith(".instructions.md") for path in _deployed(world)), _text(result)
+    notices = [line for line in _lines(result, "policy-pin-minor-ok") if _NOTICE in line]
+    assert notices == [f"[!] {_NOTICE}"], _lines(result, "policy-pin-minor-ok")
 
 
 # -- an unknown major: fails closed whatever fetch_failure_default says ------------

@@ -124,10 +124,20 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> None:
     if (major, minor) > _READER_SCHEMA_VERSION:
         reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
         warnings.append(
-            f"apm-policy.yml $schema targets OpenAPM policy {major}.{minor}, newer than "
-            f"the {reader} this APM reads; enforcing it under {reader} rules "
-            "(unknown keys are ignored with a warning)"
+            f"policy uses schema {major}.{minor}, newer than this apm supports "
+            f"({reader}); unknown fields are ignored -- upgrade apm"
         )
+
+
+_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this apm supports")
+
+
+def schema_notice(warnings: list[str]) -> str | None:
+    """The one newer-minor notice for a composed policy: its newest pin wins (#6626)."""
+    notices = [(m, w) for w in warnings if (m := _NEWER_SCHEMA_RE.match(w))]
+    if not notices:
+        return None
+    return max(notices, key=lambda item: (int(item[0].group(1)), int(item[0].group(2))))[1]
 
 
 def policy_schema_pin(policy: ApmPolicy | None) -> str | None:
