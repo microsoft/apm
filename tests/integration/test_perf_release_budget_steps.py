@@ -182,3 +182,42 @@ def test_an_upload_never_replaces_a_different_published_file(caller_file, tmp_pa
 
     assert result.returncode != 0
     assert "upload" not in (tmp_path / "gh.log").read_text(encoding="utf-8")
+
+
+_SCORECARDS = {
+    "build-release.yml": "perf-budget-scorecard",
+    "perf-release-budget-recovery.yml": "scorecard",
+}
+
+
+@pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
+def test_a_run_that_published_nothing_writes_no_scorecard_row(caller_file, tmp_path) -> None:
+    # Interleaving: another run for this tag already attached the same two files, so
+    # this run's upload succeeds without publishing anything of its own.
+    upload_job = _UPLOADERS[caller_file]
+    env, step = _upload(tmp_path, caller_file, upload_job)
+    for name in ("perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"):
+        (tmp_path / "published" / name).write_bytes((tmp_path / "asset" / name).read_bytes())
+    workflow = load_workflow(WORKFLOWS / caller_file)
+    scorecard = workflow_job(workflow, _SCORECARDS[caller_file])
+
+    result = _run(step, tmp_path, env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = tmp_path / "output"
+    assert "published=true" not in (output.read_text(encoding="utf-8") if output.exists() else "")
+    assert "nothing published by this run" in (tmp_path / "summary").read_text(encoding="utf-8")
+    assert f"needs.{upload_job}.outputs.published == 'true'" in scorecard["if"]
+
+
+@pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
+def test_a_run_that_uploads_reports_published(caller_file, tmp_path) -> None:
+    upload_job = _UPLOADERS[caller_file]
+    env, step = _upload(tmp_path, caller_file, upload_job)
+    job = workflow_job(load_workflow(WORKFLOWS / caller_file), upload_job)
+
+    result = _run(step, tmp_path, env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "published=true" in (tmp_path / "output").read_text(encoding="utf-8").split()
+    assert job["outputs"]["published"] == "${{ steps.upload.outputs.published }}"

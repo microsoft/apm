@@ -1579,6 +1579,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      published: ${{ steps.upload.outputs.published }}
     concurrency:
       group: perf-release-budget-chain-${{ github.ref_name }}
       cancel-in-progress: false
@@ -1595,6 +1597,7 @@ jobs:
         name: perf-budget-asset
         path: asset
     - name: Validate and upload
+      id: upload
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ github.ref_name }}
@@ -1615,10 +1618,15 @@ jobs:
           --published "$published" "${files[@]}")
         todo=()
         [ -z "$todo_text" ] || mapfile -t todo <<< "$todo_text"
-        if [ "${#todo[@]}" -gt 0 ]; then
-          gh release upload "$TAG" "${todo[@]}" --repo "$GITHUB_REPOSITORY"
+        # Only a run that uploaded its own files may write the scorecard row.
+        if [ "${#todo[@]}" -eq 0 ]; then
+          echo "[i] nothing published by this run: $TAG already carries these files; no scorecard row" \
+            >> "$GITHUB_STEP_SUMMARY"
+          exit 0
         fi
-        printf '[+] attached %s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
+        gh release upload "$TAG" "${todo[@]}" --repo "$GITHUB_REPOSITORY"
+        echo "published=true" >> "$GITHUB_OUTPUT"
+        printf '[+] attached %s\n' "${todo[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
 
   perf-budget-scorecard:
     name: Update the 1.0 scorecard row (#6279)
@@ -1626,7 +1634,7 @@ jobs:
     needs: [perf-budget, perf-budget-upload]
     if: >-
       ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' &&
-      needs.perf-budget-upload.result == 'success' }}
+      needs.perf-budget-upload.outputs.published == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -547,4 +547,4 @@ def test_the_row_only_shows_a_published_asset(caller_file) -> None:
     scorecard = workflow_job(workflow, next(n for n in write_jobs if n.endswith("scorecard")))
 
     assert upload in scorecard["needs"]
-    assert f"needs.{upload}.result == 'success'" in scorecard["if"]
+    assert f"needs.{upload}.outputs.published == 'true'" in scorecard["if"]
