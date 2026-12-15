@@ -118,12 +118,17 @@ def test_unhashed_file_claims_cost_one_lstat_each_and_no_walk(
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("f", encoding="utf-8")
     lock = _lock("x.md", ".claude/rules/y.md")
+    from apm_cli.install.helpers.gitattributes import merged_surfaces
+
+    merged_surfaces(tmp_path)  # resolved once per project, not per claim
     calls = _count_io(monkeypatch)
 
     assert deployed_paths(lock, tmp_path) == [".claude/rules/y.md", "x.md"]
 
     root = os.fspath(tmp_path)
-    assert sorted(calls["lstat"]) == sorted(
+    # Resolving the project root itself walks only its ancestors.
+    claimed = [path for path in calls["lstat"] if path.startswith(root + os.sep)]
+    assert sorted(claimed) == sorted(
         os.path.join(root, *rel.split("/")) for rel in ("x.md", ".claude/rules/y.md")
     )
     assert calls["scandir"] == []
@@ -190,6 +195,18 @@ def test_a_nested_git_component_is_refused_with_one_named_warning(
         for claim in claims
     ), warned
 
+    # Escapes are refused the same way: one named warning each, nothing walked.
+    start = len(EMITTED)
+    escapes = ("E:/elsewhere", "sub/../../elsewhere")
+    assert deployed_paths(_lock(*escapes), tmp_path) == []
+    assert deployed_paths(_lock(*escapes), tmp_path) == []
+    assert calls["scandir"] == []
+    assert sorted(m for m in EMITTED[start:] if "lockfile entry" in m) == sorted(
+        f"Not marking generated files for the lockfile entry '{claim}': "
+        "it points outside the project"
+        for claim in escapes
+    )
+
 
 def test_a_nested_gitattributes_is_never_marked(tmp_path: Path) -> None:
     """#6489: no .gitattributes at any depth or case is marked, nor a nested .git."""
@@ -229,6 +246,62 @@ def test_the_block_never_names_the_projects_own_files(
     assert named == ({"/a/SKILL.md", "/a/apm.yml"} if "a" in claims else set()), text
 
 
+def test_mcp_and_lsp_merge_targets_are_never_marked_but_generated_files_are(
+    tmp_path: Path,
+) -> None:
+    """#6489: user-merged MCP and LSP configs stay in review; generated neighbours do not."""
+    merged = (
+        ".codex/config.toml",
+        ".agents/mcp_config.json",
+        ".kiro/settings/mcp.json",
+        ".github/lsp.json",
+    )
+    generated = (
+        ".agents/skills/s/SKILL.md",
+        ".codex/agents/a.md",
+        ".github/instructions/i.md",
+        ".kiro/steering/s.md",
+    )
+    _files(tmp_path, *merged, *generated)
+
+    marked = deployed_paths(_lock(".codex/", ".agents/", ".kiro/", ".github/"), tmp_path)
+
+    assert marked == sorted(generated)
+    assert not set(marked) & set(merged)
+
+
+def test_every_registered_merge_owner_is_covered(tmp_path: Path) -> None:
+    """#6489 guard: a new MCP, LSP, hook or plugin-settings owner cannot fall out."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.helpers.gitattributes import merged_surfaces
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.lsp_integrator import _LSP_TARGET_SPECS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    root = Path(os.path.realpath(tmp_path))
+    covered = merged_surfaces(root)
+    expected: set[str] = set()
+    for runtime in ClientFactory.supported_clients():
+        adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
+        legacy = getattr(adapter, "get_legacy_config_path", None)
+        for named in (adapter.peek_config_path(), legacy() if callable(legacy) else None):
+            path = Path(os.path.realpath(os.path.expanduser(str(named or "/"))))
+            if path.is_relative_to(root):
+                expected.add(path.relative_to(root).as_posix())
+    expected |= {"/".join(spec.project_relative_path) for spec in _LSP_TARGET_SPECS.values()}
+    expected |= {
+        f"{KNOWN_TARGETS[name].root_dir}/{config.config_filename}"
+        for name, config in _MERGE_HOOK_TARGETS.items()
+    }
+    expected |= {
+        t.native_plugin_settings for t in KNOWN_TARGETS.values() if t.native_plugin_settings
+    }
+
+    assert {".mcp.json", ".vscode/mcp.json", ".codex/config.toml"} <= expected
+    assert expected <= covered, sorted(expected - covered)
+    assert list(root.iterdir()) == []  # naming the files never creates one
+
+
 def test_merge_targets_from_the_hook_registry_are_never_marked(tmp_path: Path) -> None:
     """#6489: .cursor/hooks.json and .gemini/settings.json are user files APM merges into."""
     _files(tmp_path, ".cursor/hooks.json", ".cursor/rules/r.mdc", ".gemini/settings.json")
@@ -244,8 +317,11 @@ def test_anchored_or_escaping_claims_mark_and_walk_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim: str
 ) -> None:
     """#6489: a drive, root or ".." component may leave the project on some OS."""
-    # On POSIX these spellings are ordinary relative directories: make them real.
-    _files(tmp_path, "C:/private/x.md", "D:/outside/x.md", "a/D:/outside/x.md")
+    if os.name != "nt":
+        # On POSIX these spellings are ordinary relative directories: make them
+        # real, so a walk would find files. Windows cannot create them; there
+        # the refusal must hold before any filesystem access.
+        _files(tmp_path, "C:/private/x.md", "D:/outside/x.md", "a/D:/outside/x.md")
     calls = _count_io(monkeypatch)
 
     assert deployed_paths(_lock(claim), tmp_path) == []
@@ -304,9 +380,17 @@ def test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so(
         return real_scandir(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "scandir", scandir)
+    from apm_cli.utils.console import EMITTED
+
+    start = len(EMITTED)
+    sync_generated_marking(tmp_path)
     sync_generated_marking(tmp_path)
 
     assert (tmp_path / ".gitattributes").read_bytes() == block
+    assert [m for m in EMITTED[start:] if "could not be listed" in m] == [
+        "Kept the generated marking under '.claude/skills/a': the directory could not be"
+        " listed. Fix its read permissions, then run the command again."
+    ]
     drift = marking_drift(tmp_path)
     assert drift == ".gitattributes not fully evaluated: could not list '.claude/skills/a'"
 

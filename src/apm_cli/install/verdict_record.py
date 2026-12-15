@@ -380,22 +380,11 @@ def _owner_surfaces(root: Path) -> list[str]:
 
     inside = os.path.realpath(root)
     found: set[str] = set()
-    for runtime in sorted(ClientFactory.supported_clients()):
-        try:
-            adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
-            paths = [adapter.peek_config_path()]  # names the file; never creates its directory
-            legacy = getattr(adapter, "get_legacy_config_path", None)
-            if callable(legacy):
-                paths.append(legacy())
-        except Exception:  # an adapter that cannot name its file cannot write it either
+    for runtime, paths in ClientFactory.project_config_paths(root).items():
+        if paths is None:
             found.add(f"\x00unnamed:{runtime}")
             continue
-        for path in paths:
-            if not path:
-                continue
-            real = os.path.realpath(os.path.expanduser(str(path)))
-            if real != inside and not real.startswith(inside + os.sep):
-                found.add(real)
+        found.update(p for p in paths if p != inside and not p.startswith(inside + os.sep))
     from apm_cli.install.helpers.gitattributes import outside_attributes_file
 
     # A subdirectory project's generated-marking block lives at the repository root (#3207).

@@ -882,6 +882,40 @@ def test_a_project_root_claim_never_marks_the_whole_project(
         assert _check_attr(world.root, own) == "unspecified", own
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="chmod cannot make a directory unreadable"
+)
+def test_an_unlistable_claim_keeps_audit_exit_code_and_reports_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6489: a read error is reported once as "not fully evaluated", never as clean."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    skill = ".claude/skills/alpha-skill"
+    _claim_directory_only(world.root / "apm.lock.yaml", skill)
+    block = world.attributes.read_bytes()
+
+    (world.root / skill).chmod(0)
+    try:
+        unlisted = world.apm("audit")
+        # Control: the same unreadable tree with marking opted out. Other audit
+        # checks see the read error too; the marking check adds no exit code.
+        world.attributes.write_bytes(f"{_OPT_OUT}\n".encode() + block)
+        control = world.apm("audit")
+        world.attributes.write_bytes(block)
+    finally:
+        (world.root / skill).chmod(0o755)
+
+    assert unlisted.returncode == control.returncode, _evidence(unlisted) + _evidence(control)
+    assert "generated-marking" not in control.stdout + control.stderr, _evidence(control)
+    lines = [line for line in unlisted.stderr.splitlines() if "generated-marking" in line]
+    assert lines == [
+        f"[!] generated-marking: .gitattributes not fully evaluated: could not list '{skill}'"
+    ], _evidence(unlisted)
+    assert world.attributes.read_bytes() == block
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

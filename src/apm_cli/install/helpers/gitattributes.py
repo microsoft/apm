@@ -44,23 +44,13 @@ OPT_OUT_HINT = (
     f"To opt out, add the line '{OPT_OUT_LINE}' to it. See {DOCS_URL}"
 )
 
-# Files users own that APM merges entries into: never marked, even when recorded.
-# Native hook configs come from hook_integrator's registry (_merged_surfaces).
 # The project's own manifest and lock are never generated output (#6489).
 _PROJECT_FILES = frozenset({"apm.yml", "apm.lock.yaml"})
-_MERGED_SURFACES = frozenset(
-    {
-        ".codex-native/ownership.json",
-        ".cursor/mcp.json",
-        ".github/copilot/settings.json",
-        ".gitignore",
-        ".mcp.json",
-        ".vscode/mcp.json",
-        "apm.lock.yaml",
-        "apm.yml",
-        "opencode.json",
-        GITATTRIBUTES_FILENAME,
-    }
+# APM's own state and the files it edits in place outside any merge owner;
+# every file a hook, MCP, LSP or plugin-settings owner merges into is derived
+# from that owner's registry instead (merged_surfaces).
+_APM_EDITED = frozenset(
+    {".codex-native/ownership.json", ".gitignore", GITATTRIBUTES_FILENAME, *_PROJECT_FILES}
 )
 _BOM = "\ufeff"
 _OPT_OUT_LIKE = re.compile(r"^#\s*apm\s*:\s*generated[\s_-]*marking", re.IGNORECASE)
@@ -233,7 +223,7 @@ def _marked_paths(
             expanded.extend((leaf,) if below is None else below)
         leaves = expanded
     directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
-    merged = _merged_surfaces()
+    merged = merged_surfaces(project_root if project_root is not None else Path.cwd())
     marked = sorted(
         {
             p
@@ -247,12 +237,41 @@ def _marked_paths(
     return marked, unlisted
 
 
-@lru_cache(maxsize=1)
-def _merged_surfaces() -> frozenset[str]:
-    """Every user-owned file APM merges into, from the owners' registries."""
-    from ...integration.hook_integrator import project_merged_hook_configs
+def merged_surfaces(project_root: Path) -> frozenset[str]:
+    """Every file under *project_root* that a merge owner writes user content into.
 
-    return _MERGED_SURFACES | project_merged_hook_configs()
+    Derived from the owners' registries (hook configs, MCP client adapters, LSP
+    configs and native plugin settings), never a hand list, so a new adapter is
+    covered the day it registers. These files are never marked generated.
+    """
+    return _merged_surfaces(os.path.realpath(project_root))
+
+
+@lru_cache(maxsize=8)
+def _merged_surfaces(inside: str) -> frozenset[str]:
+    from ...factory import ClientFactory
+    from ...integration.hook_integrator import project_merged_hook_configs
+    from ...integration.lsp_integrator import LSPIntegrator
+    from ...integration.targets import KNOWN_TARGETS
+
+    mcp = {
+        posixpath.relpath(Path(path).as_posix(), Path(inside).as_posix())
+        for paths in ClientFactory.project_config_paths(inside).values()
+        for path in paths or ()
+        if path.startswith(inside + os.sep)
+    }
+    plugin_settings = {
+        target.native_plugin_settings
+        for target in KNOWN_TARGETS.values()
+        if getattr(target, "native_plugin_settings", None)
+    }
+    return (
+        _APM_EDITED
+        | project_merged_hook_configs()
+        | LSPIntegrator.project_config_files()
+        | mcp
+        | plugin_settings
+    )
 
 
 def _block_values(text: str, target: Any) -> list[str]:
@@ -281,34 +300,34 @@ class _UnlistedClaim(OSError):
 def _claim_path(value: str, *, warn: bool = True) -> str | None:
     """*value* as a normalized project-relative path, or None when it is never marked.
 
-    The project root itself and any path through a ``.git`` component (in any
-    case, at any depth) would mark every file or a repository's internals, so
-    they are refused with one warning (#6489).
+    An entry that points outside the project on some OS (an absolute, drive or
+    UNC anchor in any component, ``~`` or ``..``) could enumerate foreign files;
+    the project root itself and any path through a ``.git`` component (any case,
+    any depth) would mark every file or a repository's internals. Each is
+    refused with one warning naming the entry (#6489).
     """
     from ...utils.path_security import is_anchored_path
 
     raw = value.replace("\\", "/")
-    parts = raw.split("/")
     if (
-        not raw.strip("/")
-        or raw.startswith("~")
+        raw.startswith("~")
         or is_anchored_path(value)
-        or any(part == ".." or is_anchored_path(part) for part in parts)
+        or any(part == ".." or is_anchored_path(part) for part in raw.split("/"))
     ):
-        # Outside the project on some OS: an absolute, drive or UNC anchor, or "..".
-        return None
-    claim = posixpath.normpath(raw)
-    if claim == "." or any(part.lower() == ".git" for part in claim.split("/")):
-        if warn and value not in _WARNED_CLAIMS:
-            _WARNED_CLAIMS.add(value)
-            printable = value.encode("ascii", "backslashreplace").decode("ascii")
-            _warn(
-                None,
-                f"Not marking generated files for the lockfile entry '{printable}': "
-                "it names the project root or git internals",
-            )
-        return None
-    return claim
+        reason = "it points outside the project"
+    elif (
+        not raw.strip("/")
+        or (claim := posixpath.normpath(raw)) == "."
+        or any(part.lower() == ".git" for part in claim.split("/"))
+    ):
+        reason = "it names the project root or git internals"
+    else:
+        return claim
+    if warn and value not in _WARNED_CLAIMS:
+        _WARNED_CLAIMS.add(value)
+        printable = value.encode("ascii", "backslashreplace").decode("ascii")
+        _warn(None, f"Not marking generated files for the lockfile entry '{printable}': {reason}")
+    return None
 
 
 def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:

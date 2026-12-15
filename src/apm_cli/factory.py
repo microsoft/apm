@@ -123,6 +123,34 @@ class ClientFactory:
         return getattr(adapter, "user_wide_config_display", None)
 
     @staticmethod
+    def project_config_paths(project_root: Path | str) -> dict[str, tuple[str, ...] | None]:
+        """Each MCP runtime's project-scope config files, resolved; None when unnamed.
+
+        The one place that asks every registered adapter which files it merges
+        into (``peek_config_path`` plus any legacy path), for the verdict record
+        and the generated marking alike.
+        """
+        import os
+
+        named: dict[str, tuple[str, ...] | None] = {}
+        for runtime in sorted(ClientFactory.supported_clients()):
+            try:
+                adapter = ClientFactory.create_client(
+                    runtime, project_root=project_root, user_scope=False
+                )
+                paths = [adapter.peek_config_path()]  # never creates a directory
+                legacy = getattr(adapter, "get_legacy_config_path", None)
+                if callable(legacy):
+                    paths.append(legacy())
+            except Exception:  # an adapter that cannot name its file cannot write it either
+                named[runtime] = None
+                continue
+            named[runtime] = tuple(
+                os.path.realpath(os.path.expanduser(str(path))) for path in paths if path
+            )
+        return named
+
+    @staticmethod
     def supported_clients() -> frozenset[str]:
         """Return the set of MCP client target names supported by APM.
 
