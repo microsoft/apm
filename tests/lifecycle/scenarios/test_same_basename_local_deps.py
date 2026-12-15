@@ -260,3 +260,58 @@ def test_one_local_dependency_per_basename_keeps_its_slot_and_lock(
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
     assert _snapshot(world) == installed
+
+
+def test_the_refusal_runs_no_pre_install_script_and_reaches_no_network(
+    lifecycle_world: World,
+) -> None:
+    """A trusted pre-install script never runs for a manifest install refuses."""
+    world = lifecycle_world
+    _world(world)
+    marker = world.project.parent / "pre-install.log"
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["lifecycle"] = {
+        "pre-install": [{"type": "command", "bash": f"echo ran >> '{marker}'"}]
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    trusted = driver.run(world, ("lifecycle", "trust"))
+    assert trusted.returncode == 0, (trusted.stdout, trusted.stderr)
+    _declare(world, _A, _B)
+    world.services.reset()
+
+    _assert_refused(world, _A, _B)
+    assert not marker.exists()
+    assert world.services.egress_log() == []
+
+
+def _parent(world: World, rel: str, *deps: str) -> None:
+    root = (world.project / rel).resolve()
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text(
+        yaml.safe_dump({"name": "pkg-p", "version": "1.0.0", "dependencies": {"apm": list(deps)}}),
+        encoding="ascii",
+    )
+
+
+def test_a_transitive_local_source_named_like_a_root_one_gets_its_own_slot(
+    lifecycle_world: World,
+) -> None:
+    """Guard: ../b/review declared by a local package lands in its #2155 hashed slot.
+
+    It never shares the root ../a/review's _local/review, so both deploy.
+    """
+    world = lifecycle_world
+    _world(world)
+    _parent(world, "../p", "../b/review")
+    _declare(world, _A, "../p")
+
+    first = driver.run(world, ("install",))
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    assert _deployed(world, "alpha").read_bytes() == _skill("alpha")
+    assert _deployed(world, "beta").read_bytes() == _skill("beta")
+    slots = {path.split("/.apm/")[0] for path in _modules(world) if "/.apm/skills/" in path}
+    assert "_local/review" in slots and len(slots) == 2, slots
+    installed = _snapshot(world)
+    again = driver.run(world, ("install",))
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    assert _snapshot(world) == installed

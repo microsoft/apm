@@ -62,6 +62,7 @@ class NoEnabledTargetRequested(SystemExit):
 
 def _reject_duplicate_local_refs(refs: list[Any]) -> None:
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
+    from apm_cli.models.dependency.materialization import MaterializationSlots
 
     duplicates = find_duplicate_local_declarations(refs)
     if duplicates:
@@ -70,6 +71,12 @@ def _reject_duplicate_local_refs(refs: list[Any]) -> None:
             f"apm.yml declares the same local dependency directory twice: {details}. "
             "Remove the duplicate entry and re-run."
         )
+    # Two local directories on one ``_local/<name>`` slot (#6544): the resolver's
+    # claim refuses them too, but only after scripts and marketplace resolution.
+    slots = MaterializationSlots(Path("apm_modules"))
+    for ref in refs:
+        if ref.is_local and (collision := slots.claim(ref)) is not None:
+            raise DirectDependencyError(collision)
 
 
 def reject_duplicate_local_declarations(apm_package: Any) -> None:
