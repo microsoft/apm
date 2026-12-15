@@ -101,27 +101,51 @@ def _run(
             [str(apm), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=300
         )
     import pty
+    import selectors
+    import time
 
     controller, terminal = pty.openpty()
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, tty: terminal}
-    process = subprocess.Popen(
-        [str(apm), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, **streams
-    )
-    os.close(terminal)
-    chunks = []
-    while True:
-        try:
-            chunk = os.read(controller, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        chunks.append(chunk)
-    out, err = process.communicate(timeout=300)
-    os.close(controller)
-    shown = b"".join(chunks).decode(errors="replace")
-    stdout = shown if tty == "stdout" else out.decode(errors="replace")
-    stderr = shown if tty == "stderr" else err.decode(errors="replace")
+    try:
+        process = subprocess.Popen(
+            [str(apm), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, **streams
+        )
+    finally:
+        os.close(terminal)
+    piped = process.stderr if tty == "stdout" else process.stdout
+    chunks: dict[str, list[bytes]] = {"tty": [], "pipe": []}
+    deadline = time.monotonic() + 300
+    selector = selectors.DefaultSelector()
+    selector.register(controller, selectors.EVENT_READ, "tty")
+    selector.register(piped.fileno(), selectors.EVENT_READ, "pipe")
+    try:
+        # Drain both streams together under one deadline, so neither can block the other.
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, 300)
+            for key, _events in selector.select(remaining):
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    chunks[key.data].append(chunk)
+                else:
+                    selector.unregister(key.fd)
+        process.wait(timeout=max(deadline - time.monotonic(), 1))
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        selector.close()
+        os.close(controller)
+        piped.close()
+    shown = b"".join(chunks["tty"]).decode(errors="replace")
+    other = b"".join(chunks["pipe"]).decode(errors="replace")
+    stdout = shown if tty == "stdout" else other
+    stderr = shown if tty == "stderr" else other
     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
