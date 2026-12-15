@@ -280,3 +280,17 @@ def test_a_root_install_from_a_project_keeps_the_projects_own_unfinished_marker(
 
     assert _marker(workspace).is_file()
     assert not _marker(deploy).exists()
+
+
+def test_a_settled_deploy_keeps_the_marker_a_root_record_naming_the_apm_yml_needs(
+    workspace: Path, tmp_path: Path
+):
+    """A killed ``apm install --root D`` from S left a record naming S/apm.yml; a bare
+    install in S then rolls back its own deploy. S stays marked for D's record."""
+    deploy = tmp_path / "D"
+    deploy.mkdir()
+    ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"])  # killed: never settles
+
+    _deploy(workspace, tmp_path / "home").discard()
+
+    assert _marker(workspace).is_file()
