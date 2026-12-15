@@ -1715,9 +1715,9 @@
         "pr": "#6578"
       },
       "fs.realpath_calls": {
-        "budget": 36,
-        "measured": 34,
-        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "budget": 40,
+        "measured": 38,
+        "reason": "34 -> 38: measured on Linux PR CI (Integration Shard 1, run 49564720074); the runner's interpreter layout adds path calls a local venv does not make; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
         "pr": "#6578"
       },
       "fs.scandir_calls": {
@@ -1727,9 +1727,9 @@
         "pr": "#6578"
       },
       "fs.stat_calls": {
-        "budget": 94,
-        "measured": 88,
-        "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
+        "budget": 103,
+        "measured": 97,
+        "reason": "88 -> 97: measured on Linux PR CI (Integration Shard 1, run 49564720074); the runner's interpreter layout adds path calls a local venv does not make; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
         "pr": "#6578"
       },
       "http.connects": {
