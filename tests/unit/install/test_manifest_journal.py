@@ -965,7 +965,9 @@ def test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on(
     assert (record.parent / f"{record.name}.unreadable").read_bytes() == torn
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
     assert logger.warning.call_count == 1
-    assert "apm.yml as it declares now" in logger.warning.call_args.args[0]
+    warning = logger.warning.call_args.args[0]
+    assert "Its change is not recovered" in warning
+    assert "run the interrupted command again" in warning
 
 
 @pytest.mark.parametrize("refused", ["symlink", "another-workspace", "unknown-format"])

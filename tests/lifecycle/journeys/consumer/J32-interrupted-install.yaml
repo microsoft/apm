@@ -77,3 +77,4 @@ steps:
     run: [apm install]
     exit: 0
     files: [apm_modules/]
+    key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]

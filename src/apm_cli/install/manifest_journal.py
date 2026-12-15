@@ -139,8 +139,9 @@ def _set_aside(path: Path, logger: Any) -> None:
     release_record_owner(path)
     if logger is not None:
         logger.warning(
-            f"An interrupted install left a record APM cannot parse, kept at {kept}: this "
-            "install uses apm.yml as it declares now."
+            f"An interrupted install left a record APM cannot parse, kept at {kept}. Its "
+            "change is not recovered: this install applies only what apm.yml declares now; "
+            "run the interrupted command again if apm.yml lacks it."
         )
 
 
