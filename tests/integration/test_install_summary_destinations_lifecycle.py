@@ -13,6 +13,7 @@ src/apm_cli/install/deployed_paths.py (format_target_collapse, destination_folde
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -105,7 +106,10 @@ def test_skill_bundle_install_prints_one_skill_line(tmp_path: Path, apm_binary_p
 
     # A converged replay integrates nothing and says so (#4184).
     assert _integration_lines(replay) == [], _evidence(replay)
-    assert "  |-- (files unchanged)" in replay.stdout.splitlines(), _evidence(replay)
+    up_to_date = r"\[\+\] Up to date: 1 package -> claude \(team\)\s+\d+\.\ds"
+    assert any(re.fullmatch(up_to_date, line) for line in replay.stdout.splitlines()), _evidence(
+        replay
+    )
     assert world.snap() == after, "I2: frozen replay of a converged install changed state"
 
 

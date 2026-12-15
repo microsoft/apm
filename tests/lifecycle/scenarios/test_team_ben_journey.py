@@ -44,10 +44,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.install.harness_overlay import _SESSION_MARKERS, SOURCE_SESSION
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import LOCKFILE, Dev, TeamWorld
 
 pytestmark = [
@@ -56,24 +56,11 @@ pytestmark = [
     )
 ]
 
-# Today the selection line names only the team's claude: nothing deploys for
-# Ben's Cursor and the line has no team/yours split.
-_FIRST_RUN = KnownFailure(
-    "#5955",
-    "a teammate's first install names and deploys only the team harness",
-    r"ben's first install: no line names claude from apm\.yml \+ cursor yours, "
-    r"running inside, not in apm\.lock\.yaml",
-    kind="deferred-design",
-)
 TEAM = "claude"
 SKILL_PACKAGES = ("review", "ship", "test", "docs")
 RULE_PACKAGES = ("triage", "release")
 PACKAGES = (*SKILL_PACKAGES, *RULE_PACKAGES)
-try:  # the overlay owner's session markers and source wording (#6608, S4)
-    from apm_cli.install.harness_overlay import _SESSION_MARKERS, SOURCE_SESSION
-except ImportError:  # until #6608 lands: what it reads and prints for a Cursor session
-    _SESSION_MARKERS = {"cursor": ("CURSOR_TRACE_ID",)}
-    SOURCE_SESSION = "running inside"
+
 # Ben runs apm inside Cursor; a marker counts only with ~/.cursor installed (Dev harness).
 CURSOR_SESSION = dict.fromkeys(_SESSION_MARKERS["cursor"], "ben-cursor-session")
 TEAM_TARGET_LINE = "  - {team}  # the harness the team commits\n"
@@ -283,15 +270,6 @@ def test_j_ben_control_a_teammate_on_the_team_harness_has_nothing_personal(
     assert not (carol.project / _EXCLUDE).exists()
     assert not (carol.project / _primitive_dir("cursor", "instructions")).exists()
     assert carol.git("status", "--short", "--untracked-files=all").stdout == ""
-
-
-# Today nothing is personal: Ben's Cursor gets nothing on a Copilot team.
-_SHARED_ROOT = KnownFailure(
-    "#5955",
-    "a teammate's own harness gets nothing on a team whose harness reads a shared root",
-    r"ben on a copilot team: cursor has no \.cursor/rules/triage\.mdc",
-    kind="deferred-design",
-)
 
 
 def test_j_ben_control_r1_a_team_read_root_never_gets_personal_files(tmp_path: Path) -> None:

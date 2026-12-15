@@ -175,6 +175,33 @@ instructions change. `apm uninstall` and `apm prune` print a matching hint
 when a removed package's instructions are still in the root file. Flags:
 [`apm compile`](../../reference/cli/compile/).
 
+## What a teammate's install prints
+
+On a clone whose `apm.lock.yaml` the install leaves unchanged, `apm install`
+prints one line per harness and nothing else. Your own harness (one the team
+does not list) is marked `yours`:
+
+```text frame="none"
+[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, running inside, not in apm.lock.yaml)
+[+] 6 packages from apm.lock.yaml (lockfile unchanged)
+  claude  committed by team, up to date
+  cursor  6 skills, 2 rules -> .agents/skills/, .cursor/rules/  yours, not committed
+[!] .cursor/mcp.json is committed by the team; 1 MCP server not added for you
+Fix: ask the team to add cursor (apm targets add cursor), or use Cursor's user MCP settings
+[i] Personal files are ignored only in this clone (.git/info/exclude)
+Done in 0.9s
+```
+
+A team row says `committed by team` only when git tracks its files. When
+nothing changes, the install prints one line:
+
+```text frame="none"
+[+] Up to date: 6 packages -> claude (team), cursor (yours)  0.1s
+```
+
+Any run that changes the lock, removes or retires files, or fails prints the
+full per-package detail, as does `--verbose`. Warnings always print.
+
 ## Verify
 
 Run `apm install` and read its opening line; it names the targets and where

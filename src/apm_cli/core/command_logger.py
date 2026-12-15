@@ -1580,15 +1580,19 @@ def up_to_date_line(packages: int | None, rows, elapsed_seconds: float | None) -
 
     *rows* are ``(harness, personal)`` pairs or ``install.transcript_rows``
     rows. Every no-op install prints this line, through this function only.
+    A user-scope (``-g``) row is the user's: it never reads "team".
     """
     text = "Up to date"
     if packages is not None:
         text += f": {packages} {'package' if packages == 1 else 'packages'}"
-    names = [
-        f"{getattr(row, 'harness', row[0] if isinstance(row, tuple) else row)} "
-        f"({'yours' if (row[1] if isinstance(row, tuple) else row.personal) else 'team'})"
-        for row in rows
-    ]
+    names = []
+    for row in rows:
+        if isinstance(row, tuple):
+            harness, label = row[0], "yours" if row[1] else "team"
+        else:
+            harness = row.harness
+            label = "user" if getattr(row, "user", False) else "yours" if row.personal else "team"
+        names.append(f"{harness} ({label})")
     if names:
         text += " -> " + ", ".join(names)
     if elapsed_seconds is not None:

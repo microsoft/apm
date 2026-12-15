@@ -34,11 +34,15 @@ class HarnessRow:
     harness: str
     personal: bool
     committed: bool = False
+    # A user-scope (-g) run has no team: its rows are the user's own.
+    user: bool = False
     # (primitive, count, destination folder) in _NOUNS order, written only.
     written: tuple[tuple[str, int, str], ...] = field(default_factory=tuple)
 
     @property
     def owner(self) -> str:
+        if self.user:
+            return "user"
         if self.personal:
             return "yours, not committed"
         return "committed by team" if self.committed else "team"
@@ -130,6 +134,7 @@ def harness_rows(
     team: Iterable[str],
     personal: Iterable[str],
     touched: frozenset[str] | None = None,
+    user: bool = False,
 ) -> tuple[HarnessRow, ...]:
     """One row per harness in *team* then *personal* order, from this run's records.
 
@@ -165,7 +170,11 @@ def harness_rows(
         committed = False
         if name not in mine and paths[name]:
             committed = tracked_paths(project_root, paths[name]) == frozenset(paths[name])
-        rows.append(HarnessRow(name, name in mine, committed, _count(name, written[name])))
+        rows.append(
+            HarnessRow(
+                name, name in mine, committed, user=user, written=_count(name, written[name])
+            )
+        )
     return tuple(rows)
 
 
@@ -187,6 +196,7 @@ def record_rows(ctx, records: Mapping[str, object], prior_ledger) -> None:
         team,
         personal,
         touched,
+        user=_user_scope(ctx),
     )
     values = [r.locator.value.rstrip("/") for r in records.values()]
     unreported = removed or touched is None or any(not _reported(p, values) for p in touched)
@@ -245,6 +255,12 @@ def _journal(ctx) -> tuple[frozenset[str] | None, bool]:
         elif _changed(unit):
             touched.add(relative)
     return frozenset(touched), removed
+
+
+def _user_scope(ctx) -> bool:
+    from apm_cli.core.scope import InstallScope
+
+    return getattr(ctx, "scope", None) is InstallScope.USER
 
 
 def locked_harnesses(project_root: Path) -> tuple[int | None, list[tuple[str, bool]]]:

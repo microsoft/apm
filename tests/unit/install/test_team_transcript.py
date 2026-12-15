@@ -127,3 +127,27 @@ def test_a_change_outside_the_rows_replays_every_held_line(capsys, reported, ret
     assert "detail line" in out
     assert "policy: the org denies one MCP server" in out
     assert "lockfile unchanged" not in out
+
+
+def test_a_user_scope_up_to_date_line_never_says_team(capsys, tmp_path: Path) -> None:
+    """-g has no team: its converged line names the harness as the user's."""
+    from apm_cli.core.scope import InstallScope
+
+    logger = InstallLogger()
+    record = SimpleNamespace(
+        locator=SimpleNamespace(target="claude", value=".claude/skills/s"), content_hash="h"
+    )
+    ctx = SimpleNamespace(
+        logger=logger,
+        personal_targets=(),
+        targets=[SimpleNamespace(name="claude")],
+        project_root=tmp_path,
+        scope=InstallScope.USER,
+        transaction=SimpleNamespace(_deploy_journal=SimpleNamespace(units=[])),
+    )
+    record_rows(ctx, {"k": record}, None)
+    logger.record_lock_unchanged({"pkg": object()})
+    logger.install_summary(apm_count=0, mcp_count=0, elapsed_seconds=0.4)
+    out = capsys.readouterr().out
+    assert "[+] Up to date: 1 package -> claude (user)  0.4s" in out
+    assert "team" not in out
