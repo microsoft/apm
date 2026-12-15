@@ -83,15 +83,7 @@ def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
 # the entry must go.
 # Matrix cells that fail on a filed product bug. The 0.39.4 primitives cell
 # (#6377) left with 0.39.x at 0.41.0; its dedicated cell below keeps the evidence.
-KNOWN_RED: dict[tuple[str, str], KnownFailure] = {
-    # The 0.39.4 Copilot hook render is stale under #6382 (#6504's stale-render
-    # rule); until that lands, audit --ci still reports it as drift (exit 1).
-    ("0.39.4", "primitives"): KnownFailure(
-        "#6382",
-        "a file 0.39.x rendered is reported as drift, not stale",
-        r"adopt the new rendering",
-    ),
-}
+KNOWN_RED: dict[tuple[str, str], KnownFailure] = {}
 
 
 def _matrix() -> list:
@@ -165,7 +157,6 @@ def test_the_0_40_2_skills_change_is_red_and_its_fix_is_green(tmp_path: Path) ->
 
 
 @pytest.mark.slow
-@KNOWN_RED[("0.39.4", "primitives")].mark()
 def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
     tmp_path: Path,
 ) -> None:
