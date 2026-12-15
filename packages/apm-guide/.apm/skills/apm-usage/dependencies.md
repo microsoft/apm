@@ -249,6 +249,8 @@ even if the repository adds skills later; `apm update` looks again and prints
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 Aliases are persisted in `apm.lock.yaml` for replay and removal without changing
 source identity or local `../sibling` source anchors. After upgrading an older
