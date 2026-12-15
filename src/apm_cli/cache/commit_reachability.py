@@ -654,24 +654,13 @@ def _list_origin_once(downloader, dep_ref) -> None:
         return
 
 
-# A SHA-256 repository names objects with 64 hex digits (#6503).
-_SHA256_OBJECT_ID = re.compile(r"[0-9a-fA-F]{64}")
-SHA256_UNSUPPORTED = (
-    "SHA-256 repositories are not supported yet; use a local 'path' dependency "
-    "that points at a checkout of this repository instead"
-)
-
-
-class UnsupportedObjectFormatError(RuntimeError):
-    """The dependency's repository uses an object format APM cannot fetch yet."""
-
-
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
     """Return what to fetch for *ref* (see :func:`_admit_fetch_ref`), refusing a
     SHA-256 repository before any cache, bare or clone fetch (#6503)."""
+    from apm_cli.utils.git_env import refuse_unsupported_object_id
+
     admitted = _admit_fetch_ref(downloader, dep_ref, ref)
-    if admitted and _SHA256_OBJECT_ID.fullmatch(admitted):
-        raise UnsupportedObjectFormatError(SHA256_UNSUPPORTED)
+    refuse_unsupported_object_id(admitted)
     return admitted
 
 

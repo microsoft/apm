@@ -2016,6 +2016,22 @@ def git_exact_ref_commit(
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# A SHA-256 repository names objects with 64 hex digits (#6503).
+_SHA256_OBJECT_ID = re.compile(r"[0-9a-fA-F]{64}")
+SHA256_UNSUPPORTED = (
+    "SHA-256 repositories are not supported yet; use a local 'path' dependency "
+    "that points at a checkout of this repository instead"
+)
+
+
+class UnsupportedObjectFormatError(RuntimeError):
+    """The dependency's repository uses an object format APM cannot fetch yet."""
+
+
+def refuse_unsupported_object_id(oid: str | None) -> None:
+    """The one owner of the SHA-256 refusal: raise on a 64-hex object id (#6503)."""
+    if oid and _SHA256_OBJECT_ID.fullmatch(oid):
+        raise UnsupportedObjectFormatError(SHA256_UNSUPPORTED)
 
 
 def _git_out(git: Sequence[str], env: dict[str, str], *args: str) -> str:
@@ -2031,6 +2047,7 @@ def _git_out(git: Sequence[str], env: dict[str, str], *args: str) -> str:
 
 def _peeled_commit(git: Sequence[str], env: dict[str, str], oid: str) -> str | None:
     sha = _git_out(git, env, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}").lower()
+    refuse_unsupported_object_id(sha)
     return sha if _FULL_SHA_RE.match(sha) else None
 
 
