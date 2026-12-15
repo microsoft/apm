@@ -301,6 +301,25 @@ def test_a_second_ctrl_c_after_the_lockfile_commit_stops_at_once(
     assert outcome == (1, "Aborted!")
 
 
+def test_ctrl_c_while_the_termination_owner_is_half_initialised_interrupts_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-import of the owner nothing is durable yet: Ctrl+C interrupts at once (#6519)."""
+    import types
+
+    from apm_cli.cli import _interrupt_on_sigint
+
+    half = types.ModuleType("apm_cli.core.termination")  # commit_durable not defined yet
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", half)
+    raised: BaseException | None = None
+    try:
+        _interrupt_on_sigint(signal.SIGINT, None)
+    except BaseException as exc:  # an AttributeError here is the bug
+        raised = exc
+
+    assert type(raised) is KeyboardInterrupt
+
+
 def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

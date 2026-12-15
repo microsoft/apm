@@ -768,7 +768,9 @@ def _interrupt_on_sigint(signum: int, frame: object) -> None:
     second Ctrl+C stops at once (#6519).
     """
     termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
-    if termination is None or not termination.commit_durable():
+    # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
+    durable = getattr(termination, "commit_durable", None)
+    if durable is None or not durable():
         signal.default_int_handler(signum, frame)
         return
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -826,8 +828,8 @@ def interrupts_deferred():
 
     A child started in its own session can be stopped only through its handle,
     and Popen returns only after the child has exec'd: an interrupt raised
-    inside it leaves nothing to reap (#5303). A deferred signal is replayed
-    through the saved handler on exit. Only signals with a Python handler are
+    inside it leaves nothing to reap (#5303). Deferred signals are replayed, in order,
+    through the saved handlers on exit. Only signals with a Python handler are
     deferred, so SIG_IGN and SIG_DFL keep their meaning; under
     ``_interrupt_on_sigterm`` a second SIGTERM still terminates at once.
     Handlers are swapped with both signals blocked, so an interrupt during the
@@ -861,8 +863,9 @@ def interrupts_deferred():
         raise
     with _signals_blocked(signums):
         _restore_handlers(list(saved.items()))
-    if pending:
-        signal.raise_signal(pending[0])
+    # Every press counts: after a commit the first Ctrl+C is deferred and the next stops at once.
+    for num in pending:
+        signal.raise_signal(num)
 
 
 def main():
